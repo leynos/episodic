@@ -151,11 +151,18 @@ or delivery planning.
   snapshots](adrs/adr-0028-content-addressed-pricing-snapshots.md)
   - content-addressed snapshot identity, the schema-version-1 canonical form,
     exact rates, and helper-document storage.
+- [ADR 033: Generation-run REST completion](
+  adrs/adr-0033-generation-run-rest-completion.md)
+  - delivered route, authorization, idempotency, and checkpoint transaction
+    decisions for roadmap item 2.6.3.
 
 [adr-017]: adrs/adr-0017-no-qa-generation-run-execution-and-tei-persistence.md
 
 ## Execution plans
 
+- [REST endpoints for generation runs](
+  execplans/2-6-3-rest-endpoints-for-generation-runs.md)
+  - implementation plan for roadmap task 2.6.3.
 - [Benchmark pyscn and Skylos dead-code detection](execplans/benchmark-pyscn-skylos-dead-code.md)
   - comparative evaluation plan for the two Python dead-code scanners.
 - [No-QA generation runs and TEI-P5 retrieval](
