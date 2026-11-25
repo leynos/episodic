@@ -608,7 +608,7 @@ before any query. A missing or mistyped setting fails the command with status 2.
 - Obligation: `INV-TOTAL`. Method: Hypothesis over observations, policies, and
   instants, with a parameterized table for each boundary (one second below, at,
   and above each threshold). Artefact: `tests/test_generation_run_liveness.py`.
-  Oracle: a hand-written decision table, not the function's own branches.
+  Oracle: a handwritten decision table, not the function's own branches.
   Non-vacuity: `event` per reason; a run that lacks any reason fails the test
   through `hypothesis.find` witnesses. Negative control: swap two precedence
   rules.
