@@ -2911,10 +2911,11 @@ the same graph can be driven by the launcher or by a test double.
   ordering has three cases: a keyless request, in any quality mode, runs its
   rules before idempotency; a keyed `draft_without_qa` request also runs them
   before idempotency; and a keyed `qa_gated` request runs them inside the
-  idempotent work. `prepare_request` is the one validation call per path.
-  `validate_for_conflict` wraps it for the in-work path's conflict and
-  in-flight outcomes, so a malformed body still reports its `400` rather than a
-  `409`, and an acquired request validates once in the work.
+  idempotent work. `prepare_request` is the one validation call per path. On
+  the in-work path, `run_idempotent`'s `precondition` is
+  `functools.partial(prepare_request, submission, ...)`, so a `Conflict` or
+  `InFlight` outcome validates again and a malformed body reports its `400`
+  rather than a `409`; an acquired request validates once in the work.
 
 ### Manual recovery of expired generation-run leases
 

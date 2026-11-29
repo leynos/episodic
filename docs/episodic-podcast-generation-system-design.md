@@ -394,14 +394,17 @@ The following rules are normative for LangGraph nodes and Celery tasks:
   OpenAPI descriptions with `info.x-sla` links to SLA4OAI (Service Level
   Agreements for OpenAPI) pricing documents when scale or cost management
   warrants externalization.
-- QA evaluators operate as LangGraph nodes, enabling parallel execution within
-  the generation StateGraph.
-- Evaluation results drive conditional routing: passing scores advance content
-  to approval, whilst failing scores trigger re-entry into generation with
-  targeted prompts derived from QA findings.
-- Aggregation logic combines multi-evaluator results, applying configurable
-  policies (all must pass, weighted scoring, or majority rules) before routing
-  decisions.
+- QA evaluators operate as LangGraph nodes. The implemented 4.4.1 graph
+  evaluates them sequentially, one at a time under the configured timeout;
+  parallel evaluation within the generation StateGraph is planned for a later
+  iteration.
+- The implemented routing is deliberately narrow: a passing aggregate persists
+  the draft, and a failing, inconclusive or unavailable evaluation escalates
+  the run. Approval routing and re-entry into generation with targeted prompts
+  derived from QA findings are planned; no such edge exists yet.
+- Aggregation is fail-closed: any failed evaluation fails the gate, and an
+  error-tagged result is inconclusive rather than passing. Configurable
+  policies such as weighted scoring or majority rules are planned.
 - QA results persist alongside generation runs, providing audit trails of
   iteration history and improvement trajectories. Durable artefacts live in
   `qa_evaluations` and its `qa_findings` children, each row carrying both the

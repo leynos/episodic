@@ -2401,7 +2401,8 @@ Record the following here as each milestone completes:
   `git diff --stat` over the characterization snapshot and
   `tests/features/no_qa_generation_slice.feature` since `d6876cba`: the feature
   file is unchanged, and the snapshot differs only by the two D9 span
-  attributes plus the D15 record.
+  attributes, the D15 record, and the D26 reorder that moves the QA-bypass
+  counter after the terminal counter.
 
 ### Milestone evidence record
 
@@ -2514,7 +2515,7 @@ Reproducible non-vacuity evidence, measured on this tree:
 - INV-8:
   `git diff --stat d6876cba HEAD -- tests/features/no_qa_generation_slice.feature`
   is empty, and the characterization snapshot differs by exactly the two D9
-  span attributes plus the D15 record.
+  span attributes, the D15 record, and the D26 reorder of the QA-bypass counter.
 
 Scope acceptance: D17 records the deviation from the 65-file and 3,500-line
 limits. The implementation proceeded under the operator's explicit instruction

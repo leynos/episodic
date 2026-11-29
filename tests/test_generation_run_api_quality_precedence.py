@@ -245,13 +245,14 @@ async def test_a_keyed_conflict_validates_the_request_once(
         job = await create_ready_ingestion_job(client, _HEADERS)
         endpoint = _GATED_ENDPOINT.format(job=job)
         first = await client.post(endpoint, headers=headers, json=first_body)
+        assert len(calls) == 1, calls
         second = await client.post(endpoint, headers=headers, json=second_body)
 
     assert first.status_code == 202, first.text
     assert second.status_code == 409, second.text
     # One call per HTTP request on both paths: before idempotency the work
     # reuses the prepared result, and in the work a conflict validates once
-    # in the precondition (D22) while the work never runs.
+    # in the precondition while the work never runs.
     assert len(calls) == 2, calls
 
 
