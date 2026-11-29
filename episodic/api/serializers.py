@@ -9,6 +9,7 @@ import typing as typ
 import uuid  # ruff: ignore[typing-only-standard-library-import]  # This type remains available at runtime for annotation introspection.
 
 from episodic.canonical.generation_quality import QualityMode
+from episodic.generation.run_creation import client_configuration
 
 if typ.TYPE_CHECKING:
     from episodic.canonical.domain import (
@@ -230,7 +231,7 @@ def serialize_generation_run(run: GenerationRun) -> dict[str, typ.Any]:
         "status": run.status.value,
         "current_node": run.current_node,
         "budget_snapshot": run.budget_snapshot,
-        "configuration": run.configuration,
+        "configuration": client_configuration(run.configuration),
         "quality_mode": run.quality_mode.value,
         "qa_status": None if run.qa_status is None else run.qa_status.value,
         "skip_qa_rationale": run.skip_qa_rationale,

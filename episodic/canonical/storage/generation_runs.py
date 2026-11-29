@@ -91,14 +91,14 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
             raise RunAlreadyTerminal(run_id)
         return record
 
-    async def _get_by_idempotency_key(
+    async def get_run_by_idempotency_key(
         self,
-        idempotency_principal_id: str | None,
+        principal_id: str | None,
         idempotency_key: str,
     ) -> GenerationRun | None:
-        """Return the first run for an idempotency key."""
+        """Return the first run recorded for a principal-scoped key."""
         result = await self._session.execute(
-            run_by_idempotency_key_query(idempotency_principal_id, idempotency_key)
+            run_by_idempotency_key_query(principal_id, idempotency_key)
         )
         record = result.scalar_one_or_none()
         if record is None:
@@ -114,7 +114,7 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
     ) -> GenerationRun:
         """Create a run, reusing the first run for an idempotency key."""
         if idempotency_key is not None:
-            existing = await self._get_by_idempotency_key(
+            existing = await self.get_run_by_idempotency_key(
                 idempotency_principal_id,
                 idempotency_key,
             )
@@ -133,7 +133,7 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
         except IntegrityError:
             if idempotency_key is None:
                 raise
-            existing = await self._get_by_idempotency_key(
+            existing = await self.get_run_by_idempotency_key(
                 idempotency_principal_id,
                 idempotency_key,
             )

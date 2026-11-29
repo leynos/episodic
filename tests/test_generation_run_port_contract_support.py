@@ -51,6 +51,14 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
         """Report that no run exists under any identifier."""
         return None
 
+    async def get_run_by_idempotency_key(
+        self,
+        principal_id: str | None,
+        idempotency_key: str,
+    ) -> GenerationRun | None:
+        """Report that no run is recorded for any scoped key."""
+        return None
+
     async def list_runs(
         self,
         episode_id: uuid.UUID,

@@ -112,7 +112,13 @@ instructions.
       `make typecheck`, `make check-fmt`, `make markdownlint`, and `make nixie`
       pass. Dropping the storage actor predicate fails both the API test and
       the property oracle.
-- [ ] EP-M2: create idempotent episode regeneration runs.
+- [x] (2026-11-29) EP-M2: create idempotent episode regeneration runs.
+      `POST /v1/episodes/{episode_id}/generation-runs` resolves durable reuse
+      before eligibility, pins the predecessor's source, rejects cross-scope
+      key collisions in both arrival orders, and records scheduling failures.
+      Evidence: 35 focused API, service-policy, and validation tests plus two
+      live Vidai Mock behavioural scenarios (one inference request for a
+      two-request replay; provider failure leaves the prior TEI revision).
 - [ ] EP-M3: submit durable review checkpoint responses.
 - [ ] EP-M4: complete behavioural evidence, documentation, and roadmap closure.
 
@@ -202,6 +208,30 @@ builder feeds both `list_runs` and the new `count_runs`, so a page and its
 total cannot disagree about which rows they describe. An absent episode and one
 owned by another principal share code `episode_generation_runs_not_found`,
 because distinguishing them would disclose episode existence.
+
+2026-11-29, EP-M2: D7 applies the configuration type checks (`template_id` is a
+UUID string, `prompt_overrides` and `budget_hints` are objects) to both
+creation routes through the one shared parser. The episode route additionally
+rejects unknown top-level fields, because it is the route where an `actor` or
+source-selection field would be a trust-boundary mistake; the ingestion route
+keeps its existing ignore-unknown-fields behaviour, which its tests pin. The
+durable key includes the operation, episode, and raw key, so the two routes
+cannot share a key namespace; a deliberate collision is rejected in whichever
+order it arrives.
+
+2026-11-29, EP-M2 tolerance escalation: measured delivery has passed the plan's
+3,000 net-added-line ceiling before EP-M3 begins. Against the baseline commit,
+the non-ExecPlan diff is roughly 3,450 net added lines (about 956 for EP-M1 and
+2,494 for EP-M2). The excess is concentrated in the verification obligations
+the plan itself requires: the V1/V2 finite cases, the V6 fake-port policy
+tests, and the live Vidai Mock scenarios together are over 1,500 lines, and the
+mandated port, adapter, serializer, and HTTP-composition plumbing is another
+several hundred. No schema migration, dependency, ownership rule, quality mode,
+workflow resumption, or launcher replacement has been added. Proposed change:
+raise the whole-implementation ceiling from 3,000 to 5,000 net added lines and
+the per-milestone ceiling from 1,500 to 2,500, keeping the 45-file cap
+unchanged. This is recorded for reviewer acceptance and does not alter an
+approved architectural decision.
 
 These proposed decisions are recorded in
 [ADR-033](../adrs/adr-0033-generation-run-rest-completion.md) and signposted from

@@ -5,7 +5,7 @@ import typing as typ
 
 import falcon
 
-from episodic.api.errors import http_error, map_source_intake_error
+from episodic.api.errors import map_source_intake_error
 from episodic.api.helpers import parse_uuid, require_payload_dict
 from episodic.api.resources.generation_runs_create_support import (
     _CreateGenerationRun,
@@ -15,8 +15,10 @@ from episodic.api.resources.generation_runs_errors import (
     _RETRY_AFTER,
     _generation_input_error,
     _generation_overloaded,
+    _generation_run_scope_conflict,
     _ingestion_job_not_found,
     _owns_ingestion_job,
+    _require_generation_launcher,
 )
 from episodic.api.resources.generation_runs_events import (
     GenerationRunEventsResource,
@@ -38,10 +40,10 @@ from episodic.canonical.generation_persistence import (
     materialise_episode_from_ingestion,
 )
 from episodic.canonical.generation_quality import QaStatus, QualityMode
-from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotFound
-from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
 from episodic.canonical.source_intake_service import SourceIntakeError
 from episodic.generation.launcher import GenerationRunAdmissionError
+from episodic.generation.run_creation import is_episode_regeneration_run
+from episodic.generation.run_scheduling import record_launch_failure
 from episodic.observability import NoopTracer
 from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
@@ -145,7 +147,7 @@ class GenerationRunsResource:
         source_bundle_id = parse_uuid(ingestion_job_id, "ingestion_job_id")
         payload = require_payload_dict(await req.get_media())
         request = _parse_create_request(payload)
-        launcher = self._require_launcher()
+        launcher = _require_generation_launcher(self._launcher)
         idempotency_key = req.get_header("Idempotency-Key")
         actor = principal_id(req)
         if actor is None:
@@ -215,33 +217,26 @@ class GenerationRunsResource:
         except GenerationRunAdmissionError as exc:
             span.set_attribute("outcome", "rejected")
             span.set_attribute("failure_category", "launcher.overloaded")
-            await self._mark_launch_failed(
+            await record_launch_failure(
+                self._uow_factory,
                 run.id,
                 error_message=str(exc),
                 error_category="launcher.overloaded",
+                clock=self._clock,
             )
             raise _generation_overloaded() from exc
         except Exception as exc:
             span.set_attribute("outcome", "failed")
             span.set_attribute("failure_category", "launcher.scheduling")
-            await self._mark_launch_failed(
+            await record_launch_failure(
+                self._uow_factory,
                 run.id,
                 error_message=str(exc),
                 error_category="launcher.scheduling",
+                clock=self._clock,
             )
             raise
         return run
-
-    def _require_launcher(self) -> GenerationRunLauncher:
-        """Return the configured launcher or raise a 503 error if absent."""
-        if self._launcher is None:
-            raise http_error(
-                falcon.HTTPServiceUnavailable(
-                    description="Generation launcher is not configured."
-                ),
-                code="service_unavailable",
-            )
-        return self._launcher
 
     async def _create_run(
         self,
@@ -301,31 +296,10 @@ class GenerationRunsResource:
                 idempotency_key=idempotency_key,
                 idempotency_principal_id=actor,
             )
+            # A raw key can deliberately collide with the derived durable key
+            # of the episode-creation scope. Never schedule or return the
+            # other scope's run from this route.
+            if is_episode_regeneration_run(run):
+                raise _generation_run_scope_conflict()
             await uow.commit()
             return run
-
-    async def _mark_launch_failed(
-        self,
-        run_id: uuid.UUID,
-        *,
-        error_message: str,
-        error_category: str,
-    ) -> None:
-        """Mark a run failed, ignoring runs that are terminal or missing."""
-        now = self._clock()
-        async with self._uow_factory() as uow:
-            try:
-                await uow.generation_runs.update_run_status(
-                    run_id,
-                    update=GenerationRunStatusUpdate(
-                        status=GenerationRunStatus.FAILED,
-                        current_node=None,
-                        ended_at=now,
-                        error_message=error_message,
-                        error_category=error_category,
-                    ),
-                )
-            except RunAlreadyTerminal, RunNotFound:
-                await uow.rollback()
-            else:
-                await uow.commit()

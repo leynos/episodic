@@ -10,8 +10,77 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.canonical.domain import IngestionJob
+    from episodic.generation.launcher import GenerationRunLauncher
 
 _RETRY_AFTER = "1"
+
+
+def _require_generation_launcher(
+    launcher: GenerationRunLauncher | None,
+) -> GenerationRunLauncher:
+    """Return the configured launcher or raise the shared 503 error."""
+    if launcher is None:
+        raise _launcher_unavailable()
+    return launcher
+
+
+def _launcher_unavailable() -> falcon.HTTPServiceUnavailable:
+    """Build the stable response for a runtime without a launcher."""
+    return typ.cast(
+        "falcon.HTTPServiceUnavailable",
+        http_error(
+            falcon.HTTPServiceUnavailable(
+                description="Generation launcher is not configured."
+            ),
+            code="service_unavailable",
+        ),
+    )
+
+
+def _generation_prerequisite_conflict() -> falcon.HTTPConflict:
+    """Build the 409 for an episode without a usable successful predecessor."""
+    return typ.cast(
+        "falcon.HTTPConflict",
+        http_error(
+            falcon.HTTPConflict(
+                description=(
+                    "Episode has no successful generation run whose source can "
+                    "be reused. Create the initial run from its ingestion job."
+                )
+            ),
+            code="generation_prerequisite",
+        ),
+    )
+
+
+def _generation_run_request_conflict() -> falcon.HTTPConflict:
+    """Build the 409 for durable key reuse with different request meaning."""
+    return typ.cast(
+        "falcon.HTTPConflict",
+        http_error(
+            falcon.HTTPConflict(
+                description=(
+                    "Idempotency key was already used with different request meaning."
+                )
+            ),
+            code="generation_run_request_conflict",
+        ),
+    )
+
+
+def _generation_run_scope_conflict() -> falcon.HTTPConflict:
+    """Build the 409 for a key owned by another creation scope."""
+    return typ.cast(
+        "falcon.HTTPConflict",
+        http_error(
+            falcon.HTTPConflict(
+                description=(
+                    "Idempotency key belongs to another generation-run creation scope."
+                )
+            ),
+            code="generation_run_scope_conflict",
+        ),
+    )
 
 
 def _generation_overloaded() -> falcon.HTTPServiceUnavailable:

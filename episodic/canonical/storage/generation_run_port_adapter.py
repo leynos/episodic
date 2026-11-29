@@ -64,6 +64,17 @@ class SqlAlchemyGenerationRunPortAdapter:
         """Return a run by identifier."""
         return await self._runs.get_run(run_id)
 
+    async def get_run_by_idempotency_key(
+        self,
+        principal_id: str | None,
+        idempotency_key: str,
+    ) -> GenerationRun | None:
+        """Return the first run recorded for a principal-scoped key."""
+        return await self._runs.get_run_by_idempotency_key(
+            principal_id,
+            idempotency_key,
+        )
+
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
     async def list_runs(  # ruff: ignore[too-many-arguments]  # Port signature is fixed.
         self,

@@ -1017,10 +1017,6 @@ members = ["episodic/generation/draft_script_types.py", "episodic/generation/sho
 reason = "Generation-tool model modules import the same episodic.llm budget and usage types; the shared block is the port surface, not logic."
 
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/resources/generation_runs.py", "episodic/api/resources/source_intake.py"]
-reason = "Both idempotent API resources import the same source_idempotency helpers; the shared block is an import list, not logic."
-
-[[tool.duplication_gate.allow]]
 members = ["episodic/generation/guest_bios_tei.py", "episodic/generation/show_notes_enrichment.py"]
 reason = "Per-tool TEI enrichment modules: an identical import surface over the shared tei_payload helpers, each binding its own domain models and div_type at the point of use; merging them would couple two independent enrichment features."
 
@@ -1313,6 +1309,11 @@ reason = "Two one-line clock defaults at different layers: the service-runtime p
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/storage/repositories.py", "episodic/generation/launcher.py", "episodic/api/runtime.py"]
 reason = "Annotation-only TYPE_CHECKING import blocks: each module names the domain, port and observability types its own signatures use; an import list cannot be factored into a shared helper."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/resources/episode_generation_runs.py", "episodic/api/resources/generation_runs.py"]
+reason = "Both generation-run HTTP resources import the same idempotency, serialization, and error helpers before binding their own request policy; the shared block is an import list, not logic, and merging the adapters would obscure their distinct creation workflows."
+
 [tool.hecate]
 root_packages = ["episodic"]
 default_rule_id = "ARCH001"

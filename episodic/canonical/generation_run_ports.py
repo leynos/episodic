@@ -121,6 +121,14 @@ class GenerationRunRepository(typ.Protocol):
         """Return a run by identifier."""
         raise NotImplementedError
 
+    async def get_run_by_idempotency_key(
+        self,
+        principal_id: str | None,
+        idempotency_key: str,
+    ) -> GenerationRun | None:
+        """Return the first run recorded for a principal-scoped key."""
+        raise NotImplementedError
+
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
     async def list_runs(  # ruff: ignore[too-many-arguments]  # Port signature is fixed.
         self,

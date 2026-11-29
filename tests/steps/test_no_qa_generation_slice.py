@@ -1,11 +1,6 @@
 """Behavioural coverage for the no-QA source-to-script REST slice."""
 
-import asyncio  # ruff: ignore[typing-only-standard-library-import] - pytest resolves fixture annotations at runtime.
-import typing as typ
-from pathlib import Path  # ruff: ignore[typing-only-standard-library-import] - pytest resolves step annotations at runtime.
-
-import pytest
-from pytest_bdd import given, parsers, scenario, then, when
+from pytest_bdd import parsers, scenario, then, when
 
 from episodic.canonical.tei import parse_tei_header
 from tests.steps import no_qa_generation_slice_assertions
@@ -14,31 +9,12 @@ from tests.steps.no_qa_generation_slice_support import (
     assert_replay_headers,
     assert_response_status,
     assert_tei_response,
-    configure_vidaimock,
-    enable_provider_failure,
     generation_payload,
+    post_no_qa_run,
     require,
-    select_malformed_completion,
 )
 
 _FEATURE = "../features/no_qa_generation_slice.feature"
-
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
-    import httpx
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-
-@pytest.fixture
-def context(
-    session_factory: async_sessionmaker[AsyncSession],
-    _function_scoped_runner: asyncio.Runner,
-) -> cabc.Iterator[NoQaGenerationSliceContext]:
-    """Provide shared scenario state and release external resources afterward."""
-    ctx = NoQaGenerationSliceContext(session_factory, _function_scoped_runner)
-    yield ctx
-    ctx.tear_down()
 
 
 @scenario(_FEATURE, "Draft generation without QA produces a downloadable TEI-P5 script")
@@ -76,161 +52,17 @@ def test_no_qa_generation_reports_malformed_completion() -> None:
     """Run the malformed-completion scenario."""
 
 
-@given("a Vidai Mock inference server is running")
-def vidai_mock_server_running(
-    context: NoQaGenerationSliceContext, tmp_path: Path
-) -> None:
-    """Start Vidai Mock and wire the complete application stack."""
-    configure_vidaimock(context, tmp_path)
-
-
-@given("a series profile exists")
-def series_profile_exists(context: NoQaGenerationSliceContext) -> None:
-    """Create the series profile used by the ingestion job."""
-    response = context.runner.run(
-        context.request(
-            "POST",
-            "/v1/series-profiles",
-            json={
-                "slug": "no-qa-bdd",
-                "title": "No-QA BDD",
-                "description": "BDD fixture.",
-                "configuration": {},
-                "actor": "editor@example.com",
-            },
-        )
-    )
-    assert response.status_code == 201, response.text
-    context.profile_id = response.json()["id"]
-
-
-@given("a host presenter profile and a guest presenter profile are bound")
-def presenter_profiles_are_bound(context: NoQaGenerationSliceContext) -> None:
-    """Create and bind host and guest profile revisions to the series."""
-    profile_id = require(context.profile_id, "series profile")
-    for kind, name in (("host_profile", "BDD Host"), ("guest_profile", "BDD Guest")):
-        document = context.runner.run(
-            context.request(
-                "POST",
-                f"/v1/series-profiles/{profile_id}/reference-documents",
-                json={
-                    "kind": kind,
-                    "lifecycle_state": "active",
-                    "metadata": {"name": name},
-                },
-            )
-        )
-        assert document.status_code == 201, document.text
-        document_id = document.json()["id"]
-        revision = context.runner.run(
-            context.request(
-                "POST",
-                f"/v1/series-profiles/{profile_id}/reference-documents/"
-                f"{document_id}/revisions",
-                json={
-                    "content": {"summary": f"{name} profile content."},
-                    "content_hash": f"no-qa-{kind}",
-                    "author": "editor@example.com",
-                    "change_note": "Create BDD presenter.",
-                },
-            )
-        )
-        assert revision.status_code == 201, revision.text
-        binding = context.runner.run(
-            context.request(
-                "POST",
-                "/v1/reference-bindings",
-                json={
-                    "reference_document_revision_id": revision.json()["id"],
-                    "target_kind": "series_profile",
-                    "series_profile_id": profile_id,
-                },
-            )
-        )
-        assert binding.status_code == 201, binding.text
-
-
-@given("an ingestion job with an attached source document")
-def ingestion_job_has_source(context: NoQaGenerationSliceContext) -> None:
-    """Create a ready ingestion job with deterministic source content."""
-    profile_id = require(context.profile_id, "series profile")
-    job = context.runner.run(
-        context.request(
-            "POST",
-            "/v1/ingestion-jobs",
-            headers={"Idempotency-Key": "no-qa-job"},
-            json={"series_profile_id": profile_id},
-        )
-    )
-    assert job.status_code == 201, job.text
-    context.ingestion_job_id = job.json()["id"]
-    source = context.runner.run(
-        context.request(
-            "POST",
-            f"/v1/ingestion-jobs/{context.ingestion_job_id}/sources",
-            headers={"Idempotency-Key": "no-qa-source"},
-            json={
-                "type": "source_uri",
-                "source_uri": "https://example.test/source.txt",
-                "source_type": "research_note",
-                "weight": 1.0,
-                "metadata": {"content": "A deterministic source for the episode."},
-            },
-        )
-    )
-    assert source.status_code == 201, source.text
-
-
-@given("the inference server is configured to fail")
-def inference_server_fails(context: NoQaGenerationSliceContext) -> None:
-    """Enable deterministic provider failure injection."""
-    enable_provider_failure(context)
-
-
-@given("the inference server is configured to return a non-TEI completion")
-def inference_server_returns_non_tei(context: NoQaGenerationSliceContext) -> None:
-    """Select a completion that cannot form a TEI draft."""
-    select_malformed_completion(context)
-
-
-def _create(
-    context: NoQaGenerationSliceContext,
-    payload: dict[str, object],
-    key: str = "no-qa-run",
-) -> httpx.Response:
-    """Post a generation run for the ingested job and drain the launcher.
-
-    Returns
-    -------
-    httpx.Response
-        The response to the generation-run creation request.
-    """
-    job_id = require(context.ingestion_job_id, "ingestion job")
-    response = context.runner.run(
-        context.request(
-            "POST",
-            f"/v1/ingestion-jobs/{job_id}/generation-runs",
-            headers={"Idempotency-Key": key},
-            json=payload,
-        )
-    )
-    context.responses.append(response)
-    launcher = require(context.launcher, "generation launcher")
-    context.runner.run(launcher.drain())
-    return response
-
-
 @when("I create a draft-without-qa generation run for the ingested episode")
 def create_draft_without_qa_run(context: NoQaGenerationSliceContext) -> None:
     """Create one no-QA generation run."""
-    _create(context, generation_payload())
+    post_no_qa_run(context, generation_payload())
 
 
 @when("I create a draft-without-qa run twice with the same idempotency key and body")
 def create_draft_without_qa_run_twice(context: NoQaGenerationSliceContext) -> None:
     """Replay an identical generation request."""
-    _create(context, generation_payload())
-    _create(context, generation_payload())
+    post_no_qa_run(context, generation_payload())
+    post_no_qa_run(context, generation_payload())
 
 
 @when("I create a draft-without-qa run, then reuse the key with a different rationale")
@@ -238,8 +70,8 @@ def create_draft_without_qa_run_with_changed_body(
     context: NoQaGenerationSliceContext,
 ) -> None:
     """Reuse an idempotency key with changed input."""
-    _create(context, generation_payload())
-    _create(context, generation_payload(skip_qa_rationale="Changed rationale."))
+    post_no_qa_run(context, generation_payload())
+    post_no_qa_run(context, generation_payload(skip_qa_rationale="Changed rationale."))
 
 
 @when("I create a draft-without-qa run without a skip_qa_rationale")
@@ -247,7 +79,7 @@ def create_draft_without_qa_run_without_rationale(
     context: NoQaGenerationSliceContext,
 ) -> None:
     """Submit a request without its required rationale."""
-    _create(
+    post_no_qa_run(
         context, {"quality_mode": "draft_without_qa", "actor": "editor@example.com"}
     )
 
@@ -257,7 +89,7 @@ def create_generation_run_with_quality_mode(
     context: NoQaGenerationSliceContext, quality_mode: str
 ) -> None:
     """Submit a request with the requested quality mode."""
-    _create(context, generation_payload(quality_mode=quality_mode))
+    post_no_qa_run(context, generation_payload(quality_mode=quality_mode))
 
 
 @when("I poll the generation run until it reaches a terminal state")

@@ -196,7 +196,11 @@ def _register_generation_run_routes(
     )
     app.add_route(
         "/v1/episodes/{episode_id}/generation-runs",
-        EpisodeGenerationRunsResource(uow_factory, tracer=dependencies.tracer),
+        EpisodeGenerationRunsResource(
+            uow_factory,
+            launcher=dependencies.launcher,
+            tracer=dependencies.tracer,
+        ),
     )
     app.add_route(
         "/v1/generation-runs/{run_id}",

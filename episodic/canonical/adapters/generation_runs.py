@@ -25,6 +25,7 @@ from episodic.canonical.generation_run_ports import (
     event_page_minimum_sequence,
     event_seq,
 )
+from episodic.canonical.pagination import validate_page_bounds
 from episodic.logging import log_event as _log_event
 from episodic.runtime_providers import utc_now
 
@@ -36,17 +37,6 @@ from .generation_run_lease_reclamation import (
 type TimeProvider = cabc.Callable[[], dt.datetime]
 
 
-from episodic.canonical.pagination import validate_page_bounds
-
-"""Ephemeral in-memory generation-run adapter for tests and local development."""
-type TimeProvider = cabc.Callable[[], dt.datetime]
-
-
-def _default_time_provider() -> TimeProvider:
-    """Return the default in-memory timestamp provider."""
-    return utc_now
-
-
 @dc.dataclass(slots=True)
 class InMemoryGenerationRunStore(
     InMemoryGenerationCheckpointMixin,
@@ -54,7 +44,7 @@ class InMemoryGenerationRunStore(
 ):
     """In-memory reference adapter for the composite generation-run port."""
 
-    time_provider: TimeProvider = dc.field(default_factory=_default_time_provider)
+    time_provider: TimeProvider = utc_now
     _runs: dict[uuid.UUID, GenerationRun] = dc.field(default_factory=dict)
     _run_ids_by_episode: dict[uuid.UUID, list[tuple[dt.datetime, uuid.UUID]]] = (
         dc.field(default_factory=dict)
@@ -164,6 +154,16 @@ class InMemoryGenerationRunStore(
         """Return a run by identifier."""
         async with self._lock:
             return self._runs.get(run_id)
+
+    async def get_run_by_idempotency_key(
+        self,
+        principal_id: str | None,
+        idempotency_key: str,
+    ) -> GenerationRun | None:
+        """Return the first run recorded for a principal-scoped key."""
+        async with self._lock:
+            existing_id = self._idempotency_keys.get((principal_id, idempotency_key))
+            return None if existing_id is None else self._runs.get(existing_id)
 
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
     async def list_runs(  # ruff: ignore[too-many-arguments]  # Port signature is fixed.

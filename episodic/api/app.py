@@ -39,10 +39,16 @@ _GENERATION_REQUEST_TOTAL = "generation_api_request_total"
 _GENERATION_REQUEST_LATENCY = "generation_api_request_latency_ms"
 
 _PATH_OPERATIONS = (
-    ("/v1/ingestion-jobs/", "/generation-runs", "generation_run.command"),
-    ("/v1/episodes/", "/generation-runs", "generation_run.episode_collection"),
-    ("/v1/episodes/", "/tei", "episode_tei.read"),
-    ("/v1/episodes/", "/qa-evaluations", "qa_evaluations.list"),
+    ("/v1/ingestion-jobs/", "/generation-runs", None, "generation_run.command"),
+    (
+        "/v1/episodes/",
+        "/generation-runs",
+        "GET",
+        "generation_run.episode_collection",
+    ),
+    ("/v1/episodes/", "/generation-runs", "POST", "generation_run.episode_create"),
+    ("/v1/episodes/", "/tei", None, "episode_tei.read"),
+    ("/v1/episodes/", "/qa-evaluations", None, "qa_evaluations.list"),
 )
 _GENERATION_RUN_PREFIX = "/v1/generation-runs/"
 _QA_EVALUATION_PREFIX = "/v1/qa-evaluations/"
@@ -55,10 +61,12 @@ def _generation_run_operation(path: str) -> str:
     return "generation_run.read"
 
 
-def _generation_route_operation(path: str) -> str | None:
+def _generation_route_operation(path: str, method: str) -> str | None:
     """Return a bounded operation name for an instrumented API path."""
-    for prefix, suffix, operation in _PATH_OPERATIONS:
-        if path.startswith(prefix) and path.endswith(suffix):
+    for prefix, suffix, expected_method, operation in _PATH_OPERATIONS:
+        if not path.startswith(prefix) or not path.endswith(suffix):
+            continue
+        if expected_method is None or method == expected_method:
             return operation
     if path.startswith(_GENERATION_RUN_PREFIX):
         return _generation_run_operation(path)
@@ -86,7 +94,7 @@ class _GenerationRouteMetricsMiddleware:
     ) -> None:
         """Start timing an instrumented generation route."""
         del resp
-        operation = _generation_route_operation(req.path)
+        operation = _generation_route_operation(req.path, req.method)
         if operation is not None:
             req.context["generation_api_metrics"] = (
                 operation,
