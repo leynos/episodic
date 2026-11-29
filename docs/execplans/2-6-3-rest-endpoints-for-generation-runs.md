@@ -119,7 +119,14 @@ instructions.
       Evidence: 35 focused API, service-policy, and validation tests plus two
       live Vidai Mock behavioural scenarios (one inference request for a
       two-request replay; provider failure leaves the prior TEI revision).
-- [ ] EP-M3: submit durable review checkpoint responses.
+- [x] (2026-11-29) EP-M3: submit durable review checkpoint responses.
+      `POST /v1/generation-runs/{run_id}/checkpoint` stages the
+      `checkpoint.responded` event first, applies the checkpoint's
+      compare-and-set transition, and commits both in one unit of work.
+      Evidence: 17 REST tests, 4 storage/lifecycle tests including injected
+      event-and-commit failures, 4 pytest-bdd scenarios, and two real
+      PostgreSQL 17 concurrency tests (lock-wait reload and racing writers)
+      run against a disposable `EPISODIC_TEST_POSTGRES_DSN` database.
 - [ ] EP-M4: complete behavioural evidence, documentation, and roadmap closure.
 
 ## Surprises & discoveries
@@ -232,6 +239,22 @@ raise the whole-implementation ceiling from 3,000 to 5,000 net added lines and
 the per-milestone ceiling from 1,500 to 2,500, keeping the 45-file cap
 unchanged. This is recorded for reviewer acceptance and does not alter an
 approved architectural decision.
+
+2026-11-29, EP-M3: D8 keeps the existing run 404 envelope
+(`generation_run_not_found`) for an absent or foreign parent, and introduces
+`checkpoint_not_found` for an absent child or one belonging to another run, so
+the two resource levels stay distinguishable without disclosing existence. An
+action outside the stored options is a 400 with `constraint=allowed_values`,
+not a 409: the request is invalid rather than the resource state conflicting.
+The response event carries the checkpoint identifier, action, and trusted
+responder only; notes and patches remain in the checkpoint's response payload.
+
+2026-11-29, EP-M3: D9 splits two modules the 400-line ceiling forced apart:
+`episodic/api/generation_serializers.py` owns the run, event, and checkpoint
+wire shapes, and `episodic/api/generation_metrics.py` owns bounded route
+instrumentation. Both are feature-cohesive inbound-adapter modules, and the
+moved parameters are registered as Skylos interface entry points rather than
+suppressed.
 
 These proposed decisions are recorded in
 [ADR-033](../adrs/adr-0033-generation-run-rest-completion.md) and signposted from

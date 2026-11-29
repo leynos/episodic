@@ -49,6 +49,12 @@ _PATH_OPERATIONS = (
     ("/v1/episodes/", "/generation-runs", "POST", "generation_run.episode_create"),
     ("/v1/episodes/", "/tei", None, "episode_tei.read"),
     ("/v1/episodes/", "/qa-evaluations", None, "qa_evaluations.list"),
+    (
+        "/v1/generation-runs/",
+        "/checkpoint",
+        "POST",
+        "generation_run.checkpoint.submit",
+    ),
 )
 _GENERATION_RUN_PREFIX = "/v1/generation-runs/"
 _QA_EVALUATION_PREFIX = "/v1/qa-evaluations/"

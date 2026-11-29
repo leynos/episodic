@@ -45,6 +45,7 @@ from .episode_templates import (
     EpisodeTemplateResource,
     EpisodeTemplatesResource,
 )
+from .generation_run_checkpoints import GenerationRunCheckpointResource
 from .generation_runs import (
     GenerationRunEventsResource,
     GenerationRunResource,
@@ -81,6 +82,7 @@ __all__ = [
     "EpisodeTemplateHistoryResource",
     "EpisodeTemplateResource",
     "EpisodeTemplatesResource",
+    "GenerationRunCheckpointResource",
     "GenerationRunEventsResource",
     "GenerationRunResource",
     "GenerationRunsResource",

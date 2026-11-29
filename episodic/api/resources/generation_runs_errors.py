@@ -4,13 +4,15 @@ import typing as typ
 
 import falcon
 
-from episodic.api.errors import http_error
+from episodic.api.errors import http_error, validation_error
 
 if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.canonical.domain import IngestionJob
+    from episodic.canonical.domain_enums import CheckpointAction
     from episodic.generation.launcher import GenerationRunLauncher
+    from episodic.observability import SpanHandle
 
 _RETRY_AFTER = "1"
 
@@ -152,3 +154,68 @@ def _generation_input_error(message: str) -> falcon.HTTPUnprocessableEntity:
             code="generation_input_invalid",
         ),
     )
+
+
+def _checkpoint_not_found(checkpoint_id: uuid.UUID) -> falcon.HTTPNotFound:
+    """Build a non-disclosing response for an inaccessible checkpoint."""
+    return typ.cast(
+        "falcon.HTTPNotFound",
+        http_error(
+            falcon.HTTPNotFound(
+                description=f"Review checkpoint not found: {checkpoint_id}."
+            ),
+            code="checkpoint_not_found",
+            details={"checkpoint_id": str(checkpoint_id)},
+        ),
+    )
+
+
+def _checkpoint_already_terminal(checkpoint_id: uuid.UUID) -> falcon.HTTPConflict:
+    """Build the 409 for a checkpoint another writer already resolved."""
+    return typ.cast(
+        "falcon.HTTPConflict",
+        http_error(
+            falcon.HTTPConflict(
+                description=f"Review checkpoint is already resolved: {checkpoint_id}."
+            ),
+            code="checkpoint_already_terminal",
+            details={"checkpoint_id": str(checkpoint_id)},
+        ),
+    )
+
+
+def _run_already_terminal(run_id: uuid.UUID) -> falcon.HTTPConflict:
+    """Build the 409 for a checkpoint submitted against a terminal run."""
+    return typ.cast(
+        "falcon.HTTPConflict",
+        http_error(
+            falcon.HTTPConflict(
+                description=f"Generation run is already terminal: {run_id}."
+            ),
+            code="run_already_terminal",
+            details={"run_id": str(run_id)},
+        ),
+    )
+
+
+def _checkpoint_action_not_allowed(
+    action: CheckpointAction,
+) -> falcon.HTTPBadRequest:
+    """Build the 400 for an action outside the checkpoint's stored options."""
+    message = f"Review action is not allowed: {action.value}."
+    return validation_error(message, field="action", constraint="allowed_values")
+
+
+def _raise_run_not_found(
+    span: SpanHandle,
+    run_id: uuid.UUID,
+    *,
+    cause: BaseException | None = None,
+) -> typ.NoReturn:
+    """Record a not-found outcome and raise the shared run 404."""
+    span.set_attribute("outcome", "not_found")
+    span.set_attribute("failure_category", "run.not_found")
+    error = _run_not_found(run_id)
+    if cause is None:
+        raise error
+    raise error from cause

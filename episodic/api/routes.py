@@ -15,6 +15,7 @@ from .resources import (
     EpisodeTemplateHistoryResource,
     EpisodeTemplateResource,
     EpisodeTemplatesResource,
+    GenerationRunCheckpointResource,
     GenerationRunEventsResource,
     GenerationRunResource,
     GenerationRunsResource,
@@ -209,6 +210,13 @@ def _register_generation_run_routes(
     app.add_route(
         "/v1/generation-runs/{run_id}/events",
         GenerationRunEventsResource(uow_factory, tracer=dependencies.tracer),
+    )
+    app.add_route(
+        "/v1/generation-runs/{run_id}/checkpoint",
+        GenerationRunCheckpointResource(
+            uow_factory,
+            tracer=dependencies.tracer,
+        ),
     )
 
 

@@ -501,6 +501,9 @@ full_name = [
     "episodic.api.app._ShutdownHooksMiddleware.process_shutdown.scope",
     "episodic.api.app._ShutdownHooksMiddleware.process_shutdown.event",
     "episodic.api.errors.serialize_http_error.req",
+    "episodic.api.generation_metrics._GenerationRouteMetricsMiddleware.process_request.resp",
+    "episodic.api.generation_metrics._GenerationRouteMetricsMiddleware.process_response.resource",
+    "episodic.api.generation_metrics._GenerationRouteMetricsMiddleware.process_response.req_succeeded",
     "episodic.api.resources.health.HealthLiveResource.on_get.req",
     "episodic.api.resources.health.HealthReadyResource.on_get.req",
     "episodic.api.resources.reference_bindings.ReferenceBindingResource.on_get.req",
@@ -1313,6 +1316,11 @@ reason = "Annotation-only TYPE_CHECKING import blocks: each module names the dom
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/resources/episode_generation_runs.py", "episodic/api/resources/generation_runs.py"]
 reason = "Both generation-run HTTP resources import the same idempotency, serialization, and error helpers before binding their own request policy; the shared block is an import list, not logic, and merging the adapters would obscure their distinct creation workflows."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/canonical/reference_documents/_binding_validation.py", "episodic/canonical/reference_documents/_binding_creation.py"]
+reason = "Sibling reference-binding helpers import the same validation types and unit-of-work protocol before binding their own entity lookups; the shared block is an import list, not logic."
+
 
 [tool.hecate]
 root_packages = ["episodic"]

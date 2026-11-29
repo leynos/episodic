@@ -6,6 +6,7 @@ import uuid
 
 import falcon
 
+from episodic.api.generation_serializers import serialize_generation_run
 from episodic.api.helpers_query import (
     parse_enum_param,
     parse_pagination,
@@ -25,7 +26,6 @@ from episodic.api.resources.generation_runs_errors import (
     _generation_run_request_conflict,
     _require_generation_launcher,
 )
-from episodic.api.serializers import serialize_generation_run
 from episodic.api.source_idempotency import (
     IdempotencyContext,
     IdempotentResponse,

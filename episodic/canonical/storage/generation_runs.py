@@ -81,6 +81,10 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
                 .select(GenerationRunRecord)
                 .where(GenerationRunRecord.id == run_id)
                 .with_for_update()
+                # The lock is only meaningful if the identity map is
+                # refreshed: a caller that already loaded this run would
+                # otherwise decide terminal status from a stale copy.
+                .execution_options(populate_existing=True)
             )
             record = result.scalar_one_or_none()
         else:
