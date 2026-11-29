@@ -162,6 +162,10 @@ async def test_replay_does_not_require_a_configured_launcher(
     assert replay.json() == accepted.json(), replay.json()
     assert fresh.status_code == 503, fresh.text
     assert fresh.json()["code"] == "service_unavailable", fresh.json()["code"]
+    # Fresh work is refused before persistence: only the seeded predecessor
+    # and the accepted run exist, so no launcher-less orphan is left behind.
+    runs = await count_records(session_factory, GenerationRunRecord)
+    assert runs == 2, runs
 
 
 @pytest.mark.asyncio

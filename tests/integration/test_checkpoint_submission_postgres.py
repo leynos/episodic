@@ -14,6 +14,7 @@ Run with::
 """
 
 import asyncio
+import contextlib
 import dataclasses as dc
 import datetime as dt
 import os
@@ -58,6 +59,9 @@ NOW = dt.datetime(2026, 8, 6, 11, 0, tzinfo=dt.UTC)
 _ACTOR = "editor@example.com"
 _LOCK_WAIT_TIMEOUT = 10.0
 _LOCK_POLL_INTERVAL = 0.05
+_TEST_TIMEOUT = 30.0
+_SUBMITTER_APP = "episodic-ckpt-submit"
+_HOLDER_APP = "episodic-ckpt-holder"
 
 
 def _async_dsn(raw: str) -> str:
@@ -74,10 +78,16 @@ def _async_dsn(raw: str) -> str:
 
 @dc.dataclass(frozen=True, slots=True)
 class PostgresHarness:
-    """The isolated schema's migrated engine and session factory."""
+    """The isolated schema's engines and the submitter session factory.
+
+    The holder engine carries a distinct ``application_name`` so the lock-wait
+    probe can attribute waiting sessions to the submissions under test.
+    """
 
     engine: AsyncEngine
+    holder_engine: AsyncEngine
     session_factory: async_sessionmaker[AsyncSession]
+    holder_session_factory: async_sessionmaker[AsyncSession]
 
 
 @pytest.fixture(scope="session")
@@ -100,22 +110,37 @@ async def postgres(
         await connection.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
     await admin.dispose()
 
+    options = f"-csearch_path={schema} -capplication_name={_SUBMITTER_APP}"
     engine = create_async_engine(
         postgres_dsn,
         poolclass=NullPool,
-        connect_args={"options": f"-csearch_path={schema}"},
+        connect_args={"options": options},
+    )
+    holder_engine = create_async_engine(
+        postgres_dsn,
+        poolclass=NullPool,
+        connect_args={
+            "options": f"-csearch_path={schema} -capplication_name={_HOLDER_APP}"
+        },
     )
     try:
         await apply_migrations(engine)
         yield PostgresHarness(
             engine=engine,
+            holder_engine=holder_engine,
             session_factory=async_sessionmaker(
                 engine,
                 class_=AsyncSession,
                 expire_on_commit=False,
             ),
+            holder_session_factory=async_sessionmaker(
+                holder_engine,
+                class_=AsyncSession,
+                expire_on_commit=False,
+            ),
         )
     finally:
+        await holder_engine.dispose()
         await engine.dispose()
         cleanup = create_async_engine(postgres_dsn, poolclass=NullPool)
         async with cleanup.begin() as connection:
@@ -177,11 +202,14 @@ async def _wait_for_waiting_locks(
     statement = sa.text(
         "SELECT count(*) FROM pg_locks AS l "
         "JOIN pg_stat_activity AS a ON a.pid = l.pid "
-        "WHERE NOT l.granted AND a.datname = current_database()"
+        "WHERE NOT l.granted AND a.datname = current_database() "
+        "AND a.application_name = :application_name"
     )
     while True:
         async with engine.connect() as connection:
-            waiting = await connection.scalar(statement)
+            waiting = await connection.scalar(
+                statement, {"application_name": _SUBMITTER_APP}
+            )
         if typ.cast("int", waiting) >= expected:
             return
         if asyncio.get_running_loop().time() >= deadline:
@@ -216,7 +244,10 @@ async def _hold_run_lock(
             .with_for_update()
         )
         locked.set()
-        await release.wait()
+        try:
+            await asyncio.wait_for(release.wait(), _TEST_TIMEOUT)
+        except TimeoutError:
+            return
         if not terminal:
             return
         await session.execute(
@@ -231,6 +262,16 @@ async def _hold_run_lock(
         )
 
 
+async def _cancel_tasks(*tasks: asyncio.Task[object]) -> None:
+    """Cancel any task still running and await its settlement."""
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    for task in tasks:
+        with contextlib.suppress(BaseException):
+            await task
+
+
 @pytest.mark.slow
 @pytest.mark.asyncio
 async def test_waiting_submission_reloads_a_committed_terminal_status(
@@ -241,24 +282,29 @@ async def test_waiting_submission_reloads_a_committed_terminal_status(
     signals = _LockSignals(locked=asyncio.Event(), release=asyncio.Event())
     lock_holder = asyncio.create_task(
         _hold_run_lock(
-            postgres.session_factory,
+            postgres.holder_session_factory,
             seeded.run_id,
             signals,
             terminal=True,
         )
     )
-    await signals.locked.wait()
-    submitter = asyncio.create_task(
-        _service(postgres.session_factory).submit(
-            _submission(seeded.run_id, seeded.checkpoint_id)
+    tasks: list[asyncio.Task[object]] = [lock_holder]
+    try:
+        await asyncio.wait_for(signals.locked.wait(), _TEST_TIMEOUT)
+        submitter = asyncio.create_task(
+            _service(postgres.session_factory).submit(
+                _submission(seeded.run_id, seeded.checkpoint_id)
+            )
         )
-    )
-    await _wait_for_waiting_locks(postgres.engine, 1)
-    signals.release.set()
-    await lock_holder
-
-    with pytest.raises(RunAlreadyTerminal):
-        await submitter
+        tasks.append(submitter)
+        await _wait_for_waiting_locks(postgres.engine, 1)
+        signals.release.set()
+        await asyncio.wait_for(lock_holder, _TEST_TIMEOUT)
+        with pytest.raises(RunAlreadyTerminal):
+            await asyncio.wait_for(submitter, _TEST_TIMEOUT)
+    finally:
+        signals.release.set()
+        await _cancel_tasks(*tasks)
     status, sequences = await _state(
         postgres.session_factory, seeded.run_id, seeded.checkpoint_id
     )
@@ -275,28 +321,39 @@ async def _race_submissions(
     signals = _LockSignals(locked=asyncio.Event(), release=asyncio.Event())
     lock_holder = asyncio.create_task(
         _hold_run_lock(
-            postgres.session_factory,
+            postgres.holder_session_factory,
             run_id,
             signals,
             terminal=False,
         )
     )
-    await signals.locked.wait()
-    barrier = asyncio.Barrier(2)
+    tasks: list[asyncio.Task[object]] = [lock_holder]
+    try:
+        await asyncio.wait_for(signals.locked.wait(), _TEST_TIMEOUT)
+        barrier = asyncio.Barrier(2)
 
-    async def submit() -> CheckpointSubmissionResult:
-        """Start both submissions together after the barrier opens."""
-        await barrier.wait()
-        return await _service(postgres.session_factory).submit(
-            _submission(run_id, checkpoint_id)
+        async def submit() -> CheckpointSubmissionResult:
+            """Start both submissions together after the barrier opens."""
+            await barrier.wait()
+            return await _service(postgres.session_factory).submit(
+                _submission(run_id, checkpoint_id)
+            )
+
+        first = asyncio.create_task(submit())
+        tasks.append(first)
+        second = asyncio.create_task(submit())
+        tasks.append(second)
+        await _wait_for_waiting_locks(postgres.engine, 2)
+        signals.release.set()
+        await asyncio.wait_for(lock_holder, _TEST_TIMEOUT)
+        collected = await asyncio.wait_for(
+            asyncio.gather(first, second, return_exceptions=True),
+            _TEST_TIMEOUT,
         )
-
-    first = asyncio.create_task(submit())
-    second = asyncio.create_task(submit())
-    await _wait_for_waiting_locks(postgres.engine, 2)
-    signals.release.set()
-    await lock_holder
-    return list(await asyncio.gather(first, second, return_exceptions=True))
+    finally:
+        signals.release.set()
+        await _cancel_tasks(*tasks)
+    return list(collected)
 
 
 @pytest.mark.slow

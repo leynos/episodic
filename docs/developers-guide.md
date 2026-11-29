@@ -2563,12 +2563,14 @@ only when `EPISODIC_TEST_POSTGRES_DSN` names a PostgreSQL database. Its fixture
 creates a unique schema, applies Alembic head inside that schema through
 `search_path`, and drops only that schema afterwards; it never drops or
 migrates the database's `public` schema, so a shared database keeps its
-existing tables. The tests coordinate through `pg_locks` observations and an
-`asyncio.Barrier`, not timing sleeps: a submission is proven to be waiting on
-the parent-run row lock before the holder commits a terminal status, and two
-barrier-released submissions are proven to wait together before one wins. A
-normal PGlite run skips the file; the broader concurrency tier remains roadmap
-item `2.6.7`.
+existing tables. Submitter connections carry a distinct `application_name`, so
+the `pg_locks` probe attributes waiting sessions to the test's own requests; an
+`asyncio.Barrier` releases the racing pair together, every wait and task
+completion is bounded, and tasks are cancelled when a test fails. A submission
+is proven to be waiting on the parent-run row lock before the holder commits a
+terminal status, and two barrier-released submissions are proven to wait
+together before one wins. A normal PGlite run skips the file; the broader
+concurrency tier remains roadmap item `2.6.7`.
 
 There is no automatic scheduler for a pending run whose process died before
 launch: follow the existing documented manual recovery procedure. A failed

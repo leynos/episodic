@@ -286,26 +286,26 @@ def _encoded_outcome_size(payload: dict[str, object]) -> tuple[int, int]:
     )
 
 
-def test_maximum_size_request_fits_the_stored_response_budget() -> None:
-    """A body at the accepted limit serializes inside the 64 KiB outcome budget."""
+def _payload_at_exact_limit(escape_prefix: str) -> dict[str, object]:
+    """Return a create payload whose canonical encoding is exactly 16 KiB."""
+    base = episode_payload(prompt_overrides={"notes": escape_prefix})
+    overhead = len(canonical_json_bytes(base))
+    filler = _MAX_REQUEST_BYTES - overhead
+    assert filler > 0, overhead
+    return episode_payload(prompt_overrides={"notes": escape_prefix + "x" * filler})
+
+
+@pytest.mark.parametrize(
+    "escape_prefix",
+    ['"', "\\", "\x01", 'a"b\\c\x02'],
+)
+def test_exact_limit_request_fits_the_stored_response_budget(
+    escape_prefix: str,
+) -> None:
+    """An exactly 16 KiB body, including escaped characters, fits the outcome budget."""
     request_bytes, outcome_bytes = _encoded_outcome_size(
-        episode_payload(prompt_overrides={"notes": "x" * 15_500})
+        _payload_at_exact_limit(escape_prefix)
     )
 
-    assert request_bytes <= _MAX_REQUEST_BYTES, request_bytes
-    assert outcome_bytes <= _MAX_OUTCOME_BYTES, outcome_bytes
-    assert outcome_bytes > request_bytes, (outcome_bytes, request_bytes)
-
-
-def test_escaped_maximum_request_fits_the_stored_response_budget() -> None:
-    """Escaping expansion at the request limit still fits the outcome budget.
-
-    ``U+00E9`` occupies two UTF-8 bytes, so 7,500 of them exercise a
-    multi-byte body near the 16 KiB request cap and its stored outcome.
-    """
-    request_bytes, outcome_bytes = _encoded_outcome_size(
-        episode_payload(prompt_overrides={"notes": "é" * 7_500})
-    )
-
-    assert request_bytes <= _MAX_REQUEST_BYTES, request_bytes
+    assert request_bytes == _MAX_REQUEST_BYTES, request_bytes
     assert outcome_bytes <= _MAX_OUTCOME_BYTES, outcome_bytes

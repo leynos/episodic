@@ -62,6 +62,13 @@ def _run(
     )
 
 
+def _assert_run_identity(rendered: dict[str, object], run_id: uuid.UUID) -> None:
+    """Assert the run's identifier fields survive serialization unchanged."""
+    assert rendered["id"] == str(run_id), rendered["id"]
+    assert rendered["episode_id"] == str(EPISODE_ID), rendered["episode_id"]
+    assert rendered["source_bundle_id"] == str(SOURCE_ID), rendered["source_bundle_id"]
+
+
 def test_pending_run_representation_snapshot(snapshot: SnapshotAssertion) -> None:
     """Snapshot a pending run as the REST representation returns it."""
     run = _run(
@@ -74,8 +81,10 @@ def test_pending_run_representation_snapshot(snapshot: SnapshotAssertion) -> Non
             },
         },
     )
+    rendered = serialize_generation_run(run)
 
-    assert redact_snapshot_uuids(serialize_generation_run(run)) == snapshot, (
+    _assert_run_identity(rendered, RUN_ID)
+    assert redact_snapshot_uuids(rendered) == snapshot, (
         "pending run representation changed"
     )
 
@@ -86,8 +95,10 @@ def test_terminal_run_representation_snapshot(snapshot: SnapshotAssertion) -> No
         status=GenerationRunStatus.SUCCEEDED,
         configuration={"template_id": "018f0c2a-0000-7000-8000-0000000000a6"},
     )
+    rendered = serialize_generation_run(run)
 
-    assert redact_snapshot_uuids(serialize_generation_run(run)) == snapshot, (
+    _assert_run_identity(rendered, RUN_ID)
+    assert redact_snapshot_uuids(rendered) == snapshot, (
         "terminal run representation changed"
     )
 
@@ -102,13 +113,23 @@ def test_episode_collection_representation_snapshot(
         configuration={},
         run_id=FAILED_RUN_ID,
     )
+    pending_item = serialize_generation_run(pending)
+    failed_item = serialize_generation_run(failed)
     collection = {
-        "items": [serialize_generation_run(pending), serialize_generation_run(failed)],
+        "items": [pending_item, failed_item],
         "limit": 20,
         "offset": 0,
         "total": 2,
     }
 
+    # The redacted snapshot cannot distinguish identifiers, so their fields and
+    # order are asserted directly before redaction.
+    assert [item["id"] for item in collection["items"]] == [
+        str(RUN_ID),
+        str(FAILED_RUN_ID),
+    ], collection
+    _assert_run_identity(pending_item, RUN_ID)
+    _assert_run_identity(failed_item, FAILED_RUN_ID)
     assert redact_snapshot_uuids(collection) == snapshot, (
         "collection representation changed"
     )
@@ -132,8 +153,14 @@ def test_resolved_checkpoint_representation_snapshot(
         response_payload={"notes": "Looks good."},
     )
 
-    rendered = redact_snapshot_uuids(serialize_generation_checkpoint(checkpoint))
-    assert rendered == snapshot, "checkpoint representation changed"
+    serialized = serialize_generation_checkpoint(checkpoint)
+    assert serialized["id"] == str(CHECKPOINT_ID), serialized["id"]
+    assert serialized["generation_run_id"] == str(RUN_ID), serialized[
+        "generation_run_id"
+    ]
+    assert redact_snapshot_uuids(serialized) == snapshot, (
+        "checkpoint representation changed"
+    )
 
 
 def test_error_envelope_representation_snapshot(
