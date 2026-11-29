@@ -100,6 +100,8 @@ instructions.
   lenses and incorporated ownership, idempotency, and transaction corrections.
 - [x] (2026-11-08) Prepared the reviewed plan, proposed ADR, and design
   references for gated draft publication.
+- [x] (2026-11-29) Made pagination and idempotency reuse mandatory by naming
+  the existing helpers, SQL adapter methods, and HTTP replay components.
 - [ ] Obtain plan approval before implementation.
 - [ ] EP-M1: expose the owned episode run collection.
 - [ ] EP-M2: create idempotent episode regeneration runs.
@@ -152,6 +154,11 @@ must refresh loaded state. Review submission does not resume workflows.
 transaction experiment for the new composition, while leaving the general
 concurrency suite under 2.6.7. Generated sequential histories are not
 concurrency proof.
+
+2026-11-29, reuse clarification: D5 makes the existing pagination and
+idempotency components explicit requirements for EP-M1 and EP-M2. This
+clarifies D2 and the existing reuse constraint; it changes no endpoint,
+persistence, or verification contract and introduces no dependency.
 
 These proposed decisions are recorded in
 [ADR-033](../adrs/adr-0033-generation-run-rest-completion.md) and signposted from
@@ -264,6 +271,32 @@ No new protocol or provider library is needed.
 
 ## Interfaces and proposed wire contract
 
+### Reuse existing pagination and idempotency
+
+EP-M1 must use `episodic/api/helpers_query.py::parse_pagination` and
+`episodic/canonical/pagination.py::Pagination` for collection page selectors.
+Reuse `SqlAlchemyGenerationRunStore.list_runs`, `list_events`, and
+`count_events` in `episodic/canonical/storage/generation_runs.py`; extend run
+selection with actor filtering and a matching count rather than introducing
+another pagination engine. Preserve the existing event cursor contract.
+
+EP-M2 must use `episodic/api/source_idempotency.py::run_idempotent`,
+`IdempotencyContext`, `IdempotentResponse`, and `apply_response` for HTTP
+acquisition, conflicts, replay, and response headers. Reuse
+`SqlAlchemyIdempotencyStore` in
+`episodic/canonical/storage/source_intake_repositories.py` through the existing
+unit of work for async SQLAlchemy persistence. Reuse
+`episodic/canonical/idempotency_service.py::canonical_json_bytes` and the
+existing request-hash helper for fingerprints. Do not build a second generic
+idempotency store or response-replay implementation.
+
+New work is limited to endpoint-specific authorization, filtering/counting,
+request identity, and the durable run-reuse rules described below. HTTP replay
+expiry and durable run deduplication remain separate contracts. No external
+pagination or idempotency dependency is required for this slice. A future move
+to general bookmark pagination may evaluate `sqlakeyset`; it is not needed for
+the existing limit/offset and numeric event-sequence contracts.
+
 ### Episode collection
 
 Add `EpisodeGenerationRunsResource` in
@@ -286,7 +319,7 @@ both adapters and the composite. Existing internal unfiltered callers retain
 their explicit use; HTTP always supplies the authenticated actor. Update all
 implementers and test fakes together. Sort oldest first by `(created_at, id)`.
 The count observes matching records when queried, not a frozen multi-request
-snapshot. Reuse existing serializers and query parsing where appropriate.
+snapshot. Reuse existing serializers and `parse_pagination` for page parsing.
 
 POST accepts the existing no-QA creation inputs: required
 `quality_mode="draft_without_qa"` and non-blank `skip_qa_rationale`; optional
@@ -735,3 +768,7 @@ review and explicitly separates planning delivery from feature completion.
 
 [sqlalchemy-async]: https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html#using-asyncsession-with-concurrent-tasks
 [postgres-isolation]: https://www.postgresql.org/docs/current/transaction-iso.html
+
+Revision note, 2026-11-29: named the required pagination and idempotency reuse
+points and excluded duplicate generic implementations. Remaining work stays
+focused on endpoint policy and the existing milestone acceptance tests.
