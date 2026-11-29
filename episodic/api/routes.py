@@ -9,6 +9,7 @@ resource adapters.
 import typing as typ
 
 from .resources import (
+    EpisodeGenerationRunsResource,
     EpisodeQaEvaluationsResource,
     EpisodeTeiResource,
     EpisodeTemplateHistoryResource,
@@ -192,6 +193,10 @@ def _register_generation_run_routes(
                 tracer=dependencies.tracer,
             ),
         ),
+    )
+    app.add_route(
+        "/v1/episodes/{episode_id}/generation-runs",
+        EpisodeGenerationRunsResource(uow_factory, tracer=dependencies.tracer),
     )
     app.add_route(
         "/v1/generation-runs/{run_id}",

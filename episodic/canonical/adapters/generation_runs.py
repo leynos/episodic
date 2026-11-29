@@ -36,6 +36,12 @@ from .generation_run_lease_reclamation import (
 type TimeProvider = cabc.Callable[[], dt.datetime]
 
 
+from episodic.canonical.pagination import validate_page_bounds
+
+"""Ephemeral in-memory generation-run adapter for tests and local development."""
+type TimeProvider = cabc.Callable[[], dt.datetime]
+
+
 def _default_time_provider() -> TimeProvider:
     """Return the default in-memory timestamp provider."""
     return utc_now
@@ -77,34 +83,20 @@ class InMemoryGenerationRunStore(
             raise RunAlreadyTerminal(run_id)
         return run
 
-    def _runs_for_episode(
+    def _matching_runs(
         self,
         episode_id: uuid.UUID,
         *,
+        actor: str | None,
         status: GenerationRunStatus | None,
-        limit: int,
-        offset: int,
-    ) -> tuple[GenerationRun, ...]:
-        """Return indexed runs for one episode without scanning all runs."""
-        if limit == 0:
-            return ()
-        indexed_ids = self._run_ids_by_episode.get(episode_id, [])
-        if status is None:
-            selected_ids = indexed_ids[offset : offset + limit]
-            return tuple(self._runs[run_id] for _, run_id in selected_ids)
-        skipped = 0
-        selected: list[GenerationRun] = []
-        for _, run_id in indexed_ids:
-            run = self._runs[run_id]
-            if run.status is not status:
-                continue
-            if skipped < offset:
-                skipped += 1
-                continue
-            selected.append(run)
-            if len(selected) == limit:
-                break
-        return tuple(selected)
+    ) -> list[GenerationRun]:
+        """Return indexed runs for one episode under the shared filters."""
+        return [
+            self._runs[run_id]
+            for _, run_id in self._run_ids_by_episode.get(episode_id, [])
+            if (actor is None or self._runs[run_id].actor == actor)
+            and (status is None or self._runs[run_id].status is status)
+        ]
 
     def _event_page_for_run(
         self,
@@ -174,25 +166,35 @@ class InMemoryGenerationRunStore(
             return self._runs.get(run_id)
 
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
-    async def list_runs(
+    async def list_runs(  # ruff: ignore[too-many-arguments]  # Port signature is fixed.
         self,
         episode_id: uuid.UUID,
         *,
+        actor: str | None = None,
         status: GenerationRunStatus | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[GenerationRun, ...]:
         """List runs for one episode in creation order."""
-        if limit < 0 or offset < 0:
-            msg = "limit and offset must be non-negative."
-            raise ValueError(msg)
+        limit, offset = validate_page_bounds(limit, offset)
         async with self._lock:
-            return self._runs_for_episode(
+            matching = self._matching_runs(
                 episode_id,
+                actor=actor,
                 status=status,
-                limit=limit,
-                offset=offset,
             )
+            return tuple(matching[offset : offset + limit])
+
+    async def count_runs(
+        self,
+        episode_id: uuid.UUID,
+        *,
+        actor: str | None = None,
+        status: GenerationRunStatus | None = None,
+    ) -> int:
+        """Count an episode's runs under the same filters as ``list_runs``."""
+        async with self._lock:
+            return len(self._matching_runs(episode_id, actor=actor, status=status))
 
     async def update_run_status(
         self,

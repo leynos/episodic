@@ -4,7 +4,8 @@ This ExecPlan is a living document. Keep Constraints, Tolerances, Risks,
 Progress, Surprises & discoveries, Decision log, Outcomes & retrospective,
 Conformance basis, and Verification plan current throughout delivery.
 
-Status: DRAFT. This change delivers the plan; implementation requires approval.
+Status: APPROVED (2026-11-29). Implementation proceeds milestone by milestone
+through EP-M1 to EP-M4.
 
 ## Purpose / big picture
 
@@ -102,8 +103,15 @@ instructions.
   references for gated draft publication.
 - [x] (2026-11-29) Made pagination and idempotency reuse mandatory by naming
   the existing helpers, SQL adapter methods, and HTTP replay components.
-- [ ] Obtain plan approval before implementation.
-- [ ] EP-M1: expose the owned episode run collection.
+- [x] (2026-11-29) Obtained plan approval; implementation started.
+- [x] (2026-11-29) EP-M1: expose the owned episode run collection.
+      `GET /v1/episodes/{episode_id}/generation-runs` returns the actor-owned
+      page and filtered total; both adapters implement `actor` filtering and
+      `count_runs`. Evidence: 13 focused API/property tests plus the full
+      `make test` suite (2135 passed, 1 skipped); `make lint`,
+      `make typecheck`, `make check-fmt`, `make markdownlint`, and `make nixie`
+      pass. Dropping the storage actor predicate fails both the API test and
+      the property oracle.
 - [ ] EP-M2: create idempotent episode regeneration runs.
 - [ ] EP-M3: submit durable review checkpoint responses.
 - [ ] EP-M4: complete behavioural evidence, documentation, and roadmap closure.
@@ -126,6 +134,32 @@ that additional request policy. Its parent field is `generation_run_id`.
 
 CodeGraph workspace indexing timed out after 300 seconds; reconnaissance used
 direct source inspection and shared context packs instead.
+
+2026-11-29, EP-M1: the acceptance tests already existed in spirit — the SQL and
+in-memory adapters agreed on unfiltered listing — but neither could answer
+"runs this principal may see for this episode" nor count that set. Extending
+`list_runs` with an optional `actor` and adding `count_runs` closed both gaps
+without a second pagination engine. Removing the route produced the expected red
+(`404 not_found`), and dropping the storage-level actor predicate failed both
+the API test and the property oracle, so the tests discriminate the
+implementation rather than merely executing it.
+
+2026-11-29, EP-M1: `pytest-timeout` fired at 180 seconds when seven SQL-backed
+test files ran through one pytest invocation on this shared host. Each file
+passed in isolation in seconds, and two files together passed in 16 seconds, so
+the timeouts are host contention rather than a defect in the new code.
+
+2026-11-29, EP-M1: the first full gate run exposed three structural costs the
+plan's 400-line rule makes non-negotiable. The checkpoint port moved to
+`episodic/canonical/generation_checkpoint_ports.py`, the SQL predicate builders
+moved to `episodic/canonical/storage/generation_run_queries.py`, and the
+repeated `limit`/`offset` guard became
+`episodic/canonical/pagination.py::validate_page_bounds`, used by both run
+listings and both checkpoint listings. The last change also removed the two
+duplication families the blocking nose gate reported: the copied guard was the
+shared block, so extracting it was both the honest fix and the smaller diff.
+The pre-existing checkpoint family only became visible because this branch's
+adapter simplification reduced the number of ranked families above it.
 
 ADR-024 explicitly limits py-pglite concurrency evidence. Existing storage
 helpers also emit some metrics before commit; new REST success spans must be
@@ -159,6 +193,15 @@ concurrency proof.
 idempotency components explicit requirements for EP-M1 and EP-M2. This
 clarifies D2 and the existing reuse constraint; it changes no endpoint,
 persistence, or verification contract and introduces no dependency.
+
+2026-11-29, EP-M1: D6 keeps `list_runs`'s existing unfiltered default for
+internal callers and adds `actor` as an optional keyword. The collection
+resource always supplies the authenticated principal, so omission remains an
+internal-only affordance rather than a public filter. A single predicate
+builder feeds both `list_runs` and the new `count_runs`, so a page and its
+total cannot disagree about which rows they describe. An absent episode and one
+owned by another principal share code `episode_generation_runs_not_found`,
+because distinguishing them would disclose episode existence.
 
 These proposed decisions are recorded in
 [ADR-033](../adrs/adr-0033-generation-run-rest-completion.md) and signposted from

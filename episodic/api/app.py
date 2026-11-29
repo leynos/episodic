@@ -40,6 +40,7 @@ _GENERATION_REQUEST_LATENCY = "generation_api_request_latency_ms"
 
 _PATH_OPERATIONS = (
     ("/v1/ingestion-jobs/", "/generation-runs", "generation_run.command"),
+    ("/v1/episodes/", "/generation-runs", "generation_run.episode_collection"),
     ("/v1/episodes/", "/tei", "episode_tei.read"),
     ("/v1/episodes/", "/qa-evaluations", "qa_evaluations.list"),
 )

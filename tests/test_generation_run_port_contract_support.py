@@ -55,6 +55,7 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
         self,
         episode_id: uuid.UUID,
         *,
+        actor: str | None = None,
         status: GenerationRunStatus | None = None,
         limit: int = 50,
         offset: int = 0,
@@ -65,6 +66,8 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
         ----------
         episode_id
             Episode whose runs would be listed; none exist here.
+        actor
+            Optional ownership filter, accepted and unused.
         status
             Optional lifecycle filter, accepted and unused.
         limit
@@ -78,6 +81,16 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
             Always empty, because this stub creates no runs.
         """
         return ()
+
+    async def count_runs(
+        self,
+        episode_id: uuid.UUID,
+        *,
+        actor: str | None = None,
+        status: GenerationRunStatus | None = None,
+    ) -> int:
+        """Count zero runs for every episode and filter."""
+        return 0
 
     async def update_run_status(
         self,

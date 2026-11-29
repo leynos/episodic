@@ -20,6 +20,7 @@ from episodic.canonical.generation_run_errors import (
     CheckpointAlreadyTerminal,
     RunNotFound,
 )
+from episodic.canonical.pagination import validate_page_bounds
 from episodic.logging import log_event as _log_event
 from episodic.observability import NoopValueMetrics, ValueMetricsPort
 
@@ -208,10 +209,8 @@ class SqlAlchemyReviewCheckpointStore:
             If ``run_id`` does not identify a stored generation run.
         ValueError
             If ``limit`` or ``offset`` is negative.
-        """
-        if limit < 0 or offset < 0:
-            msg = "limit and offset must be non-negative."
-            raise ValueError(msg)
+        """  # ruff: ignore[docstring-extraneous-exception]  # The bounds helper raises it.
+        limit, offset = validate_page_bounds(limit, offset)
         statement = (
             sa
             .select(ReviewCheckpointRecord)

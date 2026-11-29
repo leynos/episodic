@@ -969,10 +969,6 @@ members = ["episodic/canonical/storage/entity_mappers.py", "episodic/canonical/s
 reason = "Record import block shared by the mapper module and the aggregating models module."
 
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/ports.py", "episodic/canonical/__init__.py"]
-reason = "Port re-export blocks; the package surface and the ports facade deliberately list the same protocol names."
-
-[[tool.duplication_gate.allow]]
 members = ["episodic/canonical/reference_documents/__init__.py", "episodic/canonical/reference_documents/services.py"]
 reason = "Service re-export blocks; the package surface and the services facade list the same operations."
 
@@ -1407,6 +1403,7 @@ prefixes = [
     "episodic.canonical.ingestion_ports",
     "episodic.canonical.entity_protocols",
     "episodic.canonical.episode_errors",
+    "episodic.canonical.generation_checkpoint_ports",
     "episodic.canonical.generation_quality",
     "episodic.canonical.generation_run_errors",
     "episodic.canonical.generation_run_lease_ports",

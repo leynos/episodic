@@ -14,18 +14,19 @@ from episodic.canonical.domain import (
 )
 from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotFound
 from episodic.canonical.generation_run_ports import event_page_minimum_sequence
+from episodic.canonical.pagination import validate_page_bounds
 from episodic.logging import log_event as _log_event
 
 from .generation_run_lease_reclamation import (
     GenerationRunLeaseReclamationMixin,
 )
-from .generation_run_mappers import (
-    event_from_record,
-    normalise_idempotency_principal,
-    run_from_record,
-    run_to_record,
-)
+from .generation_run_mappers import event_from_record, run_from_record, run_to_record
 from .generation_run_models import GenerationEventRecord, GenerationRunRecord
+from .generation_run_queries import (
+    filtered_run_query,
+    run_by_idempotency_key_query,
+    run_predicates,
+)
 from .generation_run_storage_runtime import generation_run_storage_runtime
 
 if typ.TYPE_CHECKING:
@@ -97,11 +98,7 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
     ) -> GenerationRun | None:
         """Return the first run for an idempotency key."""
         result = await self._session.execute(
-            sa.select(GenerationRunRecord).where(
-                GenerationRunRecord.idempotency_principal_id
-                == normalise_idempotency_principal(idempotency_principal_id),
-                GenerationRunRecord.idempotency_key == idempotency_key,
-            )
+            run_by_idempotency_key_query(idempotency_principal_id, idempotency_key)
         )
         record = result.scalar_one_or_none()
         if record is None:
@@ -159,31 +156,45 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
             return None
         return run_from_record(record)
 
-    async def list_runs(
+    # pylint: disable-next=too-many-arguments  # Port signature is fixed.
+    async def list_runs(  # ruff: ignore[too-many-arguments]  # Port signature is fixed.
         self,
         episode_id: uuid.UUID,
         *,
+        actor: str | None = None,
         status: GenerationRunStatus | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[GenerationRun, ...]:
         """List runs for one episode in creation order."""
-        if limit < 0 or offset < 0:
-            msg = "limit and offset must be non-negative."
-            raise ValueError(msg)
+        limit, offset = validate_page_bounds(limit, offset)
         statement = (
-            sa
-            .select(GenerationRunRecord)
-            .where(GenerationRunRecord.episode_id == episode_id)
+            filtered_run_query(episode_id, actor=actor, status=status)
             .order_by(GenerationRunRecord.created_at, GenerationRunRecord.id)
             .limit(limit)
             .offset(offset)
         )
-        if status is not None:
-            statement = statement.where(GenerationRunRecord.status == status)
         with self._session.no_autoflush:
             result = await self._session.execute(statement)
         return tuple(run_from_record(record) for record in result.scalars())
+
+    async def count_runs(
+        self,
+        episode_id: uuid.UUID,
+        *,
+        actor: str | None = None,
+        status: GenerationRunStatus | None = None,
+    ) -> int:
+        """Count an episode's runs under the same filters as ``list_runs``."""
+        statement = (
+            sa
+            .select(sa.func.count())
+            .select_from(GenerationRunRecord)
+            .where(*run_predicates(episode_id, actor=actor, status=status))
+        )
+        with self._session.no_autoflush:
+            count = await self._session.scalar(statement)
+        return typ.cast("int", count)
 
     async def update_run_status(
         self,

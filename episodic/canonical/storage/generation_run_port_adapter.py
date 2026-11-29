@@ -65,10 +65,11 @@ class SqlAlchemyGenerationRunPortAdapter:
         return await self._runs.get_run(run_id)
 
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
-    async def list_runs(
+    async def list_runs(  # ruff: ignore[too-many-arguments]  # Port signature is fixed.
         self,
         episode_id: uuid.UUID,
         *,
+        actor: str | None = None,
         status: GenerationRunStatus | None = None,
         limit: int = 50,
         offset: int = 0,
@@ -79,6 +80,8 @@ class SqlAlchemyGenerationRunPortAdapter:
         ----------
         episode_id : uuid.UUID
             Episode that owns the runs.
+        actor : str | None, optional
+            When given, only runs recorded for this principal are returned.
         status : GenerationRunStatus | None, optional
             When given, only runs in this lifecycle state are returned.
         limit : int, optional
@@ -94,9 +97,24 @@ class SqlAlchemyGenerationRunPortAdapter:
         """
         return await self._runs.list_runs(
             episode_id,
+            actor=actor,
             status=status,
             limit=limit,
             offset=offset,
+        )
+
+    async def count_runs(
+        self,
+        episode_id: uuid.UUID,
+        *,
+        actor: str | None = None,
+        status: GenerationRunStatus | None = None,
+    ) -> int:
+        """Count an episode's runs under the same filters as ``list_runs``."""
+        return await self._runs.count_runs(
+            episode_id,
+            actor=actor,
+            status=status,
         )
 
     async def update_run_status(

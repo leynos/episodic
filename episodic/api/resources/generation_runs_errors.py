@@ -39,6 +39,22 @@ def _run_not_found(run_id: uuid.UUID) -> falcon.HTTPNotFound:
     )
 
 
+def _episode_runs_not_found(episode_id: uuid.UUID) -> falcon.HTTPNotFound:
+    """Build one 404 for an absent episode or one the caller does not own."""
+    # An inaccessible episode and a missing one return the same response, so
+    # the collection cannot be used to learn which episode identifiers exist.
+    return typ.cast(
+        "falcon.HTTPNotFound",
+        http_error(
+            falcon.HTTPNotFound(
+                description=f"Episode generation runs not found: {episode_id}."
+            ),
+            code="episode_generation_runs_not_found",
+            details={"episode_id": str(episode_id)},
+        ),
+    )
+
+
 def _ingestion_job_not_found(ingestion_job_id: uuid.UUID) -> falcon.HTTPNotFound:
     """Build a non-disclosing response for an inaccessible ingestion job."""
     return typ.cast(

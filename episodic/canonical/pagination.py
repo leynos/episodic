@@ -9,7 +9,37 @@ the same value type without one importing the other.
 
 import dataclasses as dc
 
-__all__ = ["Pagination"]
+__all__ = ["Pagination", "validate_page_bounds"]
+
+
+def validate_page_bounds(limit: int, offset: int) -> tuple[int, int]:
+    """Return page bounds after rejecting a negative value.
+
+    Every paginated store repeats this guard before it queries. Keeping one
+    implementation makes the refusal identical across adapters, including the
+    message callers' tests match on.
+
+    Parameters
+    ----------
+    limit
+        Maximum number of records requested.
+    offset
+        Records to skip before the page begins.
+
+    Returns
+    -------
+    tuple of int
+        The same bounds, unchanged, once both are known to be non-negative.
+
+    Raises
+    ------
+    ValueError
+        If ``limit`` or ``offset`` is negative.
+    """
+    if limit < 0 or offset < 0:
+        msg = "limit and offset must be non-negative."
+        raise ValueError(msg)
+    return limit, offset
 
 
 @dc.dataclass(frozen=True, slots=True)

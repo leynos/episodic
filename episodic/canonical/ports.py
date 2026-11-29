@@ -9,9 +9,9 @@ from .entity_protocols import (
     SourceDocumentRepository,
     TeiHeaderRepository,
 )
+from .generation_checkpoint_ports import GenerationCheckpointPort
 from .generation_run_ports import (
     EventSeq,
-    GenerationCheckpointPort,
     GenerationEventLog,
     GenerationRunPort,
     GenerationRunRepository,
