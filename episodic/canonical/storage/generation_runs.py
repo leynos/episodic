@@ -13,7 +13,11 @@ from episodic.canonical.domain import (
     _validate_terminal_run_lifecycle,
 )
 from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotFound
-from episodic.canonical.generation_run_ports import event_page_minimum_sequence
+from episodic.canonical.generation_run_ports import (
+    NO_RUN_FILTERS,
+    RunFilters,
+    event_page_minimum_sequence,
+)
 from episodic.canonical.pagination import validate_page_bounds
 from episodic.logging import log_event as _log_event
 
@@ -161,19 +165,18 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
         return run_from_record(record)
 
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
-    async def list_runs(  # ruff: ignore[too-many-arguments]  # Port signature is fixed.
+    async def list_runs(
         self,
         episode_id: uuid.UUID,
         *,
-        actor: str | None = None,
-        status: GenerationRunStatus | None = None,
+        filters: RunFilters = NO_RUN_FILTERS,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[GenerationRun, ...]:
         """List runs for one episode in creation order."""
         limit, offset = validate_page_bounds(limit, offset)
         statement = (
-            filtered_run_query(episode_id, actor=actor, status=status)
+            filtered_run_query(episode_id, actor=filters.actor, status=filters.status)
             .order_by(GenerationRunRecord.created_at, GenerationRunRecord.id)
             .limit(limit)
             .offset(offset)
@@ -186,15 +189,16 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
         self,
         episode_id: uuid.UUID,
         *,
-        actor: str | None = None,
-        status: GenerationRunStatus | None = None,
+        filters: RunFilters = NO_RUN_FILTERS,
     ) -> int:
         """Count an episode's runs under the same filters as ``list_runs``."""
         statement = (
             sa
             .select(sa.func.count())
             .select_from(GenerationRunRecord)
-            .where(*run_predicates(episode_id, actor=actor, status=status))
+            .where(
+                *run_predicates(episode_id, actor=filters.actor, status=filters.status)
+            )
         )
         with self._session.no_autoflush:
             count = await self._session.scalar(statement)

@@ -124,12 +124,16 @@ async def test_distinct_keys_and_principals_get_their_own_runs(
     ) as client:
         first_key = await post_episode_run(client, first.episode_id, key="shared")
         second_key = await post_episode_run(client, first.episode_id, key="another")
-        other_principal = await post_episode_run(
-            client,
-            second.episode_id,
-            key="shared",
+        async with regeneration_client(
+            session_factory,
+            launcher=RecordingLauncher(),
             headers=PRINCIPAL_B,
-        )
+        ) as other_client:
+            other_principal = await post_episode_run(
+                other_client,
+                second.episode_id,
+                key="shared",
+            )
 
     assert first_key.status_code == second_key.status_code == 202, first_key.status_code
     assert other_principal.status_code == 202, other_principal.text

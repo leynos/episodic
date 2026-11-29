@@ -1028,13 +1028,13 @@ members = ["episodic/canonical/storage/qa_artefact_storage_runtime.py", "episodi
 reason = "The observability port and default-adapter import block is a port surface, not logic: the QA storage runtime, the CLI client, and the OpenAI adapter each bind the no-op and production adapters their own runtime composes. Re-exporting the same names through an indirection module would add a hop every reader must follow without removing behaviour."
 
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/dependencies.py", "episodic/api/handlers.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/ingestion_service.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/storage/metering.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py"]
+members = ["episodic/api/dependencies.py", "episodic/api/handlers.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/ingestion_service.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/storage/metering.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py", "episodic/api/resources/generation_runs_errors.py", "episodic/canonical/generation_checkpoint_ports.py", "episodic/canonical/qa_artefact_service.py", "episodic/generation/checkpoint_submission.py", "episodic/generation/run_creation.py"]
 reason = "Annotation-only TYPE_CHECKING import blocks: each module imports the domain, port and observability names its own signatures use. An import list cannot be factored into a helper, and a re-export facade would add a hop every reader must follow."
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_runs_events.py", "episodic/api/resources/qa_artefacts.py"]
 reason = "Three Falcon resources share a constructor storing the unit-of-work factory and tracer, and a span envelope around parse-path-id, open-unit-of-work and error mapping. Each endpoint parses different parameters and maps different domain errors to the HTTP envelope, so a shared template would hide the per-endpoint error contract."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/entity_protocols.py::EpisodeRepository", "episodic/canonical/entity_protocols.py::EpisodeTemplateRepository", "episodic/canonical/entity_protocols.py::IngestionJobRepository", "episodic/canonical/entity_protocols.py::SeriesProfileRepository", "episodic/canonical/generation_run_ports.py::GenerationCheckpointPort", "episodic/canonical/generation_run_ports.py::GenerationRunRepository", "episodic/canonical/history_protocols.py::EpisodeTemplateHistoryRepository", "episodic/canonical/history_protocols.py::SeriesProfileHistoryRepository", "episodic/canonical/reference_protocols.py::ReferenceBindingRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRevisionRepository", "episodic/canonical/upload_protocols.py::IdempotencyStore", "episodic/canonical/upload_protocols.py::IngestionJobSourceRepository", "episodic/canonical/upload_protocols.py::UploadRepository", "episodic/cost/ports.py::CostLedgerPort"]
+members = ["episodic/canonical/entity_protocols.py::EpisodeRepository", "episodic/canonical/entity_protocols.py::EpisodeTemplateRepository", "episodic/canonical/entity_protocols.py::IngestionJobRepository", "episodic/canonical/entity_protocols.py::SeriesProfileRepository", "episodic/canonical/generation_checkpoint_ports.py::GenerationCheckpointPort", "episodic/canonical/generation_run_ports.py::GenerationRunRepository", "episodic/canonical/history_protocols.py::EpisodeTemplateHistoryRepository", "episodic/canonical/history_protocols.py::SeriesProfileHistoryRepository", "episodic/canonical/reference_protocols.py::ReferenceBindingRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRevisionRepository", "episodic/canonical/upload_protocols.py::IdempotencyStore", "episodic/canonical/upload_protocols.py::IngestionJobSourceRepository", "episodic/canonical/upload_protocols.py::UploadRepository", "episodic/cost/ports.py::CostLedgerPort"]
 reason = "Protocol classes for different aggregates share only the async abstract-method and docstring layout. The operations, arguments and results are each port's own contract; merging them would couple unrelated ports."
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/adapters/generation_runs.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/review_checkpoints.py"]
@@ -1097,17 +1097,11 @@ reason = "Import blocks: the mappers module re-exports what the repositories mod
 members = ["episodic/generation/guest_bios_parsing.py::_require_non_empty_string", "episodic/qa/pedante/parsing.py::_require_non_empty_string_item", "episodic/worker/tasks.py::_require_non_empty_string", "episodic/cost/pricing_snapshot.py::_require_non_blank"]
 reason = "Each reader raises over its own field names: guest-bios response format, Pedante parsing, a worker task, and the pricing-snapshot identifiers. The shared part is one blank test."
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/resources/episode_tei.py::_tei_not_found", "episodic/api/resources/generation_runs_errors.py::_ingestion_job_not_found", "episodic/api/resources/generation_runs_errors.py::_run_not_found"]
-reason = "One-line wrappers over http_error, each naming a distinct error code and message."
-[[tool.duplication_gate.allow]]
 members = ["episodic/api/handlers.py::UpdateEntityRequest", "episodic/canonical/domain_ingestion.py::SourceDocument", "episodic/canonical/profile_templates/services/_generic.py::_KindDispatch"]
 reason = "Dataclasses for different operations share declaration layout and docstring shape; their fields differ."
 [[tool.duplication_gate.allow]]
 members = ["episodic/generation/chapter_marker_models.py::_require_optional_string", "episodic/generation/guest_bios_parsing.py::_require_optional_string", "episodic/generation/show_notes_parsing.py::_require_optional_string"]
 reason = "Each reader raises its own parser's error (chapter markers, show notes, guest bios) for its own tool contract."
-[[tool.duplication_gate.allow]]
-members = ["episodic/canonical/idempotency.py::_require_non_empty", "episodic/canonical/uploads.py::_require_non_empty", "episodic/qa/chrono.py::_ensure_non_empty_string"]
-reason = "Three-line blank checks in canonical and QA layers with different field wording; the layers keep separate error contexts."
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/entity_protocols.py", "episodic/canonical/reference_protocols.py"]
 reason = "Both protocols declare get and list_by_ids over different aggregates; the shared shape is the port layout."
@@ -1130,9 +1124,6 @@ reason = "Both stores import the same domain records and port types for annotati
 unit = "episodic/canonical/generation_run_errors.py"
 reason = "Two exception classes each format their own message from the checkpoint identifier."
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/resources/generation_runs.py", "episodic/canonical/generation_persistence_types.py"]
-reason = "Import blocks that both pull the shared clock providers plus their own annotation types."
-[[tool.duplication_gate.allow]]
 unit = "episodic/canonical/generation_run_errors.py::__init__"
 reason = "Five constructors each format a distinct message from their own identifier."
 [[tool.duplication_gate.allow]]
@@ -1150,9 +1141,6 @@ reason = "A two-line guard in four factories, each returning its own runtime dat
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/reference_documents/_binding_creation.py", "episodic/canonical/reference_documents/_binding_validation.py"]
 reason = "Both modules import the same reference types for their own functions."
-[[tool.duplication_gate.allow]]
-members = ["episodic/api/resources/generation_runs_errors.py::_generation_input_error", "episodic/api/source_intake_support.py::_source_payload_invalid"]
-reason = "One-line wrappers over http_error with different error codes."
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/mappers.py"]
 reason = "Re-exported history mappers imported by the repositories that use them."
@@ -1172,17 +1160,17 @@ reason = "The two directions of one mapping list the same fields once each."
 members = ["episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/storage/review_checkpoints.py"]
 reason = "Each adapter logs under its own event name and tests a different terminal predicate; the log call is the shared idiom."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/__init__.py", "episodic/canonical/unit_of_work_protocols.py"]
-reason = "The package surface and the unit-of-work protocols name the same repository protocols."
+members = ["episodic/canonical/__init__.py", "episodic/canonical/ports.py", "episodic/canonical/unit_of_work_protocols.py"]
+reason = "Port re-export blocks; the package surface and the ports facade deliberately list the same protocol names, and the unit-of-work protocol imports the same ports."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/generation_persistence.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/launcher.py", "episodic/generation/launcher_persistence.py"]
+members = ["episodic/canonical/generation_persistence.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/launcher.py", "episodic/generation/launcher_persistence.py", "episodic/api/resources/generation_run_checkpoints.py"]
 reason = "Annotation-only imports of different modules: the canonical persistence services, the SQLAlchemy checkpoint store, and the launcher plus its persistence component each import the domain, port and observability names their own signatures use."
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/ingestion_service.py::_build_conflict_metadata", "episodic/canonical/ingestion_service.py::_build_ingestion_request"]
 reason = "Both build a dict from outcome and weighting data but with different keys and sources."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/episode_errors.py::__init__", "episodic/canonical/generation_persistence_types.py::__init__"]
-reason = "Two exception types in different layers each format a message from an episode identifier."
+members = ["episodic/canonical/episode_errors.py::__init__", "episodic/canonical/generation_persistence_types.py::__init__", "episodic/generation/run_creation.py::__init__", "episodic/generation/checkpoint_submission.py::__init__"]
+reason = "Exception types in different layers each format a message from their own identifiers; the shared shape is a single stored field and message."
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/storage/reference_mappers.py::_reference_document_from_record", "episodic/canonical/storage/reference_mappers.py::_reference_document_to_record"]
 reason = "The two directions of one mapping list the same fields once each."
@@ -1289,9 +1277,6 @@ reason = "Two deep-copy aliases named for their direction."
 members = ["episodic/generation/launcher_support_sources.py::_require_source_byte_limit", "episodic/generation/launcher_support_sources.py::_require_source_size"]
 reason = "Different limits and different error factories."
 [[tool.duplication_gate.allow]]
-unit = "episodic/api/resources/generation_runs_events.py"
-reason = "Two guards for different missing entities."
-[[tool.duplication_gate.allow]]
 members = ["episodic/llm/openai_api/utils_config.py::_is_non_negative_number", "episodic/llm/openai_api/utils_config.py::_is_positive_number"]
 reason = "Thin wrappers over _meets_finite_numeric_floor with a different floor."
 [[tool.duplication_gate.allow]]
@@ -1310,7 +1295,7 @@ reason = "The same shared validator called on different fields."
 members = ["episodic/runtime_providers.py::utc_now", "episodic/cost/pricing_catalogue/file_loader.py::_default_now"]
 reason = "Two one-line clock defaults at different layers: the service-runtime providers expose the production clock for injected collaborators, and the file catalogue keeps a local default so it can be constructed without a runtime composition root."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/storage/repositories.py", "episodic/generation/launcher.py", "episodic/api/runtime.py"]
+members = ["episodic/canonical/storage/repositories.py", "episodic/canonical/storage/generation_runs.py", "episodic/generation/launcher.py", "episodic/api/runtime.py"]
 reason = "Annotation-only TYPE_CHECKING import blocks: each module names the domain, port and observability types its own signatures use; an import list cannot be factored into a shared helper."
 
 [[tool.duplication_gate.allow]]
@@ -1321,6 +1306,42 @@ reason = "Both generation-run HTTP resources import the same idempotency, serial
 members = ["episodic/canonical/reference_documents/_binding_validation.py", "episodic/canonical/reference_documents/_binding_creation.py"]
 reason = "Sibling reference-binding helpers import the same validation types and unit-of-work protocol before binding their own entity lookups; the shared block is an import list, not logic."
 
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/canonical/generation_persistence_types.py", "episodic/generation/run_creation.py", "episodic/api/resources/episode_generation_runs.py"]
+reason = "Each module imports the shared clock and UUID providers alongside its own annotation types; an import list cannot be factored into a helper."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/resources/generation_runs_errors.py::_run_not_found", "episodic/api/resources/generation_runs_errors.py::_episode_runs_not_found", "episodic/api/resources/generation_runs_errors.py::_ingestion_job_not_found", "episodic/api/resources/generation_runs_errors.py::_checkpoint_not_found", "episodic/api/resources/generation_runs_errors.py::_checkpoint_already_terminal", "episodic/api/resources/generation_runs_errors.py::_run_already_terminal"]
+reason = "Thin named constructors over the shared envelope helpers; their names, codes and messages are each endpoint's public error contract."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/resources/generation_runs_errors.py::_not_found", "episodic/api/resources/generation_runs_errors.py::_conflict"]
+reason = "The two envelope factories differ only in their HTTP status class; merging them would require a caller-supplied exception type and hide the 404/409 distinction."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/resources/generation_runs_errors.py::_generation_prerequisite_conflict", "episodic/api/resources/generation_runs_errors.py::_generation_run_request_conflict", "episodic/api/resources/generation_runs_errors.py::_generation_run_scope_conflict"]
+reason = "Each names one stable 409 code and message; the shared shape is the envelope factory they call."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/resources/generation_runs_errors.py::_launcher_unavailable", "episodic/api/resources/generation_runs_errors.py::_generation_overloaded"]
+reason = "Each names one stable 503 code; the shared shape is the envelope factory they call."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/resources/generation_runs_errors.py", "episodic/api/resources/qa_artefacts.py"]
+reason = "The two resources share only bounded span-attribute assignment with per-endpoint failure categories; the shared part is two constant labels, not endpoint policy."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/resources/source_intake.py", "episodic/api/resources/episode_generation_runs.py"]
+reason = "Falcon resource modules import the same request-parsing helpers before binding their own serializers."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/resources/source_intake.py::__init__", "episodic/generation/checkpoint_submission.py::__init__"]
+reason = "Two dependency-injection constructors storing independent collaborators; the repetition is the seam."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/canonical/uploads.py", "episodic/canonical/idempotency.py"]
+reason = "Both domain modules import the shared non-empty text validator; the shared block is an import list."
 
 [tool.hecate]
 root_packages = ["episodic"]

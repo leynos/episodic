@@ -10,6 +10,7 @@ import typing as typ
 
 from .resources import (
     EpisodeGenerationRunsResource,
+    EpisodeGenerationRunsResourceConfig,
     EpisodeQaEvaluationsResource,
     EpisodeTeiResource,
     EpisodeTemplateHistoryResource,
@@ -199,8 +200,10 @@ def _register_generation_run_routes(
         "/v1/episodes/{episode_id}/generation-runs",
         EpisodeGenerationRunsResource(
             uow_factory,
-            launcher=dependencies.launcher,
-            tracer=dependencies.tracer,
+            EpisodeGenerationRunsResourceConfig(
+                launcher=dependencies.launcher,
+                tracer=dependencies.tracer,
+            ),
         ),
     )
     app.add_route(

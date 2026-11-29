@@ -23,7 +23,20 @@ from tests.fixtures.episode_regeneration_api import (
 from tests.fixtures.generation_run_api import RecordingLauncher
 
 if typ.TYPE_CHECKING:
+    import httpx
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+
+async def _post_rejected(
+    session_factory: async_sessionmaker[AsyncSession],
+    payload: dict[str, object],
+) -> httpx.Response:
+    """Post an invalid creation body for a freshly seeded episode."""
+    seeded = await seed_regenerable_episode(session_factory)
+    async with regeneration_client(
+        session_factory, launcher=RecordingLauncher()
+    ) as client:
+        return await post_episode_run(client, seeded.episode_id, payload=payload)
 
 
 def _rejecting_launcher(error: Exception) -> RecordingLauncher:
@@ -70,15 +83,10 @@ async def test_unknown_fields_are_rejected(
     extra: dict[str, object],
 ) -> None:
     """Actor, source selection, and internal metadata cannot arrive by body."""
-    seeded = await seed_regenerable_episode(session_factory)
-    async with regeneration_client(
-        session_factory, launcher=RecordingLauncher()
-    ) as client:
-        response = await post_episode_run(
-            client,
-            seeded.episode_id,
-            payload=episode_payload(**extra),
-        )
+    response = await _post_rejected(
+        session_factory,
+        episode_payload(**extra),
+    )
 
     assert response.status_code == 400, response.text
     assert response.json()["details"]["field"] == next(iter(extra)), response.text
@@ -99,15 +107,10 @@ async def test_configuration_values_are_type_checked(
     value: object,
 ) -> None:
     """Configuration fields keep their documented JSON types."""
-    seeded = await seed_regenerable_episode(session_factory)
-    async with regeneration_client(
-        session_factory, launcher=RecordingLauncher()
-    ) as client:
-        response = await post_episode_run(
-            client,
-            seeded.episode_id,
-            payload=episode_payload(**{field_name: value}),
-        )
+    response = await _post_rejected(
+        session_factory,
+        episode_payload(**{field_name: value}),
+    )
 
     assert response.status_code == 400, response.text
     assert response.json()["details"]["field"] == field_name, response.text
@@ -202,9 +205,11 @@ async def test_foreign_episode_is_concealed(
     """Another principal's episode is reported as absent."""
     seeded = await seed_regenerable_episode(session_factory)
     async with regeneration_client(
-        session_factory, launcher=RecordingLauncher()
+        session_factory,
+        launcher=RecordingLauncher(),
+        headers=PRINCIPAL_B,
     ) as client:
-        foreign = await post_episode_run(client, seeded.episode_id, headers=PRINCIPAL_B)
+        foreign = await post_episode_run(client, seeded.episode_id)
 
     assert foreign.status_code == 404, foreign.text
     assert foreign.json()["code"] == "episode_generation_runs_not_found", foreign.text

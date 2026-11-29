@@ -38,7 +38,10 @@ Examples
 """
 
 from .base import _GetHistoryResourceBase, _GetResourceBase
-from .episode_generation_runs import EpisodeGenerationRunsResource
+from .episode_generation_runs import (
+    EpisodeGenerationRunsResource,
+    EpisodeGenerationRunsResourceConfig,
+)
 from .episode_tei import EpisodeTeiResource
 from .episode_templates import (
     EpisodeTemplateHistoryResource,
@@ -77,6 +80,7 @@ from .source_intake import (
 
 __all__ = [
     "EpisodeGenerationRunsResource",
+    "EpisodeGenerationRunsResourceConfig",
     "EpisodeQaEvaluationsResource",
     "EpisodeTeiResource",
     "EpisodeTemplateHistoryResource",

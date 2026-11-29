@@ -10,22 +10,23 @@ key whose reuse is validated against every accepted client input.
 
 import collections.abc as cabc
 import dataclasses as dc
-import datetime as dt
 import hashlib
 import typing as typ
-import uuid
 
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
 from episodic.canonical.domain_enums import IntakeState
 from episodic.canonical.generation_quality import QaStatus, QualityMode
+from episodic.canonical.generation_run_ports import RunFilters
+from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
 if typ.TYPE_CHECKING:
+    import uuid
+
     from episodic.canonical.domain_enums import JsonMapping
+    from episodic.canonical.domain_episodes import CanonicalEpisode
     from episodic.canonical.domain_ingestion import IngestionJob
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
 
-type Clock = cabc.Callable[[], dt.datetime]
-type UuidFactory = cabc.Callable[[], uuid.UUID]
 type UnitOfWorkFactory = cabc.Callable[[], CanonicalUnitOfWork]
 
 #: Operation identity for both the HTTP response record and the durable key.
@@ -180,16 +181,6 @@ def _source_association_matches(
     )
 
 
-def _utc_now() -> dt.datetime:
-    """Return the current UTC timestamp."""
-    return dt.datetime.now(dt.UTC)
-
-
-def _uuid7() -> uuid.UUID:
-    """Return a time-ordered UUID."""
-    return uuid.uuid7()
-
-
 class EpisodeRunCreationService:
     """Create or durably reuse an episode regeneration run.
 
@@ -208,8 +199,8 @@ class EpisodeRunCreationService:
         self,
         uow_factory: UnitOfWorkFactory,
         *,
-        clock: Clock = _utc_now,
-        uuid_factory: UuidFactory = _uuid7,
+        clock: Clock = utc_now,
+        uuid_factory: UuidFactory = uuid7,
     ) -> None:
         """Store the unit-of-work, timestamp, and identifier seams."""
         self._uow_factory = uow_factory
@@ -271,22 +262,14 @@ class EpisodeRunCreationService:
         command: EpisodeRunCommand,
     ) -> uuid.UUID:
         """Return the pinned source bundle for an eligible episode."""
-        episode = await uow.episodes.get(command.episode_id)
-        if episode is None:
-            raise EpisodeNotOwnedError(command.episode_id)
-        owned_runs = await uow.generation_runs.count_runs(
-            command.episode_id,
-            actor=command.actor,
-        )
-        if owned_runs == 0:
-            raise EpisodeNotOwnedError(command.episode_id)
+        episode = await _require_owned_episode(uow, command)
         if episode.last_generation_run_id is None:
             raise RunPrerequisiteError(command.episode_id)
-        predecessor = await uow.generation_runs.get_run(episode.last_generation_run_id)
-        if predecessor is None or predecessor.actor != command.actor:
-            raise RunPrerequisiteError(command.episode_id)
-        if predecessor.status is not GenerationRunStatus.SUCCEEDED:
-            raise RunPrerequisiteError(command.episode_id)
+        predecessor = await _require_successful_predecessor(
+            uow,
+            episode.last_generation_run_id,
+            command,
+        )
         job = await uow.ingestion_jobs.get(predecessor.source_bundle_id)
         if not _source_association_matches(job, episode.id, command.actor):
             raise RunPrerequisiteError(command.episode_id)
@@ -327,21 +310,60 @@ class EpisodeRunCreationService:
         command: EpisodeRunCommand,
     ) -> None:
         """Reject a stored run whose meaning differs from the request."""
-        marker = _scope_marker(run.configuration)
-        if marker is None or marker.get("episode_id") != str(command.episode_id):
+        matches = (
+            _marker_matches(run.configuration, command.episode_id),
+            run.episode_id == command.episode_id and run.actor == command.actor,
+            _accepted_inputs_match(run, command),
+        )
+        if not all(matches):
             raise RunRequestConflictError(command.episode_id)
-        if run.episode_id != command.episode_id or run.actor != command.actor:
-            raise RunRequestConflictError(command.episode_id)
-        if (
-            run.quality_mode is not QualityMode.DRAFT_WITHOUT_QA
-            or run.skip_qa_rationale != command.skip_qa_rationale
-        ):
-            raise RunRequestConflictError(command.episode_id)
-        if (
-            client_configuration(run.configuration) != command.configuration
-            or run.budget_snapshot != command.budget_snapshot
-        ):
-            raise RunRequestConflictError(command.episode_id)
+
+
+async def _require_owned_episode(
+    uow: CanonicalUnitOfWork,
+    command: EpisodeRunCommand,
+) -> CanonicalEpisode:
+    """Return the episode when the actor owns at least one of its runs."""
+    episode = await uow.episodes.get(command.episode_id)
+    if episode is None:
+        raise EpisodeNotOwnedError(command.episode_id)
+    owned_runs = await uow.generation_runs.count_runs(
+        command.episode_id,
+        filters=RunFilters(actor=command.actor),
+    )
+    if owned_runs == 0:
+        raise EpisodeNotOwnedError(command.episode_id)
+    return episode
+
+
+async def _require_successful_predecessor(
+    uow: CanonicalUnitOfWork,
+    run_id: uuid.UUID,
+    command: EpisodeRunCommand,
+) -> GenerationRun:
+    """Return the actor's successful predecessor run."""
+    predecessor = await uow.generation_runs.get_run(run_id)
+    if predecessor is None or predecessor.actor != command.actor:
+        raise RunPrerequisiteError(command.episode_id)
+    if predecessor.status is not GenerationRunStatus.SUCCEEDED:
+        raise RunPrerequisiteError(command.episode_id)
+    return predecessor
+
+
+def _marker_matches(configuration: JsonMapping, episode_id: uuid.UUID) -> bool:
+    """Return whether the stored scope marker names the same episode."""
+    marker = _scope_marker(configuration)
+    return marker is not None and marker.get("episode_id") == str(episode_id)
+
+
+def _accepted_inputs_match(run: GenerationRun, command: EpisodeRunCommand) -> bool:
+    """Return whether the run's accepted inputs still match the request."""
+    return (
+        run.quality_mode is QualityMode.DRAFT_WITHOUT_QA
+        and run.skip_qa_rationale == command.skip_qa_rationale
+        and client_configuration(run.configuration) == command.configuration
+        and run.budget_snapshot == command.budget_snapshot
+    )
 
 
 # pylint: disable-next=too-many-arguments  # Independent failure-reporting inputs.

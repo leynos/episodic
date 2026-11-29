@@ -17,6 +17,7 @@ from hypothesis import HealthCheck, example, given, settings
 
 from episodic.canonical.adapters.generation_runs import InMemoryGenerationRunStore
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
+from episodic.canonical.generation_run_ports import RunFilters
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from tests.canonical_storage._generation_run_support import (
     GenerationRunFixture,
@@ -139,17 +140,16 @@ async def _sql_results(
 ) -> tuple[list[GenerationRun], int]:
     """Read one query through the SQL adapter."""
     async with SqlAlchemyUnitOfWork(factory) as uow:
+        filters = RunFilters(actor=query.actor, status=query.status)
         page = await uow.generation_runs.list_runs(
             episodes[query.episode_slot],
-            actor=query.actor,
-            status=query.status,
+            filters=filters,
             limit=query.limit,
             offset=query.offset,
         )
         total = await uow.generation_runs.count_runs(
             episodes[query.episode_slot],
-            actor=query.actor,
-            status=query.status,
+            filters=filters,
         )
     return list(page), total
 
@@ -226,17 +226,16 @@ async def _assert_collections_match(
     reference = await _persist(session_factory, runs)
     expected_page, expected_total = _oracle(runs, query, episodes)
     page, total = await _sql_results(session_factory, episodes, query)
+    filters = RunFilters(actor=query.actor, status=query.status)
     reference_page = await reference.list_runs(
         episodes[query.episode_slot],
-        actor=query.actor,
-        status=query.status,
+        filters=filters,
         limit=query.limit,
         offset=query.offset,
     )
     reference_total = await reference.count_runs(
         episodes[query.episode_slot],
-        actor=query.actor,
-        status=query.status,
+        filters=filters,
     )
 
     assert page == expected_page, (query, page, expected_page)

@@ -43,7 +43,10 @@ from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.canonical.source_intake_service import SourceIntakeError
 from episodic.generation.launcher import GenerationRunAdmissionError
 from episodic.generation.run_creation import is_episode_regeneration_run
-from episodic.generation.run_scheduling import record_launch_failure
+from episodic.generation.run_scheduling import (
+    LaunchFailure,
+    record_launch_failure,
+)
 from episodic.observability import NoopTracer
 from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
@@ -52,6 +55,8 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.api.types import UowFactory
+    from episodic.canonical.domain_episodes import CanonicalEpisode
+    from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.launcher import GenerationRunLauncher
     from episodic.observability import SpanHandle, TracerPort
 
@@ -220,8 +225,7 @@ class GenerationRunsResource:
             await record_launch_failure(
                 self._uow_factory,
                 run.id,
-                error_message=str(exc),
-                error_category="launcher.overloaded",
+                LaunchFailure(message=str(exc), category="launcher.overloaded"),
                 clock=self._clock,
             )
             raise _generation_overloaded() from exc
@@ -231,8 +235,7 @@ class GenerationRunsResource:
             await record_launch_failure(
                 self._uow_factory,
                 run.id,
-                error_message=str(exc),
-                error_category="launcher.scheduling",
+                LaunchFailure(message=str(exc), category="launcher.scheduling"),
                 clock=self._clock,
             )
             raise
@@ -251,55 +254,85 @@ class GenerationRunsResource:
             job = await uow.ingestion_jobs.get(source_bundle_id)
             if job is None or not _owns_ingestion_job(job, actor):
                 raise _ingestion_job_not_found(source_bundle_id)
-            try:
-                episode = await materialise_episode_from_ingestion(
-                    uow,
-                    EpisodeMaterialisationRequest(
-                        ingestion_job_id=source_bundle_id,
-                        title=f"Episode {source_bundle_id}",
-                        clock=self._clock,
-                        uuid_factory=self._uuid_factory,
-                        max_source_count=(
-                            _DEFAULT_MAX_SOURCE_COUNT
-                            if self._max_source_count is None
-                            else self._max_source_count
-                        ),
-                    ),
-                )
-            except SourceIntakeError as exc:
-                raise map_source_intake_error(
-                    exc,
-                ) from exc
-            except DraftScriptPersistenceError as exc:
-                raise _generation_input_error(str(exc)) from exc
-            now = self._clock()
-            run = GenerationRun(
-                id=self._uuid_factory(),
-                episode_id=episode.id,
-                source_bundle_id=source_bundle_id,
-                actor=actor,
-                status=GenerationRunStatus.PENDING,
-                current_node=None,
-                budget_snapshot=request.budget_snapshot,
-                configuration=request.configuration,
-                created_at=now,
-                updated_at=now,
-                started_at=None,
-                ended_at=None,
-                error_message=None,
-                quality_mode=QualityMode.DRAFT_WITHOUT_QA,
-                qa_status=QaStatus.SKIPPED,
-                skip_qa_rationale=request.skip_qa_rationale,
-            )
-            run = await uow.generation_runs.create_run(
-                run,
+            episode = await self._materialise_episode(uow, source_bundle_id)
+            run = await self._persist_run(
+                uow,
+                self._pending_run(request, episode, source_bundle_id, actor),
                 idempotency_key=idempotency_key,
-                idempotency_principal_id=actor,
             )
-            # A raw key can deliberately collide with the derived durable key
-            # of the episode-creation scope. Never schedule or return the
-            # other scope's run from this route.
-            if is_episode_regeneration_run(run):
-                raise _generation_run_scope_conflict()
             await uow.commit()
             return run
+
+    async def _materialise_episode(
+        self,
+        uow: CanonicalUnitOfWork,
+        source_bundle_id: uuid.UUID,
+    ) -> CanonicalEpisode:
+        """Materialise the owned ingestion job as its canonical episode."""
+        try:
+            return await materialise_episode_from_ingestion(
+                uow,
+                EpisodeMaterialisationRequest(
+                    ingestion_job_id=source_bundle_id,
+                    title=f"Episode {source_bundle_id}",
+                    clock=self._clock,
+                    uuid_factory=self._uuid_factory,
+                    max_source_count=(
+                        _DEFAULT_MAX_SOURCE_COUNT
+                        if self._max_source_count is None
+                        else self._max_source_count
+                    ),
+                ),
+            )
+        except SourceIntakeError as exc:
+            raise map_source_intake_error(exc) from exc
+        except DraftScriptPersistenceError as exc:
+            raise _generation_input_error(str(exc)) from exc
+
+    def _pending_run(
+        self,
+        request: _CreateGenerationRun,
+        episode: CanonicalEpisode,
+        source_bundle_id: uuid.UUID,
+        actor: str,
+    ) -> GenerationRun:
+        """Build the pending run for a materialised ingestion job."""
+        now = self._clock()
+        return GenerationRun(
+            id=self._uuid_factory(),
+            episode_id=episode.id,
+            source_bundle_id=source_bundle_id,
+            actor=actor,
+            status=GenerationRunStatus.PENDING,
+            current_node=None,
+            budget_snapshot=request.budget_snapshot,
+            configuration=request.configuration,
+            created_at=now,
+            updated_at=now,
+            started_at=None,
+            ended_at=None,
+            error_message=None,
+            quality_mode=QualityMode.DRAFT_WITHOUT_QA,
+            qa_status=QaStatus.SKIPPED,
+            skip_qa_rationale=request.skip_qa_rationale,
+        )
+
+    @staticmethod
+    async def _persist_run(
+        uow: CanonicalUnitOfWork,
+        run: GenerationRun,
+        *,
+        idempotency_key: str | None,
+    ) -> GenerationRun:
+        """Persist the pending run, rejecting a cross-scope key collision."""
+        run = await uow.generation_runs.create_run(
+            run,
+            idempotency_key=idempotency_key,
+            idempotency_principal_id=run.actor,
+        )
+        # A raw key can deliberately collide with the derived durable key of
+        # the episode-creation scope. Never schedule or return the other
+        # scope's run from this route.
+        if is_episode_regeneration_run(run):
+            raise _generation_run_scope_conflict()
+        return run

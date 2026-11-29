@@ -5,10 +5,8 @@ import datetime as dt
 import typing as typ
 import uuid
 
-import httpx
 import pytest
 
-from episodic.api import create_app
 from episodic.canonical.domain import (
     Checkpoint,
     CheckpointResponse,
@@ -23,11 +21,13 @@ from tests.canonical_storage._generation_run_support import (
     make_generation_run,
     persist_generation_run_prerequisites,
 )
-from tests.fixtures.api import build_api_dependencies
-from tests.fixtures.generation_run_api import HeaderPrincipalAuthorization
+from tests.fixtures.generation_run_checkpoint_api import (
+    ReviewDecision,
+    checkpoint_client,
+    submit_checkpoint,
+)
 
 if typ.TYPE_CHECKING:
-    from httpx._transports.asgi import _ASGIApp
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 NOW = dt.datetime(2026, 8, 4, 9, 0, tzinfo=dt.UTC)
@@ -48,29 +48,6 @@ _RESPONSE_FIELDS = frozenset({
     "response_action",
     "response_payload",
 })
-
-
-@dc.dataclass(frozen=True, slots=True)
-class SeededReview:
-    """A run and one review checkpoint already committed to the database."""
-
-    run_id: uuid.UUID
-    checkpoint_id: uuid.UUID
-
-
-def _client(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> httpx.AsyncClient:
-    """Build an ASGI client with the header-principal authorization fake."""
-    dependencies = dc.replace(
-        build_api_dependencies(session_factory),
-        authorization=HeaderPrincipalAuthorization(),
-    )
-    transport = httpx.ASGITransport(
-        app=typ.cast("_ASGIApp", create_app(dependencies)),
-        raise_app_exceptions=False,
-    )
-    return httpx.AsyncClient(transport=transport, base_url="http://testserver")
 
 
 async def _seed_run(
@@ -126,27 +103,6 @@ async def _seed_checkpoint(
 
 
 # pylint: disable-next=too-many-arguments  # Independent request fixtures.
-async def _submission(
-    client: httpx.AsyncClient,
-    run_id: uuid.UUID,
-    checkpoint_id: uuid.UUID,
-    *,
-    action: str = "approve",
-    payload: dict[str, object] | None = None,
-    headers: dict[str, str] = PRINCIPAL_A,
-) -> httpx.Response:
-    """Submit one checkpoint response."""
-    return await client.post(
-        f"/v1/generation-runs/{run_id}/checkpoint",
-        headers=headers,
-        json={
-            "checkpoint_id": str(checkpoint_id),
-            "action": action,
-            "payload": {"notes": "Looks good."} if payload is None else payload,
-        },
-    )
-
-
 async def _read_checkpoint(
     session_factory: async_sessionmaker[AsyncSession],
     checkpoint_id: uuid.UUID,
@@ -178,13 +134,12 @@ async def test_allowed_action_commits_response_and_one_event(
         "notes": "Reviewed.",
         "patch": {"op": "replace"},
     }
-    async with _client(session_factory) as client:
-        response = await _submission(
+    async with checkpoint_client(session_factory) as client:
+        response = await submit_checkpoint(
             client,
             run_id,
             checkpoint_id,
-            action=action,
-            payload=review,
+            ReviewDecision(action=action, payload=review),
         )
 
     assert response.status_code == 200, response.text
@@ -221,12 +176,12 @@ async def test_action_outside_the_stored_options_is_rejected(
         run_id,
         options=("approve",),
     )
-    async with _client(session_factory) as client:
-        response = await _submission(
+    async with checkpoint_client(session_factory) as client:
+        response = await submit_checkpoint(
             client,
             run_id,
             checkpoint_id,
-            action="request_changes",
+            ReviewDecision(action="request_changes"),
         )
 
     assert response.status_code == 400, response.text
@@ -249,8 +204,8 @@ async def test_resolved_checkpoint_rejects_another_transition(
     """Every terminal checkpoint state is a conflict, not an overwrite."""
     run_id = await _seed_run(session_factory)
     checkpoint_id = await _seed_checkpoint(session_factory, run_id, resolve=resolve)
-    async with _client(session_factory) as client:
-        response = await _submission(client, run_id, checkpoint_id)
+    async with checkpoint_client(session_factory) as client:
+        response = await submit_checkpoint(client, run_id, checkpoint_id)
 
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "checkpoint_already_terminal", response.text
@@ -268,8 +223,8 @@ async def test_terminal_parent_rejects_a_created_checkpoint(
         run_status=GenerationRunStatus.SUCCEEDED,
     )
     checkpoint_id = await _seed_checkpoint(session_factory, run_id)
-    async with _client(session_factory) as client:
-        response = await _submission(client, run_id, checkpoint_id)
+    async with checkpoint_client(session_factory) as client:
+        response = await submit_checkpoint(client, run_id, checkpoint_id)
 
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "run_already_terminal", response.text
@@ -286,10 +241,10 @@ async def test_missing_parent_or_checkpoint_is_concealed(
     run_id = await _seed_run(session_factory)
     other_run_id = await _seed_run(session_factory)
     foreign_checkpoint = await _seed_checkpoint(session_factory, other_run_id)
-    async with _client(session_factory) as client:
-        missing_checkpoint = await _submission(client, run_id, uuid.uuid7())
-        wrong_parent = await _submission(client, run_id, foreign_checkpoint)
-        missing_run = await _submission(client, uuid.uuid7(), foreign_checkpoint)
+    async with checkpoint_client(session_factory) as client:
+        missing_checkpoint = await submit_checkpoint(client, run_id, uuid.uuid7())
+        wrong_parent = await submit_checkpoint(client, run_id, foreign_checkpoint)
+        missing_run = await submit_checkpoint(client, uuid.uuid7(), foreign_checkpoint)
 
     assert missing_checkpoint.status_code == 404, missing_checkpoint.text
     assert missing_checkpoint.json()["code"] == "checkpoint_not_found", (
@@ -314,13 +269,8 @@ async def test_foreign_principal_cannot_submit(
     """The parent run's owner is the only permitted responder."""
     run_id = await _seed_run(session_factory)
     checkpoint_id = await _seed_checkpoint(session_factory, run_id)
-    async with _client(session_factory) as client:
-        response = await _submission(
-            client,
-            run_id,
-            checkpoint_id,
-            headers=PRINCIPAL_B,
-        )
+    async with checkpoint_client(session_factory, headers=PRINCIPAL_B) as client:
+        response = await submit_checkpoint(client, run_id, checkpoint_id)
 
     assert response.status_code == 404, response.text
     assert response.json()["code"] == "generation_run_not_found", response.text
@@ -354,7 +304,7 @@ async def test_malformed_submissions_are_rejected(
 ) -> None:
     """Required fields, enum membership, payload shape, and unknowns are checked."""
     run_id = await _seed_run(session_factory)
-    async with _client(session_factory) as client:
+    async with checkpoint_client(session_factory) as client:
         response = await client.post(
             f"/v1/generation-runs/{run_id}/checkpoint",
             headers=PRINCIPAL_A,
@@ -372,18 +322,18 @@ async def test_repeated_submission_keeps_the_first_response(
     """A second successful decision is a conflict and changes nothing."""
     run_id = await _seed_run(session_factory)
     checkpoint_id = await _seed_checkpoint(session_factory, run_id)
-    async with _client(session_factory) as client:
-        first = await _submission(
+    async with checkpoint_client(session_factory) as client:
+        first = await submit_checkpoint(
             client,
             run_id,
             checkpoint_id,
-            payload={"notes": "First decision."},
+            ReviewDecision(payload={"notes": "First decision."}),
         )
-        second = await _submission(
+        second = await submit_checkpoint(
             client,
             run_id,
             checkpoint_id,
-            payload={"notes": "Second decision."},
+            ReviewDecision(payload={"notes": "Second decision."}),
         )
 
     assert first.status_code == 200, first.text

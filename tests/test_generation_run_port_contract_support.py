@@ -3,6 +3,10 @@
 import typing as typ
 
 from episodic.canonical.generation_run_errors import CheckpointNotFound, RunNotFound
+from episodic.canonical.generation_run_ports import (
+    NO_RUN_FILTERS,
+    RunFilters,
+)
 
 if typ.TYPE_CHECKING:
     import datetime as dt
@@ -14,7 +18,6 @@ if typ.TYPE_CHECKING:
         CheckpointStatus,
         GenerationEvent,
         GenerationRun,
-        GenerationRunStatus,
         JsonMapping,
     )
     from episodic.canonical.generation_run_ports import (
@@ -63,8 +66,7 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
         self,
         episode_id: uuid.UUID,
         *,
-        actor: str | None = None,
-        status: GenerationRunStatus | None = None,
+        filters: RunFilters = NO_RUN_FILTERS,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[GenerationRun, ...]:
@@ -74,10 +76,8 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
         ----------
         episode_id
             Episode whose runs would be listed; none exist here.
-        actor
-            Optional ownership filter, accepted and unused.
-        status
-            Optional lifecycle filter, accepted and unused.
+        filters
+            Ownership and lifecycle filters, accepted and unused.
         limit
             Page cap, accepted and unused.
         offset
@@ -94,8 +94,7 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
         self,
         episode_id: uuid.UUID,
         *,
-        actor: str | None = None,
-        status: GenerationRunStatus | None = None,
+        filters: RunFilters = NO_RUN_FILTERS,
     ) -> int:
         """Count zero runs for every episode and filter."""
         return 0

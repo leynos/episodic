@@ -1,6 +1,5 @@
 """Falcon resource for submitting durable review-checkpoint responses."""
 
-import datetime as dt
 import typing as typ
 
 import falcon
@@ -14,6 +13,7 @@ from episodic.api.resources.generation_runs_errors import (
     _checkpoint_not_found,
     _raise_run_not_found,
     _run_already_terminal,
+    _run_not_found,
 )
 from episodic.api.source_idempotency import principal_id
 from episodic.api.source_intake_support import require_str
@@ -32,9 +32,9 @@ from episodic.generation.checkpoint_submission import (
     RunUnavailableError,
 )
 from episodic.observability import NoopTracer
+from episodic.runtime_providers import Clock, utc_now
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
     import uuid
 
     from episodic.api.types import JsonPayload, UowFactory
@@ -44,13 +44,6 @@ __all__ = ["GenerationRunCheckpointResource"]
 
 _OPERATION = "generation_run.checkpoint.submit"
 _ALLOWED_FIELDS = frozenset({"checkpoint_id", "action", "payload"})
-
-type Clock = cabc.Callable[[], dt.datetime]
-
-
-def _utc_now() -> dt.datetime:
-    """Return the current UTC timestamp."""
-    return dt.datetime.now(dt.UTC)
 
 
 class GenerationRunCheckpointResource:
@@ -65,7 +58,7 @@ class GenerationRunCheckpointResource:
         self,
         uow_factory: UowFactory,
         *,
-        clock: Clock = _utc_now,
+        clock: Clock = utc_now,
         tracer: TracerPort | None = None,
     ) -> None:
         """Store the unit-of-work factory, clock seam, and tracer."""
@@ -135,28 +128,46 @@ class GenerationRunCheckpointResource:
         """Submit the command, mapping application failures to HTTP errors."""
         try:
             return await self._service.submit(submission)
-        except RunUnavailableError as exc:
-            _raise_run_not_found(span, submission.run_id, cause=exc)
-        except CheckpointUnavailableError as exc:
+        except (
+            RunUnavailableError,
+            CheckpointUnavailableError,
+            CheckpointActionNotAllowedError,
+            CheckpointResolvedError,
+            CheckpointAlreadyTerminal,
+            RunAlreadyTerminal,
+        ) as exc:
+            raise _map_submission_error(exc, span, submission) from exc
+
+
+def _map_submission_error(
+    exc: BaseException,
+    span: SpanHandle,
+    submission: CheckpointSubmission,
+) -> falcon.HTTPError:
+    """Map one submission failure to its HTTP error and safe span labels."""
+    match exc:
+        case RunUnavailableError():
+            span.set_attribute("outcome", "not_found")
+            span.set_attribute("failure_category", "run.not_found")
+            return _run_not_found(submission.run_id)
+        case CheckpointUnavailableError():
             span.set_attribute("outcome", "not_found")
             span.set_attribute("failure_category", "checkpoint.not_found")
-            raise _checkpoint_not_found(submission.checkpoint_id) from exc
-        except CheckpointActionNotAllowedError as exc:
+            return _checkpoint_not_found(submission.checkpoint_id)
+        case CheckpointActionNotAllowedError():
             span.set_attribute("outcome", "rejected")
             span.set_attribute("failure_category", "checkpoint.action")
-            raise _checkpoint_action_not_allowed(submission.action) from exc
-        except CheckpointResolvedError as exc:
+            return _checkpoint_action_not_allowed(submission.action)
+        case CheckpointResolvedError() | CheckpointAlreadyTerminal():
             span.set_attribute("outcome", "conflict")
             span.set_attribute("failure_category", "checkpoint.terminal")
-            raise _checkpoint_already_terminal(submission.checkpoint_id) from exc
-        except CheckpointAlreadyTerminal as exc:
-            span.set_attribute("outcome", "conflict")
-            span.set_attribute("failure_category", "checkpoint.terminal")
-            raise _checkpoint_already_terminal(submission.checkpoint_id) from exc
-        except RunAlreadyTerminal as exc:
+            return _checkpoint_already_terminal(submission.checkpoint_id)
+        case RunAlreadyTerminal():
             span.set_attribute("outcome", "conflict")
             span.set_attribute("failure_category", "run.terminal")
-            raise _run_already_terminal(submission.run_id) from exc
+            return _run_already_terminal(submission.run_id)
+        case _:
+            raise exc
 
 
 def _parse_submission(

@@ -20,6 +20,7 @@ from episodic.canonical.generation_run_ports import (
     GenerationEventLog,
     GenerationRunRepository,
     GenerationRunStatusUpdate,
+    RunFilters,
     event_seq,
 )
 from episodic.canonical.storage import (
@@ -321,7 +322,7 @@ async def test_generation_run_store_lists_runs_by_episode_status_and_page(
         page = await uow.generation_runs.list_runs(episode_id, limit=1, offset=1)
         running_only = await uow.generation_runs.list_runs(
             episode_id,
-            status=GenerationRunStatus.RUNNING,
+            filters=RunFilters(status=GenerationRunStatus.RUNNING),
         )
 
     assert page == (running,), f"expected second paged run {running.id}, got {page!r}"

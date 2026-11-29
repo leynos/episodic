@@ -164,9 +164,27 @@ async def seed_regenerable_episode(
         Identifiers the REST tests need to address the seeded state.
     """
     options = options or RegenerableEpisodeOptions()
-    job_owner = options.job_owner or options.actor
     episode_id = uuid.uuid7()
     series, header, episode = _series_and_episode(episode_id)
+    await _persist_episode(session_factory, series, header, episode)
+    job, run = await _persist_job_and_run(session_factory, episode_id, series, options)
+    if options.predecessor_status is GenerationRunStatus.SUCCEEDED:
+        await _point_episode_at_run(session_factory, episode_id, header, run)
+    return RegenerableEpisode(
+        episode_id=episode_id,
+        source_bundle_id=job.id,
+        predecessor_run_id=run.id,
+        actor=options.actor,
+    )
+
+
+async def _persist_episode(
+    session_factory: async_sessionmaker[AsyncSession],
+    series: SeriesProfile,
+    header: TeiHeader,
+    episode: CanonicalEpisode,
+) -> None:
+    """Commit the series, header, and episode rows in dependency order."""
     # Raw foreign keys do not order mapper flushes; commit the referenced rows
     # before the episode that names them.
     async with SqlAlchemyUnitOfWork(session_factory) as uow:
@@ -177,6 +195,14 @@ async def seed_regenerable_episode(
         await uow.episodes.add(episode)
         await uow.commit()
 
+
+async def _persist_job_and_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    episode_id: uuid.UUID,
+    series: SeriesProfile,
+    options: RegenerableEpisodeOptions,
+) -> tuple[IngestionJob, GenerationRun]:
+    """Commit the owned ingestion job and the predecessor run."""
     job = IngestionJob(
         id=uuid.uuid7(),
         series_profile_id=series.id,
@@ -189,7 +215,7 @@ async def seed_regenerable_episode(
         created_at=NOW,
         updated_at=NOW,
         intake_state=options.intake_state,
-        owner_principal_id=job_owner,
+        owner_principal_id=options.job_owner or options.actor,
     )
     run = _predecessor_run(
         episode_id=episode_id,
@@ -203,27 +229,28 @@ async def seed_regenerable_episode(
     async with SqlAlchemyUnitOfWork(session_factory) as uow:
         await uow.generation_runs.create_run(run)
         await uow.commit()
+    return job, run
 
-    if options.predecessor_status is GenerationRunStatus.SUCCEEDED:
-        async with SqlAlchemyUnitOfWork(session_factory) as uow:
-            await uow.episodes.update(
-                episode_id,
-                update=EpisodeTeiUpdate(
-                    tei_xml=header.raw_xml,
-                    qa_status=QaStatus.SKIPPED,
-                    last_generation_run_id=run.id,
-                    expected_revision=1,
-                    updated_at=NOW,
-                ),
-            )
-            await uow.commit()
 
-    return RegenerableEpisode(
-        episode_id=episode_id,
-        source_bundle_id=job.id,
-        predecessor_run_id=run.id,
-        actor=options.actor,
-    )
+async def _point_episode_at_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    episode_id: uuid.UUID,
+    header: TeiHeader,
+    run: GenerationRun,
+) -> None:
+    """Record the successful run as the episode's last-run pointer."""
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        await uow.episodes.update(
+            episode_id,
+            update=EpisodeTeiUpdate(
+                tei_xml=header.raw_xml,
+                qa_status=QaStatus.SKIPPED,
+                last_generation_run_id=run.id,
+                expected_revision=1,
+                updated_at=NOW,
+            ),
+        )
+        await uow.commit()
 
 
 async def add_later_success(

@@ -211,14 +211,18 @@ idempotency components explicit requirements for EP-M1 and EP-M2. This
 clarifies D2 and the existing reuse constraint; it changes no endpoint,
 persistence, or verification contract and introduces no dependency.
 
-2026-11-29, EP-M1: D6 keeps `list_runs`'s existing unfiltered default for
-internal callers and adds `actor` as an optional keyword. The collection
-resource always supplies the authenticated principal, so omission remains an
-internal-only affordance rather than a public filter. A single predicate
-builder feeds both `list_runs` and the new `count_runs`, so a page and its
-total cannot disagree about which rows they describe. An absent episode and one
-owned by another principal share code `episode_generation_runs_not_found`,
-because distinguishing them would disclose episode existence.
+2026-11-29, EP-M1: D6 keeps an unfiltered default for internal callers and adds
+actor and status filtering through one `RunFilters` value object. The
+collection resource always supplies the authenticated principal, so omission
+remains an internal-only affordance rather than a public filter. A single
+predicate builder feeds both `list_runs` and the new `count_runs`, so a page
+and its total cannot disagree about which rows they describe. An absent episode
+and one owned by another principal share code
+`episode_generation_runs_not_found`, because distinguishing them would disclose
+episode existence. The value object replaces the planned pair of optional
+keywords after CodeScene's argument-count rule and the repository's
+excessive-parameter heuristic both flagged the five-argument signature; the
+semantics are unchanged.
 
 2026-11-29, EP-M2: D7 applies the configuration type checks (`template_id` is a
 UUID string, `prompt_overrides` and `budget_hints` are objects) to both
@@ -315,6 +319,15 @@ through the scrutineer role, with logs under `/tmp`:
 
 ### Retrospective
 
+- CodeScene's first hosted run failed on argument counts, method size, and
+  complexity in the new modules. Selecting a fresh PR candidate against the
+  moved base also exposed eighteen such findings locally. The response was a
+  parameter-object pass (`RunFilters`, `LaunchFailure`, resource config
+  objects), extraction of the checkpoint pre-write checks and the episode
+  request helpers, and the shared error-envelope factories; the final local
+  `cs delta` against the target reports no introduced issue. Only two
+  import-list duplication families needed reasoned allow entries beyond the
+  repository's existing policy.
 - The first gate runs found real structural costs: two modules crossed the
   400-line ceiling and the blocking duplication gate rejected copied blocks.
   Splitting the checkpoint port, the SQL predicate builders, the generation

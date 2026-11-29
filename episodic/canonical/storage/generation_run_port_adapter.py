@@ -12,6 +12,11 @@ transitions have nothing to reuse from the run store's row locking.
 
 import typing as typ
 
+from episodic.canonical.generation_run_ports import (
+    NO_RUN_FILTERS,
+    RunFilters,
+)
+
 if typ.TYPE_CHECKING:
     import datetime as dt
     import uuid
@@ -22,7 +27,6 @@ if typ.TYPE_CHECKING:
         CheckpointStatus,
         GenerationEvent,
         GenerationRun,
-        GenerationRunStatus,
         JsonMapping,
     )
     from episodic.canonical.generation_run_ports import (
@@ -75,13 +79,11 @@ class SqlAlchemyGenerationRunPortAdapter:
             idempotency_key,
         )
 
-    # pylint: disable-next=too-many-arguments  # Port signature is fixed.
-    async def list_runs(  # ruff: ignore[too-many-arguments]  # Port signature is fixed.
+    async def list_runs(
         self,
         episode_id: uuid.UUID,
         *,
-        actor: str | None = None,
-        status: GenerationRunStatus | None = None,
+        filters: RunFilters = NO_RUN_FILTERS,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[GenerationRun, ...]:
@@ -91,10 +93,8 @@ class SqlAlchemyGenerationRunPortAdapter:
         ----------
         episode_id : uuid.UUID
             Episode that owns the runs.
-        actor : str | None, optional
-            When given, only runs recorded for this principal are returned.
-        status : GenerationRunStatus | None, optional
-            When given, only runs in this lifecycle state are returned.
+        filters : RunFilters, optional
+            Ownership and lifecycle filters, applied in storage.
         limit : int, optional
             Maximum number of runs to return. Defaults to 50, matching the
             run store's narrower default.
@@ -108,8 +108,7 @@ class SqlAlchemyGenerationRunPortAdapter:
         """
         return await self._runs.list_runs(
             episode_id,
-            actor=actor,
-            status=status,
+            filters=filters,
             limit=limit,
             offset=offset,
         )
@@ -118,15 +117,10 @@ class SqlAlchemyGenerationRunPortAdapter:
         self,
         episode_id: uuid.UUID,
         *,
-        actor: str | None = None,
-        status: GenerationRunStatus | None = None,
+        filters: RunFilters = NO_RUN_FILTERS,
     ) -> int:
         """Count an episode's runs under the same filters as ``list_runs``."""
-        return await self._runs.count_runs(
-            episode_id,
-            actor=actor,
-            status=status,
-        )
+        return await self._runs.count_runs(episode_id, filters=filters)
 
     async def update_run_status(
         self,

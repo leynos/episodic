@@ -103,6 +103,28 @@ def event_page_minimum_sequence(
     return int(after_seq) if after_seq is not None else 0
 
 
+@dc.dataclass(frozen=True, slots=True)
+class RunFilters:
+    """Ownership and lifecycle filters for one episode's runs.
+
+    Attributes
+    ----------
+    actor
+        When supplied, only runs recorded for this principal are selected.
+        An omitted actor applies no ownership filter and is reserved for
+        internal callers that have already established access.
+    status
+        Optional lifecycle filter.
+    """
+
+    actor: str | None = None
+    status: GenerationRunStatus | None = None
+
+
+#: Shared empty filter set; immutable, so one instance is safe.
+NO_RUN_FILTERS = RunFilters()
+
+
 @typ.runtime_checkable
 class GenerationRunRepository(typ.Protocol):
     """Repository port for generation-run aggregate roots."""
@@ -130,12 +152,11 @@ class GenerationRunRepository(typ.Protocol):
         raise NotImplementedError
 
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
-    async def list_runs(  # ruff: ignore[too-many-arguments]  # Port signature is fixed.
+    async def list_runs(
         self,
         episode_id: uuid.UUID,
         *,
-        actor: str | None = None,
-        status: GenerationRunStatus | None = None,
+        filters: RunFilters = NO_RUN_FILTERS,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[GenerationRun, ...]:
@@ -145,12 +166,8 @@ class GenerationRunRepository(typ.Protocol):
         ----------
         episode_id
             Episode whose runs are listed.
-        actor
-            When supplied, only runs recorded for this principal are returned.
-            An omitted actor applies no ownership filter and is reserved for
-            internal callers that have already established access.
-        status
-            Optional lifecycle filter.
+        filters
+            Ownership and lifecycle filters, applied in storage.
         limit
             Maximum number of runs to return.
         offset
@@ -167,8 +184,7 @@ class GenerationRunRepository(typ.Protocol):
         self,
         episode_id: uuid.UUID,
         *,
-        actor: str | None = None,
-        status: GenerationRunStatus | None = None,
+        filters: RunFilters = NO_RUN_FILTERS,
     ) -> int:
         """Count an episode's runs under the same filters as ``list_runs``.
 
@@ -179,10 +195,8 @@ class GenerationRunRepository(typ.Protocol):
         ----------
         episode_id
             Episode whose runs are counted.
-        actor
-            When supplied, only runs recorded for this principal are counted.
-        status
-            Optional lifecycle filter.
+        filters
+            Ownership and lifecycle filters, applied in storage.
 
         Returns
         -------

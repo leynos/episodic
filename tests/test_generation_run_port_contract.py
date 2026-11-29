@@ -29,6 +29,7 @@ from episodic.canonical.generation_run_ports import (
     GenerationRunPort,
     GenerationRunRepository,
     GenerationRunStatusUpdate,
+    RunFilters,
     event_seq,
 )
 from tests.test_generation_run_port_contract_support import NoopGenerationRunPort
@@ -197,7 +198,7 @@ class TestGenerationRunRepository:
         )
         assert await store.list_runs(
             episode_id,
-            status=GenerationRunStatus.RUNNING,
+            filters=RunFilters(status=GenerationRunStatus.RUNNING),
         ) == (running,), (
             "store.list_runs should honour GenerationRunStatus.RUNNING filter"
         )

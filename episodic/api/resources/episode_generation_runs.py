@@ -1,8 +1,8 @@
 """Falcon resources for episode-scoped generation-run collections."""
 
-import datetime as dt
+import dataclasses as dc
 import typing as typ
-import uuid
+import uuid  # ruff: ignore[typing-only-standard-library-import]  # ty resolves the module-level annotation eagerly.
 
 import falcon
 
@@ -14,6 +14,7 @@ from episodic.api.helpers_query import (
     require_payload_dict,
 )
 from episodic.api.resources.generation_runs_create_support import (
+    _CreateGenerationRun,
     _parse_create_request,
     episode_create_body_hash,
     reject_unknown_create_fields,
@@ -34,6 +35,7 @@ from episodic.api.source_idempotency import (
     run_idempotent,
 )
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
+from episodic.canonical.generation_run_ports import RunFilters
 from episodic.generation.launcher import GenerationRunAdmissionError
 from episodic.generation.run_creation import (
     EPISODE_CREATE_OPERATION,
@@ -45,10 +47,9 @@ from episodic.generation.run_creation import (
 )
 from episodic.generation.run_scheduling import launch_pending_run
 from episodic.observability import NoopTracer
+from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
     from episodic.api.types import UowFactory
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.launcher import GenerationRunLauncher
@@ -59,18 +60,27 @@ __all__ = ["EpisodeGenerationRunsResource"]
 _COLLECTION_OPERATION = "generation_run.episode_collection"
 _RETRY_AFTER = "1"
 
-type Clock = cabc.Callable[[], dt.datetime]
-type UuidFactory = cabc.Callable[[], uuid.UUID]
 
+@dc.dataclass(frozen=True, slots=True)
+class EpisodeGenerationRunsResourceConfig:
+    """Ports and deterministic seams for the episode run collection.
 
-def _utc_now() -> dt.datetime:
-    """Return the current UTC timestamp."""
-    return dt.datetime.now(dt.UTC)
+    Attributes
+    ----------
+    launcher
+        Optional launcher that schedules detached generation work.
+    clock
+        Clock used to stamp persisted run state.
+    uuid_factory
+        Identifier source used for a fresh run.
+    tracer
+        Optional tracing port used by the resource.
+    """
 
-
-def _uuid7() -> uuid.UUID:
-    """Return a time-ordered UUID."""
-    return uuid.uuid7()
+    launcher: GenerationRunLauncher | None
+    clock: Clock = utc_now
+    uuid_factory: UuidFactory = uuid7
+    tracer: TracerPort | None = None
 
 
 class EpisodeGenerationRunsResource:
@@ -82,25 +92,20 @@ class EpisodeGenerationRunsResource:
     successful predecessor and reuses its pinned source bundle.
     """
 
-    # pylint: disable-next=too-many-arguments  # HTTP composition requires independent test seams.
-    def __init__(  # ruff: ignore[too-many-arguments]  # HTTP composition requires independent test seams.
+    def __init__(
         self,
         uow_factory: UowFactory,
-        *,
-        launcher: GenerationRunLauncher | None,
-        clock: Clock = _utc_now,
-        uuid_factory: UuidFactory = _uuid7,
-        tracer: TracerPort | None = None,
+        config: EpisodeGenerationRunsResourceConfig,
     ) -> None:
         """Store the unit-of-work factory, launcher, seams, and tracer."""
         self._uow_factory = uow_factory
-        self._launcher = launcher
-        self._clock = clock
-        self._tracer = NoopTracer() if tracer is None else tracer
+        self._launcher = config.launcher
+        self._clock = config.clock
+        self._tracer = NoopTracer() if config.tracer is None else config.tracer
         self._service = EpisodeRunCreationService(
             uow_factory,
-            clock=clock,
-            uuid_factory=uuid_factory,
+            clock=config.clock,
+            uuid_factory=config.uuid_factory,
         )
 
     async def on_get(
@@ -145,17 +150,16 @@ class EpisodeGenerationRunsResource:
             try:
                 async with self._uow_factory() as uow:
                     await require_episode_run_access(uow, parsed_episode_id, actor)
+                    filters = RunFilters(actor=actor, status=status)
                     runs = await uow.generation_runs.list_runs(
                         parsed_episode_id,
-                        actor=actor,
-                        status=status,
+                        filters=filters,
                         limit=page.limit,
                         offset=page.offset,
                     )
                     total = await uow.generation_runs.count_runs(
                         parsed_episode_id,
-                        actor=actor,
-                        status=status,
+                        filters=filters,
                     )
             except falcon.HTTPError:
                 span.set_attribute("outcome", "not_found")
@@ -202,61 +206,18 @@ class EpisodeGenerationRunsResource:
             If the canonical request body exceeds 16 KiB.
         falcon.HTTPServiceUnavailable
             If no launcher is configured or bounded admission rejects the run.
-        """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # Raised through the query helpers and error builders named above.
+        """  # ruff: ignore[docstring-extraneous-exception]  # Raised through the query helpers and error builders named above.
         with self._tracer.start_span(
             "generation_run.episode_command",
             attributes={"operation": EPISODE_CREATE_OPERATION},
         ) as span:
-            try:
-                parsed_episode_id = parse_uuid(episode_id, "episode_id")
-                payload = require_payload_dict(await req.get_media())
-                require_bounded_create_body(payload)
-                reject_unknown_create_fields(payload)
-                request = _parse_create_request(payload)
-            except falcon.HTTPError:
-                span.set_attribute("outcome", "rejected")
-                span.set_attribute("failure_category", "invalid_input")
-                raise
-            actor = principal_id(req)
-            try:
-                async with self._uow_factory() as uow:
-                    await require_episode_run_access(uow, parsed_episode_id, actor)
-            except falcon.HTTPError:
-                span.set_attribute("outcome", "not_found")
-                span.set_attribute("failure_category", "episode.not_found")
-                raise
-            command = EpisodeRunCommand(
-                episode_id=parsed_episode_id,
-                actor=typ.cast("str", actor),
-                idempotency_key=req.get_header("Idempotency-Key") or "",
-                skip_qa_rationale=request.skip_qa_rationale,
-                configuration=request.configuration,
-                budget_snapshot=request.budget_snapshot,
+            parsed_episode_id, request = await _parse_episode_create(
+                episode_id, req, span
             )
-
-            async def work() -> IdempotentResponse:
-                """Create or reuse the run, then build its 202 response."""
-                run = await self._run_creation(span, command)
-                if run.status is not GenerationRunStatus.PENDING:
-                    return _accepted_response(run)
-                launcher = _require_generation_launcher(self._launcher)
-                try:
-                    await launch_pending_run(
-                        self._uow_factory,
-                        run,
-                        launcher=launcher,
-                        clock=self._clock,
-                    )
-                except GenerationRunAdmissionError as exc:
-                    span.set_attribute("outcome", "rejected")
-                    span.set_attribute("failure_category", "launcher.overloaded")
-                    raise _generation_overloaded() from exc
-                except Exception:
-                    span.set_attribute("outcome", "failed")
-                    span.set_attribute("failure_category", "launcher.scheduling")
-                    raise
-                return _accepted_response(run)
-
+            actor = await _require_authorized_actor(
+                self._uow_factory, parsed_episode_id, req, span
+            )
+            command = _build_command(parsed_episode_id, actor, req, request)
             result = await run_idempotent(
                 self._uow_factory,
                 context=IdempotencyContext(
@@ -264,10 +225,41 @@ class EpisodeGenerationRunsResource:
                     operation=EPISODE_CREATE_OPERATION,
                     body_hash=episode_create_body_hash(parsed_episode_id, request),
                 ),
-                work=work,
+                work=lambda: self._work(span, command),
             )
             span.set_attribute("outcome", "accepted")
         apply_response(resp, result)
+
+    async def _work(
+        self,
+        span: SpanHandle,
+        command: EpisodeRunCommand,
+    ) -> IdempotentResponse:
+        """Create or reuse the run, schedule it, and build its response."""
+        run = await self._run_creation(span, command)
+        await self._schedule(span, run)
+        return _accepted_response(run)
+
+    async def _schedule(self, span: SpanHandle, run: GenerationRun) -> None:
+        """Offer a pending run to the launcher and classify failures."""
+        if run.status is not GenerationRunStatus.PENDING:
+            return
+        launcher = _require_generation_launcher(self._launcher)
+        try:
+            await launch_pending_run(
+                self._uow_factory,
+                run,
+                launcher=launcher,
+                clock=self._clock,
+            )
+        except GenerationRunAdmissionError as exc:
+            span.set_attribute("outcome", "rejected")
+            span.set_attribute("failure_category", "launcher.overloaded")
+            raise _generation_overloaded() from exc
+        except Exception:
+            span.set_attribute("outcome", "failed")
+            span.set_attribute("failure_category", "launcher.scheduling")
+            raise
 
     async def _run_creation(
         self,
@@ -285,6 +277,59 @@ class EpisodeGenerationRunsResource:
             raise _generation_run_request_conflict() from exc
         span.set_attribute("run_id", str(run.id))
         return run
+
+
+async def _parse_episode_create(
+    episode_id: str,
+    req: falcon.Request,
+    span: SpanHandle,
+) -> tuple[uuid.UUID, _CreateGenerationRun]:
+    """Parse the path identifier and accepted creation body."""
+    try:
+        parsed = parse_uuid(episode_id, "episode_id")
+        payload = require_payload_dict(await req.get_media())
+        require_bounded_create_body(payload)
+        reject_unknown_create_fields(payload)
+        return parsed, _parse_create_request(payload)
+    except falcon.HTTPError:
+        span.set_attribute("outcome", "rejected")
+        span.set_attribute("failure_category", "invalid_input")
+        raise
+
+
+async def _require_authorized_actor(
+    uow_factory: UowFactory,
+    episode_id: uuid.UUID,
+    req: falcon.Request,
+    span: SpanHandle,
+) -> str:
+    """Return the authenticated principal once episode access is verified."""
+    actor = principal_id(req)
+    try:
+        async with uow_factory() as uow:
+            await require_episode_run_access(uow, episode_id, actor)
+    except falcon.HTTPError:
+        span.set_attribute("outcome", "not_found")
+        span.set_attribute("failure_category", "episode.not_found")
+        raise
+    return typ.cast("str", actor)
+
+
+def _build_command(
+    episode_id: uuid.UUID,
+    actor: str,
+    req: falcon.Request,
+    request: _CreateGenerationRun,
+) -> EpisodeRunCommand:
+    """Assemble the typed application command for one request."""
+    return EpisodeRunCommand(
+        episode_id=episode_id,
+        actor=actor,
+        idempotency_key=req.get_header("Idempotency-Key") or "",
+        skip_qa_rationale=request.skip_qa_rationale,
+        configuration=request.configuration,
+        budget_snapshot=request.budget_snapshot,
+    )
 
 
 def _accepted_response(run: GenerationRun) -> IdempotentResponse:
@@ -323,6 +368,8 @@ async def require_episode_run_access(
     episode = await uow.episodes.get(episode_id)
     if episode is None:
         raise _episode_runs_not_found(episode_id)
-    owned_runs = await uow.generation_runs.count_runs(episode_id, actor=actor)
+    owned_runs = await uow.generation_runs.count_runs(
+        episode_id, filters=RunFilters(actor=actor)
+    )
     if owned_runs == 0:
         raise _episode_runs_not_found(episode_id)

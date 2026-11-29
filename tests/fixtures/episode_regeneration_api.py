@@ -46,6 +46,7 @@ def regeneration_client(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     launcher: GenerationRunLauncher | None,
+    headers: dict[str, str] | None = None,
 ) -> httpx.AsyncClient:
     """Build an ASGI client with the header-principal authorization fake."""
     dependencies: ApiDependencies = dc.replace(
@@ -57,7 +58,11 @@ def regeneration_client(
         app=typ.cast("_ASGIApp", create_app(dependencies)),
         raise_app_exceptions=False,
     )
-    return httpx.AsyncClient(transport=transport, base_url="http://testserver")
+    return httpx.AsyncClient(
+        transport=transport,
+        base_url="http://testserver",
+        headers=dict(PRINCIPAL_A if headers is None else headers),
+    )
 
 
 # pylint: disable-next=too-many-arguments  # Independent request fixtures.
@@ -67,15 +72,11 @@ async def post_episode_run(
     *,
     key: str | None = "episode-key",
     payload: dict[str, object] | None = None,
-    headers: dict[str, str] = PRINCIPAL_A,
 ) -> httpx.Response:
-    """Post one episode regeneration request."""
-    request_headers = dict(headers)
-    if key is not None:
-        request_headers["Idempotency-Key"] = key
+    """Post one episode regeneration request as the client's principal."""
     return await client.post(
         f"/v1/episodes/{episode_id}/generation-runs",
-        headers=request_headers,
+        headers={} if key is None else {"Idempotency-Key": key},
         json=episode_payload() if payload is None else payload,
     )
 

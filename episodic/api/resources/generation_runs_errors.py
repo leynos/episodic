@@ -17,6 +17,60 @@ if typ.TYPE_CHECKING:
 _RETRY_AFTER = "1"
 
 
+def _not_found(
+    code: str,
+    description: str,
+    details: dict[str, object] | None = None,
+) -> falcon.HTTPNotFound:
+    """Build a 404 carrying the standard error envelope."""
+    return typ.cast(
+        "falcon.HTTPNotFound",
+        http_error(
+            falcon.HTTPNotFound(description=description),
+            code=code,
+            details=details,
+        ),
+    )
+
+
+def _conflict(
+    code: str,
+    description: str,
+    details: dict[str, object] | None = None,
+) -> falcon.HTTPConflict:
+    """Build a 409 carrying the standard error envelope."""
+    return typ.cast(
+        "falcon.HTTPConflict",
+        http_error(
+            falcon.HTTPConflict(description=description),
+            code=code,
+            details=details,
+        ),
+    )
+
+
+def _unprocessable(code: str, description: str) -> falcon.HTTPUnprocessableEntity:
+    """Build a 422 carrying the standard error envelope."""
+    return typ.cast(
+        "falcon.HTTPUnprocessableEntity",
+        http_error(
+            falcon.HTTPUnprocessableEntity(description=description),
+            code=code,
+        ),
+    )
+
+
+def _unavailable(code: str, description: str) -> falcon.HTTPServiceUnavailable:
+    """Build a 503 carrying the standard error envelope."""
+    return typ.cast(
+        "falcon.HTTPServiceUnavailable",
+        http_error(
+            falcon.HTTPServiceUnavailable(description=description),
+            code=code,
+        ),
+    )
+
+
 def _require_generation_launcher(
     launcher: GenerationRunLauncher | None,
 ) -> GenerationRunLauncher:
@@ -28,85 +82,51 @@ def _require_generation_launcher(
 
 def _launcher_unavailable() -> falcon.HTTPServiceUnavailable:
     """Build the stable response for a runtime without a launcher."""
-    return typ.cast(
-        "falcon.HTTPServiceUnavailable",
-        http_error(
-            falcon.HTTPServiceUnavailable(
-                description="Generation launcher is not configured."
-            ),
-            code="service_unavailable",
-        ),
+    return _unavailable(
+        "service_unavailable",
+        "Generation launcher is not configured.",
     )
 
 
 def _generation_prerequisite_conflict() -> falcon.HTTPConflict:
     """Build the 409 for an episode without a usable successful predecessor."""
-    return typ.cast(
-        "falcon.HTTPConflict",
-        http_error(
-            falcon.HTTPConflict(
-                description=(
-                    "Episode has no successful generation run whose source can "
-                    "be reused. Create the initial run from its ingestion job."
-                )
-            ),
-            code="generation_prerequisite",
-        ),
+    return _conflict(
+        "generation_prerequisite",
+        "Episode has no successful generation run whose source can be reused. "
+        "Create the initial run from its ingestion job.",
     )
 
 
 def _generation_run_request_conflict() -> falcon.HTTPConflict:
     """Build the 409 for durable key reuse with different request meaning."""
-    return typ.cast(
-        "falcon.HTTPConflict",
-        http_error(
-            falcon.HTTPConflict(
-                description=(
-                    "Idempotency key was already used with different request meaning."
-                )
-            ),
-            code="generation_run_request_conflict",
-        ),
+    return _conflict(
+        "generation_run_request_conflict",
+        "Idempotency key was already used with different request meaning.",
     )
 
 
 def _generation_run_scope_conflict() -> falcon.HTTPConflict:
     """Build the 409 for a key owned by another creation scope."""
-    return typ.cast(
-        "falcon.HTTPConflict",
-        http_error(
-            falcon.HTTPConflict(
-                description=(
-                    "Idempotency key belongs to another generation-run creation scope."
-                )
-            ),
-            code="generation_run_scope_conflict",
-        ),
+    return _conflict(
+        "generation_run_scope_conflict",
+        "Idempotency key belongs to another generation-run creation scope.",
     )
 
 
 def _generation_overloaded() -> falcon.HTTPServiceUnavailable:
     """Build the stable response for a rejected in-process launch."""
-    return typ.cast(
-        "falcon.HTTPServiceUnavailable",
-        http_error(
-            falcon.HTTPServiceUnavailable(
-                description="Generation capacity is temporarily exhausted."
-            ),
-            code="generation_overloaded",
-        ),
+    return _unavailable(
+        "generation_overloaded",
+        "Generation capacity is temporarily exhausted.",
     )
 
 
 def _run_not_found(run_id: uuid.UUID) -> falcon.HTTPNotFound:
     """Build the 404 error for a missing or inaccessible generation run."""
-    return typ.cast(
-        "falcon.HTTPNotFound",
-        http_error(
-            falcon.HTTPNotFound(description=f"Generation run not found: {run_id}."),
-            code="generation_run_not_found",
-            details={"run_id": str(run_id)},
-        ),
+    return _not_found(
+        "generation_run_not_found",
+        f"Generation run not found: {run_id}.",
+        {"run_id": str(run_id)},
     )
 
 
@@ -114,29 +134,19 @@ def _episode_runs_not_found(episode_id: uuid.UUID) -> falcon.HTTPNotFound:
     """Build one 404 for an absent episode or one the caller does not own."""
     # An inaccessible episode and a missing one return the same response, so
     # the collection cannot be used to learn which episode identifiers exist.
-    return typ.cast(
-        "falcon.HTTPNotFound",
-        http_error(
-            falcon.HTTPNotFound(
-                description=f"Episode generation runs not found: {episode_id}."
-            ),
-            code="episode_generation_runs_not_found",
-            details={"episode_id": str(episode_id)},
-        ),
+    return _not_found(
+        "episode_generation_runs_not_found",
+        f"Episode generation runs not found: {episode_id}.",
+        {"episode_id": str(episode_id)},
     )
 
 
 def _ingestion_job_not_found(ingestion_job_id: uuid.UUID) -> falcon.HTTPNotFound:
     """Build a non-disclosing response for an inaccessible ingestion job."""
-    return typ.cast(
-        "falcon.HTTPNotFound",
-        http_error(
-            falcon.HTTPNotFound(
-                description=f"Ingestion job not found: {ingestion_job_id}."
-            ),
-            code="ingestion_job_not_found",
-            details={"ingestion_job_id": str(ingestion_job_id)},
-        ),
+    return _not_found(
+        "ingestion_job_not_found",
+        f"Ingestion job not found: {ingestion_job_id}.",
+        {"ingestion_job_id": str(ingestion_job_id)},
     )
 
 
@@ -147,54 +157,33 @@ def _owns_ingestion_job(job: IngestionJob, principal: str | None) -> bool:
 
 def _generation_input_error(message: str) -> falcon.HTTPUnprocessableEntity:
     """Build the 422 error for invalid generation input."""
-    return typ.cast(
-        "falcon.HTTPUnprocessableEntity",
-        http_error(
-            falcon.HTTPUnprocessableEntity(description=message),
-            code="generation_input_invalid",
-        ),
-    )
+    return _unprocessable("generation_input_invalid", message)
 
 
 def _checkpoint_not_found(checkpoint_id: uuid.UUID) -> falcon.HTTPNotFound:
     """Build a non-disclosing response for an inaccessible checkpoint."""
-    return typ.cast(
-        "falcon.HTTPNotFound",
-        http_error(
-            falcon.HTTPNotFound(
-                description=f"Review checkpoint not found: {checkpoint_id}."
-            ),
-            code="checkpoint_not_found",
-            details={"checkpoint_id": str(checkpoint_id)},
-        ),
+    return _not_found(
+        "checkpoint_not_found",
+        f"Review checkpoint not found: {checkpoint_id}.",
+        {"checkpoint_id": str(checkpoint_id)},
     )
 
 
 def _checkpoint_already_terminal(checkpoint_id: uuid.UUID) -> falcon.HTTPConflict:
     """Build the 409 for a checkpoint another writer already resolved."""
-    return typ.cast(
-        "falcon.HTTPConflict",
-        http_error(
-            falcon.HTTPConflict(
-                description=f"Review checkpoint is already resolved: {checkpoint_id}."
-            ),
-            code="checkpoint_already_terminal",
-            details={"checkpoint_id": str(checkpoint_id)},
-        ),
+    return _conflict(
+        "checkpoint_already_terminal",
+        f"Review checkpoint is already resolved: {checkpoint_id}.",
+        {"checkpoint_id": str(checkpoint_id)},
     )
 
 
 def _run_already_terminal(run_id: uuid.UUID) -> falcon.HTTPConflict:
     """Build the 409 for a checkpoint submitted against a terminal run."""
-    return typ.cast(
-        "falcon.HTTPConflict",
-        http_error(
-            falcon.HTTPConflict(
-                description=f"Generation run is already terminal: {run_id}."
-            ),
-            code="run_already_terminal",
-            details={"run_id": str(run_id)},
-        ),
+    return _conflict(
+        "run_already_terminal",
+        f"Generation run is already terminal: {run_id}.",
+        {"run_id": str(run_id)},
     )
 
 

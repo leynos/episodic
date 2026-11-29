@@ -9,20 +9,21 @@ event are both durable, or neither is.
 
 import collections.abc as cabc
 import dataclasses as dc
-import datetime as dt
 import typing as typ
 
 from episodic.canonical.domain import CheckpointResponse
 from episodic.canonical.generation_run_errors import RunAlreadyTerminal
+from episodic.runtime_providers import Clock, utc_now
 
 if typ.TYPE_CHECKING:
+    import datetime as dt
     import uuid
 
     from episodic.canonical.domain import Checkpoint
     from episodic.canonical.domain_enums import CheckpointAction, JsonMapping
+    from episodic.canonical.domain_generation import GenerationRun
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
 
-type Clock = cabc.Callable[[], dt.datetime]
 type UnitOfWorkFactory = cabc.Callable[[], CanonicalUnitOfWork]
 
 #: Event kind recorded with every accepted review decision.
@@ -69,11 +70,6 @@ class CheckpointResolvedError(CheckpointSubmissionError):
         self.checkpoint_id = checkpoint_id
 
 
-def _utc_now() -> dt.datetime:
-    """Return the current UTC timestamp."""
-    return dt.datetime.now(dt.UTC)
-
-
 @dc.dataclass(frozen=True, slots=True)
 class CheckpointSubmission:
     """Typed command for one human review decision.
@@ -113,6 +109,39 @@ class CheckpointSubmissionResult:
     checkpoint: Checkpoint
 
 
+async def _require_owned_run(
+    uow: CanonicalUnitOfWork,
+    submission: CheckpointSubmission,
+) -> GenerationRun:
+    """Return the parent run when the responder owns it."""
+    run = await uow.generation_runs.get_run(submission.run_id)
+    if run is None or run.actor != submission.responder:
+        raise RunUnavailableError(submission.run_id)
+    return run
+
+
+async def _require_child_checkpoint(
+    uow: CanonicalUnitOfWork,
+    submission: CheckpointSubmission,
+) -> Checkpoint:
+    """Return the created checkpoint belonging to the named parent run."""
+    checkpoint = await uow.generation_runs.get_checkpoint(submission.checkpoint_id)
+    if checkpoint is None or checkpoint.generation_run_id != submission.run_id:
+        raise CheckpointUnavailableError(submission.checkpoint_id)
+    if checkpoint.status.is_terminal():
+        raise CheckpointResolvedError(submission.checkpoint_id)
+    return checkpoint
+
+
+def _require_action_allowed(
+    checkpoint: Checkpoint,
+    action: CheckpointAction,
+) -> None:
+    """Reject an action the stored checkpoint does not offer."""
+    if action.value not in checkpoint.options:
+        raise CheckpointActionNotAllowedError(action)
+
+
 class CheckpointSubmissionService:
     """Record one review decision atomically with its response event.
 
@@ -129,7 +158,7 @@ class CheckpointSubmissionService:
         self,
         uow_factory: UnitOfWorkFactory,
         *,
-        clock: Clock = _utc_now,
+        clock: Clock = utc_now,
     ) -> None:
         """Store the unit-of-work factory and timestamp seam."""
         self._uow_factory = uow_factory
@@ -164,23 +193,10 @@ class CheckpointSubmissionService:
             If the checkpoint is already resolved.
         RunAlreadyTerminal
             If the parent run has already ended.
-        """
+        """  # ruff: ignore[docstring-extraneous-exception]  # Raised by the pre-write validation helper.
         responded_at = self._clock()
         async with self._uow_factory() as uow:
-            run = await uow.generation_runs.get_run(submission.run_id)
-            if run is None or run.actor != submission.responder:
-                raise RunUnavailableError(submission.run_id)
-            checkpoint = await uow.generation_runs.get_checkpoint(
-                submission.checkpoint_id
-            )
-            if checkpoint is None or checkpoint.generation_run_id != submission.run_id:
-                raise CheckpointUnavailableError(submission.checkpoint_id)
-            if checkpoint.status.is_terminal():
-                raise CheckpointResolvedError(submission.checkpoint_id)
-            if submission.action.value not in checkpoint.options:
-                raise CheckpointActionNotAllowedError(submission.action)
-            if run.status.is_terminal():
-                raise RunAlreadyTerminal(submission.run_id)
+            await self._require_submittable(uow, submission)
             await self._stage_response(uow, submission, responded_at)
             resolved = await uow.generation_runs.respond_to_checkpoint(
                 submission.checkpoint_id,
@@ -193,6 +209,18 @@ class CheckpointSubmissionService:
             )
             await uow.commit()
         return CheckpointSubmissionResult(resolved)
+
+    @staticmethod
+    async def _require_submittable(
+        uow: CanonicalUnitOfWork,
+        submission: CheckpointSubmission,
+    ) -> None:
+        """Reject a submission before any write is staged."""
+        run = await _require_owned_run(uow, submission)
+        checkpoint = await _require_child_checkpoint(uow, submission)
+        _require_action_allowed(checkpoint, submission.action)
+        if run.status.is_terminal():
+            raise RunAlreadyTerminal(submission.run_id)
 
     @staticmethod
     async def _stage_response(

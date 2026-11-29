@@ -8,7 +8,7 @@ of when a scheduling failure becomes a terminal run.
 """
 
 import collections.abc as cabc
-import datetime as dt
+import dataclasses as dc
 import typing as typ
 
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
@@ -18,29 +18,38 @@ from episodic.generation.launcher import (
     GenerationRunAdmissionError,
     GenerationRunLauncher,
 )
+from episodic.runtime_providers import Clock, utc_now
 
 if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
 
-type Clock = cabc.Callable[[], dt.datetime]
 type UnitOfWorkFactory = cabc.Callable[[], CanonicalUnitOfWork]
 
 
-def _utc_now() -> dt.datetime:
-    """Return the current UTC timestamp."""
-    return dt.datetime.now(dt.UTC)
+@dc.dataclass(frozen=True, slots=True)
+class LaunchFailure:
+    """A scheduling failure to record on a persisted run.
+
+    Attributes
+    ----------
+    message
+        Failure detail retained on the run.
+    category
+        Stable failure classification such as ``launcher.overloaded``.
+    """
+
+    message: str
+    category: str
 
 
-# pylint: disable-next=too-many-arguments  # Independent failure-reporting inputs.
-async def record_launch_failure(  # ruff: ignore[too-many-arguments]  # Independent failure-reporting inputs.
+async def record_launch_failure(
     uow_factory: UnitOfWorkFactory,
     run_id: uuid.UUID,
+    failure: LaunchFailure,
     *,
-    error_message: str,
-    error_category: str,
-    clock: Clock = _utc_now,
+    clock: Clock = utc_now,
 ) -> None:
     """Mark a run failed for a scheduling failure, ignoring terminal runs.
 
@@ -50,10 +59,8 @@ async def record_launch_failure(  # ruff: ignore[too-many-arguments]  # Independ
         Callable producing the recording transaction.
     run_id
         Persisted run whose scheduling failed.
-    error_message
-        Failure detail retained on the run.
-    error_category
-        Stable failure classification such as ``launcher.overloaded``.
+    failure
+        Failure detail and its stable classification.
     clock
         UTC timestamp seam for the terminal timestamp.
     """
@@ -66,8 +73,8 @@ async def record_launch_failure(  # ruff: ignore[too-many-arguments]  # Independ
                     status=GenerationRunStatus.FAILED,
                     current_node=None,
                     ended_at=now,
-                    error_message=error_message,
-                    error_category=error_category,
+                    error_message=failure.message,
+                    error_category=failure.category,
                 ),
             )
         except RunAlreadyTerminal, RunNotFound:
@@ -81,7 +88,7 @@ async def launch_pending_run(
     run: GenerationRun,
     *,
     launcher: GenerationRunLauncher,
-    clock: Clock = _utc_now,
+    clock: Clock = utc_now,
 ) -> None:
     """Offer a pending run to the launcher, recording scheduling failures.
 
@@ -113,8 +120,7 @@ async def launch_pending_run(
         await record_launch_failure(
             uow_factory,
             run.id,
-            error_message=str(exc),
-            error_category="launcher.overloaded",
+            LaunchFailure(message=str(exc), category="launcher.overloaded"),
             clock=clock,
         )
         raise
@@ -122,8 +128,7 @@ async def launch_pending_run(
         await record_launch_failure(
             uow_factory,
             run.id,
-            error_message=str(exc),
-            error_category="launcher.scheduling",
+            LaunchFailure(message=str(exc), category="launcher.scheduling"),
             clock=clock,
         )
         raise
