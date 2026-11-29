@@ -6,6 +6,7 @@ import typing as typ
 import falcon
 
 from episodic.api.errors import map_source_intake_error
+from episodic.api.generation_serializers import serialize_generation_run
 from episodic.api.helpers import parse_uuid, require_payload_dict
 from episodic.api.resources.generation_runs_create_support import (
     _CreateGenerationRun,
@@ -60,23 +61,6 @@ __all__ = [
     "GenerationRunsResource",
 ]
 
-_GENERATION_RUN_OPERATION = "generation_run.create"
-_DEFAULT_MAX_SOURCE_COUNT = 32
-
-
-import datetime as dt
-import uuid
-from episodic.api.generation_serializers import serialize_generation_run
-
-"""Falcon resources for no-QA generation-run creation and polling."""
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-    import uuid
-    from episodic.api.types import UowFactory
-    from episodic.generation.launcher import GenerationRunLauncher
-    from episodic.observability import SpanHandle, TracerPort
-__all__ = [
-]
 _GENERATION_RUN_OPERATION = "generation_run.create"
 _DEFAULT_MAX_SOURCE_COUNT = 32
 

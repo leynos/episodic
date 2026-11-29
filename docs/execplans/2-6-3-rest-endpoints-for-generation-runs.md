@@ -251,8 +251,8 @@ lines. This is recorded for reviewer acceptance and does not alter an approved
 architectural decision.
 
 These proposed decisions are recorded in
-[ADR-033](../adrs/adr-0033-generation-run-rest-completion.md) and signposted from
-the API and system designs. They become approved design when this plan is
+[ADR-033](../adrs/adr-0033-generation-run-rest-completion.md) and signposted
+from the API and system designs. They become approved design when this plan is
 accepted. No standalone Terms of Reference exists for this task.
 
 ## Outcomes & retrospective
