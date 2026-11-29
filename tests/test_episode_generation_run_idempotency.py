@@ -367,3 +367,29 @@ async def _stored_configuration(
     """Return the configuration of the most recent persisted run."""
     records = await run_records(session_factory)
     return records[-1].configuration
+
+
+@pytest.mark.parametrize("field", ["prompt_overrides", "budget_hints"])
+@pytest.mark.asyncio
+async def test_durable_reuse_compares_json_meaning_type_sensitively(
+    session_factory: async_sessionmaker[AsyncSession],
+    field: str,
+) -> None:
+    """A boolean and an integer are different request meanings after expiry."""
+    seeded = await seed_regenerable_episode(session_factory)
+    first_payload = episode_payload(**{field: {"nested": [True]}})
+    changed_payload = episode_payload(**{field: {"nested": [1]}})
+    async with regeneration_client(
+        session_factory, launcher=RecordingLauncher()
+    ) as client:
+        first = await post_episode_run(client, seeded.episode_id, payload=first_payload)
+        await expire_episode_record(session_factory, key="episode-key")
+        changed = await post_episode_run(
+            client, seeded.episode_id, payload=changed_payload
+        )
+
+    assert first.status_code == 202, first.text
+    assert changed.status_code == 409, changed.text
+    assert changed.json()["code"] == "generation_run_request_conflict", changed.text
+    runs = await count_records(session_factory, GenerationRunRecord)
+    assert runs == 2, "only the seeded predecessor and one regeneration run exist"

@@ -25,6 +25,7 @@ from episodic.api.resources.generation_runs_errors import (
     _generation_overloaded,
     _generation_prerequisite_conflict,
     _generation_run_request_conflict,
+    _launcher_unavailable,
     _require_generation_launcher,
 )
 from episodic.api.source_idempotency import (
@@ -42,6 +43,7 @@ from episodic.generation.run_creation import (
     EpisodeNotOwnedError,
     EpisodeRunCommand,
     EpisodeRunCreationService,
+    LauncherUnavailableError,
     RunPrerequisiteError,
     RunRequestConflictError,
 )
@@ -268,13 +270,17 @@ class EpisodeGenerationRunsResource:
     ) -> GenerationRun:
         """Create or reuse the durable run, mapping application conflicts."""
         try:
-            run = await self._service.create_or_reuse(command)
+            run = await self._service.create_or_reuse(
+                command, launcher_available=self._launcher is not None
+            )
         except EpisodeNotOwnedError as exc:
             raise _episode_runs_not_found(command.episode_id) from exc
         except RunPrerequisiteError as exc:
             raise _generation_prerequisite_conflict() from exc
         except RunRequestConflictError as exc:
             raise _generation_run_request_conflict() from exc
+        except LauncherUnavailableError as exc:
+            raise _launcher_unavailable() from exc
         span.set_attribute("run_id", str(run.id))
         return run
 

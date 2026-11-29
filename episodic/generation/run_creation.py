@@ -17,6 +17,12 @@ from episodic.canonical.domain import GenerationRun, GenerationRunStatus
 from episodic.canonical.domain_enums import IntakeState
 from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.canonical.generation_run_ports import RunFilters
+from episodic.canonical.idempotency_service import canonical_json_bytes
+from episodic.generation.run_scope import (
+    _scope_marker,
+    _with_scope_marker,
+    client_configuration,
+)
 from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
 if typ.TYPE_CHECKING:
@@ -33,9 +39,6 @@ type UnitOfWorkFactory = cabc.Callable[[], CanonicalUnitOfWork]
 EPISODE_CREATE_OPERATION = "generation_run.episode_create"
 #: Versioned prefix keeps the derived key bounded and recognisable.
 _DURABLE_KEY_PREFIX = "generation_run.episode_create.v1:"
-#: Server-owned configuration marker; never accepted from a request body.
-SCOPE_MARKER_KEY = "_episodic_generation_scope"
-_SCOPE_CREATION = "episode_regeneration"
 
 
 class EpisodeRunCreationError(Exception):
@@ -68,6 +71,15 @@ class RunRequestConflictError(EpisodeRunCreationError):
     def __init__(self, episode_id: uuid.UUID) -> None:
         """Record the target episode whose durable key collided."""
         super().__init__(f"generation-run request conflicts for episode: {episode_id}")
+        self.episode_id = episode_id
+
+
+class LauncherUnavailableError(EpisodeRunCreationError):
+    """Raised when fresh work would be created without a launcher."""
+
+    def __init__(self, episode_id: uuid.UUID) -> None:
+        """Record the target episode that has no launcher to run the work."""
+        super().__init__(f"generation launcher is not configured: {episode_id}")
         self.episode_id = episode_id
 
 
@@ -123,43 +135,6 @@ def durable_idempotency_key(episode_id: uuid.UUID, raw_key: str) -> str:
     return f"{_DURABLE_KEY_PREFIX}{digest}"
 
 
-def is_episode_regeneration_run(run: GenerationRun) -> bool:
-    """Return whether a stored run carries the episode-regeneration marker."""
-    return _scope_marker(run.configuration) is not None
-
-
-def client_configuration(configuration: JsonMapping) -> JsonMapping:
-    """Return run configuration without server-owned metadata."""
-    return {
-        key: value for key, value in configuration.items() if key != SCOPE_MARKER_KEY
-    }
-
-
-def _scope_marker(configuration: JsonMapping) -> JsonMapping | None:
-    """Return the recognized creation-scope marker, if one is present."""
-    raw_marker = configuration.get(SCOPE_MARKER_KEY)
-    if not isinstance(raw_marker, dict):
-        return None
-    marker = typ.cast("JsonMapping", raw_marker)
-    if marker.get("creation") != _SCOPE_CREATION:
-        return None
-    return marker
-
-
-def _with_scope_marker(
-    configuration: JsonMapping,
-    episode_id: uuid.UUID,
-) -> JsonMapping:
-    """Return configuration carrying the server-owned scope and target."""
-    return {
-        **configuration,
-        SCOPE_MARKER_KEY: {
-            "creation": _SCOPE_CREATION,
-            "episode_id": str(episode_id),
-        },
-    }
-
-
 def _source_association_matches(
     job: IngestionJob | None,
     episode_id: uuid.UUID,
@@ -207,7 +182,12 @@ class EpisodeRunCreationService:
         self._clock = clock
         self._uuid_factory = uuid_factory
 
-    async def create_or_reuse(self, command: EpisodeRunCommand) -> GenerationRun:
+    async def create_or_reuse(
+        self,
+        command: EpisodeRunCommand,
+        *,
+        launcher_available: bool = True,
+    ) -> GenerationRun:
         """Return the durable run for a request, creating it when absent.
 
         Durable reuse is resolved before fresh-source eligibility, so a retry
@@ -217,6 +197,10 @@ class EpisodeRunCreationService:
         ----------
         command
             Accepted client inputs plus the authenticated actor.
+        launcher_available
+            Whether the runtime can schedule fresh work. A false value lets an
+            existing run be reused but refuses to persist a new pending run
+            that no launcher could pick up.
 
         Returns
         -------
@@ -231,6 +215,8 @@ class EpisodeRunCreationService:
             If the owned episode has no usable successful predecessor.
         RunRequestConflictError
             If the durable key resolves to a semantically different run.
+        LauncherUnavailableError
+            If fresh work would be created without a configured launcher.
         """  # ruff: ignore[docstring-extraneous-exception]  # Raised by the eligibility and matching helpers.
         durable_key = durable_idempotency_key(
             command.episode_id, command.idempotency_key
@@ -243,6 +229,8 @@ class EpisodeRunCreationService:
             if reused is not None:
                 self._require_matching_request(reused, command)
                 return reused
+            if not launcher_available:
+                raise LauncherUnavailableError(command.episode_id)
             source_bundle_id = await self._require_eligible_source(uow, command)
             proposed = self._pending_run(command, source_bundle_id)
             stored = await uow.generation_runs.create_run(
@@ -357,12 +345,25 @@ def _marker_matches(configuration: JsonMapping, episode_id: uuid.UUID) -> bool:
 
 
 def _accepted_inputs_match(run: GenerationRun, command: EpisodeRunCommand) -> bool:
-    """Return whether the run's accepted inputs still match the request."""
+    """Return whether the run's accepted inputs still match the request.
+
+    JSON values are compared through their canonical encodings, not Python
+    equality: Python treats ``True`` and ``1`` (and ``1`` and ``1.0``) as equal,
+    which would let a changed retry reuse a run whose request meaning differs.
+
+    Returns
+    -------
+    bool
+        True only when every accepted input still has the same canonical JSON
+        meaning.
+    """
     return (
         run.quality_mode is QualityMode.DRAFT_WITHOUT_QA
         and run.skip_qa_rationale == command.skip_qa_rationale
-        and client_configuration(run.configuration) == command.configuration
-        and run.budget_snapshot == command.budget_snapshot
+        and canonical_json_bytes(client_configuration(run.configuration))
+        == canonical_json_bytes(command.configuration)
+        and canonical_json_bytes(run.budget_snapshot)
+        == canonical_json_bytes(command.budget_snapshot)
     )
 
 

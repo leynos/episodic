@@ -25,8 +25,8 @@ from episodic.generation.run_creation import (
     EpisodeRunCreationService,
     RunPrerequisiteError,
     RunRequestConflictError,
-    is_episode_regeneration_run,
 )
+from episodic.generation.run_scope import is_episode_regeneration_run
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

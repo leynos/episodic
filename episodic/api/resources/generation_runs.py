@@ -42,11 +42,11 @@ from episodic.canonical.generation_persistence import (
 from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.canonical.source_intake_service import SourceIntakeError
 from episodic.generation.launcher import GenerationRunAdmissionError
-from episodic.generation.run_creation import is_episode_regeneration_run
 from episodic.generation.run_scheduling import (
     LaunchFailure,
     record_launch_failure,
 )
+from episodic.generation.run_scope import is_episode_regeneration_run
 from episodic.observability import NoopTracer
 from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 

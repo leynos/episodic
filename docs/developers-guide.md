@@ -2559,13 +2559,16 @@ scenario asserts one inference request across two identical creations, so a
 broken replay fails on the provider count rather than only on run identity.
 
 `tests/integration/test_checkpoint_submission_postgres.py` is opt-in and runs
-only when `EPISODIC_TEST_POSTGRES_DSN` names a dedicated disposable database.
-The fixture drops and recreates that database's `public` schema and applies
-Alembic head, so never point it at an application database. It covers the two
-schedules Py-PGlite cannot express: a submission waiting on the parent-run row
-lock while another transaction commits a terminal status, and two concurrent
-responses producing one winner and one conflict. Normal runs skip it; the
-broader concurrency tier remains roadmap item `2.6.7`.
+only when `EPISODIC_TEST_POSTGRES_DSN` names a PostgreSQL database. Its fixture
+creates a unique schema, applies Alembic head inside that schema through
+`search_path`, and drops only that schema afterwards; it never drops or
+migrates the database's `public` schema, so a shared database keeps its
+existing tables. The tests coordinate through `pg_locks` observations and an
+`asyncio.Barrier`, not timing sleeps: a submission is proven to be waiting on
+the parent-run row lock before the holder commits a terminal status, and two
+barrier-released submissions are proven to wait together before one wins. A
+normal PGlite run skips the file; the broader concurrency tier remains roadmap
+item `2.6.7`.
 
 There is no automatic scheduler for a pending run whose process died before
 launch: follow the existing documented manual recovery procedure. A failed

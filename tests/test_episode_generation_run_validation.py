@@ -1,10 +1,21 @@
 """Validation, eligibility, and scheduling tests for episode regeneration."""
 
+import datetime as dt
 import typing as typ
+import uuid
 
+import falcon
 import pytest
 
+from episodic.api.generation_serializers import serialize_generation_run
+from episodic.api.resources.generation_runs_create_support import (
+    _parse_create_request,
+)
+from episodic.api.source_idempotency import IdempotentResponse, _encode_outcome
 from episodic.canonical.domain import GenerationRunStatus, IntakeState
+from episodic.canonical.domain_generation import GenerationRun
+from episodic.canonical.generation_quality import QaStatus, QualityMode
+from episodic.canonical.idempotency_service import canonical_json_bytes
 from episodic.canonical.storage.generation_run_models import GenerationRunRecord
 from episodic.canonical.storage.source_intake_models import IdempotencyRecordModel
 from episodic.generation.launcher import GenerationRunAdmissionError
@@ -140,23 +151,6 @@ async def test_oversized_body_is_rejected_before_any_side_effect(
 
 
 @pytest.mark.asyncio
-async def test_maximum_size_body_fits_the_stored_response_budget(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """A canonical body just under 16 KiB still produces a storable response."""
-    seeded = await seed_regenerable_episode(session_factory)
-    payload = episode_payload(prompt_overrides={"notes": "x" * 15_500})
-    async with regeneration_client(
-        session_factory, launcher=RecordingLauncher()
-    ) as client:
-        response = await post_episode_run(client, seeded.episode_id, payload=payload)
-
-    assert response.status_code == 202, response.text
-    notes = response.json()["configuration"]["prompt_overrides"]["notes"]
-    assert len(notes) == 15_500, len(notes)
-
-
-@pytest.mark.asyncio
 async def test_episode_without_a_successful_predecessor_is_a_prerequisite(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -241,3 +235,77 @@ async def test_launcher_failures_are_classified_and_recorded(
         if record.error_category is not None
     }
     assert categories == {"launcher.overloaded", "launcher.scheduling"}, categories
+
+
+#: Largest accepted canonical request body, matching the endpoint contract.
+_MAX_REQUEST_BYTES = 16 * 1024
+#: Largest stored idempotency outcome, matching the transport helper.
+_MAX_OUTCOME_BYTES = 64 * 1024
+_BUDGET_RUN_ID = uuid.UUID("018f0c2a-0000-7000-8000-0000000000b1")
+_BUDGET_EPISODE_ID = uuid.UUID("018f0c2a-0000-7000-8000-0000000000b2")
+_BUDGET_SOURCE_ID = uuid.UUID("018f0c2a-0000-7000-8000-0000000000b3")
+_BUDGET_NOW = dt.datetime(2026, 8, 8, 9, 0, tzinfo=dt.UTC)
+
+
+def _encoded_outcome_size(payload: dict[str, object]) -> tuple[int, int]:
+    """Return the canonical request and stored outcome sizes for a payload."""
+    request = _parse_create_request(payload)
+    run = GenerationRun(
+        id=_BUDGET_RUN_ID,
+        episode_id=_BUDGET_EPISODE_ID,
+        source_bundle_id=_BUDGET_SOURCE_ID,
+        actor="principal-a",
+        status=GenerationRunStatus.PENDING,
+        current_node=None,
+        budget_snapshot=request.budget_snapshot,
+        configuration={
+            **request.configuration,
+            "_episodic_generation_scope": {
+                "creation": "episode_regeneration",
+                "episode_id": str(_BUDGET_EPISODE_ID),
+            },
+        },
+        created_at=_BUDGET_NOW,
+        updated_at=_BUDGET_NOW,
+        started_at=None,
+        ended_at=None,
+        error_message=None,
+        quality_mode=QualityMode.DRAFT_WITHOUT_QA,
+        qa_status=QaStatus.SKIPPED,
+        skip_qa_rationale=request.skip_qa_rationale,
+    )
+    response = IdempotentResponse(
+        falcon.HTTP_202,
+        serialize_generation_run(run),
+        location=f"/v1/generation-runs/{run.id}",
+        retry_after="1",
+    )
+    return (
+        len(canonical_json_bytes(payload)),
+        len(_encode_outcome(response)),
+    )
+
+
+def test_maximum_size_request_fits_the_stored_response_budget() -> None:
+    """A body at the accepted limit serializes inside the 64 KiB outcome budget."""
+    request_bytes, outcome_bytes = _encoded_outcome_size(
+        episode_payload(prompt_overrides={"notes": "x" * 15_500})
+    )
+
+    assert request_bytes <= _MAX_REQUEST_BYTES, request_bytes
+    assert outcome_bytes <= _MAX_OUTCOME_BYTES, outcome_bytes
+    assert outcome_bytes > request_bytes, (outcome_bytes, request_bytes)
+
+
+def test_escaped_maximum_request_fits_the_stored_response_budget() -> None:
+    """Escaping expansion at the request limit still fits the outcome budget.
+
+    ``U+00E9`` occupies two UTF-8 bytes, so 7,500 of them exercise a
+    multi-byte body near the 16 KiB request cap and its stored outcome.
+    """
+    request_bytes, outcome_bytes = _encoded_outcome_size(
+        episode_payload(prompt_overrides={"notes": "é" * 7_500})
+    )
+
+    assert request_bytes <= _MAX_REQUEST_BYTES, request_bytes
+    assert outcome_bytes <= _MAX_OUTCOME_BYTES, outcome_bytes

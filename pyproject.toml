@@ -1343,6 +1343,9 @@ reason = "Two dependency-injection constructors storing independent collaborator
 members = ["episodic/canonical/uploads.py", "episodic/canonical/idempotency.py"]
 reason = "Both domain modules import the shared non-empty text validator; the shared block is an import list."
 
+[[tool.duplication_gate.allow]]
+members = ["episodic/canonical/storage/history_repositories.py", "episodic/generation/run_creation.py"]
+reason = "Both modules import shared domain and runtime types for their own signatures; the shared block is an import list, not logic."
 [tool.hecate]
 root_packages = ["episodic"]
 default_rule_id = "ARCH001"

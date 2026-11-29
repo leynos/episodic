@@ -235,3 +235,30 @@ def test_first_terminal_transition_wins(transitions: list[str]) -> None:
     expected = _TERMINAL_STATUS[applied[0]]
     assert checkpoint.status is expected, (applied, checkpoint.status)
     assert checkpoint.responded_at == NOW, checkpoint.responded_at
+
+
+@pytest.mark.asyncio
+async def test_split_commit_negative_control_violates_the_rollback_invariant(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A split commit is observable, so the rollback assertions discriminate.
+
+    The positive rollback tests assert that neither write survives a failure.
+    This negative control commits the event alone and shows that the same
+    fresh-read assertions would detect it, rather than passing vacuously.
+    """
+    seeded = await commit_run_and_checkpoint(session_factory)
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        await uow.generation_runs.append_event(
+            seeded.run_id,
+            kind="checkpoint.responded",
+            payload={"checkpoint_id": str(seeded.checkpoint_id)},
+        )
+        await uow.commit()
+
+    checkpoint, kinds = await _read_state(
+        session_factory, seeded.run_id, seeded.checkpoint_id
+    )
+    assert checkpoint is not None, "the seeded checkpoint must exist"
+    assert checkpoint.status is CheckpointStatus.CREATED, checkpoint
+    assert kinds == ("checkpoint.responded",), kinds

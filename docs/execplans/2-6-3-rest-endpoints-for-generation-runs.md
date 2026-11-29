@@ -235,21 +235,19 @@ cannot share a key namespace; a deliberate collision is rejected in whichever
 order it arrives.
 
 2026-11-29, EP-M2/EP-M4 tolerance escalation: measured delivery has passed both
-of the plan's size limits. Excluding this ExecPlan, the finished diff against
-the baseline commit adds 5,402 net lines across 56 files (6,048 insertions, 646
-deletions). The EP-M1 and EP-M2 milestones each exceeded the 1,500-line
-per-milestone figure as well. The excess is concentrated in the verification
-obligations the plan itself requires: the V1-V6 finite cases, the fake-port
-policy tests, the live Vidai Mock scenarios, and the opt-in PostgreSQL test
-account for roughly 3,350 lines, while the mandated port, adapter, serializer,
-and HTTP-composition plumbing is most of the rest. The file count is driven by
-the plan's own 400-line ceiling: twelve of the new files are cohesive splits
-(`generation_checkpoint_ports`, `generation_run_queries`, `run_scheduling`,
-`generation_serializers`, `generation_metrics`, the two episode-creation test
-files, and the PostgreSQL test package) rather than new responsibilities. No
-schema migration, dependency, ownership rule, quality mode, workflow
-resumption, or launcher replacement has been added. Proposed change: raise the
-whole-implementation ceiling from 3,000 to 5,500 net added lines and the file
+of the plan's size limits. Measured against the rebased target `33e047a5`,
+excluding this ExecPlan, the finished diff adds 5,878 net lines across 59 files
+(6,632 insertions, 754 deletions). The EP-M1 and EP-M2 milestones each exceeded
+the 1,500-line per-milestone figure as well. The excess is concentrated in the
+verification obligations the plan itself requires: the V1-V6 finite cases, the
+fake-port policy tests, the live Vidai Mock scenarios, the Syrupy
+representations, and the opt-in PostgreSQL test account for the majority, while
+the mandated port, adapter, serializer, and HTTP-composition plumbing is most
+of the rest. The file count is driven by the plan's own 400-line ceiling: the
+new files are cohesive splits rather than new responsibilities. No schema
+migration, dependency, ownership rule, quality mode, workflow resumption, or
+launcher replacement has been added. Proposed change: raise the
+whole-implementation ceiling from 3,000 to 6,000 net added lines and the file
 cap from 45 to 65, and raise the per-milestone ceiling from 1,500 to 2,500
 lines. This is recorded for reviewer acceptance and does not alter an approved
 architectural decision.
@@ -296,9 +294,14 @@ that carries this record.
   `tests/canonical_storage/test_checkpoint_submission.py`,
   `tests/steps/test_generation_run_rest_steps.py`, and
   `tests/integration/test_checkpoint_submission_postgres.py` cover REST,
-  rollback, action membership, ownership, stale-state refresh, lock waiting,
-  and racing writers. V4 was discharged against a disposable PostgreSQL 17
-  database (`EPISODIC_TEST_POSTGRES_DSN`): 2 passed.
+  rollback, a split-commit negative control, action membership, ownership,
+  stale-state refresh, lock waiting, and racing writers. V4 was discharged
+  against a PostgreSQL 17 database: the fixture created and dropped a unique
+  schema, left `public` with zero tables, and the two tests passed with
+  `pg_locks` and barrier coordination.
+  `tests/test_generation_run_rest_snapshots.py` holds the Syrupy
+  representations for pending and terminal runs, the collection, a resolved
+  checkpoint, and the error envelope.
 - R4 (creation idempotency): replay, conflict, expiry, in-flight, pinned
   source, and cross-scope collision tests; the regeneration behavioural replay
   asserts exactly one inference request across two identical creations.
@@ -319,6 +322,20 @@ through the scrutineer role, with logs under `/tmp`:
 
 ### Retrospective
 
+- The hosted completeness assessment found a real retry defect: durable reuse
+  compared JSON-derived mappings with Python equality, so `true` and `1` were
+  the same request meaning after the HTTP record expired. Reuse now compares
+  canonical JSON encodings and a regression test discriminates the fix. The
+  near-limit HTTP acceptance test was also replaced by a serializer-and-encoder
+  budget proof after py-pglite intermittently failed a ~16 KiB JSONB write
+  under host load; the 413 over-limit path remains an HTTP test, and the
+  endpoint accepted the same maximum body whenever the database write
+  completed. The same assessment led to refusing a fresh run before persistence
+  when no launcher is configured, isolating the PostgreSQL fixture in a unique
+  schema instead of dropping `public`, coordinating its concurrency schedules
+  through `pg_locks` and an `asyncio.Barrier`, and adding the escape-heavy
+  response budget, split-commit negative control, and Syrupy representation
+  snapshots.
 - CodeScene's first hosted run failed on argument counts, method size, and
   complexity in the new modules. Selecting a fresh PR candidate against the
   moved base also exposed eighteen such findings locally. The response was a

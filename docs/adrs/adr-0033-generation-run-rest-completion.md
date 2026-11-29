@@ -71,11 +71,15 @@ Reject canonical request bodies larger than 16 KiB before any side effect. For
 fingerprint conflicts. After that response window, the durable run may be
 returned with its current serialized snapshot rather than the original response
 snapshot. Durable reuse for the same principal, operation, episode, and key
-must compare every stored client input before returning the run. The first
-run's source bundle remains pinned even if episode history changes. A reused
-pending run may be offered to the existing launcher, whose claim transition
-prevents duplicate execution. A reused running or terminal run is not
-relaunched.
+must compare every stored client input before returning the run, using the
+canonical JSON encoding rather than Python equality so that values such as
+`true` and `1` remain distinct request meanings. A fresh request is refused
+before persistence when no launcher is configured, so a 503 cannot leave a
+pending run that no worker will pick up; a stored response still replays
+without a launcher. The first run's source bundle remains pinned even if
+episode history changes. A reused pending run may be offered to the existing
+launcher, whose claim transition prevents duplicate execution. A reused running
+or terminal run is not relaunched.
 
 ### Submit review responses as one atomic application operation
 
@@ -100,9 +104,11 @@ Verification must include a targeted real-PostgreSQL test for the new
 parent-lock and checkpoint compare-and-set interaction. Py-PGlite remains
 useful for sequential persistence, rollback and validation, but cannot
 establish lock contention or concurrent writer ordering. Run the focused
-PostgreSQL test with the `slow` marker and isolated database specified by
-verification obligation V4 in the execution plan. The broader concurrency tier
-remains roadmap item `2.6.7`.
+PostgreSQL test with the `slow` marker and an isolated schema as specified by
+verification obligation V4 in the execution plan; the fixture never drops or
+migrates the database's `public` schema and coordinates lock waits through
+`pg_locks` rather than elapsed time. The broader concurrency tier remains
+roadmap item `2.6.7`.
 
 ## Alternatives considered
 

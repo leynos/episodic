@@ -8,7 +8,7 @@ run's review provenance.
 
 import typing as typ
 
-from episodic.generation.run_creation import client_configuration
+from episodic.generation.run_scope import client_configuration
 
 if typ.TYPE_CHECKING:
     import datetime as dt
