@@ -331,7 +331,7 @@ enables real-time visibility into generation progress.
     4.3.2; this slice adds durable review-checkpoint storage, the SQL adapter
     behind `GenerationRunPort`, and a gated lease-reclamation primitive. See
     [ADR 024](adrs/adr-0024-review-checkpoint-persistence.md).
-- [ ] 2.6.3. Implement REST endpoints for generation runs. Requires 2.6.1.
+- [x] 2.6.3. Implement REST endpoints for generation runs. Requires 2.6.1.
   - Implement `/v1/episodes/{episode_id}/generation-runs` (POST, GET).
   - Implement `/v1/generation-runs/{run_id}` (GET).
   - Implement `/v1/generation-runs/{run_id}/events` (GET) with pagination.
@@ -340,6 +340,11 @@ enables real-time visibility into generation progress.
   - Enforce idempotency-key support for run creation.
   - Validate hexagonal boundary tests passing.
   - See [Generation runs](episodic-tui-api-design.md#generation-runs).
+  - Completed 2026-11-29. Episode collection and regeneration reuse the pinned
+    source bundle; checkpoint responses and their events commit atomically. The
+    focused PostgreSQL 17 concurrency evidence is opt-in via
+    `EPISODIC_TEST_POSTGRES_DSN`; the broader concurrency tier remains item
+    2.6.7. See [ADR 033](adrs/adr-0033-generation-run-rest-completion.md).
 - [x] 2.6.4. Renumber the three ADR 015 documents and index the ADR set.
   - `adr-0032-cost-accounting-ports-and-pricing-engine.md`,
     `adr-0031-generation-run-port-split.md`, and

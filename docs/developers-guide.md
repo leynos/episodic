@@ -2439,6 +2439,10 @@ live in `episodic.canonical.generation_run_ports`.
 The port surface is intentionally split:
 
 - `GenerationRunRepository` creates, fetches, lists, and updates run state.
+  `list_runs` takes an optional `actor` filter, and `count_runs` applies the
+  same predicates without pagination, so an authorized page and its total
+  cannot disagree. `get_run_by_idempotency_key` resolves durable reuse before
+  creation policy runs. Both filters are applied in storage.
 - `GenerationEventLog` appends events and allocates per-run `EventSeq` values
   inside the adapter.
 - `event_page_minimum_sequence` owns the shared cursor, limit, and offset
@@ -2452,14 +2456,15 @@ The port surface is intentionally split:
   UUID providers, with production defaults and deterministic injection
   available to tests. `CanonicalUnitOfWork.generation_runs` no longer exposes
   this port — see `GenerationRunPort` below.
-- `GenerationCheckpointPort` creates checkpoints, reads them back, and records
-  reviewer responses through the `Checkpoint.respond(...)` domain transition.
-  `get_checkpoint` returns `None` for an unknown identifier, whereas
-  `list_checkpoints` raises `RunNotFound` for an unknown run and returns that
-  run's checkpoints in `(created_at, id)` order, oldest first. The listing
-  takes an optional `status` filter plus `limit`/`offset` paging, and rejects a
-  negative bound with `ValueError`. Both reads run inside the adapter's
-  `no_autoflush` boundary described under
+- `GenerationCheckpointPort`, declared in
+  `episodic.canonical.generation_checkpoint_ports`, creates checkpoints, reads
+  them back, and records reviewer responses through the
+  `Checkpoint.respond(...)` domain transition. `get_checkpoint` returns `None`
+  for an unknown identifier, whereas `list_checkpoints` raises `RunNotFound`
+  for an unknown run and returns that run's checkpoints in `(created_at, id)`
+  order, oldest first. The listing takes an optional `status` filter plus
+  `limit`/`offset` paging, and rejects a negative bound with `ValueError`. Both
+  reads run inside the adapter's `no_autoflush` boundary described under
   [Read purity and explicit flushing](#read-purity-and-explicit-flushing), so a
   caller may read while holding unflushed work.
 - `GenerationRunLeaseReclamationPort` declares `fail_expired_leases`, which
@@ -2493,6 +2498,78 @@ Migrations lead the code. `SqlAlchemyReviewCheckpointStore` writes
 been applied, so a deployment that ships the new code before running
 `alembic upgrade head` fails at its first checkpoint write. Apply migrations
 first; the application does not apply them itself.
+
+#### Generation-run REST composition
+
+The delivered REST surface has three inbound resources:
+
+- `episodic/api/resources/episode_generation_runs.py` owns
+  `GET` and `POST /v1/episodes/{episode_id}/generation-runs`.
+- `episodic/api/resources/generation_runs.py` owns initial creation from a
+  ready ingestion job and re-exports the polling resources.
+- `episodic/api/resources/generation_run_checkpoints.py` owns
+  `POST /v1/generation-runs/{run_id}/checkpoint`.
+
+Framework-free policy lives under `episodic/generation/`:
+
+- `run_creation.py` derives the durable key, validates durable reuse against
+  every accepted input, checks fresh eligibility, and persists the pending run.
+  Durable reuse is resolved before eligibility, so a retry keeps its pinned
+  source after the episode pointer moves. The server-owned creation-scope
+  marker in the run's configuration is stripped by
+  `episodic/api/generation_serializers.py` before serialization.
+- `run_scheduling.py` owns the shared launch policy: a pending run is offered
+  to the launcher, an admission rejection is recorded as `launcher.overloaded`,
+  and any other scheduling fault as `launcher.scheduling`. Ingestion creation
+  and regeneration call the same helper.
+- `checkpoint_submission.py` stages a `checkpoint.responded` event, applies
+  the checkpoint's compare-and-set transition, and commits once. It is the only
+  place that ties a review decision to its event.
+
+`episodic/api/generation_metrics.py` keeps the route instrumentation out of
+`app.py`. Operation labels are constants; request identifiers, payloads,
+reviewer notes, patches, and raw idempotency keys must never become labels or
+log fields.
+
+The locking run read in `SqlAlchemyGenerationRunStore._require_mutable_run` sets
+`populate_existing=True`. Without it, a request that already loaded the run
+could decide terminal status from a stale identity-map copy. The checkpoint
+store's compare-and-set remains the arbiter for the checkpoint row; the run
+lock orders submissions for one parent.
+
+Run the focused suites while iterating:
+
+```shell
+uv run pytest tests/test_episode_generation_run_api.py \
+  tests/test_episode_generation_run_properties.py
+uv run pytest tests/test_episode_generation_run_idempotency.py \
+  tests/test_episode_generation_run_validation.py
+uv run pytest tests/test_episode_generation_run_creation_service.py
+uv run pytest tests/test_generation_run_checkpoint_api.py \
+  tests/canonical_storage/test_checkpoint_submission.py
+uv run pytest tests/steps/test_generation_run_rest_steps.py \
+  tests/steps/test_generation_run_regeneration_steps.py
+```
+
+The regeneration behavioural scenarios need a local Vidai Mock binary on
+`PATH`; the shared harness described under
+[Behavioural inference harness](#behavioural-inference-harness) owns its
+lifecycle, and a missing binary skips locally and fails under `CI`. The replay
+scenario asserts one inference request across two identical creations, so a
+broken replay fails on the provider count rather than only on run identity.
+
+`tests/integration/test_checkpoint_submission_postgres.py` is opt-in and runs
+only when `EPISODIC_TEST_POSTGRES_DSN` names a dedicated disposable database.
+The fixture drops and recreates that database's `public` schema and applies
+Alembic head, so never point it at an application database. It covers the two
+schedules Py-PGlite cannot express: a submission waiting on the parent-run row
+lock while another transaction commits a terminal status, and two concurrent
+responses producing one winner and one conflict. Normal runs skip it; the
+broader concurrency tier remains roadmap item `2.6.7`.
+
+There is no automatic scheduler for a pending run whose process died before
+launch: follow the existing documented manual recovery procedure. A failed
+replay-response write never justifies creating a second run identifier.
 
 #### Review-checkpoint observability
 

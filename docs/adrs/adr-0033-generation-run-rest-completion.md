@@ -2,7 +2,10 @@
 
 ## Status
 
-Proposed for roadmap item `2.6.3`; pending implementation review.
+Accepted, 2026-11-29. Implemented for roadmap item `2.6.3` in commits
+`f1d0030b`, `d90eadfe`, and `f03cb164`; the delivery record and verification
+evidence are in the
+[execution plan](../execplans/2-6-3-rest-endpoints-for-generation-runs.md).
 
 ## Context
 
@@ -19,7 +22,7 @@ checkpoint retrieval and compare-and-set response transitions. REST integration
 must preserve their hexagonal boundary, authenticated ownership, durable
 idempotency and atomic persistence behaviour.
 
-## Proposed decision
+## Decision
 
 ### Keep initial creation and episode regeneration distinct
 

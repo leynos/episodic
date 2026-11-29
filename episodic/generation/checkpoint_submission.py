@@ -3,7 +3,7 @@
 One unit of work stages the ``checkpoint.responded`` event first, then applies
 the checkpoint's existing compare-and-set response transition, and commits
 both. The event append takes the parent-run lock before the checkpoint
-transition, so submissions for one run serialise: either the response and its
+transition, so submissions for one run serialize: either the response and its
 event are both durable, or neither is.
 """
 

@@ -135,7 +135,7 @@ def client_configuration(configuration: JsonMapping) -> JsonMapping:
 
 
 def _scope_marker(configuration: JsonMapping) -> JsonMapping | None:
-    """Return the recognised creation-scope marker, if one is present."""
+    """Return the recognized creation-scope marker, if one is present."""
     raw_marker = configuration.get(SCOPE_MARKER_KEY)
     if not isinstance(raw_marker, dict):
         return None
