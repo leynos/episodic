@@ -292,6 +292,16 @@ inference budget on a branch that cannot pass.
   private reconciliation deadline, an injectable source loader, narrow
   per-stage runtime protocols, an explicit claim-token return, and a split
   failure command.
+- [x] (2026-11-29) Eleventh round: the 2026-11-27 CodeRabbit review at
+  `de88915f`. Cancellation writes are deduplicated by proof, so a duplicate
+  attempt's pending write no longer suppresses a durable owner (D27). D22's
+  conflict/in-flight precondition is restored for the in-work path, with the
+  pure validator as its one call, and keyed `qa_gated` conflict, in-flight,
+  malformed-budget and gated-rationale cases now pin it. The graph's metrics
+  sink and monotonic clock are required and wired from `create_app_from_env`,
+  with composition-root tests proving the sink and clock are the runtime's. The
+  developer guide, ADR 0029 and the system design record the claim-token
+  authority, the bounded shutdown and the new internal interfaces.
 - [x] (2026-11-27) Tenth round: the 2026-11-27 CodeRabbit findings. The
   cancellation-write timeout is read live; the run session reports QA
   observations and the launcher records them after the run; failure
@@ -879,6 +889,24 @@ accepted in EP-M6. D13 records the review itself.
     write; only `_cancelled_run_ids` (recorded writes) deduplicates
     unconditionally.
   - Date/Author: 2026-11-23, implementation agent.
+- **Decision D27: deduplicate cancellation writes by attempt proof, and wire
+  the graph's observation from the composition root.**
+  - The cancellation-write bookkeeping keys pending writes on
+    `(run_id, proof)`, not on the run alone. A duplicate attempt with a
+    different proof cannot terminate the run, so its pending write must not
+    discard the durable owner's write simply because the owner has not yet had
+    a token returned; only a second write for the same proof is suppressed.
+    Shutdown's retry with a fresh `RunClaim` carries a new proof and therefore
+    does not suppress either, which leaves the store's terminal-claim gate as
+    the one authority check.
+  - `LangGraphContentGenerationGraph` and `ContentGenerationContext` require
+    `metrics` and `monotonic_clock`; a composition root that forgets them now
+    fails at construction. `create_app_from_env` passes the sink from
+    `configure_structured_observability` and the same `PerfCounterClock`
+    instance it gives `ApiDependencies`, so the API and the graph share one
+    clock source. Tests in `tests/test_runtime_generation_graph_wiring.py`
+    prove the identity and that one evaluation reaches the configured sink.
+  - Date/Author: 2026-11-29, implementation agent.
 - **Decision D26: record QA observations after the run, from the launcher.**
   - `_LauncherRunSession` reports `QaBypassed` and `QaConcluded` observations;
     it holds no metrics sink and names no metric. The launcher records them
@@ -2369,7 +2397,7 @@ Record the following here as each milestone completes:
   ambrleaks, Skylos, df12-duplication), `make test` (2,448 passed, 1 skipped,
   82 snapshots), `make check-migrations`, `make markdownlint` and `make nixie`.
   At the current head (see the integration record below) the suite reports
-  2,776 passed, 7 skipped and 84 snapshots. The INV-8 comparison is
+  2,797 passed, 8 skipped and 84 snapshots. The INV-8 comparison is
   `git diff --stat` over the characterization snapshot and
   `tests/features/no_qa_generation_slice.feature` since `d6876cba`: the feature
   file is unchanged, and the snapshot differs only by the two D9 span
@@ -2480,8 +2508,8 @@ Reproducible non-vacuity evidence, measured on this tree:
     187 passed.
 - Coverage counters: at `eac73e3b`, `make lint`'s interrogate stage reported
   100% docstring coverage over 7,364 definitions and pytest reported 2,448
-  passed, 1 skipped and 82 snapshots. At the current head it reports 8,008
-  definitions and 2,776 passed, 7 skipped and 84 snapshots. The extra skips are
+  passed, 1 skipped and 82 snapshots. At the current head it reports 8,086
+  definitions and 2,797 passed, 8 skipped and 84 snapshots. The extra skips are
   the DSN-gated real-PostgreSQL claim races.
 - INV-8:
   `git diff --stat d6876cba HEAD -- tests/features/no_qa_generation_slice.feature`

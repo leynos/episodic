@@ -209,3 +209,52 @@ detail without changing the decision:
 - `docs/episodic-podcast-generation-system-design.md`, "Content Generation
   Graph".
 - `docs/episodic-tui-api-design.md`, "Generation runs" and the event catalogue.
+
+## Addendum: claim-token authority and bounded shutdown (2026-11-29)
+
+The decisions below were taken while implementing roadmap item `4.4.1`. They
+refine D1 to D12 without replacing them.
+
+- **D23: authorize and reconcile claims with a unique proof.** A
+  pending-to-running claim stores a per-attempt UUID in the nullable
+  `generation_runs.claim_token` column (revision `20261123_000019`). Every
+  terminal write names that proof through
+  `GenerationRunStatusUpdate.claim_token`, and both store adapters compare it
+  under the store lock, the SQL adapter under its row lock. `RunClaimMismatch`
+  refuses a terminal write that omits the proof or names a different one. A run
+  with no stored claim has no owner to check, so an internal path may still
+  terminate it.
+- **D19: keep the launcher the only writer, authorized by a claim rather than
+  a task name.** The graph's nodes reach run state only through
+  `_LauncherRunSession`, the single `ContentGenerationSteps` implementation, so
+  every status and event write still comes from the injected launcher
+  components. Two launchers in one process can target the same run id, so a
+  task name cannot prove ownership; the claim token decides which invocation
+  may write.
+- **D24: bound the cancellation and reconciliation waits.** Cancellation
+  writes are shielded so a second cancellation cannot lose them, and shutdown
+  bounds each wait. `DEFAULT_CANCELLATION_WRITE_TIMEOUT_SECONDS = 10.0` is in
+  `episodic/generation/launcher_scheduling.py`, and
+  `DEFAULT_RECONCILE_TIMEOUT_SECONDS = 10.0` is in
+  `episodic/generation/launcher_claim.py`. A write that misses its deadline is
+  abandoned rather than cancelled, so it can still land, and each miss
+  increments `generation_run_cancellation_write_timeouts_total`. A
+  reconciliation that misses its deadline is not adopted, so the failure path
+  must confirm the stored proof itself before it writes.
+- **D25: resolve the failure authority inside the failure transaction, and
+  publish QA metrics only after the terminal write commits.** A failure write
+  compares the durable `claim_token_for(run_id)` with the attempt's proof
+  inside its own unit of work, so it opens no nested unit of work. QA outcome
+  and gate metrics are observed only after the terminal write succeeds, so a
+  rolled-back write emits no verdict.
+- **D26: report QA observations from the run session and record them from the
+  launcher.** `_LauncherRunSession` appends `QaBypassed` and `QaConcluded`
+  observations, and the launcher records them in a `finally` once the graph has
+  finished, so every observation follows its committed write. The no-QA
+  characterization snapshot changes only by moving the bypass counter after the
+  terminal counter; its names, labels, and values are unchanged.
+- **Port consequences.** `claim_run_for_execution` takes an `ExecutionClaim`
+  that carries the proof; `claim_token_for` reads the stored proof;
+  `GenerationRunStatusUpdate` carries an optional `claim_token`; and both store
+  adapters apply `require_terminal_claim` from
+  `episodic/canonical/generation_run_terminal_claim.py`.

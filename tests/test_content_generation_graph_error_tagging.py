@@ -20,6 +20,7 @@ from episodic.canonical.generation_graph_ports import (
 )
 from episodic.canonical.generation_quality import QualityMode
 from episodic.canonical.generation_routing import GenerationTerminal, QualityVerdict
+from episodic.observability import NoopValueMetrics, PerfCounterClock
 from episodic.orchestration.content_generation import (
     LangGraphContentGenerationGraph,
 )
@@ -54,7 +55,9 @@ async def test_error_tagged_pass_escalates() -> None:
         QualityEvaluatorSet(
             (_ErrorTaggedPassEvaluator(),),
             evaluator_timeout_seconds=_TIMEOUT_SECONDS,
-        )
+        ),
+        metrics=NoopValueMetrics(),
+        monotonic_clock=PerfCounterClock(),
     )
     steps = RecordingSteps()
     terminal = await graph.run(
@@ -105,7 +108,9 @@ async def test_timeout_cannot_be_escaped_by_swallowing_cancellation() -> None:
         QualityEvaluatorSet(
             (_CancellationSwallowingEvaluator(),),
             evaluator_timeout_seconds=0.01,
-        )
+        ),
+        metrics=NoopValueMetrics(),
+        monotonic_clock=PerfCounterClock(),
     )
     steps = RecordingSteps()
     terminal = await graph.run(

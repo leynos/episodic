@@ -24,7 +24,11 @@ from episodic.canonical.generation_graph_ports import (
 )
 from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
-from episodic.observability import RecordingTracer
+from episodic.observability import (
+    NoopValueMetrics,
+    PerfCounterClock,
+    RecordingTracer,
+)
 from episodic.orchestration import LangGraphContentGenerationGraph
 from tests._content_graph_fakes import RecordingSteps
 from tests.generation_run_launcher_read_fault_support import (
@@ -126,10 +130,14 @@ async def test_cancelling_one_runner_preserves_another_run_task() -> None:
     blocking = BlockingQualityEvaluator()
     releasable = ReleasableQualityEvaluator()
     first = LangGraphContentGenerationGraph(
-        QualityEvaluatorSet((blocking,), evaluator_timeout_seconds=30.0)
+        QualityEvaluatorSet((blocking,), evaluator_timeout_seconds=30.0),
+        metrics=NoopValueMetrics(),
+        monotonic_clock=PerfCounterClock(),
     )
     second = LangGraphContentGenerationGraph(
-        QualityEvaluatorSet((releasable,), evaluator_timeout_seconds=5.0)
+        QualityEvaluatorSet((releasable,), evaluator_timeout_seconds=5.0),
+        metrics=NoopValueMetrics(),
+        monotonic_clock=PerfCounterClock(),
     )
     first_steps = RecordingSteps()
     second_steps = RecordingSteps()

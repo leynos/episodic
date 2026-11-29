@@ -1057,6 +1057,32 @@ flowchart TD
     I --> E3((End))
 ```
 
+### Generation-run claim ownership and shutdown boundary
+
+One launcher invocation owns a run through a `RunClaim` that carries a
+per-attempt proof. The proof is stored on the run as
+`generation_runs.claim_token`, and a terminal write names it, so a run has one
+writer whose authority the store can check.
+
+The store, not only the launcher, enforces that ownership. Both generation-run
+adapters compare the token named by `GenerationRunStatusUpdate.claim_token`
+with the stored claim under their lock and refuse an absent or different proof
+with `RunClaimMismatch`, so a losing or foreign writer cannot terminate a run.
+A run with no stored claim has no owner to check, so an internal path may still
+terminate it.
+
+Cancellation is persisted as a terminal failure. The write is shielded so a
+second cancellation cannot lose it, and it is bounded by a default 10-second
+deadline during shutdown; a write that misses the deadline is abandoned and
+counted, not cancelled, so it can still land. The claim path's reconciliation
+after a cancelled claim commit has its own default 10-second deadline, so
+shutdown cannot hang on a stalled database call, and a reconciliation that
+misses it is not adopted.
+
+Failure writes are terminal-only. The failure authority is resolved inside the
+failure transaction, and the committed failure is observed in metrics and logs
+only after the write commits, so a rolled-back write emits nothing.
+
 ### Source-to-script vertical slice
 
 ADR 009 defines the first end-to-end REST slice that proves uploaded source

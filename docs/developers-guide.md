@@ -2810,8 +2810,9 @@ the same graph can be driven by the launcher or by a test double.
   launcher is reported ahead of a reused key and a missing launcher is a `503`.
   A keyed `qa_gated` request validates inside the idempotent work, so a
   rejected request releases its key and a stored `202` still replays after the
-  capability is withdrawn; a conflict reports its `409` without a second
-  validation pass.
+  capability is withdrawn. A conflict or in-flight outcome validates through
+  the same `prepare_request` precondition before its `409`, so a malformed body
+  still reports its `400`, while an acquired request validates once in the work.
 - **Launcher components.** `GenerationRunClaimer` (`launcher_claim.py`)
   claims and hydrates; `GenerationRunPersistence` (`launcher_persistence.py`)
   owns the draft, evaluation-start and success writes;
@@ -2855,6 +2856,65 @@ the same graph can be driven by the launcher or by a test double.
   timeout predicts inconclusive results and QA escalations, and a rising
   `verdict="inconclusive"` share alongside it points at the evaluator rather
   than at draft quality.
+
+### Generation-run interfaces added by 4.4.1
+
+- **Execution claims.** `claim_run_for_execution(run_id, claim)` and
+  `claim_token_for(run_id)` are declared on `GenerationRunRepository` in
+  `episodic/canonical/generation_run_ports.py`. The first is the
+  pending-to-running compare-and-set: it returns `None` when another claimant
+  already won, raises `RunAlreadyTerminal` for a terminal run and `RunNotFound`
+  for a missing one, and otherwise records the claim's node, start time, lease,
+  and per-attempt `claim_token`. The second returns the stored proof, or `None`
+  when the run holds no claim. `ExecutionClaim` itself is defined in
+  `episodic/canonical/generation_claim.py`.
+- **Status updates.** `apply_status_update(run, update)` lives in
+  `episodic/canonical/domain_generation.py` and is re-exported from
+  `episodic.canonical.domain`. Both store adapters resolve a
+  `GenerationRunStatusUpdate` through it before writing:
+  `episodic/canonical/storage/generation_runs.py` and
+  `episodic/canonical/adapters/generation_runs.py`. The `UNCHANGED` sentinel in
+  `update.qa_status` keeps the persisted QA status. The resolved run is rebuilt
+  with `dataclasses.replace`, so `GenerationRun.__post_init__` re-validates it
+  before any write.
+- **Scheduling.** `episodic/api/resources/generation_runs_scheduling.py`
+  provides `SchedulingContext(uow_factory, clock)`,
+  `create_and_schedule_run(create_run, launcher, span, context)` and
+  `mark_launch_failed(context, run_id, *, error_message, error_category)`. Run
+  creation failures propagate unchanged. A launcher admission refusal becomes
+  the overloaded error only after the persisted run is marked terminal, so a
+  run that was never scheduled cannot stay pending. Any other failure while
+  scheduling the persisted run marks it terminal before propagating.
+- **Run observations.** `episodic/generation/launcher_observations.py` defines
+  `QaBypassed(quality_mode)`, `QaConcluded(verdict, evaluations)` and
+  `record_run_observations(metrics, observations)`. `_LauncherRunSession`
+  reports these observations, and the launcher records them in a `finally`
+  after the graph finishes, so every observation follows the committed write it
+  describes.
+- **Idempotency precondition.** `run_idempotent` in
+  `episodic/api/source_idempotency.py` accepts an optional `precondition`. It
+  runs after a stored replay has been ruled out and before a conflict or
+  in-flight outcome is reported, so a reused key cannot turn a malformed body
+  into a `409` while a completed replay still returns its stored response. It
+  never runs for a newly acquired record: the work validates, so a rejection
+  can release the key.
+- **Episode ownership.** `read_owned_episode_and_run(uow, episode_id, actor)`
+  in `episodic/api/episode_access.py` resolves an episode and its producing run
+  only when the run's actor equals `actor`, and returns `None` for an unknown
+  actor, episode, or run. It reads through the repositories, which do not
+  flush, so the check cannot turn a caller's staged work into a write.
+  `read_owned_episode` is the episode-only wrapper.
+- **Request-rule ordering.** `RequestRuleOrder`,
+  `_request_rule_order(request, idempotency_key)`, and
+  `prepare_request(submission, *, accepted_quality_modes, resolve_launcher)`
+  live in `episodic/api/resources/generation_runs_create_support.py`. The
+  ordering has three cases: a keyless request, in any quality mode, runs its
+  rules before idempotency; a keyed `draft_without_qa` request also runs them
+  before idempotency; and a keyed `qa_gated` request runs them inside the
+  idempotent work. `prepare_request` is the one validation call per path.
+  `validate_for_conflict` wraps it for the in-work path's conflict and
+  in-flight outcomes, so a malformed body still reports its `400` rather than a
+  `409`, and an acquired request validates once in the work.
 
 ### Manual recovery of expired generation-run leases
 

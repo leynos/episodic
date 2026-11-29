@@ -56,7 +56,7 @@ async def run_idempotent(
     *,
     context: IdempotencyContext,
     work: cabc.Callable[[], cabc.Awaitable[IdempotentResponse]],
-    precondition: cabc.Callable[[], None] | None = None,
+    precondition: cabc.Callable[[], object] | None = None,
 ) -> IdempotentResponse:
     """Run HTTP work once or return a stored adapter-level replay outcome.
 
@@ -64,7 +64,9 @@ async def run_idempotent(
     a conflict or in-flight outcome is reported. Request-shape errors therefore
     keep their precedence over a reused key, while a completed replay still
     returns its stored response. It is not applied to a newly acquired record:
-    the work itself validates, so a rejection can release the record.
+    the work itself validates, so a rejection can release the record. Its
+    return value is ignored, so a caller can pass a validation function that
+    returns its prepared result.
 
     Returns
     -------

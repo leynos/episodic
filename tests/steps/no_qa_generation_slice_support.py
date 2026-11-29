@@ -18,6 +18,7 @@ from episodic.llm.openai_adapter import (
     OpenAICompatibleLLMAdapter,
     OpenAICompatibleLLMConfig,
 )
+from episodic.observability import NoopValueMetrics, PerfCounterClock
 from episodic.orchestration import LangGraphContentGenerationGraph
 from tests.fixtures.api import build_api_dependencies
 from tests.steps.vidaimock_harness import (
@@ -238,7 +239,11 @@ def configure_vidaimock(context: NoQaGenerationSliceContext, tmp_path: Path) -> 
             llm=context.llm_adapter,
             config=LLMDraftScriptGeneratorConfig(model="valid-draft"),
         ),
-        content_graph=LangGraphContentGenerationGraph(QualityEvaluatorSet(())),
+        content_graph=LangGraphContentGenerationGraph(
+            QualityEvaluatorSet(()),
+            metrics=NoopValueMetrics(),
+            monotonic_clock=PerfCounterClock(),
+        ),
     )
     context.dependencies = dc.replace(dependencies, launcher=context.launcher)
 

@@ -20,10 +20,8 @@ from episodic.canonical.generation_routing import (
     QualityBranch,
     QualityVerdict,
 )
-from episodic.observability import (
+from episodic.observability import (  # ruff: ignore[typing-only-first-party-import]  # Dataclass annotations are evaluated at runtime.
     MonotonicClockPort,
-    NoopValueMetrics,
-    PerfCounterClock,
     ValueMetricsPort,
 )
 
@@ -86,9 +84,9 @@ class ContentGenerationContext:
 
     steps: ContentGenerationSteps
     evaluator_set: QualityEvaluatorSet
+    metrics: ValueMetricsPort
+    monotonic_clock: MonotonicClockPort
     task_registry: RunTaskRegistry = dc.field(default_factory=RunTaskRegistry)
-    metrics: ValueMetricsPort = dc.field(default_factory=NoopValueMetrics)
-    monotonic_clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
 
 
 NODE_OWNERSHIP: cabc.Mapping[str, QualityBranch | None] = {

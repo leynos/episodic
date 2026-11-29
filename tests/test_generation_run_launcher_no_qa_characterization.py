@@ -27,7 +27,11 @@ from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.generation.draft_script import DraftScriptTransientProviderError
 from episodic.generation.launcher import InProcessGenerationRunLauncher
 from episodic.generation.launcher_support import GenerationSourceLimits
-from episodic.observability import RecordingTracer
+from episodic.observability import (
+    NoopValueMetrics,
+    PerfCounterClock,
+    RecordingTracer,
+)
 from episodic.orchestration import LangGraphContentGenerationGraph
 from tests.generation_run_launcher_observation_support import RecordingMetrics
 from tests.generation_run_launcher_support import (
@@ -135,7 +139,11 @@ def _launcher(
             _default_uow_factory(factory) if uow_factory is None else uow_factory
         ),
         draft_generator=typ.cast("DraftScriptGenerator", generator),
-        content_graph=LangGraphContentGenerationGraph(QualityEvaluatorSet(())),
+        content_graph=LangGraphContentGenerationGraph(
+            QualityEvaluatorSet(()),
+            metrics=NoopValueMetrics(),
+            monotonic_clock=PerfCounterClock(),
+        ),
         clock=_clock,
         source_limits=(
             GenerationSourceLimits() if source_limits is None else source_limits

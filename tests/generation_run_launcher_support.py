@@ -27,6 +27,12 @@ from episodic.generation.draft_script import (
 )
 from episodic.generation.launcher import InProcessGenerationRunLauncher
 from episodic.llm import LLMUsage, ProviderCallUsage
+from episodic.observability import (
+    MonotonicClockPort,
+    NoopValueMetrics,
+    PerfCounterClock,
+    ValueMetricsPort,
+)
 from episodic.orchestration import LangGraphContentGenerationGraph
 from tests.generation_run_launcher_seed_support import (
     _clock,
@@ -59,6 +65,10 @@ class LauncherOptions:
     evaluator_set : QualityEvaluatorSet
         Evaluators the injected content-generation graph uses. The default
         empty set accepts only no-QA runs, like production until 4.4.2.
+    metrics : ValueMetricsPort
+        Sink the graph observes QA evaluation latency through.
+    monotonic_clock : MonotonicClockPort
+        Clock the graph measures evaluation latency with.
     """
 
     max_concurrency: int = 4
@@ -66,6 +76,8 @@ class LauncherOptions:
     evaluator_set: QualityEvaluatorSet = dc.field(
         default_factory=lambda: QualityEvaluatorSet(())
     )
+    metrics: ValueMetricsPort = dc.field(default_factory=NoopValueMetrics)
+    monotonic_clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
 
 
 @dc.dataclass(slots=True)
@@ -308,7 +320,11 @@ def launcher(
 ) -> InProcessGenerationRunLauncher:
     """Build a launcher for tests."""
     effective_options = LauncherOptions() if options is None else options
-    graph = LangGraphContentGenerationGraph(effective_options.evaluator_set)
+    graph = LangGraphContentGenerationGraph(
+        effective_options.evaluator_set,
+        metrics=effective_options.metrics,
+        monotonic_clock=effective_options.monotonic_clock,
+    )
     return InProcessGenerationRunLauncher(
         uow_factory=lambda: SqlAlchemyUnitOfWork(factory),
         draft_generator=generator,

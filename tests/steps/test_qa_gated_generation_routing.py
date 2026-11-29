@@ -6,6 +6,7 @@ import typing as typ
 from pytest_bdd import given, parsers, scenario, then, when
 
 from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
+from episodic.observability import NoopValueMetrics, PerfCounterClock
 from episodic.orchestration import LangGraphContentGenerationGraph
 from tests._content_graph_fakes import ScriptedEvaluator
 from tests.steps.generation_slice_shared_steps import create_generation_run
@@ -63,7 +64,9 @@ def _bind_evaluators(
     launcher = require(context.launcher, "generation launcher")
     dependencies = require(context.dependencies, "API dependencies")
     graph = LangGraphContentGenerationGraph(
-        QualityEvaluatorSet(evaluators, evaluator_timeout_seconds=5.0)
+        QualityEvaluatorSet(evaluators, evaluator_timeout_seconds=5.0),
+        metrics=NoopValueMetrics(),
+        monotonic_clock=PerfCounterClock(),
     )
     context.launcher = dc.replace(launcher, content_graph=graph)
     context.dependencies = dc.replace(

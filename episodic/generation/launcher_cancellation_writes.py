@@ -49,7 +49,13 @@ class CancellationWrites:
     cancelled_run_ids : set[uuid.UUID]
         Runs whose cancellation write actually landed.
     pending_run_ids : set[uuid.UUID]
-        Runs with a write in flight.
+        Runs with a write in flight, for observability and the drain.
+    pending_attempts : set[tuple[uuid.UUID, uuid.UUID | None]]
+        Run and proof pairs whose write is in flight. Deduplicating by proof,
+        not by run, keeps a duplicate's pending write from suppressing the
+        durable owner: only the attempt whose proof matches the stored claim
+        can terminate the run, and a second attempt for the same proof is the
+        duplicate this guard exists to suppress.
     """
 
     record_cancellation: CancellationRecorder
@@ -58,6 +64,9 @@ class CancellationWrites:
     tasks: set[asyncio.Task[ClaimToken | None]] = dc.field(default_factory=set)
     cancelled_run_ids: set[uuid.UUID] = dc.field(default_factory=set)
     pending_run_ids: set[uuid.UUID] = dc.field(default_factory=set)
+    pending_attempts: set[tuple[uuid.UUID, uuid.UUID | None]] = dc.field(
+        default_factory=set
+    )
 
     async def record_owned(
         self,
@@ -74,9 +83,11 @@ class CancellationWrites:
         """
         if run_id in self.cancelled_run_ids:
             return None
-        if claim.token is None and run_id in self.pending_run_ids:
+        attempt = (run_id, claim.proof)
+        if attempt in self.pending_attempts:
             return None
         self.pending_run_ids.add(run_id)
+        self.pending_attempts.add(attempt)
 
         async def perform() -> ClaimToken | None:
             """Await the configured recorder and report the token it used."""
@@ -87,7 +98,9 @@ class CancellationWrites:
             name=f"generation-run-{run_id}",
         )
         self.tasks.add(write)
-        write.add_done_callback(lambda task: self._clear(run_id, task))
+        write.add_done_callback(
+            lambda task: self._clear(run_id, claim.proof, task),
+        )
         try:
             token = await asyncio.wait_for(
                 asyncio.shield(write),
@@ -103,11 +116,14 @@ class CancellationWrites:
     def _clear(
         self,
         run_id: uuid.UUID,
+        proof: uuid.UUID | None,
         task: asyncio.Task[ClaimToken | None],
     ) -> None:
         """Forget a finished cancellation write."""
         self.tasks.discard(task)
-        self.pending_run_ids.discard(run_id)
+        self.pending_attempts.discard((run_id, proof))
+        if not any(attempt[0] == run_id for attempt in self.pending_attempts):
+            self.pending_run_ids.discard(run_id)
 
     def report_timeout(self, run_id: uuid.UUID | None) -> None:
         """Record that a cancellation write missed its deadline.

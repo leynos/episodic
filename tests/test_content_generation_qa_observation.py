@@ -23,6 +23,7 @@ from episodic.canonical.generation_graph_ports import (
 )
 from episodic.canonical.generation_quality import QualityMode
 from episodic.canonical.generation_routing import GenerationTerminal, QualityVerdict
+from episodic.observability import PerfCounterClock
 from episodic.orchestration.content_generation import (
     LangGraphContentGenerationGraph,
 )
@@ -89,6 +90,7 @@ def _graph(
             evaluator_timeout_seconds=_SHORT_TIMEOUT_SECONDS,
         ),
         metrics=metrics,
+        monotonic_clock=PerfCounterClock(),
     )
 
 

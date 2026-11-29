@@ -19,6 +19,7 @@ without a second rules pass.
 """
 
 import dataclasses as dc
+import functools
 import typing as typ
 
 import falcon
@@ -267,6 +268,15 @@ class GenerationRunsResource:
                 self._uow_factory,
                 context=_idempotency_context(submission),
                 work=work,
+                # D22: a reused key must not turn a malformed body into a 409.
+                # The work never runs for a conflict, so this is the in-work
+                # path's single validation pass on that outcome.
+                precondition=functools.partial(
+                    prepare_request,
+                    submission,
+                    accepted_quality_modes=self._accepted_quality_modes,
+                    resolve_launcher=self._require_launcher,
+                ),
             )
             span.set_attribute("outcome", "accepted")
         return result

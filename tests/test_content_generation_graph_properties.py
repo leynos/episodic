@@ -28,6 +28,7 @@ from episodic.canonical.generation_routing import (
     GenerationTerminal,
     QualityVerdict,
 )
+from episodic.observability import NoopValueMetrics, PerfCounterClock
 from episodic.orchestration.content_generation import (
     LangGraphContentGenerationGraph,
 )
@@ -78,7 +79,11 @@ def _graph(behaviours: cabc.Sequence[str]) -> LangGraphContentGenerationGraph:
         evaluators,
         evaluator_timeout_seconds=_TIMEOUT_SECONDS,
     )
-    return LangGraphContentGenerationGraph(evaluator_set)
+    return LangGraphContentGenerationGraph(
+        evaluator_set,
+        metrics=NoopValueMetrics(),
+        monotonic_clock=PerfCounterClock(),
+    )
 
 
 async def _invoke(

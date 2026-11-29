@@ -21,6 +21,7 @@ from episodic.canonical.generation_routing import (
     branch_for_terminal,
     route_quality_mode,
 )
+from episodic.observability import NoopValueMetrics, PerfCounterClock
 from episodic.orchestration._content_graph_state import (
     NODE_OWNERSHIP,
     ContentGenerationContext,
@@ -87,6 +88,8 @@ async def observed_nodes(
             evaluators,
             evaluator_timeout_seconds=_TIMEOUT_SECONDS,
         ),
+        metrics=NoopValueMetrics(),
+        monotonic_clock=PerfCounterClock(),
     )
     observed: list[str] = []
     with contextlib.suppress(Exception):

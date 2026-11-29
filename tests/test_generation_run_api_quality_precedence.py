@@ -198,10 +198,29 @@ async def test_reused_key_still_reports_the_body_error(
     )
 
 
+_NO_QA_CONFLICT_BODIES = (
+    {"quality_mode": "draft_without_qa", "skip_qa_rationale": "First attempt."},
+    {"quality_mode": "draft_without_qa", "skip_qa_rationale": "Second attempt."},
+)
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bodies", "accepted"),
+    [
+        (_NO_QA_CONFLICT_BODIES, frozenset({QualityMode.DRAFT_WITHOUT_QA})),
+        (
+            (_gated_payload(), _gated_payload(actor="other-editor")),
+            _ACCEPTING_MODES,
+        ),
+    ],
+    ids=["no-qa", "gated"],
+)
 async def test_a_keyed_conflict_validates_the_request_once(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
+    bodies: tuple[dict[str, object], dict[str, object]],
+    accepted: frozenset[QualityMode],
 ) -> None:
     """A keyed conflict applies the request rules once per submission."""
     calls: list[object] = []
@@ -221,32 +240,18 @@ async def test_a_keyed_conflict_validates_the_request_once(
         counting,
     )
     headers = {**_HEADERS, "Idempotency-Key": "single-validation"}
-    async with _client(
-        _dependencies(session_factory, frozenset({QualityMode.DRAFT_WITHOUT_QA}))
-    ) as client:
+    first_body, second_body = bodies
+    async with _client(_dependencies(session_factory, accepted)) as client:
         job = await create_ready_ingestion_job(client, _HEADERS)
         endpoint = _GATED_ENDPOINT.format(job=job)
-        first = await client.post(
-            endpoint,
-            headers=headers,
-            json={
-                "quality_mode": "draft_without_qa",
-                "skip_qa_rationale": "First attempt.",
-            },
-        )
-        second = await client.post(
-            endpoint,
-            headers=headers,
-            json={
-                "quality_mode": "draft_without_qa",
-                "skip_qa_rationale": "Second attempt.",
-            },
-        )
+        first = await client.post(endpoint, headers=headers, json=first_body)
+        second = await client.post(endpoint, headers=headers, json=second_body)
 
     assert first.status_code == 202, first.text
     assert second.status_code == 409, second.text
-    # One call per HTTP request: the before-idempotency path prepares the
-    # request exactly once, and a conflict no longer re-validates it.
+    # One call per HTTP request on both paths: before idempotency the work
+    # reuses the prepared result, and in the work a conflict validates once
+    # in the precondition (D22) while the work never runs.
     assert len(calls) == 2, calls
 
 

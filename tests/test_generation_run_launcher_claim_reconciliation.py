@@ -203,9 +203,12 @@ async def test_pending_tokenless_marker_does_not_suppress_a_token_holder(
     # The scheduling task adopts the authority the claimer reported.
     claim.adopt(claimed.token)
 
-    # Simulate a tokenless duplicate that registered a marker and then could
-    # not write. The claimant's token must still be honoured.
-    run_launcher._scheduler._pending_cancellation_ids.add(run_id)
+    # Simulate a duplicate attempt, with a different proof, whose write is
+    # already pending. It cannot terminate this run, so it must not suppress
+    # the owner's write.
+    writes = run_launcher._scheduler._writes
+    writes.pending_run_ids.add(run_id)
+    writes.pending_attempts.add((run_id, uuid.uuid4()))
     await run_launcher._scheduler.record_cancellation_owned(run_id, claim)
 
     run, kinds = await _load(session_factory, run_id)

@@ -23,6 +23,7 @@ from episodic.canonical.generation_routing import (
     branch_for_terminal,
     route_quality_mode,
 )
+from episodic.observability import NoopValueMetrics, PerfCounterClock
 from episodic.orchestration._content_graph_nodes import (
     escalate,
     evaluate,
@@ -117,6 +118,8 @@ async def test_swapped_path_map_is_rejected() -> None:
                 (passing,),
                 evaluator_timeout_seconds=_TIMEOUT_SECONDS,
             ),
+            metrics=NoopValueMetrics(),
+            monotonic_clock=PerfCounterClock(),
         ),
     )
     terminal = typ.cast("GenerationTerminal", result["terminal"])
@@ -193,6 +196,8 @@ async def test_foreign_generate_node_is_rejected_by_observed_visits() -> None:
             (passing,),
             evaluator_timeout_seconds=_TIMEOUT_SECONDS,
         ),
+        metrics=NoopValueMetrics(),
+        monotonic_clock=PerfCounterClock(),
     )
     observed: list[str] = []
     async for update in graph.astream(

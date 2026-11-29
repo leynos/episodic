@@ -59,6 +59,7 @@ if typ.TYPE_CHECKING:
 
 
 from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
+from episodic.observability import PerfCounterClock
 from episodic.orchestration import LangGraphContentGenerationGraph
 
 """Granian runtime composition root for the Falcon ASGI service."""
@@ -294,6 +295,7 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
     metrics, tracer = configure_structured_observability(
         os.environ.get("EPISODIC_LOG_LEVEL")
     )
+    monotonic_clock = PerfCounterClock()
     config = _load_runtime_config()
     database_probe, uow_factory, shutdown_hook = _build_database_probe(
         config.database_url,
@@ -302,7 +304,11 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
     )
     object_store = FilesystemObjectStore(config.source_intake_object_store_root)
     llm_port = _build_llm_port(config, tracer=tracer, metrics=metrics)
-    content_graph = LangGraphContentGenerationGraph(QualityEvaluatorSet(()))
+    content_graph = LangGraphContentGenerationGraph(
+        QualityEvaluatorSet(()),
+        metrics=metrics,
+        monotonic_clock=monotonic_clock,
+    )
     if llm_port is None:
         launcher = None
         shutdown_hooks = (shutdown_hook,)
@@ -338,6 +344,7 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
             generation_source_limits=config.generation_source_limits,
             metrics=metrics,
             tracer=tracer,
+            monotonic_clock=monotonic_clock,
             authorization=StaticBearerTokenAuthorization(
                 token=config.authorization_bearer_token,
                 principal_id=config.authorization_principal_id,
