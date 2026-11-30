@@ -15,6 +15,8 @@ import pytest
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from tests.log_record_support import RecordCollector
+
 from episodic.canonical.generation_graph_ports import (
     ContentGenerationRequest,
     EvaluationSubject,
@@ -29,6 +31,7 @@ from episodic.orchestration.content_generation import (
 )
 from tests._content_graph_fakes import RecordingSteps
 from tests.generation_run_launcher_observation_support import RecordingMetrics
+from tests.log_record_support import collect_log_records, wait_for_message
 
 _RUN_ID = uuid.UUID("018fdcf0-0000-7000-8000-000000000001")
 _LATENCY = "generation_run_qa_evaluation_latency_ms"
@@ -164,77 +167,16 @@ async def test_every_evaluator_outcome_records_its_latency(
     ], metrics.observations
 
 
-class _RecordCollector:
-    """Capture femtologging records emitted by one named logger."""
-
-    def __init__(self) -> None:
-        """Start with no records."""
-        self.messages: list[str] = []
-
-    def handle(self, logger_name: str, level: str, message: str) -> None:
-        """Accept the basic handler protocol and keep the message."""
-        _ = (logger_name, level)
-        self.messages.append(message)
-
-    def handle_record(self, record: dict[str, object]) -> None:
-        """Keep the formatted message from a structured record."""
-        self.messages.append(str(record.get("message", "")))
-
-    def flush(self) -> bool:
-        """Report that nothing is buffered."""
-        return True
-
-
-def _wait_for_timeout_line(
-    collector: _RecordCollector,
-    *,
-    timeout_seconds: float = 2.0,
-) -> list[str]:
-    """Wait for asynchronous delivery and return the timeout lines."""
-    import time
-
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        lines = [
-            message
-            for message in collector.messages
-            if "content_generation.evaluator_timeout" in message
-        ]
-        if lines:
-            return lines
-        time.sleep(0.01)
-    return []
-
-
 @pytest.fixture
-def node_log_collector() -> cabc.Generator[_RecordCollector]:
-    """Attach a collector to the graph-node logger for one test.
-
-    The node module resolves its logger handle at import time, so this must
-    not reset femtologging's manager: a reset would discard that handle and
-    the records would never reach the collector. Handlers are cleared again at
-    teardown instead.
-
-    Yields
-    ------
-    _RecordCollector
-        The collector attached to the graph-node logger.
-    """
-    import femtologging
-
-    backend = femtologging.get_logger(_NODE_LOGGER)
-    backend.clear_handlers()
-    backend.set_propagate(False)
-    collector = _RecordCollector()
-    backend.add_handler(collector)
-    yield collector
-    backend.clear_handlers()
-    backend.set_propagate(True)
+def node_log_collector() -> cabc.Generator[RecordCollector]:
+    """Attach a collector to the graph-node logger for one test."""
+    with collect_log_records(_NODE_LOGGER) as collector:
+        yield collector
 
 
 @pytest.mark.asyncio
 async def test_evaluator_log_lines_name_the_run(
-    node_log_collector: _RecordCollector,
+    node_log_collector: RecordCollector,
 ) -> None:
     """A timeout log line carries the run identifier and the evaluator."""
     metrics = RecordingMetrics()
@@ -243,7 +185,9 @@ async def test_evaluator_log_lines_name_the_run(
 
     await _run(graph)
 
-    timeout_lines = _wait_for_timeout_line(node_log_collector)
+    timeout_lines = wait_for_message(
+        node_log_collector, "content_generation.evaluator_timeout"
+    )
     assert timeout_lines, node_log_collector.messages
     assert all(f"run_id={_RUN_ID}" in message for message in timeout_lines), (
         timeout_lines

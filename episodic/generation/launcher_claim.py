@@ -10,7 +10,6 @@ and each collaborator is read at its use site rather than snapshotted.
 """
 
 import asyncio
-import contextlib
 import dataclasses as dc
 import datetime as dt
 import typing as typ
@@ -30,6 +29,7 @@ from episodic.generation.launcher_support import (
     project_presenter_profiles,
     require_episode,
 )
+from episodic.logging import get_logger, log_info
 from episodic.observability import (
     MonotonicClockPort,
     NoopValueMetrics,
@@ -57,6 +57,9 @@ DEFAULT_LEASE_SECONDS = 900
 #: adopted: the durable row either carries this attempt's proof or it does not.
 DEFAULT_RECONCILE_TIMEOUT_SECONDS = 10.0
 _METRIC_DRAFT_LATENCY = "generation_run_draft_latency_ms"
+_METRIC_RECONCILE_TIMEOUT = "generation_run_claim_reconcile_timeouts_total"
+
+logger = get_logger(__name__)
 
 
 class ClaimerRuntime(typ.Protocol):
@@ -272,11 +275,11 @@ class GenerationRunClaimer:
         ------
         asyncio.CancelledError
             If cancelled; the claim is reconciled against the durable row
-            first so a committed claim keeps an owner. This is the one path
-            that must adopt the token in place, because the record has to
-            carry authority out of a call that never returns; the claim's
-            token is therefore also set here.
-        """
+            first so a committed claim keeps an owner. A reconciliation that
+            misses its deadline is counted and logged, and the claim remains
+            unverified, so a later failure write must confirm the stored proof
+            itself.
+        """  # ruff: ignore[docstring-extraneous-exception]  # Cancellation is re-raised, not raised here.
         async with self.runtime.uow_factory() as uow:
             started_at = self.runtime.clock()
             run = await uow.generation_runs.claim_run_for_execution(
@@ -301,10 +304,22 @@ class GenerationRunClaimer:
             try:
                 await uow.commit()
             except asyncio.CancelledError:
-                with contextlib.suppress(TimeoutError):
+                try:
                     await asyncio.wait_for(
                         asyncio.shield(self.reconcile(run_id, claim)),
                         timeout=self.runtime.reconcile_timeout_seconds,
+                    )
+                except TimeoutError:
+                    # The claim stays unverified; the failure path must
+                    # confirm the stored proof itself before it writes.
+                    self.runtime.metrics.increment_counter(
+                        _METRIC_RECONCILE_TIMEOUT,
+                        labels={},
+                    )
+                    log_info(
+                        logger,
+                        "generation_run_launcher.claim_reconcile_timeout run_id=%s",
+                        run_id,
                     )
                 raise
             token = ClaimToken(run.id, proof=claim.proof)
@@ -362,6 +377,11 @@ class GenerationRunClaimer:
         async with self.runtime.uow_factory() as uow:
             stored = await uow.generation_runs.claim_token_for(run_id)
         if stored != claim.proof:
+            log_info(
+                logger,
+                "generation_run_launcher.claim_unverified run_id=%s",
+                run_id,
+            )
             return None
         return ClaimToken(run_id, proof=claim.proof)
 

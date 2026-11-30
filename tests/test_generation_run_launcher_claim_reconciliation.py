@@ -28,6 +28,7 @@ from tests.generation_run_launcher_support import (
     valid_tei,
 )
 from tests.generation_run_quality_support import prepare_pending_qa_gated_run
+from tests.log_record_support import collect_log_records, wait_for_message
 from tests.test_generation_run_launcher_claim_authority import _launcher, _load
 
 if typ.TYPE_CHECKING:
@@ -185,9 +186,13 @@ async def test_reconcile_rejects_another_attempts_claim(
     loser = RunClaim()
     lost = await loser_launcher._components[0].claim(run_id, loser)
     assert lost is None, lost
-    reconciled = await loser_launcher._components[0].reconcile(run_id, loser)
+    with collect_log_records("episodic.generation.launcher_claim") as records:
+        reconciled = await loser_launcher._components[0].reconcile(run_id, loser)
+        unverified = wait_for_message(records, "claim_unverified")
     assert reconciled is None, reconciled
     assert loser.token is None, loser.token
+    assert unverified, records.messages
+    assert all(f"run_id={run_id}" in message for message in unverified), unverified
 
 
 @pytest.mark.asyncio

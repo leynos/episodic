@@ -2739,9 +2739,14 @@ Both shutdown waits are bounded: the scheduler by
 `reconcile_timeout_seconds`, each defaulting to 10 seconds and independently
 configurable. A shielded write that does not finish is abandoned rather than
 cancelled, and each miss increments
-`generation_run_cancellation_write_timeouts_total`. The failure component
-reconciles inside the caller's unit of work rather than opening a second one,
-and QA outcome metrics are published only after the terminal write succeeds. An
+`generation_run_cancellation_write_timeouts_total`. A reconciliation that
+misses its own deadline increments
+`generation_run_claim_reconcile_timeouts_total` and logs
+`generation_run_launcher.claim_reconcile_timeout` with the run id; a
+reconciliation whose stored proof does not match logs
+`generation_run_launcher.claim_unverified`. The failure component reconciles
+inside the caller's unit of work rather than opening a second one, and QA
+outcome metrics are published only after the terminal write succeeds. An
 unverified claim is never adopted, so recovery depends on the run's shape: a
 run whose earlier execution claim committed is running with that claim's lease
 and is recovered by expired-lease reclamation, while a failure-only claim

@@ -20,6 +20,7 @@ from episodic.generation.launcher_support import (
     ClaimToken,
     RunClaim,
 )
+from tests.generation_run_launcher_observation_support import RecordingMetrics
 from tests.generation_run_launcher_read_fault_support import (
     CommitFault,
     CommitFaultUnitOfWork,
@@ -32,6 +33,7 @@ from tests.generation_run_launcher_support import (
     valid_tei,
 )
 from tests.generation_run_quality_support import prepare_pending_qa_gated_run
+from tests.log_record_support import collect_log_records, wait_for_message
 from tests.test_generation_run_launcher_claim_authority import _launcher, _load
 
 if typ.TYPE_CHECKING:
@@ -213,11 +215,16 @@ async def test_claim_task_cancellation_recovers_its_claim(
 
 
 @pytest.mark.asyncio
-async def test_stalled_reconciliation_is_bounded(
+async def test_stalled_reconciliation_is_bounded(  # ruff: ignore[too-many-locals]  # The scenario needs the claim, metrics, log records and task.
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A stalled reconciliation cannot hold a cancelled claim open."""
+    """A stalled reconciliation cannot hold a cancelled claim open.
+
+    The deadline is observable: a missed reconciliation increments its own
+    counter and logs the run, so an operator can distinguish a slow database
+    from a claim that genuinely failed.
+    """
     from episodic.generation.launcher_claim import GenerationRunClaimer
 
     run_id, _ = await prepare_pending_qa_gated_run(session_factory)
@@ -231,6 +238,8 @@ async def test_stalled_reconciliation_is_bounded(
         uow_factory=lambda: CommitFaultUnitOfWork(session_factory, fault),
         reconcile_timeout_seconds=0.2,
     )
+    metrics = RecordingMetrics()
+    run_launcher.metrics = metrics
     claimer = run_launcher._components[0]
     entered = asyncio.Event()
 
@@ -248,12 +257,28 @@ async def test_stalled_reconciliation_is_bounded(
     monkeypatch.setattr(GenerationRunClaimer, "reconcile", stalled_reconcile)
 
     claim = RunClaim()
-    claim_task = asyncio.create_task(claimer.claim(run_id, claim))
-    await asyncio.wait_for(entered.wait(), timeout=5)
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(claim_task, timeout=5)
+    with collect_log_records("episodic.generation.launcher_claim") as records:
+        claim_task = asyncio.create_task(claimer.claim(run_id, claim))
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(claim_task, timeout=5)
+        timeout_lines = wait_for_message(
+            records,
+            "generation_run_launcher.claim_reconcile_timeout",
+        )
     assert claim_task.done(), "the bounded wait must release the claim task"
     assert claim.token is None, "an unverified claim must not be adopted"
+    timeouts = [
+        observation
+        for observation in metrics.observations
+        if observation.name == "generation_run_claim_reconcile_timeouts_total"
+        and observation.kind == "counter"
+    ]
+    assert len(timeouts) == 1, metrics.observations
+    assert timeout_lines, records.messages
+    assert all(f"run_id={run_id}" in message for message in timeout_lines), (
+        timeout_lines
+    )
 
 
 @pytest.mark.asyncio

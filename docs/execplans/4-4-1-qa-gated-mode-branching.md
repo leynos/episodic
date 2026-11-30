@@ -292,6 +292,15 @@ inference budget on a branch that cannot pass.
   private reconciliation deadline, an injectable source loader, narrow
   per-stage runtime protocols, an explicit claim-token return, and a split
   failure command.
+- [x] (2026-11-30) Twelfth round: the 2026-11-30 pre-merge rows. A cancelled
+  claim's reconciliation deadline is observable: a miss increments
+  `generation_run_claim_reconcile_timeouts_total` and logs
+  `generation_run_launcher.claim_reconcile_timeout` with the run id, and an
+  unverified proof logs `generation_run_launcher.claim_unverified`; both are
+  tested and recorded in the guide and ADR 0029's D24. The system design now
+  marks parallel evaluation, refinement, approval routing and configurable
+  aggregation as planned for 4.4.2 to 4.4.4, and separates a non-passing
+  verdict (escalation) from an absent evaluator set (`qa.unavailable`).
 - [x] (2026-11-29) Eleventh round: the 2026-11-27 CodeRabbit review at
   `de88915f`. Cancellation writes are deduplicated by proof, so a duplicate
   attempt's pending write no longer suppresses a durable owner (D27). D22's

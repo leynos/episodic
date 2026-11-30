@@ -307,16 +307,21 @@ The following rules are normative for LangGraph nodes and Celery tasks:
 - Accepts an explicit generation quality mode so the first source-to-script
   REST slice can request `draft_without_qa` output without pretending the full
   QA path has run.
-- Employs LangGraph StateGraphs to manage generation state, enabling iterative
-  refinement cycles driven by QA feedback.
-- Implements conditional edges that route content based on Pedante, Bromide,
-  Chiltern, Anthem, and Caesura findings plus Chrono runtime estimates: drafts
-  exceeding thresholds proceed to approval, whilst those below threshold
-  re-enter generation with targeted remediation prompts.
-- Supports parallel branches for multi-evaluator QA, allowing factuality,
-  trope detection, pronunciation checks, brand compliance, false-ending
-  detection, and runtime estimation to execute concurrently before aggregating
-  results.
+- Employs LangGraph StateGraphs to manage generation state. The 4.4.1 slice
+  forks once on the run's quality mode and terminates in persistence or
+  escalation; iterative refinement cycles driven by QA feedback are planned for
+  roadmap item 4.4.4.
+- Implements the 4.4.1 conditional edges: a passing aggregate persists the
+  draft, and a failing or inconclusive verdict escalates it. Routing on
+  Pedante, Bromide, Chiltern, Anthem and Caesura findings plus Chrono runtime
+  estimates — drafts over threshold proceeding to approval, those under
+  threshold re-entering generation with targeted remediation prompts — is
+  planned for roadmap items 4.4.2 to 4.4.4.
+- Sequential evaluation is the implemented policy. Parallel branches for
+  multi-evaluator QA, allowing factuality, trope detection, pronunciation
+  checks, brand compliance, false-ending detection and runtime estimation to
+  execute concurrently before aggregating results, are planned for roadmap item
+  4.4.2.
 - Produces structured drafts, show notes, chapter markers, and sponsorship copy.
 - Treats show-notes generation as a composable enrichment service behind
   `LLMPort`: `episodic/generation/show_notes.py` accepts a TEI script, asks the
@@ -399,9 +404,11 @@ The following rules are normative for LangGraph nodes and Celery tasks:
   parallel evaluation within the generation StateGraph is planned for a later
   iteration.
 - The implemented routing is deliberately narrow: a passing aggregate persists
-  the draft, and a failing, inconclusive or unavailable evaluation escalates
-  the run. Approval routing and re-entry into generation with targeted prompts
-  derived from QA findings are planned; no such edge exists yet.
+  the draft, and a failing or inconclusive verdict escalates the run. That is
+  distinct from a QA-gated run with no configured evaluator, which fails with
+  `qa.unavailable` before any inference is spent. Approval routing and re-entry
+  into generation with targeted prompts derived from QA findings are planned;
+  no such edge exists yet.
 - Aggregation is fail-closed: any failed evaluation fails the gate, and an
   error-tagged result is inconclusive rather than passing. Configurable
   policies such as weighted scoring or majority rules are planned.
@@ -1698,17 +1705,20 @@ entry is linked to:
 
 ### Configuration and Tunables
 
-Agentic workflow behaviour is configurable per series profile:
+Agentic workflow behaviour is configurable per series profile. The 4.4.1 slice
+reads the evaluator timeout and the deployment's accepted quality modes; the
+remaining tunables are planned for roadmap items 4.4.2 to 4.4.4:
 
 - **Maximum iteration count:** Limits regeneration cycles before escalation
-  (default: 3).
+  (default: 3). Planned.
 - **Evaluation thresholds:** Per-evaluator pass/fail scores (for example,
-  Pedante accuracy >= 0.85).
+  Pedante accuracy >= 0.85). Planned.
 - **Aggregation policy:** How multi-evaluator results combine (all-pass,
-  weighted, majority).
+  weighted, majority). The implemented policy is fail-closed all-must-pass;
+  configurable policies are planned.
 - **Checkpoint TTL:** Duration before abandoned workflows expire.
 - **Parallel evaluation toggle:** Enable or disable concurrent evaluator
-  execution.
+  execution. Planned; the implemented graph is sequential.
 - **Budget caps:** Token or cost limits per user, per episode, and per
   organization, plus the behaviour when budgets are exceeded.
 - **Model tiering:** Planning and execution model assignments tied to budget
@@ -2610,16 +2620,21 @@ stateDiagram-v2
    rather than a separate downstream step.
 2. Pedante, Bromide, Chiltern, Anthem, and Caesura analyse drafts within the
    graph, producing structured findings with severity levels and remediation
-   suggestions.
+   suggestions. The implemented 4.4.1 slice exposes the evaluator port and
+   aggregates their verdicts; binding each evaluator is roadmap item 4.4.2.
 3. Anthem runs vocabulary, forbidden-topic, tone, and sponsor-requirement
    checks as a concurrent graph node, whilst Chrono contributes runtime
-   estimates used by pacing-sensitive checks.
+   estimates used by pacing-sensitive checks. Concurrent execution is planned
+   for roadmap item 4.4.2; the implemented graph evaluates sequentially.
 4. Aggregated results drive conditional routing: passing content proceeds to
    approval checkpoints, failing content re-enters generation with targeted
-   remediation prompts.
+   remediation prompts. The 4.4.1 slice implements the fail-closed verdict and
+   the persist-or-escalate terminals; approval and re-entry routing are planned
+   for roadmap item 4.4.4.
 5. Repeated failures (exceeding configured iteration limits) create escalation
    tasks for human intervention, preserving the full iteration history for
-   context.
+   context. Iteration limits are planned for roadmap item 4.4.4; the current
+   slice escalates on the first non-passing aggregate.
 6. Content passing QA transitions into the approval state machine; reviewers
    complete approvals within SLA windows.
 7. Every evaluation, routing decision, and approval emits audit events,

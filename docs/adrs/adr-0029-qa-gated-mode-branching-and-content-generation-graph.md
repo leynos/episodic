@@ -239,8 +239,12 @@ refine D1 to D12 without replacing them.
   `episodic/generation/launcher_claim.py`. A write that misses its deadline is
   abandoned rather than cancelled, so it can still land, and each miss
   increments `generation_run_cancellation_write_timeouts_total`. A
-  reconciliation that misses its deadline is not adopted, so the failure path
-  must confirm the stored proof itself before it writes.
+  reconciliation that misses its deadline increments
+  `generation_run_claim_reconcile_timeouts_total` and logs
+  `generation_run_launcher.claim_reconcile_timeout` with the run id, and an
+  unverified proof logs `generation_run_launcher.claim_unverified`; the claim
+  is not adopted, so the failure path must confirm the stored proof itself
+  before it writes.
 - **D25: resolve the failure authority inside the failure transaction, and
   publish QA metrics only after the terminal write commits.** A failure write
   compares the durable `claim_token_for(run_id)` with the attempt's proof
