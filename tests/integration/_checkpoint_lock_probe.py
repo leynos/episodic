@@ -41,6 +41,72 @@ async def _waiting_lock_count(engine: AsyncEngine, application_name: str) -> int
     return typ.cast("int", waiting)
 
 
+def _abandon_probe(
+    probe: asyncio.Task[object],
+    pending_sink: list[asyncio.Task[object]] | None,
+) -> None:
+    """Cancel a probe and record it while it remains unsettled."""
+    probe.cancel()
+    if not probe.done() and pending_sink is not None:
+        pending_sink.append(probe)
+
+
+async def _run_probe(
+    engine: AsyncEngine,
+    application_name: str,
+    remaining: float,
+    pending_sink: list[asyncio.Task[object]] | None,
+) -> int | None:
+    """Run one probe within ``remaining``; return ``None`` if it stalls.
+
+    Returns
+    -------
+    int | None
+        The observed count, or ``None`` when the probe did not finish in time.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        If the caller is cancelled while observing the probe.
+    """
+    probe = asyncio.create_task(_waiting_lock_count(engine, application_name))
+    try:
+        _done, pending = await asyncio.wait({probe}, timeout=remaining)
+    except asyncio.CancelledError:
+        _abandon_probe(probe, pending_sink)
+        raise
+    if pending:
+        _abandon_probe(probe, pending_sink)
+        return None
+    return probe.result()
+
+
+def _probe_satisfied(
+    waiting: int | None,
+    expected: int,
+    expiry: float,
+) -> bool:
+    """Return whether the probe satisfies the wait.
+
+    Returns
+    -------
+    bool
+        Whether the observed count meets ``expected`` before the deadline.
+
+    Raises
+    ------
+    AssertionError
+        If the probe stalled, or its result was observed after the deadline.
+    """
+    if waiting is None:
+        msg = "the lock probe did not complete within its bound"
+        raise AssertionError(msg)
+    if asyncio.get_running_loop().time() >= expiry:
+        msg = f"probe result observed after its deadline: saw {waiting}"
+        raise AssertionError(msg)
+    return waiting >= expected
+
+
 async def _wait_for_waiting_locks(
     engine: AsyncEngine,
     expected: int,
@@ -50,43 +116,16 @@ async def _wait_for_waiting_locks(
 ) -> None:
     """Wait until the named application holds ``expected`` ungranted locks.
 
-    A probe is observed as a task, so a stalled probe cannot be awaited past
+    Each probe is observed as a task, so a stalled probe cannot be awaited past
     the deadline; it is cancelled, recorded in ``pending_sink`` when supplied,
-    and reported. A result that arrives after the deadline is rejected.
-
-    Raises
-    ------
-    AssertionError
-        If the waiters do not appear within ``LOCK_WAIT_TIMEOUT``, a probe
-        stalls, or a probe result is observed too late.
-
-    asyncio.CancelledError
-        If the caller is cancelled while observing a probe; the probe is
-        cancelled and recorded before the cancellation propagates.
+    and reported. A result that arrives after the deadline is rejected. Caller
+    cancellation propagates only after the probe has been recorded.
     """
     expiry = asyncio.get_running_loop().time() + LOCK_WAIT_TIMEOUT
     while True:
-        probe = asyncio.create_task(_waiting_lock_count(engine, application_name))
         remaining = max(expiry - asyncio.get_running_loop().time(), 0.0)
-        try:
-            _done, pending = await asyncio.wait({probe}, timeout=remaining)
-        except asyncio.CancelledError:
-            # The caller is going away; the probe must not escape tracking.
-            probe.cancel()
-            if not probe.done() and pending_sink is not None:
-                pending_sink.append(probe)
-            raise
-        if pending:
-            probe.cancel()
-            if pending_sink is not None:
-                pending_sink.append(probe)
-            msg = "the lock probe did not complete within its bound"
-            raise AssertionError(msg)
-        waiting = probe.result()
-        if asyncio.get_running_loop().time() >= expiry:
-            msg = f"probe result observed after its deadline: saw {waiting}"
-            raise AssertionError(msg)
-        if waiting >= expected:
+        waiting = await _run_probe(engine, application_name, remaining, pending_sink)
+        if _probe_satisfied(waiting, expected, expiry):
             return
         await asyncio.sleep(LOCK_POLL_INTERVAL)
 
@@ -112,6 +151,20 @@ async def _wait_for_settlement(
         raise AssertionError(msg)
 
 
+def _cancel_unfinished(tasks: cabc.Sequence[asyncio.Task[object]]) -> None:
+    """Cancel every task that has not finished."""
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+
+
+def _retrieve_exceptions(done: cabc.Iterable[asyncio.Task[object]]) -> None:
+    """Retrieve finished tasks' exceptions so none is reported unretrieved."""
+    for task in done:
+        if not task.cancelled():
+            _ = task.exception()
+
+
 async def _settle_tasks(
     *tasks: asyncio.Task[object],
     deadline: float = TEST_TIMEOUT,
@@ -127,13 +180,9 @@ async def _settle_tasks(
     AssertionError
         If a task is still pending at the deadline.
     """
-    for task in tasks:
-        if not task.done():
-            task.cancel()
+    _cancel_unfinished(tasks)
     done, pending = await asyncio.wait(tasks, timeout=deadline)
-    for task in done:
-        if not task.cancelled():
-            _ = task.exception()
+    _retrieve_exceptions(done)
     if pending:
         if pending_sink is not None:
             pending_sink.extend(pending)
