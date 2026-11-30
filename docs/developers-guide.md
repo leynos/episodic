@@ -2566,15 +2566,17 @@ migrates the database's `public` schema, so a shared database keeps its
 existing tables. Each fixture invocation derives its own submitter and holder
 `application_name` values from the schema suffix, so the `pg_locks` probe
 attributes waiting sessions to this test alone even when tests share a
-database. The probe query runs under a server-side statement timeout, task
-settlement uses `asyncio.wait` with a deadline and reports any task that
-ignores cancellation, and teardown refuses to drop a schema while one of the
-test's sessions is still connected, so a resistant worker cannot race the drop.
-An `asyncio.Barrier` releases the racing pair together. A submission is proven
-to be waiting on the parent-run row lock before the holder commits a terminal
-status, and two barrier-released submissions are proven to wait together before
-one wins. A normal PGlite run skips the file; the broader concurrency tier
-remains roadmap item `2.6.7`.
+database. Connection establishment is bounded by `connect_timeout` and the
+probe query by a server-side statement timeout. Task settlement uses
+`asyncio.wait` with a deadline, records tasks that ignore cancellation, and
+reports them; teardown refuses to drop a schema while a test session is
+connected or a worker task is still pending, so a resistant worker cannot race
+the drop. A coroutine that never settles cannot be reaped in-process; the
+fixture then leaves the schema in place. An `asyncio.Barrier` releases the
+racing pair together. A submission is proven to be waiting on the parent-run
+row lock before the holder commits a terminal status, and two barrier-released
+submissions are proven to wait together before one wins. A normal PGlite run
+skips the file; the broader concurrency tier remains roadmap item `2.6.7`.
 
 There is no automatic scheduler for a pending run whose process died before
 launch: follow the existing documented manual recovery procedure. A failed

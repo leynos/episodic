@@ -17,6 +17,7 @@ if typ.TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
+CONNECT_TIMEOUT = 10
 LOCK_WAIT_TIMEOUT = 10.0
 LOCK_POLL_INTERVAL = 0.05
 TEST_TIMEOUT = 30.0
@@ -63,11 +64,36 @@ async def _wait_for_waiting_locks(
         await asyncio.sleep(LOCK_POLL_INTERVAL)
 
 
-async def _settle_tasks(
+async def _wait_for_settlement(
     *tasks: asyncio.Task[object],
     deadline: float = TEST_TIMEOUT,
 ) -> None:
+    """Wait for every task to finish, failing if one outlives the deadline.
+
+    Unlike ``wait_for``, completion is observed without awaiting a
+    cancellation that a resistant task may delay, so the caller still reaches
+    its cleanup path.
+
+    Raises
+    ------
+    AssertionError
+        If any task has not finished at the deadline.
+    """
+    _done, pending = await asyncio.wait(tasks, timeout=deadline)
+    if pending:
+        msg = f"{len(pending)} worker task(s) outlived the deadline"
+        raise AssertionError(msg)
+
+
+async def _settle_tasks(
+    *tasks: asyncio.Task[object],
+    deadline: float = TEST_TIMEOUT,
+    pending_sink: list[asyncio.Task[object]] | None = None,
+) -> None:
     """Cancel unfinished tasks and fail if any outlives the deadline.
+
+    Tasks still pending are recorded in ``pending_sink`` when one is supplied,
+    so fixture teardown can refuse to remove the schema they may return to.
 
     Raises
     ------
@@ -82,6 +108,8 @@ async def _settle_tasks(
         if not task.cancelled():
             _ = task.exception()
     if pending:
+        if pending_sink is not None:
+            pending_sink.extend(pending)
         msg = f"{len(pending)} task(s) remained pending after cancellation"
         raise AssertionError(msg)
 
@@ -90,12 +118,28 @@ async def _drop_schema_if_idle(
     dsn: str,
     schema: str,
     application_names: cabc.Iterable[str],
+    *,
+    pending_workers: int = 0,
 ) -> None:
-    """Drop the test schema unless one of its sessions is still connected.
+    """Drop the test schema unless a session or worker still belongs to it.
 
-    The drop is bounded by PostgreSQL lock and statement timeouts.
+    A pending worker may reconnect after the session census, so a non-zero
+    ``pending_workers`` defers the drop even when no session is visible. The
+    drop is bounded by PostgreSQL lock and statement timeouts.
     """
-    cleanup = create_async_engine(dsn, poolclass=NullPool)
+    if pending_workers:
+        msg = (
+            f"leaving schema {schema} in place: {pending_workers} worker "
+            "task(s) are still pending"
+        )
+        warnings.warn(msg, stacklevel=2)
+        return
+
+    cleanup = create_async_engine(
+        dsn,
+        poolclass=NullPool,
+        connect_args={"connect_timeout": CONNECT_TIMEOUT},
+    )
     names = list(application_names)
     count_sql = sa.text(
         "SELECT count(*) FROM pg_stat_activity "
