@@ -75,3 +75,38 @@ async def test_wait_for_waiting_locks_reports_a_stalled_probe(
     task = unsettled[0]
     task.cancel()
     await asyncio.wait({task}, timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_caller_leaves_its_probe_tracked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller cancelled while observing a probe leaves it tracked."""
+    entered = asyncio.Event()
+
+    async def stalled(engine: object, application_name: str) -> int:
+        """Stall on the probe, then delay settlement past the deadline."""
+        entered.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await asyncio.sleep(1.0)
+        return 0
+
+    module = "tests.integration._checkpoint_lock_probe"
+    monkeypatch.setattr(f"{module}._waiting_lock_count", stalled)
+    unsettled: list[asyncio.Task[object]] = []
+    caller = asyncio.create_task(
+        _wait_for_waiting_locks(
+            typ.cast("typ.Any", None), 1, "unused", pending_sink=unsettled
+        )
+    )
+    await entered.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert len(unsettled) == 1, unsettled
+    probe = unsettled[0]
+    assert not probe.done(), "the probe must stay tracked until it settles"
+    probe.cancel()
+    await asyncio.wait({probe}, timeout=2.0)

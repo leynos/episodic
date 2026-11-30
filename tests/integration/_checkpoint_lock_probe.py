@@ -59,12 +59,23 @@ async def _wait_for_waiting_locks(
     AssertionError
         If the waiters do not appear within ``LOCK_WAIT_TIMEOUT``, a probe
         stalls, or a probe result is observed too late.
+
+    asyncio.CancelledError
+        If the caller is cancelled while observing a probe; the probe is
+        cancelled and recorded before the cancellation propagates.
     """
     expiry = asyncio.get_running_loop().time() + LOCK_WAIT_TIMEOUT
     while True:
         probe = asyncio.create_task(_waiting_lock_count(engine, application_name))
         remaining = max(expiry - asyncio.get_running_loop().time(), 0.0)
-        _done, pending = await asyncio.wait({probe}, timeout=remaining)
+        try:
+            _done, pending = await asyncio.wait({probe}, timeout=remaining)
+        except asyncio.CancelledError:
+            # The caller is going away; the probe must not escape tracking.
+            probe.cancel()
+            if not probe.done() and pending_sink is not None:
+                pending_sink.append(probe)
+            raise
         if pending:
             probe.cancel()
             if pending_sink is not None:
