@@ -8,7 +8,6 @@ Run with ``EPISODIC_TEST_POSTGRES_DSN=postgresql+psycopg://...`` and
 """
 
 import asyncio
-import contextlib
 import dataclasses as dc
 import datetime as dt
 import os
@@ -44,6 +43,12 @@ from episodic.generation.checkpoint_submission import (
 from tests.canonical_storage._generation_run_support import (
     commit_run_and_checkpoint,
 )
+from tests.integration._checkpoint_lock_probe import (
+    TEST_TIMEOUT,
+    _drop_schema_if_idle,
+    _settle_tasks,
+    _wait_for_waiting_locks,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -51,9 +56,6 @@ if typ.TYPE_CHECKING:
 DSN_ENV = "EPISODIC_TEST_POSTGRES_DSN"
 NOW = dt.datetime(2026, 8, 6, 11, 0, tzinfo=dt.UTC)
 _ACTOR = "editor@example.com"
-_LOCK_WAIT_TIMEOUT = 10.0
-_LOCK_POLL_INTERVAL = 0.05
-_TEST_TIMEOUT = 30.0
 
 
 def _async_dsn(raw: str) -> str:
@@ -76,6 +78,8 @@ class PostgresHarness:
     holder_engine: AsyncEngine
     session_factory: async_sessionmaker[AsyncSession]
     holder_session_factory: async_sessionmaker[AsyncSession]
+    dsn: str
+    schema: str
     submitter_app: str
     holder_app: str
 
@@ -131,18 +135,15 @@ async def postgres(
                 class_=AsyncSession,
                 expire_on_commit=False,
             ),
+            dsn=postgres_dsn,
+            schema=schema,
             submitter_app=submitter_app,
             holder_app=holder_app,
         )
     finally:
         await holder_engine.dispose()
         await engine.dispose()
-        cleanup = create_async_engine(postgres_dsn, poolclass=NullPool)
-        async with cleanup.begin() as connection:
-            await connection.execute(
-                sa.text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
-            )
-        await cleanup.dispose()
+        await _drop_schema_if_idle(postgres_dsn, schema, (submitter_app, holder_app))
 
 
 def _submission(run_id: uuid.UUID, checkpoint_id: uuid.UUID) -> CheckpointSubmission:
@@ -179,57 +180,6 @@ async def _state(
     return checkpoint.status.value, tuple(int(event.seq) for event in events)
 
 
-async def _waiting_lock_count(
-    engine: AsyncEngine,
-    application_name: str,
-) -> int:
-    """Return the number of ungranted locks held by the named application."""
-    statement = sa.text(
-        "SELECT count(*) FROM pg_locks AS l "
-        "JOIN pg_stat_activity AS a ON a.pid = l.pid "
-        "WHERE NOT l.granted AND a.datname = current_database() "
-        "AND a.application_name = :application_name"
-    )
-    async with engine.connect() as connection:
-        waiting = await connection.scalar(
-            statement, {"application_name": application_name}
-        )
-    return typ.cast("int", waiting)
-
-
-async def _wait_for_waiting_locks(
-    engine: AsyncEngine,
-    expected: int,
-    application_name: str,
-) -> None:
-    """Wait until at least ``expected`` sessions hold an ungranted lock.
-
-    The query observes PostgreSQL's own lock table, so the barrier is the
-    submitter actually reaching the locking read rather than a guessed delay.
-
-    Raises
-    ------
-    AssertionError
-        If the expected lock waiters do not appear within the bound.
-    """
-    deadline = asyncio.get_running_loop().time() + _LOCK_WAIT_TIMEOUT
-    while True:
-        try:
-            waiting = await asyncio.wait_for(
-                _waiting_lock_count(engine, application_name),
-                _LOCK_WAIT_TIMEOUT,
-            )
-        except TimeoutError as exc:
-            msg = "the lock probe did not complete within its bound"
-            raise AssertionError(msg) from exc
-        if waiting >= expected:
-            return
-        if asyncio.get_running_loop().time() >= deadline:
-            msg = f"expected {expected} waiting locks, saw {waiting}"
-            raise AssertionError(msg)
-        await asyncio.sleep(_LOCK_POLL_INTERVAL)
-
-
 @dc.dataclass(slots=True)
 class _LockSignals:
     """Signals that the run row is held and may now be released."""
@@ -257,7 +207,7 @@ async def _hold_run_lock(
         )
         locked.set()
         try:
-            await asyncio.wait_for(release.wait(), _TEST_TIMEOUT)
+            await asyncio.wait_for(release.wait(), TEST_TIMEOUT)
         except TimeoutError:
             return
         if not terminal:
@@ -272,16 +222,6 @@ async def _hold_run_lock(
                 updated_at=NOW,
             )
         )
-
-
-async def _cancel_tasks(*tasks: asyncio.Task[object]) -> None:
-    """Cancel any task still running and await its settlement."""
-    for task in tasks:
-        if not task.done():
-            task.cancel()
-    for task in tasks:
-        with contextlib.suppress(BaseException):
-            await task
 
 
 @pytest.mark.slow
@@ -302,7 +242,7 @@ async def test_waiting_submission_reloads_a_committed_terminal_status(
     )
     tasks: list[asyncio.Task[object]] = [lock_holder]
     try:
-        await asyncio.wait_for(signals.locked.wait(), _TEST_TIMEOUT)
+        await asyncio.wait_for(signals.locked.wait(), TEST_TIMEOUT)
         submitter = asyncio.create_task(
             _service(postgres.session_factory).submit(
                 _submission(seeded.run_id, seeded.checkpoint_id)
@@ -311,13 +251,12 @@ async def test_waiting_submission_reloads_a_committed_terminal_status(
         tasks.append(submitter)
         await _wait_for_waiting_locks(postgres.engine, 1, postgres.submitter_app)
         signals.release.set()
-        await asyncio.wait_for(lock_holder, _TEST_TIMEOUT)
+        await asyncio.wait_for(lock_holder, TEST_TIMEOUT)
         with pytest.raises(RunAlreadyTerminal):
-            await asyncio.wait_for(submitter, _TEST_TIMEOUT)
+            await asyncio.wait_for(submitter, TEST_TIMEOUT)
     finally:
         signals.release.set()
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(_cancel_tasks(*tasks), _TEST_TIMEOUT)
+        await _settle_tasks(*tasks)
     status, sequences = await _state(
         postgres.session_factory, seeded.run_id, seeded.checkpoint_id
     )
@@ -342,7 +281,7 @@ async def _race_submissions(
     )
     tasks: list[asyncio.Task[object]] = [lock_holder]
     try:
-        await asyncio.wait_for(signals.locked.wait(), _TEST_TIMEOUT)
+        await asyncio.wait_for(signals.locked.wait(), TEST_TIMEOUT)
         barrier = asyncio.Barrier(2)
 
         async def submit() -> CheckpointSubmissionResult:
@@ -358,15 +297,14 @@ async def _race_submissions(
         tasks.append(second)
         await _wait_for_waiting_locks(postgres.engine, 2, postgres.submitter_app)
         signals.release.set()
-        await asyncio.wait_for(lock_holder, _TEST_TIMEOUT)
+        await asyncio.wait_for(lock_holder, TEST_TIMEOUT)
         collected = await asyncio.wait_for(
             asyncio.gather(first, second, return_exceptions=True),
-            _TEST_TIMEOUT,
+            TEST_TIMEOUT,
         )
     finally:
         signals.release.set()
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(_cancel_tasks(*tasks), _TEST_TIMEOUT)
+        await _settle_tasks(*tasks)
     return list(collected)
 
 
@@ -394,3 +332,40 @@ async def test_racing_responses_commit_exactly_one_response_event(
     )
     assert status == "responded", status
     assert sequences == (1,), sequences
+
+
+async def _schema_exists(dsn: str, schema: str) -> bool:
+    """Return whether the named schema is still present."""
+    engine = create_async_engine(dsn, poolclass=NullPool)
+    try:
+        async with engine.connect() as connection:
+            found = await connection.scalar(
+                sa.text(
+                    "SELECT count(*) FROM information_schema.schemata "
+                    "WHERE schema_name = :schema"
+                ),
+                {"schema": schema},
+            )
+        return bool(found)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_schema_drop_defers_to_a_connected_test_session(
+    postgres: PostgresHarness,
+) -> None:
+    """A live test session keeps its schema until the session disconnects."""
+    async with postgres.holder_engine.connect():
+        with pytest.warns(UserWarning, match="still connected"):
+            await _drop_schema_if_idle(
+                postgres.dsn, postgres.schema, (postgres.holder_app,)
+            )
+        assert await _schema_exists(postgres.dsn, postgres.schema), (
+            "the schema must survive while its session is connected"
+        )
+    await _drop_schema_if_idle(postgres.dsn, postgres.schema, (postgres.holder_app,))
+    assert not await _schema_exists(postgres.dsn, postgres.schema), (
+        "the schema must be dropped after its session disconnects"
+    )
