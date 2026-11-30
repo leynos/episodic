@@ -1,16 +1,10 @@
 r"""Focused real-PostgreSQL evidence for checkpoint submission.
 
-Py-PGlite serves one backend and blocks a second session, so it cannot show
-row-lock contention or concurrent-writer ordering. These tests run only when
-``EPISODIC_TEST_POSTGRES_DSN`` names a PostgreSQL database, and they isolate
-themselves in a unique schema created and dropped by the fixture: no ``public``
-schema object is dropped or migrated, so pointing the DSN at a shared database
-still leaves its existing tables untouched.
+Py-PGlite cannot show row-lock contention. These tests are opt-in, isolate
+themselves in a unique schema, and never drop or migrate ``public``.
 
-Run with::
-
-    EPISODIC_TEST_POSTGRES_DSN=postgresql+psycopg://... \\
-        uv run pytest -m slow tests/integration/test_checkpoint_submission_postgres.py
+Run with ``EPISODIC_TEST_POSTGRES_DSN=postgresql+psycopg://...`` and
+``uv run pytest -m slow tests/integration/test_checkpoint_submission_postgres.py``.
 """
 
 import asyncio
@@ -60,8 +54,6 @@ _ACTOR = "editor@example.com"
 _LOCK_WAIT_TIMEOUT = 10.0
 _LOCK_POLL_INTERVAL = 0.05
 _TEST_TIMEOUT = 30.0
-_SUBMITTER_APP = "episodic-ckpt-submit"
-_HOLDER_APP = "episodic-ckpt-holder"
 
 
 def _async_dsn(raw: str) -> str:
@@ -78,16 +70,14 @@ def _async_dsn(raw: str) -> str:
 
 @dc.dataclass(frozen=True, slots=True)
 class PostgresHarness:
-    """The isolated schema's engines and the submitter session factory.
-
-    The holder engine carries a distinct ``application_name`` so the lock-wait
-    probe can attribute waiting sessions to the submissions under test.
-    """
+    """The isolated schema's engines, each with a per-test application name."""
 
     engine: AsyncEngine
     holder_engine: AsyncEngine
     session_factory: async_sessionmaker[AsyncSession]
     holder_session_factory: async_sessionmaker[AsyncSession]
+    submitter_app: str
+    holder_app: str
 
 
 @pytest.fixture(scope="session")
@@ -104,13 +94,16 @@ async def postgres(
     postgres_dsn: str,
 ) -> cabc.AsyncIterator[PostgresHarness]:
     """Create a unique schema, migrate it, and drop only that schema."""
-    schema = f"episodic_ckpt_{uuid.uuid4().hex[:12]}"
+    suffix = uuid.uuid4().hex[:8]
+    schema = f"episodic_ckpt_{suffix}"
+    submitter_app = f"episodic-ckpt-submit-{suffix}"
+    holder_app = f"episodic-ckpt-holder-{suffix}"
     admin = create_async_engine(postgres_dsn, poolclass=NullPool)
     async with admin.begin() as connection:
         await connection.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
     await admin.dispose()
 
-    options = f"-csearch_path={schema} -capplication_name={_SUBMITTER_APP}"
+    options = f"-csearch_path={schema} -capplication_name={submitter_app}"
     engine = create_async_engine(
         postgres_dsn,
         poolclass=NullPool,
@@ -120,7 +113,7 @@ async def postgres(
         postgres_dsn,
         poolclass=NullPool,
         connect_args={
-            "options": f"-csearch_path={schema} -capplication_name={_HOLDER_APP}"
+            "options": f"-csearch_path={schema} -capplication_name={holder_app}"
         },
     )
     try:
@@ -138,6 +131,8 @@ async def postgres(
                 class_=AsyncSession,
                 expire_on_commit=False,
             ),
+            submitter_app=submitter_app,
+            holder_app=holder_app,
         )
     finally:
         await holder_engine.dispose()
@@ -184,9 +179,28 @@ async def _state(
     return checkpoint.status.value, tuple(int(event.seq) for event in events)
 
 
+async def _waiting_lock_count(
+    engine: AsyncEngine,
+    application_name: str,
+) -> int:
+    """Return the number of ungranted locks held by the named application."""
+    statement = sa.text(
+        "SELECT count(*) FROM pg_locks AS l "
+        "JOIN pg_stat_activity AS a ON a.pid = l.pid "
+        "WHERE NOT l.granted AND a.datname = current_database() "
+        "AND a.application_name = :application_name"
+    )
+    async with engine.connect() as connection:
+        waiting = await connection.scalar(
+            statement, {"application_name": application_name}
+        )
+    return typ.cast("int", waiting)
+
+
 async def _wait_for_waiting_locks(
     engine: AsyncEngine,
     expected: int,
+    application_name: str,
 ) -> None:
     """Wait until at least ``expected`` sessions hold an ungranted lock.
 
@@ -199,18 +213,16 @@ async def _wait_for_waiting_locks(
         If the expected lock waiters do not appear within the bound.
     """
     deadline = asyncio.get_running_loop().time() + _LOCK_WAIT_TIMEOUT
-    statement = sa.text(
-        "SELECT count(*) FROM pg_locks AS l "
-        "JOIN pg_stat_activity AS a ON a.pid = l.pid "
-        "WHERE NOT l.granted AND a.datname = current_database() "
-        "AND a.application_name = :application_name"
-    )
     while True:
-        async with engine.connect() as connection:
-            waiting = await connection.scalar(
-                statement, {"application_name": _SUBMITTER_APP}
+        try:
+            waiting = await asyncio.wait_for(
+                _waiting_lock_count(engine, application_name),
+                _LOCK_WAIT_TIMEOUT,
             )
-        if typ.cast("int", waiting) >= expected:
+        except TimeoutError as exc:
+            msg = "the lock probe did not complete within its bound"
+            raise AssertionError(msg) from exc
+        if waiting >= expected:
             return
         if asyncio.get_running_loop().time() >= deadline:
             msg = f"expected {expected} waiting locks, saw {waiting}"
@@ -297,14 +309,15 @@ async def test_waiting_submission_reloads_a_committed_terminal_status(
             )
         )
         tasks.append(submitter)
-        await _wait_for_waiting_locks(postgres.engine, 1)
+        await _wait_for_waiting_locks(postgres.engine, 1, postgres.submitter_app)
         signals.release.set()
         await asyncio.wait_for(lock_holder, _TEST_TIMEOUT)
         with pytest.raises(RunAlreadyTerminal):
             await asyncio.wait_for(submitter, _TEST_TIMEOUT)
     finally:
         signals.release.set()
-        await _cancel_tasks(*tasks)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(_cancel_tasks(*tasks), _TEST_TIMEOUT)
     status, sequences = await _state(
         postgres.session_factory, seeded.run_id, seeded.checkpoint_id
     )
@@ -343,7 +356,7 @@ async def _race_submissions(
         tasks.append(first)
         second = asyncio.create_task(submit())
         tasks.append(second)
-        await _wait_for_waiting_locks(postgres.engine, 2)
+        await _wait_for_waiting_locks(postgres.engine, 2, postgres.submitter_app)
         signals.release.set()
         await asyncio.wait_for(lock_holder, _TEST_TIMEOUT)
         collected = await asyncio.wait_for(
@@ -352,7 +365,8 @@ async def _race_submissions(
         )
     finally:
         signals.release.set()
-        await _cancel_tasks(*tasks)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(_cancel_tasks(*tasks), _TEST_TIMEOUT)
     return list(collected)
 
 

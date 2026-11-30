@@ -32,6 +32,7 @@ EPISODE_ID = uuid.UUID("018f0c2a-0000-7000-8000-0000000000a2")
 SOURCE_ID = uuid.UUID("018f0c2a-0000-7000-8000-0000000000a3")
 CHECKPOINT_ID = uuid.UUID("018f0c2a-0000-7000-8000-0000000000a4")
 FAILED_RUN_ID = uuid.UUID("018f0c2a-0000-7000-8000-0000000000a5")
+TEMPLATE_ID = "018f0c2a-0000-7000-8000-0000000000a6"
 
 
 def _run(
@@ -93,11 +94,16 @@ def test_terminal_run_representation_snapshot(snapshot: SnapshotAssertion) -> No
     """Snapshot a succeeded run with its terminal lifecycle fields."""
     run = _run(
         status=GenerationRunStatus.SUCCEEDED,
-        configuration={"template_id": "018f0c2a-0000-7000-8000-0000000000a6"},
+        configuration={"template_id": TEMPLATE_ID},
     )
     rendered = serialize_generation_run(run)
 
     _assert_run_identity(rendered, RUN_ID)
+    # The redacted snapshot replaces every UUID, including the material
+    # template, so assert that material identity before redaction.
+    assert rendered["configuration"] == {"template_id": TEMPLATE_ID}, rendered[
+        "configuration"
+    ]
     assert redact_snapshot_uuids(rendered) == snapshot, (
         "terminal run representation changed"
     )
