@@ -45,22 +45,38 @@ async def _wait_for_waiting_locks(
     engine: AsyncEngine,
     expected: int,
     application_name: str,
+    *,
+    pending_sink: list[asyncio.Task[object]] | None = None,
 ) -> None:
     """Wait until the named application holds ``expected`` ungranted locks.
+
+    A probe is observed as a task, so a stalled probe cannot be awaited past
+    the deadline; it is cancelled, recorded in ``pending_sink`` when supplied,
+    and reported. A result that arrives after the deadline is rejected.
 
     Raises
     ------
     AssertionError
-        If the waiters do not appear within ``LOCK_WAIT_TIMEOUT``.
+        If the waiters do not appear within ``LOCK_WAIT_TIMEOUT``, a probe
+        stalls, or a probe result is observed too late.
     """
-    deadline = asyncio.get_running_loop().time() + LOCK_WAIT_TIMEOUT
+    expiry = asyncio.get_running_loop().time() + LOCK_WAIT_TIMEOUT
     while True:
-        waiting = await _waiting_lock_count(engine, application_name)
+        probe = asyncio.create_task(_waiting_lock_count(engine, application_name))
+        remaining = max(expiry - asyncio.get_running_loop().time(), 0.0)
+        _done, pending = await asyncio.wait({probe}, timeout=remaining)
+        if pending:
+            probe.cancel()
+            if pending_sink is not None:
+                pending_sink.append(probe)
+            msg = "the lock probe did not complete within its bound"
+            raise AssertionError(msg)
+        waiting = probe.result()
+        if asyncio.get_running_loop().time() >= expiry:
+            msg = f"probe result observed after its deadline: saw {waiting}"
+            raise AssertionError(msg)
         if waiting >= expected:
             return
-        if asyncio.get_running_loop().time() >= deadline:
-            msg = f"expected {expected} waiting locks, saw {waiting}"
-            raise AssertionError(msg)
         await asyncio.sleep(LOCK_POLL_INTERVAL)
 
 
@@ -168,3 +184,24 @@ async def _drop_schema_if_idle(
             await connection.commit()
     finally:
         await cleanup.dispose()
+
+
+async def _schema_exists(dsn: str, schema: str) -> bool:
+    """Return whether the named schema is still present."""
+    engine = create_async_engine(
+        dsn,
+        poolclass=NullPool,
+        connect_args={"connect_timeout": CONNECT_TIMEOUT},
+    )
+    try:
+        async with engine.connect() as connection:
+            found = await connection.scalar(
+                sa.text(
+                    "SELECT count(*) FROM information_schema.schemata "
+                    "WHERE schema_name = :schema"
+                ),
+                {"schema": schema},
+            )
+        return bool(found)
+    finally:
+        await engine.dispose()

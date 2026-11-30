@@ -1,12 +1,14 @@
 """Deadline behaviour of the checkpoint lock-probe helpers."""
 
 import asyncio
+import typing as typ
 
 import pytest
 
 from tests.integration._checkpoint_lock_probe import (
     _settle_tasks,
     _wait_for_settlement,
+    _wait_for_waiting_locks,
 )
 
 
@@ -41,3 +43,35 @@ async def test_settle_tasks_reports_a_task_that_delays_cancellation() -> None:
     task.cancel()
     await asyncio.wait({task}, timeout=1.0)
     assert task.cancelled(), "the second cancellation must settle the task"
+
+
+@pytest.mark.asyncio
+async def test_wait_for_waiting_locks_reports_a_stalled_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stalled probe is reported and recorded instead of awaited."""
+
+    async def stalled(engine: object, application_name: str) -> int:
+        """Stall on the probe, then delay settlement past the deadline."""
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await asyncio.sleep(1.0)
+        return 0
+
+    module = "tests.integration._checkpoint_lock_probe"
+    monkeypatch.setattr(f"{module}.LOCK_WAIT_TIMEOUT", 0.05)
+    monkeypatch.setattr(f"{module}._waiting_lock_count", stalled)
+    unsettled: list[asyncio.Task[object]] = []
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(AssertionError, match="did not complete"):
+        await _wait_for_waiting_locks(
+            typ.cast("typ.Any", None), 1, "unused", pending_sink=unsettled
+        )
+    assert asyncio.get_running_loop().time() - started < 0.5, (
+        "a stalled probe must not be awaited"
+    )
+    assert len(unsettled) == 1, unsettled
+    task = unsettled[0]
+    task.cancel()
+    await asyncio.wait({task}, timeout=2.0)

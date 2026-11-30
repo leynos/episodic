@@ -47,6 +47,7 @@ from tests.integration._checkpoint_lock_probe import (
     CONNECT_TIMEOUT,
     TEST_TIMEOUT,
     _drop_schema_if_idle,
+    _schema_exists,
     _settle_tasks,
     _wait_for_settlement,
     _wait_for_waiting_locks,
@@ -264,7 +265,12 @@ async def test_waiting_submission_reloads_a_committed_terminal_status(
             )
         )
         tasks.append(submitter)
-        await _wait_for_waiting_locks(postgres.engine, 1, postgres.submitter_app)
+        await _wait_for_waiting_locks(
+            postgres.engine,
+            1,
+            postgres.submitter_app,
+            pending_sink=postgres.pending_tasks,
+        )
         signals.release.set()
         await _wait_for_settlement(lock_holder)
         await _wait_for_settlement(submitter)
@@ -311,7 +317,12 @@ async def _race_submissions(
         tasks.append(first)
         second = asyncio.create_task(submit())
         tasks.append(second)
-        await _wait_for_waiting_locks(postgres.engine, 2, postgres.submitter_app)
+        await _wait_for_waiting_locks(
+            postgres.engine,
+            2,
+            postgres.submitter_app,
+            pending_sink=postgres.pending_tasks,
+        )
         signals.release.set()
         await _wait_for_settlement(lock_holder)
         await _wait_for_settlement(first, second)
@@ -346,27 +357,6 @@ async def test_racing_responses_commit_exactly_one_response_event(
     )
     assert status == "responded", status
     assert sequences == (1,), sequences
-
-
-async def _schema_exists(dsn: str, schema: str) -> bool:
-    """Return whether the named schema is still present."""
-    engine = create_async_engine(
-        dsn,
-        poolclass=NullPool,
-        connect_args={"connect_timeout": CONNECT_TIMEOUT},
-    )
-    try:
-        async with engine.connect() as connection:
-            found = await connection.scalar(
-                sa.text(
-                    "SELECT count(*) FROM information_schema.schemata "
-                    "WHERE schema_name = :schema"
-                ),
-                {"schema": schema},
-            )
-        return bool(found)
-    finally:
-        await engine.dispose()
 
 
 @pytest.mark.slow
