@@ -5,8 +5,8 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (scope set by the user on 2026-11-30: ship runtime discovery in
-this task; awaiting design review of the runtime design)
+Status: DRAFT (runtime discovery in scope per the user, 2026-11-30; design
+panel findings applied; awaiting user approval)
 
 Branch: `2-5-2-pricing-catalogue-port-for-pricing-source-discovery`
 
@@ -100,14 +100,18 @@ After this change:
 - Re-discovering an unchanged document stores nothing new, in this process,
   after a restart, or in a second process. A changed document becomes a new
   revision effective from the moment it was first seen; earlier calls and
-  pinned runs keep their earlier price.
+  pinned runs keep their earlier price. Each process sees a change at its next
+  successful attempt, at most about 1.2 times the refresh interval after
+  publication, so evaluators should announce price changes ahead of that.
 - An evaluator that is temporarily unreachable keeps pricing from its last
   stored revision, with a warning on the transition, a staleness gauge, and an
   error once the price is older than a configured limit. A document that is
   reachable but no longer acceptable (custom pricing, an included quota, an
   unsupported dialect, a reference to a disallowed origin) makes that subject
-  unpriceable until it is fixed, rather than billing a contract that no longer
-  exists.
+  unpriceable for instants from the refusal onwards, until it is fixed, rather
+  than billing a contract that no longer exists; a binding that already has a
+  valid revision is refused only after three consecutive refusals, so a brief
+  redeploy error does not cut billing off.
 - A plan whose price the current engine cannot reproduce exactly is refused
   with a reason naming the binding, plan, operation, and metric.
 
@@ -159,10 +163,9 @@ unchanged).
   accounting, flat fees, and settlement belong to `2.5.3` and later items. This
   item must not accept any price it cannot reproduce exactly with the existing
   engine (D4).
-- Every milestone ends with the blocking Skylos gate green. Symbols whose
-  production caller lands in a later milestone of this plan carry a precise,
-  temporary Skylos entry-point rule naming that milestone, and every such rule
-  is deleted in the milestone that lands the caller (D15).
+- Every milestone ends with the blocking Skylos gate green, without any
+  temporary exception: each milestone lands every production symbol together
+  with its production caller (D15).
 - `pyyaml` moves from the `dev` dependency group to `[project].dependencies`,
   because production code imports `yaml` and today receives it only
   transitively through `langchain-core`. No other dependency change is
@@ -207,20 +210,22 @@ discovery) was estimated at 4,200 code lines; a reviewer's recount of its file
 list found it near its own file limit before any review round, so budgets here
 are set from an explicit file list and a generous review contingency.
 
-Estimate, traced from `Plan of work`: about 2,700 net lines of production code
+Estimate, traced from `Plan of work`: about 3,000 net lines of production code
 (shared amount and selection helpers 200; strict decoders 220; SLA4OAI model,
 parser, pricing, and reference resolution 700 across four modules; discovery
-ports and revision protocol 250; catalogue view and resolution 200; refresher
-350; HTTP fetcher 350; binding loader 180; revision ledger adapter 230;
-migration 60; runtime and settings 160) and about 4,000 net lines of tests, so
-6,700 lines. The budget adds 20 percent contingency.
+ports and revision protocol 280; catalogue view and resolution 220; refresher
+with supervision, scheduling, and policies 500; HTTP fetcher 350; binding
+loader 180; revision ledger adapter 260; migration 60; pricing runtime and
+settings 200) and about 4,500 net lines of tests, so 7,500 lines. A reviewer's
+recount of the planned files came to about 78. The budgets add 20 percent
+contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
 
-- Files: if the cumulative change touches more than 85 non-ExecPlan files, stop
+- Files: if the cumulative change touches more than 95 non-ExecPlan files, stop
   and escalate with a proposed split.
-- Code: if code exceeds 8,000 net lines cumulatively, or any single milestone
-  exceeds 2,400 net lines, stop and escalate.
+- Code: if code exceeds 9,000 net lines cumulatively, or any single milestone
+  exceeds 3,000 net lines, stop and escalate.
 - Configuration: if configuration exceeds 550 net lines, stop and escalate.
-- Documentation: if documentation exceeds 1,100 net lines, stop and escalate.
+- Documentation: if documentation exceeds 1,200 net lines, stop and escalate.
 - Interface: if any REST, Celery task, or LangGraph checkpoint payload shape
   must change, or `PricingCataloguePort.resolve` must change, stop and
   escalate. Internal Python signatures inside `episodic.cost`,
@@ -250,13 +255,14 @@ migration 60; runtime and settings 160) and about 4,000 net lines of tests, so
 - Risk: discovery work interferes with billing. Severity: high. Likelihood:
   high if unmitigated. Evidence: `CostRecorder` calls `resolve` inside the
   generation success unit of work after `append_event` has taken
-  `SELECT ... FOR UPDATE` on the run row (`launcher_persistence.py:74-104`,
-  `generation_runs.py:292`), and py-pglite serves one backend at a time
-  (`tests/test_cost_snapshot_concurrency.py:106`). The first draft of this plan
-  ran discovery lazily inside `resolve`; four reviewers showed that it could
-  hold the run lock across network calls, hang tests, and self-deadlock.
-  Mitigation: `resolve` is pure over an immutable view; discovery runs in one
-  background task with its own short transactions (Constraints, D8, D9).
+  `SELECT ... FOR UPDATE` on the run row (`launcher_persistence.py:248-318`,
+  pin at 295 and record at 307; `generation_runs.py:292`), and py-pglite serves
+  one backend at a time (`tests/test_cost_snapshot_concurrency.py:106`). The
+  first draft of this plan ran discovery lazily inside `resolve`; four
+  reviewers showed that it could hold the run lock across network calls, hang
+  tests, and self-deadlock. Mitigation: `resolve` is pure over an immutable
+  view; discovery runs in one background task with its own short transactions
+  (Constraints, D8, D9).
 - Risk: revisions dated after the calls they must price. Severity: high.
   Likelihood: certain if unmitigated. Evidence: `record_provider_call` resolves
   at the call's captured `recorded_at` (`recorder.py:317-330`), which can
@@ -351,13 +357,23 @@ migration 60; runtime and settings 160) and about 4,000 net lines of tests, so
   Branch rebased onto `origin/main` (`eebfda8a`), which renumbered ADR-015 to
   ADR-0032 and added ADR-0030. Third revision written: runtime discovery in a
   background refresher, keeping every earlier reviewer finding.
-- [ ] Design review of the third revision applied.
+- [x] (2026-11-30) Two-reviewer design panel on the third revision
+  (failure modes and scale; structure, contracts, and verification): "Proceed
+  with conditions" and "Revise". All findings applied: serialized ledger
+  sessions, supervision and heartbeat, stored revisions installed before
+  discovery, time-scoped refusal with hysteresis, a process-stable lock key, a
+  revision filter excluding legacy and rate-card rows, per-binding scheduling,
+  a cluster-wide churn breaker, a patchable pricing runtime module, named test
+  changes, an independent selection oracle, and vertical milestones instead of
+  temporary Skylos rules.
 - [ ] Plan approved by the user.
 - [ ] `EP-M1` Shared amount and selection helpers, behaviour preserved.
-- [ ] `EP-M2` SLA4OAI ingestion, strict decoding, and reference resolution.
-- [ ] `EP-M3` Revision ledger, discovering catalogue, and start-up archival.
-- [ ] `EP-M4` Runtime discovery of evaluator bindings over HTTP.
-- [ ] `EP-M5` Behavioural scenarios, documentation, ADR, and roadmap.
+- [ ] `EP-M2` Discovering catalogue, revision ledger, and supervised refresher.
+- [ ] `EP-M3` A working discovery path for a metered plan.
+- [ ] `EP-M4` Complete SLA4OAI ingestion rules.
+- [ ] `EP-M5` Fetch hardening.
+- [ ] `EP-M6` Operational policies.
+- [ ] `EP-M7` Behavioural scenarios, documentation, ADR, and roadmap.
 
 ## Surprises & discoveries
 
@@ -389,7 +405,8 @@ migration 60; runtime and settings 160) and about 4,000 net lines of tests, so
 - Observation: `origin/main` renumbered the ADR set on 2026-11-24 (#440).
   ADR-015 for cost accounting is now
   `docs/adrs/adr-0032-cost-accounting-ports-and-pricing-engine.md`, and the
-  number 0029 is unused. Impact: references updated; ADR numbering in EP-M5.
+  number 0029 is unused on `main` but taken on an open branch, as is 0033.
+  Impact: references updated; the ADR number is chosen in EP-M7.
 
 ## Decision log
 
@@ -400,12 +417,12 @@ migration 60; runtime and settings 160) and about 4,000 net lines of tests, so
   discovery; "future" names the consumer. The earlier revisions' concerns are
   answered by design rather than by deferral: `resolve` stays pure (D8),
   discovery runs outside every caller's transaction (D9), revisions are dated
-  so earlier calls still resolve (D7), and the Skylos gate is satisfied by
-  production wiring plus temporary, milestone-scoped rules (D15). The missing
-  consumer is stated plainly: nothing records `helper_service` usage yet.
-  Alternatives rejected: deferring discovery to a follow-up item (rejected by
-  the user); vendoring plans with an operator tool (second revision, commit
-  `53631cb1`), which delivered ingestion but not runtime discovery.
+  so earlier calls still resolve (D7), and every milestone is a vertical slice
+  that lands each symbol with its production caller (D15). The missing consumer
+  is stated plainly: nothing records `helper_service` usage yet. Alternatives
+  rejected: deferring discovery to a follow-up item (rejected by the user);
+  vendoring plans with an operator tool (second revision, commit `53631cb1`),
+  which delivered ingestion but not runtime discovery.
 - D2. Decision: keep `PricingCataloguePort` unchanged and add
   `DiscoveringPricingCatalogue` (application) that implements it.
   `DiscoveringPricingCatalogue.resolve` looks up the subject in an immutable
@@ -488,135 +505,211 @@ migration 60; runtime and settings 160) and about 4,000 net lines of tests, so
   `application/vnd.oai.openapi+json`, `application/openapi+yaml`, and
   `application/openapi+json`, each optionally with a UTF-8 `charset`. Parsers
   check types strictly (`type(value) is bool`; numbers are `int` or `Decimal`).
-- D7. Decision: revisions follow a pure protocol and a narrow storage port. The
-  pure domain function `next_revision(latest, candidate)` returns `None` when
-  `has_same_pricing_content(latest, candidate)` (every hashed field equal except
-  `retrieved_at` and `effective_from`), returns `candidate` with
-  `effective_from=None` when there is no `latest`, and otherwise returns
-  `candidate`, whose `retrieved_at` and `effective_from` are both the fetch
-  instant. So a binding's first revision applies to every earlier instant, and
-  publishing A, then B, then A again stores three revisions. A new domain port,
-  `PricingRevisionLedgerPort` (in `episodic/cost/pricing_discovery_ports.py`),
-  owns its transactions: `subject_revisions(subject)` is an async context
-  manager whose adapter opens a short transaction, sets `lock_timeout = '5s'`
-  and `statement_timeout = '10s'`, takes `pg_advisory_xact_lock` on a 64-bit
-  hash of the subject key, and yields an object with `latest()` and
-  `record(snapshot)`; `revisions(subject)` returns every stored revision of the
-  subject in effective order, each verified against its content hash; and
-  `archive(snapshot)` ensures one snapshot in its own transaction. The adapter,
+- D7. Decision: revisions follow a pure protocol and a narrow storage port.
+  The pure domain function `next_revision(latest, candidate)` returns `None`
+  when `has_same_pricing_content(latest, candidate)` (every hashed field equal
+  except `retrieved_at` and `effective_from`); returns `candidate` with
+  `effective_from=None` when there is no `latest`; and otherwise returns
+  `candidate`, whose `retrieved_at` and `effective_from` are the fetch instant,
+  clamped to one microsecond after `latest.effective_from` when a skewed clock
+  would date it at or before the latest revision. So a binding's first revision
+  applies to every earlier instant, and publishing A, then B, then A again
+  stores three revisions. A domain port, `PricingRevisionLedgerPort` (in
+  `episodic/cost/pricing_discovery_ports.py`), owns its transactions:
+  `subject_revisions(subject)` is an async context manager yielding `latest()`
+  and `record(snapshot)` inside one short transaction;
+  `revisions(subject, *, recorded_after=None)` returns stored revisions,
+  incrementally from a `recorded_at` high-water mark;
+  `count_recent(subject, since)` counts revisions whose `effective_from` is
+  after `since`, cluster-wide; and `archive(snapshot)` ensures one snapshot in
+  its own transaction. A binding's revisions are the rows for its subject with
+  `source_kind = 'sla4oai_plan'` and an `openapi_uri` key in `source_metadata`,
+  so archived rate cards and legacy handwritten rows (migration
+  `20261110_000017`) never count. Rows are ordered by `effective_from` (unset
+  first), `retrieved_at`, then `content_hash`; duplicates left by an untestable
+  race are tolerated (selection breaks ties by the later `retrieved_at`, then
+  the larger `content_hash`, and counts `pricing_revision_duplicates_total`),
+  never raised. The adapter,
   `episodic/cost/storage/pricing_revision_ledger.py`, opens its own sessions
-  from the session factory and reuses `SqlAlchemyPricingSnapshotStore` inside
-  them. A new Alembic revision adds the non-unique index
+  from the session factory, wraps `SqlAlchemyPricingSnapshotStore` in the
+  existing telemetry decorator, verifies each row's content hash once on first
+  load, and in every transaction sets `lock_timeout = '5s'`,
+  `statement_timeout = '10s'`, and
+  `idle_in_transaction_session_timeout = '15s'`. `subject_revisions` takes
+  `pg_advisory_xact_lock(key)` first, with
+  `key = int.from_bytes(sha256(canonical_subject_json).digest()[:8], "big", signed=True)`,
+  where `canonical_subject_json` is the subject's four fields in canonical
+  JSON (never Python's salted `hash()`); a collision only serializes two
+  unrelated subjects. Connection errors and the PostgreSQL errors
+  lock-not-available (SQLSTATE `55P03`) and query-cancelled (SQLSTATE `57014`)
+  surface as a transient `PricingLedgerUnavailableError`;
+  `PricingSnapshotIntegrityError` passes through as a permanent
+  `ledger_integrity` failure. A new Alembic revision adds the non-unique index
   `ix_pricing_snapshots_subject_effective` on
-  `(service_kind, provider_name,
-  model, operation, effective_from, retrieved_at)`,
+  `(service_kind, provider_name, model, operation, effective_from, retrieved_at)`,
   spelled out in the revision as `20261020_000015` does, with a definition
-  test that reads it back. `PricingSnapshotRepository` is unchanged. Rationale:
-  dedupe under a lock is correct across processes; a port whose methods own
-  their transactions keeps transaction scope out of the application layer and
-  away from the recorder's unit of work.
-- D8. Decision: `resolve` reads an immutable view only. `PricingCatalogueView`
-  holds the rate-card catalogue and, per binding subject, a `BindingState`: the
-  binding's revisions, a status (`warming`, `fresh`, `stale`, or `refused`),
-  the instant of the last successful discovery, and the refusal reason.
-  Resolution of a binding subject raises `PricingDiscoveryPendingError` (a
-  `LookupError`) while `warming` with no stored revision,
-  `PricingDiscoveryRefusedError` (a `LookupError`) naming the reason while
-  `refused`, and otherwise selects from the revisions with
-  `select_effective_snapshot`. The view is replaced atomically by the refresher
-  through `DiscoveringPricingCatalogue.install(view)`. At construction, a
-  binding subject that is also priced by any rate card, or by another binding,
-  is a configuration error that fails start-up (only deployments that set
-  `PRICING_EVALUATOR_BINDINGS` can hit it).
+  test. `PricingSnapshotRepository` and the unit of work are unchanged.
+  Rationale: dedupe under a stable lock is correct across processes; a port
+  whose methods own their transactions keeps transaction scope out of the
+  application layer and away from the recorder's unit of work.
+- D8. Decision: `resolve` reads an immutable view only.
+  `DiscoveringPricingCatalogue(rate_cards, bindings)` takes the rate cards
+  once, typed by a domain Protocol `RateCardCatalogue` (`resolve` and
+  `loaded_snapshots`, in `pricing_discovery_ports.py`) that
+  `FilePricingCatalogue` satisfies, so the application layer never imports the
+  adapter. The installed `PricingCatalogueView` holds only binding states and a
+  generation number, built from tuples and `MappingProxyType`, so it is deeply
+  immutable. `install(view)` ignores a view older than the current one and
+  rejects a view whose subject set differs from the configured bindings.
+  `resolve` reads `self._view` exactly once into a local and does not await
+  before selecting. A `BindingState` holds the binding's revisions, a status
+  (`warming`, `fresh`, `stale`, or `refused`), the last successful discovery,
+  `refused_since`, and the refusal category. Resolution of a binding subject:
+  with no stored revision, `warming` raises `PricingDiscoveryPendingError`;
+  `refused` raises `PricingDiscoveryRefusedError` for `at >= refused_since` and
+  selects from stored revisions for earlier instants, so calls captured under
+  the old contract keep their price; otherwise it selects with
+  `select_effective_snapshot`. Both errors subclass `PricingSnapshotError` and
+  `LookupError`, so the launcher classifies them as `cost.pricing_snapshot`, not
+  `unexpected`, and their messages carry the binding name and category but no
+  URI (URIs are logged). Every other subject is delegated to the rate cards. At
+  construction, a binding subject also priced by any loaded rate card, or by
+  another binding, raises the domain error `PricingBindingConflictError` (a
+  `CostAccountingError`), failing start-up; only deployments that set
+  `PRICING_EVALUATOR_BINDINGS` can hit it.
 - D9. Decision: one background refresher per API process,
   `PricingDiscoveryRefresher` in `episodic/cost/pricing_refresher.py`
-  (application), does all discovery and archival. Its first pass: archive every
-  loaded rate card through `archive` (log one summary; on a snapshot-level
-  failure log the subject and hash, count it, and continue; stop the archival
-  pass at the first connection-class failure); load each binding's stored
-  revisions (`stale` when some exist, `warming` otherwise); then discover. Each
-  discovery pass runs every binding concurrently with
-  `asyncio.gather(..., return_exceptions=True)`, each inside its own
-  `asyncio.timeout` (`PRICING_DISCOVERY_TIMEOUT_SECONDS`, default 30).
-  Outcomes: success records `next_revision` under `subject_revisions`, reloads
-  the binding's revisions, and sets `fresh`; a transient failure (timeout,
-  connection error, HTTP 5xx or 429) keeps the revisions, sets `stale`, and
-  backs off exponentially with jitter, so each binding gets at most one attempt
-  per backoff window; a permanent failure (any other fetch refusal, a decoding
-  error, a D4 or D5 refusal) sets `refused`; a binding that mints more than
-  `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (default 24) revisions in 24 hours
-  stops recording, logs an error, and keeps serving its last revision. The new
-  view is installed only after every binding's outcome is known. Between passes
-  the refresher sleeps `PRICING_DISCOVERY_REFRESH_SECONDS` (default 3,600) with
-  ±20 percent jitter, after a random start delay of up to 5 seconds. Logs are
-  written on state transitions only. A `stale` binding whose last success (or,
-  if never, the process start) is older than
-  `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (default 86,400) logs an error once
-  and keeps serving. Metrics, through the existing metrics port: a counter
-  `pricing_discovery_refresh_total` labelled by binding, outcome, and failure
-  category; a gauge `pricing_discovery_last_success_age_seconds` by binding; a
-  counter `pricing_discovery_revisions_created_total` by binding; and a counter
-  `pricing_snapshot_archive_failures_total`. Lifecycle: `create_app_from_env`
-  builds the rate-card catalogue, the bindings, the discovering catalogue, and
-  the refresher in its LLM-configured branch, passes the catalogue into
-  `_build_generation_launcher` (which builds it internally today), and
-  registers a start-up hook that only launches the refresher task and a
-  shutdown hook, ordered before `engine.dispose`, that cancels and awaits it
-  and closes the HTTP client. `ApiDependencies` (in
-  `episodic/api/dependencies.py`) gains `startup_hooks`, validated in
-  `__post_init__` as `shutdown_hooks` is, and `episodic/api/app.py` gains
-  `_StartupHooksMiddleware.process_startup`. Deployments without an LLM build
-  no catalogue and run no refresher, exactly as today. Rationale: bounded
-  fail-soft for transient outages (failing closed would fail runs and lose the
-  cost record), fail-closed for contracts that changed, and observability that
-  an operator can alert on.
+  (application), does all discovery, revision loading, and archival, with an
+  injected clock, sleeper, and random source. `run_pass()` is serialized by an
+  `asyncio.Lock`. Each pass:
+
+  1. loads new stored revisions for every binding (incrementally) and installs
+     a view, so stored prices serve before any network call;
+  2. fetches and ingests every binding whose `next_attempt_at` has passed,
+     concurrently with `asyncio.gather(..., return_exceptions=True)`, each
+     inside its own `asyncio.timeout` (`PRICING_DISCOVERY_TIMEOUT_SECONDS`,
+     default 30) that covers the fetch chain only;
+  3. records each successful candidate with `next_revision` under
+     `subject_revisions`, one binding at a time and outside the deadline, then
+     reloads; every ledger call goes through one refresher-owned
+     `asyncio.Lock`, so at most one ledger session is open at a time;
+  4. installs the new view; and
+  5. archives any loaded rate card not yet ensured in this process (a lock
+     timeout means "retry next pass", not a failure; a snapshot-level failure
+     is logged, counted, and skipped).
+
+  Outcomes per binding: success sets `fresh` and schedules the next attempt at
+  the refresh interval (`PRICING_DISCOVERY_REFRESH_SECONDS`, default 3,600)
+  with ±20 percent jitter. A transient failure (timeout, connection error, HTTP
+  5xx or 429, or `PricingLedgerUnavailableError`) keeps the revisions, sets
+  `stale`, and retries after 15 seconds doubling per failure up to the refresh
+  interval, with jitter. A permanent failure (any other fetch refusal, decoding
+  error, D4 or D5 refusal, or `ledger_integrity`) refuses at once a binding
+  with no stored revision; a binding with a valid revision is refused only
+  after three consecutive permanent outcomes, retried after 60 seconds, so a
+  brief 404 during an evaluator redeploy does not cut billing off. `refused` and
+  `warming` bindings retry after 60 seconds, backing off to 15 minutes. The
+  loop sleeps until the earliest `next_attempt_at`, after a random start delay
+  of up to 5 seconds. The churn breaker counts revisions from the ledger
+  (`count_recent`, cluster-wide): a binding with more than
+  `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (default 6) revisions effective in
+  the last 24 hours stops recording, keeps serving its last revision, and logs
+  an error on every pass until the rolling window clears; a candidate equal to
+  an older, non-latest revision increments `pricing_revision_reverted_total`.
+  Supervision: `run_forever` wraps each pass in a handler that logs the
+  exception with `exc_info`, counts
+  `pricing_discovery_pass_total{outcome="crashed"}`, and continues after
+  backoff; a done-callback logs at error level if the task ever ends except by
+  cancellation. Observability through the existing ports (there is no gauge
+  type): `pricing_discovery_pass_total{outcome}` every pass as a heartbeat;
+  `pricing_discovery_refresh_total{binding,outcome,category}`; the age of the
+  last success through `ValueMetricsPort.observe_value` every pass;
+  `pricing_discovery_revisions_created_total{binding}`; and
+  `pricing_snapshot_archive_failures_total`. Logs are written on state
+  transitions; a `stale` binding whose last success (or, if none, the process
+  start) is older than `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (default
+  86,400) logs an error once and keeps serving. The staleness clock is not
+  persisted and resets on restart, so operators should alert on a missing
+  heartbeat and on the cluster-wide absence of successful refreshes. Lifecycle:
+  a new composition module, `episodic/api/pricing_runtime.py` (registered in the
+  `composition_root` group), provides a patchable
+  `_build_pricing_runtime(config, session_factory, metrics, tracer, *,
+  autostart=True) -> _PricingRuntime(catalogue, refresher, startup_hooks,
+  shutdown_hooks)`.
+  `create_app_from_env` calls it in its LLM-configured branch and passes the
+  catalogue into `_build_generation_launcher`, which builds it internally today.
+  `_build_database_probe` also returns the session factory. The start-up hook
+  only launches `run_forever` and keeps a strong reference to the task. The
+  shutdown hook, first in the shutdown tuple and so before `engine.dispose`,
+  cancels the task, awaits it under `asyncio.timeout(5)`, and closes the HTTP
+  client. With `autostart=False` the behavioural harness drives `run_pass()`
+  directly. `ApiDependencies` (in `episodic/api/dependencies.py`) gains
+  `startup_hooks`, validated in `__post_init__` as `shutdown_hooks` is, and
+  `episodic/api/app.py` gains `_StartupHooksMiddleware.process_startup`, with
+  Skylos entry-point rules mirroring `process_shutdown`. Deployments without an
+  LLM build no catalogue and run no refresher; setting
+  `PRICING_EVALUATOR_BINDINGS` without an LLM fails start-up with an error
+  saying the bindings cannot take effect. Rationale: bounded fail-soft for
+  transient outages (failing closed would fail runs and lose the cost record),
+  hysteresis and time-scoped refusal for contracts that changed, observability
+  that does not stop when the task does, and a price change visible in each
+  process at its next successful attempt (at most about 1.2 times the refresh
+  interval, so evaluators should announce changes ahead of that).
 - D10. Decision: `HttpPricingDocumentFetcher` in
   `episodic/cost/pricing_catalogue/http_fetcher.py` implements
-  `PricingDocumentFetcherPort.fetch(uri, *, policy)`. It parses every URI with
-  `httpx.URL`; refuses userinfo and non-`https` schemes unless the binding
-  lists an `http` origin explicitly (documented as loopback or test only);
-  canonicalizes origins as
+  `PricingDocumentFetcherPort.fetch(uri, *, policy)` with one dedicated
+  `httpx.AsyncClient`: `trust_env=False` (no proxy or certificate variables
+  from the environment), no auth, cookies cleared per request, TLS verification
+  on against the default bundle or the optional `PRICING_DISCOVERY_CA_BUNDLE`
+  for a private certificate authority. It parses every URI with `httpx.URL`;
+  refuses userinfo; accepts `https`, and `http` only when the binding lists that
+  `http` origin and its host is loopback (`localhost`, `127.0.0.0/8`, or
+  `::1`), enforced rather than documented; canonicalizes origins as
   `(scheme, IDNA-encoded lowercase host, explicit or default port)` and
   requires the requested URI and every redirect hop to match an allowed origin;
   follows at most three redirects manually; sends `Accept-Encoding: identity`
   and refuses any other `Content-Encoding`; refuses an oversized
   `Content-Length` early and caps the streamed body (1 MiB for the OpenAPI
   document, 262,144 bytes for the plans document, the source-document limit);
-  refuses a non-UTF-8 charset; uses one dedicated `httpx.AsyncClient` with no
-  auth, cookies cleared per request, and TLS verification on; and maps every
-  failure to a typed `PricingDocumentFetchError` subclass carrying
-  `is_transient`. The per-binding deadline in D9 bounds the whole chain,
-  including slow-trickling bodies. Reference resolution is pure domain code in
-  `episodic/cost/sla4oai_reference.py`: `sla_reference_of(openapi)` accepts
-  `info.x-sla` as a string or `{"$ref": string}` in OpenAPI 3.x and Swagger 2.0
-  documents and refuses an OpenAPI 3.2 `$self` base;
-  `resolve_sla_uri(retrieval_uri, reference)` rejects references containing
-  whitespace, control characters, or backslashes, and same-scheme references
-  that `urljoin`'s non-strict parsing would misread (for example
-  `https:evil/p`), then resolves against the final retrieval URI of the OpenAPI
-  document (RFC 3986 §5.1.3). The origin check after resolution is the
-  fetcher's, applied to the resolved URI.
+  refuses a non-UTF-8 charset; and maps every failure to a typed
+  `PricingDocumentFetchError` subclass carrying `is_transient`. Reference
+  resolution is pure domain code in `episodic/cost/sla4oai_reference.py`:
+  `sla_reference_of(openapi)` accepts `info.x-sla` as a string or
+  `{"$ref": string}` in OpenAPI 3.x and Swagger 2.0 documents and refuses an
+  OpenAPI 3.2 `$self` base; `resolve_sla_uri(retrieval_uri, reference)` rejects
+  references containing whitespace, control characters, or backslashes, and
+  same-scheme references that `urljoin`'s non-strict parsing would misread (for
+  example `https:evil/p`), then resolves against the final retrieval URI of the
+  OpenAPI document (RFC 3986 §5.1.3). The fetcher applies the origin check to
+  the resolved URI.
 - D11. Decision: bindings come from an optional YAML file named by
   `PRICING_EVALUATOR_BINDINGS` (schema version 1, strict keys, unique names,
   unique subjects), loaded by
-  `episodic/cost/pricing_catalogue/evaluator_bindings.py` and validated at
-  start-up with `PricingCatalogueError` naming the file. New settings in
-  `episodic/api/runtime_config.py`: `PRICING_EVALUATOR_BINDINGS` (unset),
-  `PRICING_DISCOVERY_REFRESH_SECONDS` (3600),
+  `episodic/cost/pricing_catalogue/evaluator_bindings.py`, which canonicalizes
+  `allowed_origins` and requires the `openapi_uri` origin to be among them,
+  failing start-up with a `PricingCatalogueError` that names the file. The
+  settings live in `episodic/api/pricing_runtime.py`, because
+  `runtime_config.py` is already 330 lines: `PRICING_EVALUATOR_BINDINGS`
+  (unset), `PRICING_DISCOVERY_REFRESH_SECONDS` (3600),
   `PRICING_DISCOVERY_TIMEOUT_SECONDS` (30),
-  `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (86400), and
-  `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (24). `charts/episodic` gains
-  commented, unset entries and `tests/test_helm_chart_contract.py` is updated
-  if it enumerates the environment. No bindings file ships.
+  `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (86400),
+  `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (6), and
+  `PRICING_DISCOVERY_CA_BUNDLE` (unset), each numeric one parsed with the
+  existing `_optional_positive_int` pattern and checked so that the timeout is
+  below the refresh interval and the maximum staleness is at least the refresh
+  interval. The Helm chart's ConfigMap test asserts exact equality and
+  commented entries do not render, so the chart gains commented examples and
+  the test does not change; a bindings file needs a volume under
+  `readOnlyRootFilesystem`, documented with the existing `volumes` and
+  `volumeMounts` values. No bindings file ships.
 - D12. Decision: retire the handwritten `sla4oai_plan` rate-card form. A rate
   card with `source_kind: sla4oai_plan` fails with a `PricingCatalogueError`
   naming the file and pointing at evaluator bindings. The test
   `test_crlf_plan_document_is_stored_verbatim` in
   `tests/test_cost_pricing_catalogue_v1.py`, which relied on that form, is
-  replaced by a discovery test that serves a CRLF plans document and asserts it
-  is stored verbatim, so its obligation survives. Rationale: one way to obtain
-  an SLA snapshot, and its stored document is always the evaluator's own. No
-  SLA card ships.
+  replaced in the same commit by a discovery test that serves a CRLF plans
+  document and asserts it is stored verbatim. Rationale: one way to obtain an
+  SLA snapshot, and its stored document is always the evaluator's own.
 - D13. Decision: behavioural scenarios use Vidai Mock for the inference path
   that exists (an LLM chat completion through the OpenAI-compatible adapter,
   priced from an archived rate card) and record evaluator calls directly as
@@ -629,13 +722,14 @@ migration 60; runtime and settings 160) and about 4,000 net lines of tests, so
   `episodic/cost/pricing_amounts.py` (`USD`, `EUR`, `GBP`, each 2). A missing
   `pricing.currency` defaults to `USD`, as the specification states; any other
   currency, including the specification's own `"euro"`, is refused.
-- D15. Decision: EP-M2's SLA4OAI domain modules and decoders gain their
-  production caller in EP-M4. Until then each public symbol carries a precise
-  `[[tool.skylos.dead_code.entrypoints]]` rule whose reason reads "consumer
-  lands in EP-M4 of docs/execplans/2-5-2-…; delete when `Sla4OaiPricingSource`
-  calls it". EP-M4 deletes every such rule, and its acceptance includes
-  `grep -c "lands in EP-M4" pyproject.toml` printing `0`. Rationale: milestones
-  stay reviewable in size, and every plateau passes the gate honestly.
+- D15. Decision: no temporary Skylos exception. Milestones are vertical
+  slices: every production symbol lands in the milestone that also lands its
+  production caller, and later milestones only widen behaviour behind callers
+  that already exist. Rationale: `docs/developers-guide.md` forbids entry-point
+  rules for symbols with no caller and reserves named exceptions for symbols
+  delivered by a completed roadmap item, which a milestone inside this plan is
+  not. The second design panel rejected the earlier milestone-scoped rules on
+  that basis.
 
 ## Outcomes & retrospective
 
@@ -699,7 +793,11 @@ New modules, with their Hecate groups:
   `evaluator_bindings.py` (outbound adapter, under the existing prefix).
 - `episodic/cost/storage/pricing_revision_ledger.py` (outbound adapter, under
   the existing prefix).
-- `alembic/versions/<date>_000018_index_pricing_snapshot_subjects.py`.
+- `episodic/api/pricing_runtime.py` (composition root, registered explicitly
+  because the `episodic.api.runtime` prefix matches only on a dotted boundary):
+  the settings and `_build_pricing_runtime`.
+- `alembic/versions/<date>_<number>_index_pricing_snapshot_subjects.py`, with
+  the number chosen after checking open branches.
 
 Tests follow existing conventions. Unit tests are `tests/test_cost_*.py`.
 Behavioural tests pair `tests/features/<name>.feature` with
@@ -791,14 +889,15 @@ Upstream artefacts at the comparison base `eebfda8a`:
 Trace links:
 
 ```plaintext
-RM-1 -> DES-PORTS -> D2, D9 -> EP-M1, EP-M3
+RM-1 -> DES-PORTS -> D2, D8, D9 -> EP-M1, EP-M2
      -> feature "A Vidai Mock completion is priced from an archived rate card"
-RM-2 + SCOPE-1 -> DES-SLA, ADR028-NG-1 -> D3..D6, D10, D11, D14 -> EP-M2, EP-M4
+RM-2 + SCOPE-1 -> DES-SLA, ADR028-NG-1 -> D3..D6, D10, D11, D14
+     -> EP-M3, EP-M4, EP-M5, EP-M6
      -> feature "A discovered metered plan prices evaluator requests"
-RM-3 -> ADR028-NG-2 -> D7, D9 -> EP-M3, EP-M4
+RM-3 -> ADR028-NG-2 -> D7, D9 -> EP-M2, EP-M3
      -> feature "An unused rate card is archived at start-up"
      -> feature "Rediscovering an unchanged plan stores nothing new"
-ADR028-OD-1 -> D2, D3 -> ADR (EP-M5)
+ADR028-OD-1 -> D2, D3 -> ADR (EP-M7)
 ```
 
 The design conforms to DES-SLA: the catalogue discovers and pins evaluator
@@ -890,72 +989,96 @@ and never inside `resolve`.
   syrupy snapshot pins the canonical form and content hash of the snapshot
   ingested from the metered fixture. Non-vacuity: the fixture must contain
   `\r\n` and a non-ASCII character (asserted before serving).
-- OB-6 (lifecycle and isolation). Start-up completes within one second when the
-  ledger blocks forever and when the fetcher blocks forever; shutdown cancels
-  an unfinished refresher before the engine is disposed; the refresher never
-  opens a session while another of its sessions is open; and `resolve` never
-  awaits anything the refresher holds. Method: Falcon lifespan tests through
-  the ASGI test client with blocking fakes, each under `asyncio.timeout`; a
-  test that resolves through the catalogue inside an open py-pglite unit of
-  work under `asyncio.timeout(5)`; the existing
-  `tests/test_lifespan_hooks.py::test_runtime_lifespan_shuts_down_generation_before_database`
-  updated for the new catalogue argument and hook ordering. Non-vacuity: the
-  blocking fakes record that they were entered.
+- OB-6 (lifecycle and isolation). Start-up completes within one second when
+  the ledger blocks forever and when the fetcher blocks forever; the refresher
+  shutdown hook runs first and cancels an unfinished task within its
+  five-second bound, before the engine is disposed; with two bindings, the fake
+  ledger records at most one open session at any time; the refresher never
+  opens a session inside a caller's unit of work; a task that dies with an
+  unexpected exception is logged by the done-callback, and a crashing pass is
+  counted and followed by the next pass. Method: Falcon lifespan tests through
+  the ASGI test client with blocking and crashing fakes, each under
+  `asyncio.timeout`; a test that resolves through the catalogue inside an open
+  py-pglite unit of work under `asyncio.timeout(5)`. These existing tests
+  change in the same commits and are the only existing tests that change
+  besides D12's: `tests/test_lifespan_hooks.py` (the patched
+  `_build_database_probe` tuple at line 154 and the exact shutdown event list
+  at lines 176-180, which gains the refresher hook first),
+  `tests/test_env_runtime_wiring.py` (the `_build_database_probe` patches at
+  lines 207 and 334, the direct `_build_generation_launcher` call at line 112,
+  and the shutdown-hook count at line 229), and
+  `tests/test_env_runtime_provider_options.py` (the `_build_database_probe`
+  patch at line 75). Non-vacuity: the blocking fakes record that they were
+  entered, and the session-count fake fails if two sessions overlap.
 - OB-7 (fetch and reference policy). A finite truth table over reference forms
   (string, `{"$ref"}`, `./`, `../`, absolute, protocol-relative,
   `https:evil/p`, leading whitespace, backslash, `$self`) and refusal classes
   (userinfo, foreign origin, `。` host, IDNA host, explicit `:443`, trailing
-  dot, non-`https` scheme, a fourth redirect, a foreign redirect hop,
-  `Content-Encoding: gzip`, oversized `Content-Length`, oversized streamed
-  body, non-UTF-8 charset, a trickling body against the deadline), each with
-  its resolved URI or typed refusal and its `is_transient` value, using
-  `httpx.MockTransport` recording every request. Non-vacuity: for every
-  refusal, the transport log shows the refused URI was never requested. A
+  dot, non-`https` scheme, non-loopback `http` origin, a fourth redirect, a
+  foreign redirect hop, `Content-Encoding: gzip`, oversized `Content-Length`,
+  oversized streamed body, non-UTF-8 charset, a trickling body against the
+  deadline), each with its resolved URI or typed refusal and its `is_transient`
+  value, using `httpx.MockTransport` recording every request. Non-vacuity: for
+  every refusal, the transport log shows the refused URI was never requested. A
   loopback end-to-end test repeats the relative reference, redirect, and
   foreign-origin cases over real sockets, with a second listening server that
-  must record zero requests, and a positive control in which allowing its
-  origin lets it receive exactly one.
+  must record zero requests, and a positive control in which a restart with its
+  origin allowed sends it exactly one request.
 - OB-8 (unchanged rate-card behaviour). Existing suites pass unchanged except
-  the test replaced under D12 and the lifespan-ordering test updated under
-  OB-6, and
+  the tests named in OB-6 and D12, and
   `git diff eebfda8a -- tests/__snapshots__/test_cost_pricing_snapshot_hash.ambr`
-  prints nothing. A differential property shows that, for any generated card
-  set and no bindings, `DiscoveringPricingCatalogue.resolve` and
-  `FilePricingCatalogue.resolve` return the same snapshot or both raise
-  `LookupError`; its evidence is the shared-function independence of the
-  delegation path, so it is paired with OB-9's independent oracle.
+  prints nothing. A differential property compares
+  `DiscoveringPricingCatalogue.resolve` against an independent oracle: a frozen
+  copy, inside the test module, of the selection algorithm in
+  `FilePricingCatalogue.resolve` at `eebfda8a` (filter by subject and
+  `effective_from <= at`, unset counting as the earliest instant, take the
+  maximum). Generated inputs include boundary instants equal to an
+  `effective_from`, cards with no `effective_from`, and a non-empty set of
+  bindings on unrelated subjects. Non-vacuity: classify hits, misses,
+  boundary-equal hits, and unset winners; a mutation that uses `<` instead of
+  `<=` must fail.
 - OB-9 (revision protocol). Over any sequence of operations
-  `publish(document from a small pool)`, `discover`, `restart` (new catalogue,
-  same ledger), and `resolve_at(instant)`: the stored revisions for a binding
-  equal one plus the number of content changes along the published sequence (A,
-  B, A stores three); the first revision has no `effective_from`; each later
-  revision's `effective_from` is the instant its content was first discovered;
-  `resolve_at(t)` returns the revision whose content was published and
-  discovered last at or before `t`, or the first revision for any `t` before
-  the first discovery; and `restart` stores nothing new. Method: Hypothesis
-  `RuleBasedStateMachine` over the real `next_revision`, the real catalogue,
-  and an in-memory ledger fake with the adapter's ordering, with an independent
-  timeline oracle; then the restart rule repeated end to end against py-pglite.
+  `publish(document from a small pool)`, `refresh(catalogue)`,
+  `restart(catalogue)`, `skew_clock(catalogue)`, and
+  `resolve_at(catalogue, instant)`, with two catalogues sharing one ledger: the
+  stored revisions for a binding equal one plus the number of content changes
+  discovered along the sequence (A, B, A stores three); the first revision has
+  no `effective_from`; each later revision's `effective_from` is the instant
+  its content was first discovered, clamped after its predecessor; each
+  installed view's `resolve_at(t)` returns the revision in force at `t`
+  according to an independent timeline oracle; and `restart` stores nothing
+  new. The invariant is stated per installed view: a second process sees
+  another process's revision from its next pass. Method: Hypothesis
+  `RuleBasedStateMachine` over the real `next_revision`, the real catalogue and
+  refresher, and an in-memory ledger fake with the adapter's filter and
+  ordering; then the restart rule repeated end to end against py-pglite.
   Non-vacuity: runs must include reuse, change, return-to-earlier-content,
-  restart, and past-instant resolutions; a mutation comparing content hashes
-  instead of `has_same_pricing_content` must fail, and so must a mutation
+  restart, skew, and past-instant resolutions; a mutation comparing content
+  hashes instead of `has_same_pricing_content` fails, and so does a mutation
   giving the first revision an `effective_from`.
-- OB-10 (failure classification). A finite table over outcome classes
-  (success, each transient class, each permanent class, churn breaker) and
-  prior states (`warming` with and without stored revisions, `fresh`, `stale`,
-  `refused`) gives the next state, whether stored revisions are kept, and
-  whether resolution succeeds; plus examples: one failing binding does not
-  change another's state; each binding makes exactly one attempt per backoff
-  window; the staleness error is logged once per transition; a cancelled
-  refresher leaves the last installed view intact. Non-vacuity: every cell of
-  the table is exercised.
+- OB-10 (failure classification and scheduling). A finite table over outcome
+  classes (success, each transient class including `ledger`, each permanent
+  class including `ledger_integrity`, churn breaker), prior states (`warming`
+  with and without stored revisions, `fresh`, `stale`, `refused`), the count of
+  consecutive permanent outcomes, and the resolution instant relative to
+  `refused_since` gives the next state, whether revisions are kept, the next
+  attempt time, and whether resolution succeeds. Examples with the injected
+  clock and sleeper: one failing binding does not change another's state; each
+  binding makes exactly one attempt per backoff window; the staleness error is
+  logged once per transition; a cancelled refresher leaves the last installed
+  view; an older view never replaces a newer one. Non-vacuity: every table cell
+  is exercised.
 - OB-11 (cross-process deduplication). The ledger adapter issues
-  `pg_advisory_xact_lock` with the subject's key before reading the latest
-  revision, and two ledgers used one after the other against one py-pglite
-  database store one revision for equal content. Method: SQL statement capture
-  plus the sequential test. Residual gap: a genuine concurrent race needs two
-  live backends, which py-pglite cannot provide (AXIOM-8); EP-M5 adds this case
-  to roadmap item `2.6.7`'s scope.
+  `pg_advisory_xact_lock` before reading the latest revision, with a key equal
+  to a pinned vector for a fixed subject; the vector is recomputed in a
+  subprocess with a different `PYTHONHASHSEED`, so a salted `hash()` fails. Two
+  ledgers used one after the other against one py-pglite database store one
+  revision for equal content, and a ledger seeded with a legacy handwritten
+  `sla4oai_plan` row and an archived rate-card row for the same subject reports
+  no revisions. Method: SQL statement capture plus the sequential and seeded
+  tests. Residual gap: a genuine concurrent race needs two live backends, which
+  py-pglite cannot provide (AXIOM-8); EP-M7 adds this case to roadmap item
+  `2.6.7`'s scope.
 - OB-12 (resolve purity). A catalogue whose card directory was deleted after
   construction, whose ledger and fetcher raise on any call, still resolves
   every subject in its installed view. Non-vacuity: the raising fakes are
@@ -973,9 +1096,11 @@ Each milestone follows Red-Green-Refactor: write the smallest failing test
 first (with `@pytest.mark.xfail(strict=True, reason=...)` where a red run must
 be recorded, removing the marker in the green step), make it pass with the
 smallest change, then refactor with the focused tests and wider gates green.
-After each milestone run, sequentially, `make fmt`, `make check-fmt`,
-`make typecheck`, `make lint`, and `make test`, each through `tee` (see
-`Concrete steps`), and commit only when all pass.
+Each milestone is a vertical slice (D15): every production symbol arrives with
+its production caller. Rebase onto `origin/main` before each milestone and
+re-run `uv run alembic heads`. After each milestone run, sequentially,
+`make fmt`, `make check-fmt`, `make typecheck`, `make lint`, and `make test`,
+each through `tee` (see `Concrete steps`), and commit only when all pass.
 
 ### EP-M1: Shared amount and selection helpers, behaviour preserved
 
@@ -992,96 +1117,131 @@ behaviour is unchanged.
    `_reject_duplicates` call them, keeping their messages.
 3. Register both modules in Hecate `domain_ports`.
 4. Tests: leave existing rate-card tests untouched; add tests for the helpers
-   and the OB-1 named examples.
+   and the OB-8 differential property.
 
 Acceptance: existing card tests pass unchanged; gates pass. Recovery: revert.
-Remaining gaps: no SLA4OAI ingestion.
+Remaining gaps: everything else.
 
-### EP-M2: SLA4OAI ingestion, strict decoding, and reference resolution
-
-Assigned: RM-2. Plateau: the pure domain and the decoders are complete and
-property-tested; the handwritten SLA card is retired; nothing fetches yet.
-
-1. Add `_decoding.py` (D6), `sla4oai_document.py`, `sla4oai_parsing.py`,
-   `sla4oai_pricing.py` (D3, D4, D5, D14), and `sla4oai_reference.py` (D10's
-   pure half). `PlanTerms` holds only what `plan_rates` reads.
-2. Add `MINOR_UNIT_EXPONENTS` and `major_amount_rate` to `pricing_amounts.py`,
-   and `has_same_pricing_content` and `next_revision` to `pricing_selection.py`.
-3. Retire the handwritten form (D12) in `_document.py`; remove
-   `test_crlf_plan_document_is_stored_verbatim` and record that OB-5 replaces
-   it in EP-M4.
-4. Register the domain modules in Hecate `domain_ports`; add the D15 Skylos
-   rules; move `pyyaml` into `[project].dependencies` and run `uv lock`.
-5. Fixtures under `tests/fixtures/sla4oai/`: `metered-plans.yaml` (CRLF,
-   non-ASCII, no trailing newline), `metered-plans.json`,
-   `petstore-plans-research.yaml` (corrected, with a comment listing the
-   corrections), `quota-plans.yaml`, `custom-plans.yaml`,
-   `draft-1-0-plans.yaml`, and OpenAPI documents with `x-sla` as a string and as
-   `$ref`.
-6. Tests (red first): OB-1 to OB-4, the `next_revision` examples, the
-   reference-resolution half of OB-7, and the syrupy snapshot
-   `tests/__snapshots__/test_cost_sla4oai_pricing.ambr`.
-
-Acceptance: the new suites pass with their classification assertions; gates
-pass; hash vectors unchanged. Recovery: revert the milestone commits. Remaining
-gaps: no storage, no runtime.
-
-### EP-M3: Revision ledger, discovering catalogue, and start-up archival
+### EP-M2: Discovering catalogue, revision ledger, and supervised refresher
 
 Assigned: RM-1, RM-3. Plateau: an API with an LLM configured resolves through
-`DiscoveringPricingCatalogue` (rate cards only) and archives every loaded card
-in the background shortly after start-up.
+`DiscoveringPricingCatalogue` (rate cards only, since no binding can be loaded
+yet) and archives every loaded card from a supervised background refresher.
 
-1. Add `pricing_discovery_ports.py` (D7, D8, D10 port types) and
-   `pricing_revision_ledger.py` with its tests (ordering, verification, tamper
-   refusal, lock statement capture, sequential two-ledger dedupe).
-2. Add the D7 index: `__table_args__` on `PricingSnapshotRecord` and the
-   Alembic revision with `down_revision` set to the current head (check with
-   `uv run alembic heads`), plus a definition test that reads the index back.
-3. Add `discovering_catalogue.py` (D2, D8) and `pricing_refresher.py` (D9) with
-   the archival pass and the revision-loading pass; discovery passes are a
-   no-op while there are no bindings.
+1. Add `episodic/cost/pricing_discovery_ports.py` with
+   `RateCardCatalogue`, `EvaluatorPricingBinding`, `BindingStatus`,
+   `PricingRevisionLedgerPort` (`revisions` and `archive` only at this
+   milestone), and the discovery errors of D8.
+2. Add `episodic/cost/storage/pricing_revision_ledger.py` (`revisions`,
+   `archive`, the D7 filter, ordering, timeouts, telemetry, and once-per-row
+   verification) and the D7 index with its Alembic revision (choose the number
+   after checking open branches; `20261122_000018` and `20261123_000019` are
+   taken on `origin/4-4-1-qa-gated-mode-branching`) and a definition test.
+3. Add `episodic/cost/discovering_catalogue.py` (D2, D8) and
+   `episodic/cost/pricing_refresher.py` with the stored-revision load, view
+   installation, archival, the pass lock, supervision, and the heartbeat metric
+   of D9.
 4. Add `FilePricingCatalogue.loaded_snapshots()`; add `startup_hooks` to
-   `ApiDependencies` and `_StartupHooksMiddleware.process_startup`; move
-   catalogue construction into the LLM-configured branch of
-   `create_app_from_env`; register the start-up and shutdown hooks; add Skylos
-   rules for `process_startup` and its `scope` and `event` parameters, mirroring
-   `process_shutdown`.
-5. Register `discovering_catalogue` and `pricing_refresher` in Hecate
-   `application`, and `pricing_discovery_ports` in `domain_ports`.
-6. Tests (red first): OB-6, OB-8, OB-12, and the archival cases of OB-10.
+   `ApiDependencies` and `_StartupHooksMiddleware.process_startup` with its
+   Skylos entry-point rules; add `episodic/api/pricing_runtime.py` with
+   `_build_pricing_runtime`; make `_build_database_probe` return the session
+   factory; wire the runtime in `create_app_from_env`; update the existing
+   tests named in OB-6.
+5. Register `pricing_discovery_ports` in `domain_ports`, the catalogue and
+   refresher in `application`, and `episodic.api.pricing_runtime` in
+   `composition_root`.
+6. Tests (red first): OB-6, OB-12, the archival rows of OB-10, the ledger's
+   ordering, filter, verification, and tamper tests.
 
 Acceptance: `make check-migrations` passes; starting the app against py-pglite
-stores every card in a temporary card directory; a second start stores nothing
-new; start-up completes within one second with a blocking ledger. Recovery:
-revert; the downgrade drops only the index. Remaining gaps: no bindings.
+stores every card in a temporary card directory, and a second start stores
+nothing new; start-up completes within one second with a blocking ledger.
+Recovery: revert; the downgrade drops only the index. Remaining gaps: no
+bindings, no discovery.
 
-### EP-M4: Runtime discovery of evaluator bindings over HTTP
+### EP-M3: A working discovery path for a metered plan
 
-Assigned: RM-2, RM-3. Plateau: configured bindings are discovered, ingested,
-deduplicated, and resolved; failures are classified and observable.
+Assigned: RM-2, RM-3. Plateau: a configured binding whose plan is a simple
+metered `requests` price is discovered over HTTP, stored as a revision,
+deduplicated, and resolved; anything outside that subset is refused with a
+generic reason; transient failures keep stored revisions; permanent failures
+refuse from `refused_since`.
 
-1. Add `http_fetcher.py` (D10) and `evaluator_bindings.py` (D11).
-2. Add `pricing_discovery.py` (`Sla4OaiPricingSource`), registered in Hecate
-   `application`, and wire it into the refresher's discovery pass with backoff,
-   staleness, the churn breaker, and metrics (D9).
-3. Add the D11 settings to `runtime_config.py`, construct the fetcher and
-   bindings in the composition root, and update `charts/episodic` and
-   `tests/test_helm_chart_contract.py` if it enumerates the environment.
-4. Delete every D15 Skylos rule.
-5. Tests (red first): the fetch half of OB-7 (truth table and loopback
-   end-to-end), OB-5, OB-9 (state machine and py-pglite restart), OB-10, OB-11,
-   binding-file validation (unknown keys, duplicate names, duplicate subjects,
-   a subject also priced by a rate card), and runtime configuration tests.
+1. Add `_decoding.py` (D6), the SLA4OAI domain modules
+   (`sla4oai_document.py`, `sla4oai_parsing.py`, `sla4oai_pricing.py`, and
+   `sla4oai_reference.py`) for the research dialect's metered subset, and
+   `MINOR_UNIT_EXPONENTS`, `major_amount_rate`, `has_same_pricing_content`, and
+   `next_revision`.
+2. Add a minimal `HttpPricingDocumentFetcher` (https or loopback http, origin
+   check on the requested and resolved URIs, any 3xx refused, identity
+   encoding, size caps, UTF-8) and `evaluator_bindings.py`.
+3. Add `subject_revisions` to the ledger port and adapter, with the advisory
+   lock.
+4. Add `episodic/cost/pricing_discovery.py` (`Sla4OaiPricingSource`) in the
+   `application` group and wire it into the refresher with a fixed refresh
+   interval: success becomes `fresh`, a transient failure `stale`, and a
+   permanent failure `refused` at once.
+5. Add the D11 settings and validation to `pricing_runtime.py`; move `pyyaml`
+   into `[project].dependencies` and run `uv lock`; retire the handwritten card
+   form and replace its test (D12).
+6. Fixtures under `tests/fixtures/sla4oai/`: `metered-plans.yaml` (CRLF,
+   non-ASCII, no trailing newline), `metered-plans.json`, and OpenAPI documents
+   with `x-sla` as a string and as `$ref`.
+7. Tests (red first): OB-5, OB-9, OB-11, the metered half of OB-4, binding-file
+   validation (unknown keys, duplicate names, duplicate subjects, an origin not
+   allowed, a subject also priced by a rate card), settings validation, and a
+   loopback end-to-end test that discovers a plan through a relative
+   `info.x-sla`, stores it verbatim, and resolves it; with no bindings, a
+   transport that fails on any request proves no HTTP request is made.
 
-Acceptance: `grep -c "lands in EP-M4" pyproject.toml` prints `0`; the loopback
-end-to-end test discovers a plan through a relative `info.x-sla` and a
-redirect, stores it verbatim, and resolves it; with no bindings configured, the
-runtime makes no HTTP request (asserted with a transport that fails on any
-request). Recovery: revert; runtime returns to the EP-M3 plateau. Remaining
-gaps: behavioural scenarios and documentation.
+Acceptance: the loopback test passes; gates pass. Recovery: revert; the runtime
+returns to EP-M2. Remaining gaps: full SLA4OAI rules, fetch hardening,
+operational policies.
 
-### EP-M5: Behavioural scenarios, documentation, ADR, and roadmap
+### EP-M4: Complete SLA4OAI ingestion rules
+
+Assigned: RM-2. Plateau: every D4 and D5 rule is enforced with its own typed
+reason, and the decoder truth table holds.
+
+1. Implement dialect detection and the draft refusal, merging and ambiguity,
+   path and method matching, and every D4 check in the fixed order, each with a
+   JSON-pointer location.
+2. Fixtures: `petstore-plans-research.yaml` (corrected, with a comment listing
+   the corrections), `quota-plans.yaml`, `custom-plans.yaml`, and
+   `draft-1-0-plans.yaml`.
+3. Tests: OB-1 to OB-4 in full and the syrupy snapshot
+   `tests/__snapshots__/test_cost_sla4oai_pricing.ambr`.
+
+Acceptance: the property suites pass with their classification assertions.
+Recovery: revert. Remaining gaps: fetch hardening, operational policies.
+
+### EP-M5: Fetch hardening
+
+Assigned: RM-2. Plateau: the fetcher enforces every D10 rule.
+
+1. Add manual redirects with per-hop origin checks, IDNA and default-port
+   canonicalization, userinfo refusal, `Content-Encoding` and `Content-Length`
+   refusals, the reference-form rejections, and `PRICING_DISCOVERY_CA_BUNDLE`.
+2. Tests: the OB-7 truth table and its loopback redirect and foreign-origin
+   cases.
+
+Acceptance: OB-7 passes. Recovery: revert. Remaining gaps: operational policies.
+
+### EP-M6: Operational policies
+
+Assigned: RM-2, RM-3. Plateau: per-binding scheduling, backoff, refusal
+hysteresis, the churn breaker, and the staleness alarm work as D9 states.
+
+1. Add per-binding `next_attempt_at` with the D9 schedules and jitter, the
+   three-strike refusal rule for bindings with a valid revision, the churn
+   breaker with `count_recent` on the ledger port and adapter, the
+   reverted-revision counter, the staleness alarm, and the age observation.
+2. Tests: OB-10 in full with the injected clock, sleeper, and random source.
+
+Acceptance: OB-10 passes. Recovery: revert; the refresher returns to the fixed
+interval of EP-M3. Remaining gaps: behavioural scenarios and documentation.
+
+### EP-M7: Behavioural scenarios, documentation, ADR, and roadmap
 
 Assigned: all. Plateau: the item is complete.
 
@@ -1093,23 +1253,26 @@ Assigned: all. Plateau: the item is complete.
    exists in `tests.steps.pricing_snapshots_step_definitions` (the 8-minor-unit
    card, the Vidai Mock server, "the run's ledger entry costs N minor units")
    bind to those definitions and their `pricing_context`; the new module
-   defines only unique step texts.
-2. Write the ADR, numbered after the highest existing ADR at that time
-   (`adr-0033-...` at this revision; 0029 is an unexplained gap left by the
-   2026-11-24 renumbering, so use it only if confirmed free), recording D1 to
-   D15. Add amendment banners and `## Amendments` entries to ADR-0032
-   (`sla4oai_plan` is no longer reserved) and ADR-0028 (outstanding decision
-   closed; listing provided by the revision ledger), and list the new ADR in
-   `docs/contents.md`.
-3. Update `docs/episodic-podcast-generation-system-design.md` (pricing
-   catalogue: bindings, the refresher, revisions and their dating, failure
-   handling, the accepted SLA4OAI subset, archival, and a reference to the new
-   ADR), `docs/users-guide.md` (the bindings file, the five settings, what is
-   and is not priced and why, staleness and refusal behaviour, archival at
-   start-up, the retired handwritten card form, and the metrics and log lines),
-   `docs/developers-guide.md` (module map, Hecate registrations, the revision
-   protocol, decoder rules, `startup_hooks`, Skylos entries, test fixtures, and
-   why Vidai Mock does not serve documents), and `docs/repository-layout.md`.
+   defines only unique step texts. The harness builds the runtime with
+   `autostart=False` and drives `run_pass()`.
+2. Write the ADR with the next number free on `origin/main` and on open
+   branches (`adr-0029` and `adr-0033` are taken on open branches at this
+   revision, so `adr-0034` is the likely choice), recording D1 to D15. Add
+   amendment banners and `## Amendments` entries to ADR-0032 (`sla4oai_plan` is
+   no longer reserved) and ADR-0028 (outstanding decision closed; listing
+   provided by the revision ledger), and list the new ADR in `docs/contents.md`.
+3. Update `docs/episodic-podcast-generation-system-design.md` (bindings, the
+   refresher, revisions and their dating, failure handling, the accepted
+   SLA4OAI subset, archival, and the new ADR); `docs/users-guide.md` (the
+   bindings file, the six settings, mounting a bindings file under
+   `readOnlyRootFilesystem`, what is and is not priced and why, staleness,
+   refusal and its hysteresis, the publication lag and advice to announce price
+   changes ahead, archival at start-up, the retired handwritten card form, and
+   the metrics and logs to alert on); `docs/developers-guide.md` (module map,
+   Hecate registrations, the revision protocol and lock key, decoder rules,
+   `startup_hooks` and the "Runtime environment" settings, Skylos entries, test
+   fixtures, and why Vidai Mock does not serve documents); and
+   `docs/repository-layout.md`.
 4. Add the pricing advisory-lock race (OB-11's residual gap) to roadmap item
    `2.6.7`'s scope, and mark `2.5.2` done in `docs/roadmap.md`.
 5. Run `make fmt`, `make markdownlint`, and `make nixie` as well as the code
@@ -1132,10 +1295,11 @@ Feature: Pricing-source discovery
   Scenario: A Vidai Mock completion is priced from an archived rate card
     Given a gpt-4o-mini rate card charging 8 minor units per million cached input tokens
     And the API process has started and archived its rate cards
+    And the archived snapshot's stored identifier is noted
     And a Vidai Mock server reporting 2000000 prompt tokens of which 1000000 are cached and 500000 completion tokens
     When a generation run completes a chat completion through the OpenAI-compatible adapter and records its cost
     Then the run's ledger entry costs 53 minor units
-    And the ledger entry references the archived snapshot
+    And the ledger entry references the noted snapshot identifier
 
   Scenario: A discovered metered plan prices evaluator requests
     Given an evaluator serving an OpenAPI document whose info.x-sla is "./sla/plans.yaml"
@@ -1174,8 +1338,9 @@ Feature: Pricing-source discovery
 
   Scenario: A plan republished with custom pricing makes the evaluator unpriceable
     Given a discovered "metered" plan at 0.01 USD per request
-    When the evaluator republishes the plan with custom pricing and the pricing refresher completes a pass
-    Then resolving the evaluator subject fails naming the binding and custom pricing
+    When the evaluator republishes the plan with custom pricing and the pricing refresher completes three attempts
+    Then resolving the evaluator subject now fails naming the binding and custom pricing
+    And an evaluator request captured before the first refused attempt still prices at 1 minor unit
 
   Scenario: A plan with an included quota is refused
     Given an evaluator whose "pro" plan includes 20 requests per second with overage at 0.01 USD per request
@@ -1189,7 +1354,7 @@ Feature: Pricing-source discovery
     When the API process starts and its pricing refresher completes a pass
     Then the second server receives no request
     And resolving the evaluator subject fails naming the refused origin
-    And allowing the second server's origin and refreshing again sends it exactly one request
+    And restarting with the second server's origin allowed sends it exactly one request
 
   Scenario: A draft 1.0 SLA4OAI document is refused
     Given an evaluator publishing an SLA4OAI 1.0.0 draft document
@@ -1202,9 +1367,11 @@ The arithmetic is checked: 0.01 USD per request is `MeteredRate(1, 1)`, so one
 request costs 1 minor unit, and 0.02 USD gives 2. The Vidai Mock usage costs 53
 minor units (15 for 1,000,000 uncached input tokens, 8 for 1,000,000 cached,
 and 30 for 500,000 output) under the same card as
-`tests/features/pricing_snapshots.feature`. Steps that say "the pricing
-refresher completes a pass" call the refresher's single-pass entry point
-directly rather than sleeping, so scenarios are deterministic.
+`tests/features/pricing_snapshots.feature`. Scenario 2 notes the stored
+identifier before the call, so it fails if archival did not happen (the
+recorder's `ensure` would otherwise insert the row itself). Steps that say "the
+pricing refresher completes a pass" call `run_pass()` directly, so scenarios
+are deterministic.
 
 Acceptance: `make test` runs the eleven scenarios green; Markdown gates pass;
 `docs/roadmap.md` shows `- [x] 2.5.2.`.
@@ -1212,18 +1379,19 @@ Acceptance: `make test` runs the eleven scenarios green; Markdown gates pass;
 ## Milestones and plateaus
 
 - EP-M1 ends with behaviour-preserving extractions.
-- EP-M2 ends with the pure SLA4OAI domain and decoders, property-tested, and
-  temporary Skylos rules naming EP-M4.
-- EP-M3 ends with the discovering catalogue in production (rate cards only),
-  the revision ledger, the index, and background archival.
-- EP-M4 ends with runtime discovery of configured bindings, and no temporary
-  Skylos rule left.
-- EP-M5 ends with behavioural evidence, documentation, and the roadmap tick.
+- EP-M2 ends with the discovering catalogue in production (rate cards only),
+  the revision ledger and index, and a supervised refresher that archives.
+- EP-M3 ends with a working, deduplicating discovery path for metered plans.
+- EP-M4 ends with the complete SLA4OAI rules and their property evidence.
+- EP-M5 ends with the hardened fetcher.
+- EP-M6 ends with the operational policies.
+- EP-M7 ends with behavioural evidence, documentation, and the roadmap tick.
 
-No milestone adds compatibility machinery. `FilePricingCatalogue` remains the
-rate-card component that the discovering catalogue delegates to, not a shim;
-the retired handwritten card form gets a clear error, not a parallel reader;
-and every caller of a changed internal signature changes in the same commit.
+No milestone adds compatibility machinery or a temporary Skylos exception.
+`FilePricingCatalogue` remains the rate-card component that the discovering
+catalogue delegates to, not a shim; the retired handwritten card form gets a
+clear error, not a parallel reader; and every caller of a changed internal
+signature changes in the same commit.
 
 ## Concrete steps
 
@@ -1272,7 +1440,7 @@ The item is accepted when all of the following hold:
    `git diff eebfda8a -- tests/__snapshots__/test_cost_pricing_snapshot_hash.ambr`
    prints nothing.
 5. OB-12 holds: `resolve` performs no input/output.
-6. `grep -c "lands in EP-M4" pyproject.toml` prints `0`.
+6. No temporary Skylos exception exists for any symbol this item adds.
 7. Size counts are within `Tolerances` and recorded in
    `Outcomes & retrospective`.
 
@@ -1392,11 +1560,30 @@ class PricingRevisionLedgerPort(typ.Protocol):
     ) -> contextlib.AbstractAsyncContextManager[SubjectRevisions]: ...
 
     async def revisions(
-        self, subject: PricingSubject
-    ) -> tuple[PricingSnapshot, ...]: ...
+        self,
+        subject: PricingSubject,
+        *,
+        recorded_after: dt.datetime | None = None,
+    ) -> tuple[StoredRevision, ...]: ...
+
+    async def count_recent(
+        self, subject: PricingSubject, since: dt.datetime
+    ) -> int: ...
 
     async def archive(self, snapshot: PricingSnapshot) -> SnapshotEnsureOutcome: ...
+
+
+@typ.runtime_checkable
+class RateCardCatalogue(typ.Protocol):
+    async def resolve(
+        self, subject: PricingSubject, *, at: dt.datetime | None = None
+    ) -> PricingSnapshot: ...
+
+    def loaded_snapshots(self) -> tuple[PricingSnapshot, ...]: ...
 ```
+
+`StoredRevision` pairs a snapshot with its `recorded_at`, which the refresher
+uses as the incremental high-water mark.
 
 Application (`episodic/cost/discovering_catalogue.py`):
 
@@ -1404,7 +1591,7 @@ Application (`episodic/cost/discovering_catalogue.py`):
 class DiscoveringPricingCatalogue:
     def __init__(
         self,
-        rate_cards: FilePricingCatalogue,
+        rate_cards: RateCardCatalogue,
         bindings: tuple[EvaluatorPricingBinding, ...],
     ) -> None: ...
 
@@ -1415,15 +1602,26 @@ class DiscoveringPricingCatalogue:
     ) -> PricingSnapshot: ...
 ```
 
-The application layer may not import the adapter class itself; the constructor's
-`rate_cards` parameter is typed with a small domain Protocol
-(`RateCardCatalogue`: `resolve` and `loaded_snapshots`) that
-`FilePricingCatalogue` satisfies.
+The application layer never imports the adapter class: `FilePricingCatalogue`
+satisfies `RateCardCatalogue` structurally.
 
 Application (`episodic/cost/pricing_refresher.py`):
 
 ```python
 class PricingDiscoveryRefresher:
+    def __init__(
+        self,
+        catalogue: DiscoveringPricingCatalogue,
+        sources: tuple[Sla4OaiPricingSource, ...],
+        ledger: PricingRevisionLedgerPort,
+        *,
+        policy: RefreshPolicy,
+        metrics: MetricsPort,
+        clock: cabc.Callable[[], dt.datetime],
+        sleep: cabc.Callable[[float], cabc.Awaitable[None]],
+        rng: random.Random,
+    ) -> None: ...
+
     async def run_pass(self) -> None: ...
 
     async def run_forever(self) -> None: ...
@@ -1465,3 +1663,20 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   permanent failures are separated, and the decoding, pricing, and dialect
   rules are unchanged. Budgets were re-estimated. Remaining work: design review
   of this revision, user approval, then EP-M1.
+- 2026-11-30 (design panel on the third revision): the failure-modes reviewer
+  returned "Proceed with conditions" and the structure and verification
+  reviewer "Revise". Applied every finding: ledger calls serialized behind one
+  lock and kept outside the fetch deadline; a supervised refresher with a
+  heartbeat counter and per-pass value observations (the metrics port has no
+  gauge); stored revisions installed before the first network call;
+  `refused_since` with three-strike hysteresis; a SHA-256 advisory-lock key
+  with a pinned vector; revisions limited to discovered `sla4oai_plan` rows,
+  with duplicates tolerated; clock-skew clamping; per-binding scheduling and
+  backoff; a ledger-counted churn breaker defaulting to six a day; archival
+  retried until complete; a patchable `episodic/api/pricing_runtime.py` module,
+  a CA bundle setting, `trust_env=False`, and loopback-only `http`; discovery
+  errors classified as `cost.pricing_snapshot`; an independent oracle for OB-8;
+  the existing tests that change named in OB-6; and seven vertical milestones
+  instead of temporary Skylos rules, which the developers' guide does not
+  permit. Budgets were raised with the recount recorded. Remaining work: user
+  approval, then EP-M1.
