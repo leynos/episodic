@@ -237,8 +237,8 @@ order it arrives.
 
 2026-11-29, EP-M2/EP-M4 tolerance escalation: measured delivery has passed both
 of the plan's size limits. Measured against the rebased target `33e047a5`,
-excluding this ExecPlan, the finished diff adds 8,545 net lines across 82 files
-(9,351 insertions, 806 deletions). The EP-M1 and EP-M2 milestones each exceeded
+excluding this ExecPlan, the finished diff adds 8,606 net lines across 82 files
+(9,412 insertions, 806 deletions). The EP-M1 and EP-M2 milestones each exceeded
 the 1,500-line per-milestone figure as well. The excess is concentrated in the
 verification obligations the plan itself requires: the V1-V6 finite cases, the
 fake-port policy tests, the live Vidai Mock scenarios, the Syrupy
@@ -258,7 +258,7 @@ the migration guide entry. The last reconciliation added real-SQL read-only
 query tests, streamed and missing-Content-Length body regressions, and the
 remaining module-docstring and migration text. These add the final lines
 without changing the endpoint contracts. Proposed change: raise the
-whole-implementation ceiling from 3,000 to 8,600 net added lines and the file
+whole-implementation ceiling from 3,000 to 8,700 net added lines and the file
 cap from 45 to 85, and raise the per-milestone ceiling from 1,500 to 2,500
 lines. This is recorded for reviewer acceptance and does not alter an approved
 architectural decision.
