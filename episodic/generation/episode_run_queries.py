@@ -2,8 +2,8 @@
 
 The query owns the ownership check, filter construction, and the page/total
 pair, leaving the Falcon resource to parse parameters and serialize the result.
-Both reads run against the same filters, so an authorized page and its total
-cannot disagree.
+The two reads use the same filters but are not a shared snapshot, so a
+concurrent status change can make a page and its total disagree at the boundary.
 """
 
 import dataclasses as dc

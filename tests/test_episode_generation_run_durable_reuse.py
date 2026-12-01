@@ -1,4 +1,9 @@
-"""Durable-reuse tests for episode runs after the HTTP record expires."""
+"""Durable-reuse tests for episode runs after the HTTP record expires.
+
+The tests bypass the 24-hour response replay and exercise the durable key
+directly: source pinning, changed-body conflicts, type-sensitive comparison,
+JSONB number normalization, and launcher re-offer behaviour.
+"""
 
 import datetime as dt
 import typing as typ

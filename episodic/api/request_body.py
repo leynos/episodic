@@ -2,9 +2,10 @@
 
 Falcon's ``get_media()`` buffers and parses the whole request body before a
 resource can apply its own size limit. Generation-run writes therefore read the
-stream through this helper, which stops as soon as the limit is crossed and
-maps overflow to the same ``payload_too_large`` envelope the canonical body
-check uses.
+stream through this helper, which never buffers more than the limit: each read
+asks for at most one byte beyond the remaining allowance, so overflow is
+detected before it is appended. Overflow maps to the same ``payload_too_large``
+envelope the canonical body check uses.
 """
 
 import json
@@ -42,15 +43,16 @@ async def _read_body(req: falcon.Request, max_bytes: int) -> bytearray:
         raise _payload_too_large(max_bytes)
     body = bytearray()
     while True:
+        remaining = max_bytes - len(body)
         chunk = await typ.cast(
             "cabc.Awaitable[bytes]",
-            req.stream.read(_READ_CHUNK_BYTES),
+            req.stream.read(min(_READ_CHUNK_BYTES, remaining + 1)),
         )
         if not chunk:
             return body
-        body.extend(chunk)
-        if len(body) > max_bytes:
+        if len(chunk) > remaining:
             raise _payload_too_large(max_bytes)
+        body.extend(chunk)
 
 
 async def read_bounded_json(

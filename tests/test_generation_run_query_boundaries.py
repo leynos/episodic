@@ -1,9 +1,10 @@
 """Read-only boundary tests for generation-run GET paths.
 
-Each test serves a GET through the real app with a unit of work that exposes
-only the read methods those paths need. Any write or unknown repository call
-raises, so a future change that mutates during a query fails the test at the
-storage seam.
+The first group serves a GET through the real app with a unit of work that
+exposes only the read methods those paths need; any write or unknown repository
+call raises. The second group uses the real SQL adapters with a ``before_flush``
+listener, so an insert, update, or flush during a GET fails at the session
+seam even when the fake store cannot see it.
 """
 
 import dataclasses as dc
@@ -11,12 +12,18 @@ import typing as typ
 
 import httpx
 import pytest
+from sqlalchemy import event, orm
 
 from episodic.api import create_app
+from episodic.canonical.storage import SqlAlchemyUnitOfWork
+from tests.canonical_storage._generation_run_support import make_checkpoint
 from tests.fixtures.api import build_api_dependencies
+from tests.fixtures.episode_regeneration import seed_regenerable_episode
 from tests.fixtures.generation_run_api import HeaderPrincipalAuthorization
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+    import contextlib
     import uuid
 
     from httpx._transports.asgi import _ASGIApp
@@ -105,19 +112,23 @@ class _ReadOnlyUnitOfWork:
 
 def _client(
     session_factory: async_sessionmaker[AsyncSession],
-    run: GenerationRun,
+    uow_factory: cabc.Callable[[], contextlib.AbstractAsyncContextManager[object]],
+    *,
+    headers: dict[str, str] | None = None,
 ) -> httpx.AsyncClient:
-    """Build an ASGI client whose unit of work refuses every write."""
+    """Build an ASGI client over the supplied unit-of-work factory."""
     dependencies = dc.replace(
         build_api_dependencies(session_factory),
         authorization=HeaderPrincipalAuthorization(),
-        uow_factory=lambda: _ReadOnlyUnitOfWork(run),
+        uow_factory=uow_factory,
     )
     transport = httpx.ASGITransport(app=typ.cast("_ASGIApp", create_app(dependencies)))
     return httpx.AsyncClient(
         transport=transport,
         base_url="http://testserver",
-        headers={"Authorization": f"Bearer {PRINCIPAL}"},
+        headers=dict(
+            {"Authorization": f"Bearer {PRINCIPAL}"} if headers is None else headers
+        ),
     )
 
 
@@ -127,7 +138,7 @@ async def test_episode_collection_reads_without_writes(
 ) -> None:
     """The episode collection GET uses only ownership, list, and count reads."""
     run = dc.replace(_run(), actor=PRINCIPAL)
-    async with _client(session_factory, run) as client:
+    async with _client(session_factory, lambda: _ReadOnlyUnitOfWork(run)) as client:
         response = await client.get(f"/v1/episodes/{run.episode_id}/generation-runs")
 
     assert response.status_code == 200, response.text
@@ -140,7 +151,7 @@ async def test_run_status_reads_without_writes(
 ) -> None:
     """The run-status GET uses only the run lookup."""
     run = dc.replace(_run(), actor=PRINCIPAL)
-    async with _client(session_factory, run) as client:
+    async with _client(session_factory, lambda: _ReadOnlyUnitOfWork(run)) as client:
         response = await client.get(f"/v1/generation-runs/{run.id}")
 
     assert response.status_code == 200, response.text
@@ -153,7 +164,7 @@ async def test_run_events_read_without_writes(
 ) -> None:
     """The events GET uses only the run lookup and event reads."""
     run = dc.replace(_run(), actor=PRINCIPAL)
-    async with _client(session_factory, run) as client:
+    async with _client(session_factory, lambda: _ReadOnlyUnitOfWork(run)) as client:
         response = await client.get(f"/v1/generation-runs/{run.id}/events")
 
     assert response.status_code == 200, response.text
@@ -165,3 +176,122 @@ def _run() -> GenerationRun:
     from tests.test_generation_run_port_contract import make_generation_run
 
     return make_generation_run()
+
+
+class _WriteSpy:
+    """Record flush counts and the objects present at each flush."""
+
+    def __init__(self) -> None:
+        """Initialize empty flush and object lists."""
+        self.flushes = 0
+        self.new: list[object] = []
+        self.dirty: list[object] = []
+        self.deleted: list[object] = []
+
+
+class _SpyUnitOfWork(SqlAlchemyUnitOfWork):
+    """SQL unit of work that records any flush during the request."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        spy: _WriteSpy,
+    ) -> None:
+        """Bind the real session factory and the recording spy."""
+        super().__init__(session_factory)
+        self._spy = spy
+
+    async def __aenter__(self) -> typ.Self:
+        """Enter the real unit of work and attach the flush listener."""
+        await super().__aenter__()
+        session = typ.cast("AsyncSession", self._session)
+        event.listen(
+            session.sync_session,
+            "before_flush",
+            self._record_flush,
+        )
+        return self
+
+    def _record_flush(
+        self,
+        session: orm.Session,
+        flush_context: object,
+        instances: object,
+    ) -> None:
+        """Record the flush and every pending object."""
+        del flush_context, instances
+        self._spy.flushes += 1
+        self._spy.new.extend(session.new)
+        self._spy.dirty.extend(session.dirty)
+        self._spy.deleted.extend(session.deleted)
+
+
+def _assert_no_writes(spy: _WriteSpy) -> None:
+    """Assert the request performed no flush or pending write."""
+    assert spy.flushes == 0, spy.flushes
+    assert spy.new == [], spy.new
+    assert spy.dirty == [], spy.dirty
+    assert spy.deleted == [], spy.deleted
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _SqlReadCase:
+    """One real-SQL GET path and its address template."""
+
+    path_template: str
+
+
+_SQL_READ_CASES = (
+    pytest.param(
+        _SqlReadCase("/v1/episodes/{episode_id}/generation-runs"),
+        id="collection",
+    ),
+    pytest.param(
+        _SqlReadCase("/v1/generation-runs/{run_id}"),
+        id="run-status",
+    ),
+    pytest.param(
+        _SqlReadCase("/v1/generation-runs/{run_id}/events"),
+        id="events",
+    ),
+)
+
+
+@pytest.mark.parametrize("case", _SQL_READ_CASES)
+@pytest.mark.asyncio
+async def test_sql_get_paths_perform_no_writes(
+    session_factory: async_sessionmaker[AsyncSession],
+    case: _SqlReadCase,
+) -> None:
+    """Each real-SQL GET path never flushes or stages a write."""
+    seeded = await seed_regenerable_episode(session_factory)
+    path = case.path_template.format(
+        episode_id=seeded.episode_id,
+        run_id=seeded.predecessor_run_id,
+    )
+    spy = _WriteSpy()
+    async with _client(
+        session_factory,
+        lambda: _SpyUnitOfWork(session_factory, spy),
+    ) as client:
+        response = await client.get(path)
+
+    assert response.status_code == 200, response.text
+    _assert_no_writes(spy)
+
+
+@pytest.mark.asyncio
+async def test_write_spy_records_a_real_flush(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A deliberate write proves the flush listener is active."""
+    seeded = await seed_regenerable_episode(session_factory)
+    spy = _WriteSpy()
+    async with _SpyUnitOfWork(session_factory, spy) as uow:
+        await uow.generation_runs.create_checkpoint(
+            make_checkpoint(seeded.predecessor_run_id)
+        )
+        await uow.commit()
+
+    assert spy.flushes >= 1, spy.flushes
+    assert spy.new, spy.new

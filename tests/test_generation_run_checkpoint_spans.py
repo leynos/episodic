@@ -1,4 +1,9 @@
-"""Span outcome labels for every review-checkpoint disposition."""
+"""Span outcome labels for every review-checkpoint disposition.
+
+A table-driven exerciser covers success, invalid input, missing run, disallowed
+action, terminal checkpoint, and terminal run, asserting the bounded
+``outcome`` and ``failure_category`` recorded at the HTTP boundary.
+"""
 
 import dataclasses as dc
 import typing as typ

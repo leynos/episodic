@@ -149,30 +149,37 @@ else. A row written by a newer release returns
 
 ## Generation-run REST surface
 
-The 0.2.0 release adds five generation-run endpoints:
+The 0.2.0 release documents the generation-run REST surface. Three routes are
+new in this release, and three are existing and unchanged:
 
-- `POST /v1/ingestion-jobs/{ingestion_job_id}/generation-runs` creates the
-  initial draft run for a ready ingestion job.
-- `GET /v1/generation-runs/{run_id}` polls one run, and
-  `GET /v1/generation-runs/{run_id}/events` reads its event log with the
-  `after_seq` cursor. Both routes are existing and unchanged: run and event
-  wire shapes and the event cursor contract are the same in 0.2.0.
-- `POST /v1/episodes/{episode_id}/generation-runs` creates an idempotent
-  regeneration run that reuses the episode's pinned source bundle.
-- `GET /v1/episodes/{episode_id}/generation-runs` lists the authenticated
+- New: `GET /v1/episodes/{episode_id}/generation-runs` lists the authenticated
   principal's runs for an episode, filtered by optional `status` and paginated
   with `limit` and `offset`.
-- `POST /v1/generation-runs/{run_id}/checkpoint` records a human review
+- New: `POST /v1/episodes/{episode_id}/generation-runs` creates an idempotent
+  regeneration run that reuses the episode's pinned source bundle.
+- New: `POST /v1/generation-runs/{run_id}/checkpoint` records a human review
   decision.
+- Existing and unchanged:
+  `POST /v1/ingestion-jobs/{ingestion_job_id}/generation-runs` creates the
+  initial draft run for a ready ingestion job.
+- Existing and unchanged: `GET /v1/generation-runs/{run_id}` polls one run, and
+  `GET /v1/generation-runs/{run_id}/events` reads its event log with the
+  `after_seq` cursor. Run and event wire shapes and the cursor contract are the
+  same in 0.2.0.
 
-All five require the bearer token the service already accepts. Episode
-ownership is derived from run history, so a missing and a foreign episode are
-indistinguishable and return `404`. Creation requires an `Idempotency-Key`; an
-identical request replays for 24 hours, and a durable retry after that window
-reuses the run only when every accepted input still matches. Write bodies are
-capped at 16 KiB before parsing and return `413 payload_too_large`. A
-checkpoint response and its `checkpoint.responded` event commit in one
-transaction, so a rejected transition leaves neither durable.
+All six require the bearer token the service already accepts. No deployment
+action is required beyond applying the existing 0.2.0 database migration.
+Episode ownership is derived from run history, so a missing and a foreign
+episode are indistinguishable and return `404`. Creation requires an
+`Idempotency-Key`; an identical request replays for 24 hours, and a durable
+retry after that window reuses the run only when every accepted input still
+matches. Write bodies are capped at 16 KiB before parsing and return
+`413 payload_too_large`. A checkpoint response and its `checkpoint.responded`
+event commit in one transaction, so a rejected transition leaves neither
+durable. The checkpoint endpoint records a decision only; it does not resume a
+workflow or change the episode TEI. See
+[Generation runs and review checkpoints](users-guide.md#generation-runs-and-review-checkpoints)
+for the full behaviour.
 
 ## Authorization logging and adapter failures
 

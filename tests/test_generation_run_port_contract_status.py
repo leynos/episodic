@@ -1,4 +1,8 @@
-"""Conditional status-update contract for the in-memory run store."""
+"""Conditional status-update contract for the in-memory run store.
+
+The test claims a pending run and then attempts a conditional failure update,
+proving the store refuses to overwrite a run that has already left ``PENDING``.
+"""
 
 import datetime as dt
 

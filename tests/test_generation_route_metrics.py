@@ -1,4 +1,10 @@
-"""Successful-route metric labels for the generation-run REST surface."""
+"""Route metric labels for the generation-run REST surface.
+
+The tests drive the real app and assert exact operation and outcome labels for
+episode collection, episode creation, checkpoint submission, and a concealed
+episode, including the negative case where a create must not emit the
+collection label.
+"""
 
 import dataclasses as dc
 import typing as typ
