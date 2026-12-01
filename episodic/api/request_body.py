@@ -36,6 +36,23 @@ def _payload_too_large(max_bytes: int) -> falcon.HTTPContentTooLarge:
     )
 
 
+async def _read_body(req: falcon.Request, max_bytes: int) -> bytearray:
+    """Read the request stream, refusing to buffer past ``max_bytes``."""
+    if req.content_length is not None and req.content_length > max_bytes:
+        raise _payload_too_large(max_bytes)
+    body = bytearray()
+    while True:
+        chunk = await typ.cast(
+            "cabc.Awaitable[bytes]",
+            req.stream.read(_READ_CHUNK_BYTES),
+        )
+        if not chunk:
+            return body
+        body.extend(chunk)
+        if len(body) > max_bytes:
+            raise _payload_too_large(max_bytes)
+
+
 async def read_bounded_json(
     req: falcon.Request,
     *,
@@ -62,20 +79,8 @@ async def read_bounded_json(
         If the declared or observed body exceeds ``max_bytes``.
     falcon.MediaMalformedError
         If the body is not valid UTF-8 JSON.
-    """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # The shared factory builds the concrete Falcon error.
-    if req.content_length is not None and req.content_length > max_bytes:
-        raise _payload_too_large(max_bytes)
-    body = bytearray()
-    while True:
-        chunk = await typ.cast(
-            "cabc.Awaitable[bytes]",
-            req.stream.read(_READ_CHUNK_BYTES),
-        )
-        if not chunk:
-            break
-        body.extend(chunk)
-        if len(body) > max_bytes:
-            raise _payload_too_large(max_bytes)
+    """  # ruff: ignore[docstring-extraneous-exception]  # The shared factory builds the concrete Falcon error.
+    body = await _read_body(req, max_bytes)
     try:
         return json.loads(body)
     except ValueError as exc:

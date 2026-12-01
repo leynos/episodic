@@ -100,41 +100,62 @@ def _assert_observations(
         )
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _EpisodeRouteCase:
+    """One successful episode route and the metric labels it must emit."""
+
+    method: str
+    expected_status: int
+    operation: str
+    forbidden: str
+
+
+_EPISODE_ROUTE_CASES = (
+    pytest.param(
+        _EpisodeRouteCase(
+            "GET",
+            200,
+            "generation_run.episode_collection",
+            "generation_run.episode_create",
+        ),
+        id="collection",
+    ),
+    pytest.param(
+        _EpisodeRouteCase(
+            "POST",
+            202,
+            "generation_run.episode_create",
+            "generation_run.episode_collection",
+        ),
+        id="create",
+    ),
+)
+
+
+@pytest.mark.parametrize("case", _EPISODE_ROUTE_CASES)
 @pytest.mark.asyncio
-async def test_episode_collection_success_records_its_operation(
+async def test_episode_route_success_records_its_operation(
     session_factory: async_sessionmaker[AsyncSession],
+    case: _EpisodeRouteCase,
 ) -> None:
-    """The collection GET records the collection label, not the create label."""
-    seeded = await seed_regenerable_episode(session_factory)
-    metrics = _RecordingMetrics()
-    async with _client(session_factory, metrics) as client:
-        response = await client.get(f"/v1/episodes/{seeded.episode_id}/generation-runs")
-
-    assert response.status_code == 200, response.text
-    _assert_observations(
-        metrics,
-        "generation_run.episode_collection",
-        for_operation="generation_run.episode_create",
-    )
-
-
-@pytest.mark.asyncio
-async def test_episode_create_success_records_its_operation(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """The create POST records the create label, not the collection label."""
+    """An episode route records its own label and never the sibling label."""
     seeded = await seed_regenerable_episode(session_factory)
     metrics = _RecordingMetrics()
     async with _client(
         session_factory, metrics, launcher=RecordingLauncher()
     ) as client:
-        response = await post_episode_run(client, seeded.episode_id)
+        if case.method == "GET":
+            response = await client.get(
+                f"/v1/episodes/{seeded.episode_id}/generation-runs"
+            )
+        else:
+            response = await post_episode_run(client, seeded.episode_id)
 
-    assert response.status_code == 202, response.text
+    assert response.status_code == case.expected_status, response.text
     _assert_observations(
         metrics,
-        "generation_run.episode_create",
-        for_operation="generation_run.episode_collection",
+        case.operation,
+        for_operation=case.forbidden,
     )
 
 
