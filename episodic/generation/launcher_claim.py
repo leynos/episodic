@@ -16,6 +16,17 @@ import typing as typ
 
 from episodic.canonical.generation_claim import ExecutionClaim
 from episodic.canonical.reference_documents import resolve_bindings
+from episodic.generation.launcher_claim_context import ClaimerContext
+from episodic.generation.launcher_claim_defaults import (
+    DEFAULT_LEASE_SECONDS as DEFAULT_LEASE_SECONDS,
+)
+from episodic.generation.launcher_claim_defaults import (
+    DEFAULT_RECONCILE_TIMEOUT_SECONDS as DEFAULT_RECONCILE_TIMEOUT_SECONDS,
+)
+from episodic.generation.launcher_reconcile import (
+    cancel_reconcile,
+    consume_task_exception,
+)
 from episodic.generation.launcher_support import (
     ClaimedRun,
     ClaimedRunResult,
@@ -24,18 +35,11 @@ from episodic.generation.launcher_support import (
     GenerationSourceLimitError,
     GenerationSourceLimits,
     RunClaim,
-    SequentialDraftIds,
     draft_request,
     project_presenter_profiles,
     require_episode,
 )
 from episodic.logging import get_logger, log_info
-from episodic.observability import (
-    MonotonicClockPort,
-    NoopValueMetrics,
-    PerfCounterClock,
-    ValueMetricsPort,
-)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -46,16 +50,12 @@ if typ.TYPE_CHECKING:
         DraftScriptGenerator,
         DraftScriptResult,
     )
-    from episodic.generation.launcher_support import (
-        DraftIdFactoryFactory,
-        GenerationSourceLoader,
-    )
+    from episodic.observability import MonotonicClockPort, ValueMetricsPort
+from episodic.generation.launcher_support import (
+    DraftIdFactoryFactory,
+    GenerationSourceLoader,
+)
 
-DEFAULT_LEASE_SECONDS = 900
-#: How long a cancelled claim commit waits for its shielded reconciliation.
-#: Shutdown must not hang on a stalled read, and an unverified claim is not
-#: adopted: the durable row either carries this attempt's proof or it does not.
-DEFAULT_RECONCILE_TIMEOUT_SECONDS = 10.0
 _METRIC_DRAFT_LATENCY = "generation_run_draft_latency_ms"
 _METRIC_RECONCILE_TIMEOUT = "generation_run_claim_reconcile_timeouts_total"
 
@@ -108,46 +108,6 @@ class ClaimerRuntime(typ.Protocol):
     @property
     def reconcile_timeout_seconds(self) -> float:
         """Maximum time a cancelled claim waits for reconciliation."""
-
-
-@dc.dataclass(frozen=True, slots=True)
-class ClaimerContext:
-    """Value-backed claimer runtime for direct construction and tests.
-
-    Attributes
-    ----------
-    uow_factory : cabc.Callable[[], CanonicalUnitOfWork]
-        Factory for the detached units of work used by claim and hydration.
-    draft_generator : DraftScriptGenerator
-        Generator invoked with the hydrated draft request.
-    source_loader : GenerationSourceLoader
-        Loader that bounds and hydrates canonical source documents.
-    clock : Clock
-        Clock for claim timestamps, events, and draft requests.
-    source_limits : GenerationSourceLimits
-        Count and byte bounds applied to the source bundle.
-    metrics : ValueMetricsPort
-        Sink for QA-bypass and draft-latency metrics.
-    monotonic_clock : MonotonicClockPort
-        Clock used to measure draft-generation latency.
-    draft_id_factory_factory : DraftIdFactoryFactory
-        Factory for the per-request TEI identifier generator.
-    lease_seconds : int
-        Claim lease duration recorded with the started run.
-    """
-
-    uow_factory: cabc.Callable[[], CanonicalUnitOfWork]
-    draft_generator: DraftScriptGenerator
-    source_loader: GenerationSourceLoader
-    clock: Clock = lambda: dt.datetime.now(dt.UTC)
-    source_limits: GenerationSourceLimits = dc.field(
-        default_factory=GenerationSourceLimits
-    )
-    metrics: ValueMetricsPort = dc.field(default_factory=NoopValueMetrics)
-    monotonic_clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
-    draft_id_factory_factory: DraftIdFactoryFactory = SequentialDraftIds
-    lease_seconds: int = DEFAULT_LEASE_SECONDS
-    reconcile_timeout_seconds: float = DEFAULT_RECONCILE_TIMEOUT_SECONDS
 
 
 @dc.dataclass(slots=True)
@@ -279,7 +239,7 @@ class GenerationRunClaimer:
             misses its deadline is counted and logged, and the claim remains
             unverified, so a later failure write must confirm the stored proof
             itself.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Cancellation is re-raised, not raised here.
+        """
         async with self.runtime.uow_factory() as uow:
             started_at = self.runtime.clock()
             run = await uow.generation_runs.claim_run_for_execution(
@@ -304,9 +264,16 @@ class GenerationRunClaimer:
             try:
                 await uow.commit()
             except asyncio.CancelledError:
+                # Retain the reconciliation task: cancelling a shield cancels
+                # only the shield, so the inner read would otherwise keep its
+                # unit of work open after this cancellation completes.
+                reconcile_task = asyncio.create_task(
+                    self.reconcile(run_id, claim),
+                    name=f"generation-run-{run_id}-reconcile",
+                )
                 try:
                     await asyncio.wait_for(
-                        asyncio.shield(self.reconcile(run_id, claim)),
+                        asyncio.shield(reconcile_task),
                         timeout=self.runtime.reconcile_timeout_seconds,
                     )
                 except TimeoutError:
@@ -321,6 +288,15 @@ class GenerationRunClaimer:
                         "generation_run_launcher.claim_reconcile_timeout run_id=%s",
                         run_id,
                     )
+                    await cancel_reconcile(reconcile_task)
+                except asyncio.CancelledError:
+                    # A second cancellation must not abandon a committed
+                    # claim's reconciliation: the task is shielded so it can
+                    # still land, and the durable proof carries the authority
+                    # even if it does not. Retain it and consume its outcome
+                    # rather than leaving an untracked task running.
+                    reconcile_task.add_done_callback(consume_task_exception)
+                    raise
                 raise
             token = ClaimToken(run.id, proof=claim.proof)
         return ClaimedRunResult(run=run, token=token)

@@ -2818,12 +2818,33 @@ the same graph can be driven by the launcher or by a test double.
   capability is withdrawn. A conflict or in-flight outcome validates through
   the same `prepare_request` precondition before its `409`, so a malformed body
   still reports its `400`, while an acquired request validates once in the work.
+- **Graph implementation rules.** Node functions in
+  `episodic/orchestration/_content_graph_nodes.py` take `(state, context)` and
+  import no framework. `_wrap` in `content_generation.py` supplies
+  `runtime.context`, names each node task for its run, and registers it so
+  shutdown cancels only that invocation's tasks. `NODE_OWNERSHIP` in
+  `_content_graph_state.py` maps every node to the branch that owns it, or to
+  `None` for the shared `initialize`; the builder registers nodes by iterating
+  that table, and the runner rejects a terminal the requested mode's branch
+  does not own. The single-writer rule is structural: a node reaches run state
+  only through the steps port, never by opening a unit of work or touching a
+  repository, and each session method runs inline in the launcher task.
+- **Testing conventions.** Hypothesis properties drive the production runner
+  rather than a copy, with `@example` witnesses for named cases, an in-test
+  `Counter` or reached-class set to prove the examples cover the intended
+  cells, literal truth tables for finite rules, and seeded faults for the
+  failure paths. `tests/test_content_generation_graph_properties.py` and
+  `tests/test_generation_run_launcher_no_qa_characterization.py` are the worked
+  examples.
 - **Launcher components.** `GenerationRunClaimer` (`launcher_claim.py`)
-  claims and hydrates; `GenerationRunPersistence` (`launcher_persistence.py`)
-  owns the draft, evaluation-start and success writes;
-  `GenerationRunFailurePersistence` (`launcher_failure.py`) owns terminal
-  failure writes and observation. `launcher_scheduling.py` owns admission, the
-  execution semaphore, task retention and shutdown;
+  claims and hydrates, with `launcher_claim_context.py` providing its
+  value-backed `ClaimerContext`, `launcher_claim_defaults.py` owning the lease
+  and reconciliation deadlines, and `launcher_reconcile.py` bounding cleanup of
+  a shielded reconciliation task; `GenerationRunPersistence`
+  (`launcher_persistence.py`) owns the draft, evaluation-start and success
+  writes; `GenerationRunFailurePersistence` (`launcher_failure.py`) owns
+  terminal failure writes and observation. `launcher_scheduling.py` owns
+  admission, the execution semaphore, task retention and shutdown;
   `launcher_cancellation_writes.py` holds `CancellationWrites`, which owns the
   shielded cancellation writes, their pending and cancelled sets, the timeout
   getter each wait applies, the timeout counter and the drain. The scheduler
@@ -2890,6 +2911,14 @@ the same graph can be driven by the launcher or by a test double.
   the overloaded error only after the persisted run is marked terminal, so a
   run that was never scheduled cannot stay pending. Any other failure while
   scheduling the persisted run marks it terminal before propagating.
+- **Failure values.** `episodic/generation/launcher_support_events.py` defines
+  `Failure`, the stable terminal description: a message, an `error_category`,
+  whether to emit `tei.invalid`, the QA status to write (defaulting to the
+  `UNCHANGED` sentinel), whether the failure counts as a draft error, and an
+  optional `EscalationEvent(verdict, evaluations, content_hash)`.
+  `classify_failure` maps an exception to these categories, and an escalation
+  failure is appended as `qa.result` and `qa.escalated` events inside the same
+  transaction as the terminal write.
 - **Run observations.** `episodic/generation/launcher_observations.py` defines
   `QaBypassed(quality_mode)`, `QaConcluded(verdict, evaluations)` and
   `record_run_observations(metrics, observations)`. `_LauncherRunSession`

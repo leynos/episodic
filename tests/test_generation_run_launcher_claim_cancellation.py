@@ -242,14 +242,18 @@ async def test_stalled_reconciliation_is_bounded(  # ruff: ignore[too-many-local
     run_launcher.metrics = metrics
     claimer = run_launcher._components[0]
     entered = asyncio.Event()
+    reconcile_tasks: list[asyncio.Task[object]] = []
 
     async def stalled_reconcile(
         self: GenerationRunClaimer,
         run_id: uuid.UUID,
         candidate: RunClaim,
     ) -> ClaimToken | None:
-        """Block reconciliation forever, recording that it was entered."""
+        """Block reconciliation, recording the task the claimer retained."""
         _ = (self, run_id, candidate)
+        task = asyncio.current_task()
+        assert task is not None, "reconciliation must run in a task"
+        reconcile_tasks.append(task)
         entered.set()
         await asyncio.Event().wait()
         raise AssertionError
@@ -268,6 +272,15 @@ async def test_stalled_reconciliation_is_bounded(  # ruff: ignore[too-many-local
         )
     assert claim_task.done(), "the bounded wait must release the claim task"
     assert claim.token is None, "an unverified claim must not be adopted"
+    assert len(reconcile_tasks) == 1, reconcile_tasks
+    # The claimer retains the reconciliation task and cancels it on timeout,
+    # so the stalled read cannot keep its unit of work open.
+    for _ in range(100):
+        if reconcile_tasks[0].done():
+            break
+        await asyncio.sleep(0.01)
+    assert reconcile_tasks[0].done(), "the reconciliation task must be cleaned up"
+    assert reconcile_tasks[0].cancelled(), reconcile_tasks[0]
     timeouts = [
         observation
         for observation in metrics.observations

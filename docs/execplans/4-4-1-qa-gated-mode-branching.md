@@ -292,6 +292,17 @@ inference budget on a branch that cannot pass.
   private reconciliation deadline, an injectable source loader, narrow
   per-stage runtime protocols, an explicit claim-token return, and a split
   failure command.
+- [x] (2026-12-01) Thirteenth round: the 2026-12-01 review. The cancelled
+  claim retains its shielded reconciliation task and bounds its cleanup, so a
+  stalled read cannot keep a unit of work open after cancellation; the
+  reconciliation helpers moved to `launcher_reconcile.py`, the value-backed
+  context to `launcher_claim_context.py`, and the shared deadlines to
+  `launcher_claim_defaults.py` to keep the claimer under the file limit. The
+  design document's roadmap mapping is consistent (refinement and iteration
+  caps 4.4.3, approval routing 4.2.1, persisted pause and resume 4.4.4), and
+  the developer guide now covers the closure-wrapped node rule, the ownership
+  table, the single-writer and no-open-unit-of-work rules, the Hypothesis
+  conventions, and `launcher_support_events.py`.
 - [x] (2026-11-30) Twelfth round: the 2026-11-30 pre-merge rows. A cancelled
   claim's reconciliation deadline is observable: a miss increments
   `generation_run_claim_reconcile_timeouts_total` and logs

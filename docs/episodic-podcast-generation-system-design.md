@@ -83,13 +83,14 @@ high-concurrency pools (gevent or eventlet) and CPU-bound tasks to prefork
 pools, keeping long-running work from blocking orchestration throughput.
 
 The Content Generation Orchestrator and Audio Synthesis Pipeline employ
-LangGraph as the agentic orchestration framework. LangGraph StateGraphs manage
-iterative refinement cycles, enabling feedback from QA evaluators to drive
-regeneration rather than merely gating content. Conditional edges route
-workflows based on evaluation outcomes, whilst human-in-the-loop checkpoints
-support editorial approvals at configurable stages. Persistence and
-checkpointing provide resumable workflows that survive service restarts and
-enable long-running editorial review periods.
+LangGraph as the agentic orchestration framework. The implemented 4.4.1 slice
+routes a run once on its quality mode and reaches persistence or escalation.
+Iterative refinement cycles, so that QA feedback drives regeneration rather
+than merely gating content, are planned for roadmap item 4.4.3; editorial
+approval checkpoints and approval routing are planned for roadmap item 4.2.1,
+with persisted pause and resume in 4.4.4. Persistence and checkpointing remain
+the design's mechanism for resumable workflows that survive service restarts
+and long editorial review periods.
 
 For the canonical-content API specifically, the Falcon adapter is assembled in
 three steps: `episodic/api/app.py` creates the app and installs middleware,
@@ -310,13 +311,14 @@ The following rules are normative for LangGraph nodes and Celery tasks:
 - Employs LangGraph StateGraphs to manage generation state. The 4.4.1 slice
   forks once on the run's quality mode and terminates in persistence or
   escalation; iterative refinement cycles driven by QA feedback are planned for
-  roadmap item 4.4.4.
+  roadmap item 4.4.3.
 - Implements the 4.4.1 conditional edges: a passing aggregate persists the
   draft, and a failing or inconclusive verdict escalates it. Routing on
   Pedante, Bromide, Chiltern, Anthem and Caesura findings plus Chrono runtime
   estimates — drafts over threshold proceeding to approval, those under
   threshold re-entering generation with targeted remediation prompts — is
-  planned for roadmap items 4.4.2 to 4.4.4.
+  planned: evaluator binding in 4.4.2, refinement and iteration caps in 4.4.3,
+  and approval routing in 4.2.1.
 - Sequential evaluation is the implemented policy. Parallel branches for
   multi-evaluator QA, allowing factuality, trope detection, pronunciation
   checks, brand compliance, false-ending detection and runtime estimation to
@@ -770,8 +772,9 @@ iterative, feedback-driven processes. Key principles include:
   and escalation policies manifest as edge conditions rather than scattered
   if-else logic.
 - **Human-in-the-loop checkpoints pause execution.** Editorial approvals,
-  redlines, and audio feedback integrate as interruptible graph nodes with
-  persistence.
+  redlines, and audio feedback are designed as interruptible graph nodes with
+  persistence. Approval is planned for roadmap item 4.2.1 and persisted pause
+  and resume for 4.4.4; the 4.4.1 graph has no interrupt.
 
 #### Control and data plane separation
 
@@ -1707,7 +1710,8 @@ entry is linked to:
 
 Agentic workflow behaviour is configurable per series profile. The 4.4.1 slice
 reads the evaluator timeout and the deployment's accepted quality modes; the
-remaining tunables are planned for roadmap items 4.4.2 to 4.4.4:
+remaining tunables are planned: evaluator binding in 4.4.2, refinement and
+iteration caps in 4.4.3, and persisted escalation and resume in 4.4.4:
 
 - **Maximum iteration count:** Limits regeneration cycles before escalation
   (default: 3). Planned.
@@ -2596,15 +2600,17 @@ stateDiagram-v2
    TEI with QA status set to skipped.
 4. For QA-gated runs, the implemented slice runs the configured evaluators one
    at a time under a per-evaluator timeout and aggregates "all must pass".
-   Roadmap items `4.4.2` to `4.4.4` widen this: Pedante, Bromide, Chiltern,
-   Anthem, and Caesura execute in parallel as graph nodes, with Chrono
-   supplying runtime estimates, producing structured findings.
+   Roadmap item `4.4.2` binds Pedante, Bromide, Chiltern, Anthem and Caesura as
+   graph nodes, with Chrono supplying runtime estimates and structured
+   findings; parallel execution is part of that item.
 5. Conditional edges route based on aggregated evaluation scores. The
    implemented slice in `4.4.1` persists a passing draft or escalates a
-   non-passing one; the routing below is planned for `4.4.2` to `4.4.4`:
-   - Passing scores advance content to the approval checkpoint (planned).
-   - Failing scores trigger refinement: the graph constructs targeted prompts
-     from QA findings and re-enters generation (planned).
+   non-passing one; the routing below is planned:
+   - Passing scores advance content to the approval checkpoint, owned by
+     roadmap item `4.2.1` (planned).
+   - Failing scores trigger refinement, owned by roadmap item `4.4.3`: the
+     graph constructs targeted prompts from QA findings and re-enters
+     generation (planned).
    - Repeated failures escalate to human review with accumulated context
      (planned; `4.4.1` escalates immediately on a non-passing verdict).
 6. Generated artefacts persist alongside confidence scores, iteration counts,
@@ -2629,12 +2635,13 @@ stateDiagram-v2
 4. Aggregated results drive conditional routing: passing content proceeds to
    approval checkpoints, failing content re-enters generation with targeted
    remediation prompts. The 4.4.1 slice implements the fail-closed verdict and
-   the persist-or-escalate terminals; approval and re-entry routing are planned
-   for roadmap item 4.4.4.
+   the persist-or-escalate terminals; re-entry routing is planned for roadmap
+   item 4.4.3, and approval routing for roadmap item 4.2.1.
 5. Repeated failures (exceeding configured iteration limits) create escalation
    tasks for human intervention, preserving the full iteration history for
-   context. Iteration limits are planned for roadmap item 4.4.4; the current
-   slice escalates on the first non-passing aggregate.
+   context. Iteration limits are planned for roadmap item 4.4.3; the current
+   slice escalates on the first non-passing aggregate, and 4.4.4 adds the
+   persisted escalation and resume point.
 6. Content passing QA transitions into the approval state machine; reviewers
    complete approvals within SLA windows.
 7. Every evaluation, routing decision, and approval emits audit events,
