@@ -1,4 +1,9 @@
-"""Integration tests for review-checkpoint submission over REST."""
+"""Integration tests for review-checkpoint submission over REST.
+
+Coverage includes allowed decisions, validation and conflict errors, ownership
+concealment, repeat submission, and the span outcome recorded for each
+disposition.
+"""
 
 import dataclasses as dc
 import datetime as dt

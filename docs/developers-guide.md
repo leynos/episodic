@@ -2439,10 +2439,22 @@ live in `episodic.canonical.generation_run_ports`.
 The port surface is intentionally split:
 
 - `GenerationRunRepository` creates, fetches, lists, and updates run state.
-  `list_runs` takes an optional `actor` filter, and `count_runs` applies the
-  same predicates without pagination, so an authorized page and its total
-  cannot disagree. `get_run_by_idempotency_key` resolves durable reuse before
-  creation policy runs. Both filters are applied in storage.
+  `list_runs(episode_id, *, filters=NO_RUN_FILTERS, limit=50, offset=0)` and
+  `count_runs(episode_id, *, filters=NO_RUN_FILTERS)` take a frozen
+  `RunFilters` carrying optional `actor` and `status` fields; `NO_RUN_FILTERS`
+  applies neither, while `count_runs` applies the same predicates without
+  pagination so an authorized page and its total cannot disagree.
+  `get_run_by_idempotency_key(principal_id, key)` resolves durable reuse before
+  creation policy runs. Filtering happens in storage.
+  `GenerationRunStatusUpdate.expected_status` makes an update conditional: the
+  SQL adapter checks it while holding the row lock, the in-memory adapter
+  checks it under its mutex, and a mismatch raises `RunStatusConflict`.
+  Scheduling uses it to record a launch failure only while the run is still
+  pending.
+- `validate_page_bounds(limit, offset)` in `episodic.canonical.pagination`
+  raises `ValueError` for a negative bound. Paginated storage and checkpoint
+  adapters call it before querying, so the refusal is identical everywhere and
+  callers may match on its message.
 - `GenerationEventLog` appends events and allocates per-run `EventSeq` values
   inside the adapter.
 - `event_page_minimum_sequence` owns the shared cursor, limit, and offset
@@ -2472,6 +2484,18 @@ The port surface is intentionally split:
   the only sub-port that reads two tables: a run is eligible only when no
   checkpoint is still in `created`, so a run suspended awaiting human review is
   never reclaimed out from under its reviewer.
+- Generation-run write resources read bodies through
+  `episodic.api.request_body.read_bounded_json`, which caps buffering at the 16
+  KiB request ceiling before JSON parsing. Episode ownership is one application
+  policy in `episodic.generation.episode_run_access`; the collection page comes
+  from `episode_run_queries.list_episode_runs`, creation and scheduling from
+  `episode_run_commands.EpisodeRunCommandService`, and the ingestion
+  scope-collision check from `ingestion_run_creation.persist_ingestion_run`.
+  These raise application errors that the Falcon resource maps to its shared
+  envelopes, so the resource keeps no ownership or scheduling policy. The
+  server-owned creation marker has a typed `GenerationScope` view in
+  `episodic.generation.run_scope`; its configuration encoding is private, and
+  it carries the accepted-input fingerprint used for durable reuse.
 - `GenerationRunPort` composes the four sub-ports for callers that need the
   complete surface. `CanonicalUnitOfWork.generation_runs` exposes this port, and
   `SqlAlchemyUnitOfWork` binds a `SqlAlchemyGenerationRunPortAdapter` to its

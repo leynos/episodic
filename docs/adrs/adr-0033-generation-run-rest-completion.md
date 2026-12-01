@@ -153,6 +153,30 @@ covered.
   the encompassing unit of work commits. Request tracing must report success
   only after commit; changing metric commit semantics is outside this proposal.
 
+## Review-driven refinements
+
+The implementation review added these boundaries without changing the endpoint
+contracts:
+
+- Episode ownership is one application policy in
+  `episodic/generation/episode_run_access.py`; both the collection read and the
+  creation command call it.
+- The collection page is an application query in
+  `episodic/generation/episode_run_queries.py`, and creation plus scheduling is
+  an application command in `episodic/generation/episode_run_commands.py`. The
+  Falcon resources keep HTTP parsing, error mapping, and response shaping.
+- Fresh work is gated by a `SchedulingPolicy` dependency rather than a
+  transport-supplied boolean.
+- The ingestion scope-collision check lives in
+  `episodic/generation/ingestion_run_creation.py` and runs before commit.
+- Creation scope is a typed `GenerationScope`; its private configuration
+  encoding carries the accepted-input fingerprint, so JSONB number
+  normalization cannot turn a retry into a conflict.
+- `GenerationRunStatusUpdate.expected_status` makes launch-failure recording
+  conditional on the run still being pending.
+- Write bodies are read through `episodic.api.request_body.read_bounded_json`
+  before parsing, and span outcome labels are recorded at the resource boundary.
+
 ## References
 
 - [Roadmap item 2.6.3](../roadmap.md)

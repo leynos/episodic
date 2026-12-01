@@ -1,4 +1,9 @@
-"""Deadline behaviour of the checkpoint lock-probe helpers."""
+"""Deadline behaviour of the checkpoint lock-probe helpers.
+
+The tests use a cancellation-resistant coroutine to prove that settlement and
+probe observation return at their deadlines, record unfinished tasks for
+teardown, and propagate caller cancellation after tracking.
+"""
 
 import asyncio
 import typing as typ
@@ -110,3 +115,31 @@ async def test_cancelled_caller_leaves_its_probe_tracked(
     assert not probe.done(), "the probe must stay tracked until it settles"
     probe.cancel()
     await asyncio.wait({probe}, timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_settlement_records_unfinished_tasks() -> None:
+    """Cancelling settlement records tasks that have not finished."""
+    entered = asyncio.Event()
+
+    async def delays_cancellation() -> None:
+        """Sleep until cancelled, then delay settlement by one second."""
+        entered.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await asyncio.sleep(1.0)
+
+    task = asyncio.create_task(delays_cancellation())
+    await entered.wait()
+    unsettled: list[asyncio.Task[object]] = []
+    settlement = asyncio.create_task(
+        _settle_tasks(task, deadline=5.0, pending_sink=unsettled)
+    )
+    await asyncio.sleep(0)
+    settlement.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await settlement
+    assert unsettled == [task], unsettled
+    task.cancel()
+    await asyncio.wait({task}, timeout=2.0)

@@ -158,6 +158,15 @@ def _cancel_unfinished(tasks: cabc.Sequence[asyncio.Task[object]]) -> None:
             task.cancel()
 
 
+def _record_unfinished(
+    tasks: cabc.Iterable[asyncio.Task[object]],
+    pending_sink: list[asyncio.Task[object]] | None,
+) -> None:
+    """Record every task that has not finished in ``pending_sink``."""
+    if pending_sink is not None:
+        pending_sink.extend(task for task in tasks if not task.done())
+
+
 def _retrieve_exceptions(done: cabc.Iterable[asyncio.Task[object]]) -> None:
     """Retrieve finished tasks' exceptions so none is reported unretrieved."""
     for task in done:
@@ -179,9 +188,17 @@ async def _settle_tasks(
     ------
     AssertionError
         If a task is still pending at the deadline.
+
+    asyncio.CancelledError
+        If the caller is cancelled while waiting; unfinished tasks are recorded
+        before the cancellation propagates.
     """
     _cancel_unfinished(tasks)
-    done, pending = await asyncio.wait(tasks, timeout=deadline)
+    try:
+        done, pending = await asyncio.wait(tasks, timeout=deadline)
+    except asyncio.CancelledError:
+        _record_unfinished(tasks, pending_sink)
+        raise
     _retrieve_exceptions(done)
     if pending:
         if pending_sink is not None:

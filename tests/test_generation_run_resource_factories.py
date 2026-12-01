@@ -1,4 +1,8 @@
-"""Deterministic factory seams for generation-run HTTP resource creation."""
+"""Deterministic factory seams for generation-run HTTP resource creation.
+
+The tests inject a clock and UUID factory into the resource configuration and
+assert the persisted run uses those values.
+"""
 
 import datetime as dt
 import typing as typ
@@ -13,6 +17,7 @@ from episodic.api.resources.generation_runs import (
     GenerationRunsResourceConfig,
     _CreateGenerationRun,
 )
+from episodic.canonical.generation_quality import QualityMode
 from tests.fixtures.api import build_api_dependencies
 from tests.fixtures.generation_run_api import (
     HeaderPrincipalAuthorization,
@@ -20,14 +25,6 @@ from tests.fixtures.generation_run_api import (
     create_ready_ingestion_job,
 )
 
-if typ.TYPE_CHECKING:
-    from httpx._transports.asgi import _ASGIApp
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-
-from episodic.canonical.generation_quality import QualityMode
-
-"""Deterministic factory seams for generation-run HTTP resource creation."""
 if typ.TYPE_CHECKING:
     from httpx._transports.asgi import _ASGIApp
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker

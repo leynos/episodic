@@ -12,7 +12,11 @@ from episodic.canonical.domain import (
     JsonMapping,
     _validate_terminal_run_lifecycle,
 )
-from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotFound
+from episodic.canonical.generation_run_errors import (
+    RunAlreadyTerminal,
+    RunNotFound,
+    require_expected_status,
+)
 from episodic.canonical.generation_run_ports import (
     NO_RUN_FILTERS,
     RunFilters,
@@ -212,6 +216,11 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
     ) -> GenerationRun:
         """Update lifecycle fields for a run."""
         record = await self._require_mutable_run(run_id, lock=True)
+        require_expected_status(
+            run_id,
+            current=record.status,
+            expected=update.expected_status,
+        )
         _validate_terminal_run_lifecycle(
             status=update.status,
             current_node=update.current_node,

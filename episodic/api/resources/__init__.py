@@ -1,7 +1,8 @@
-"""Falcon resources for canonical profile and template endpoints.
+"""Falcon resources for canonical profile, template, and generation-run endpoints.
 
 This package exposes route adapter classes that translate Falcon request/
-response handling into calls to canonical profile/template services.
+response handling into calls to canonical profile, template, source-intake,
+QA-artefact, and generation-run services.
 
 Resource modules deliberately add no per-handler logs. Unmapped domain errors
 carry detached diagnostics to the shared Falcon error serializer, where the
@@ -17,6 +18,10 @@ Utilities provided
 - Episode template resources:
   ``EpisodeTemplatesResource``, ``EpisodeTemplateResource``,
   ``EpisodeTemplateHistoryResource``
+- Generation-run resources:
+  ``GenerationRunsResource``, ``GenerationRunResource``,
+  ``GenerationRunEventsResource``, ``EpisodeGenerationRunsResource``,
+  ``EpisodeGenerationRunsResourceConfig``, ``GenerationRunCheckpointResource``
 - Reusable reference resources:
   ``ReferenceDocumentsResource``, ``ReferenceDocumentResource``,
   ``ReferenceDocumentRevisionsResource``,

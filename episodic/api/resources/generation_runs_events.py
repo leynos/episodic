@@ -12,7 +12,7 @@ from episodic.api.generation_serializers import (
 from episodic.api.helpers import parse_uuid
 from episodic.api.resources.generation_runs_errors import (
     _RETRY_AFTER,
-    _raise_run_not_found,
+    _run_not_found,
 )
 from episodic.api.source_idempotency import principal_id
 from episodic.canonical.generation_run_errors import RunNotFound
@@ -20,11 +20,28 @@ from episodic.canonical.generation_run_ports import event_seq
 from episodic.observability import NoopTracer
 
 if typ.TYPE_CHECKING:
+    import uuid
+
     from episodic.api.types import UowFactory
-    from episodic.observability import TracerPort
+    from episodic.observability import SpanHandle, TracerPort
 
 _MAX_EVENT_LIMIT = 100
 _DEFAULT_EVENT_LIMIT = 20
+
+
+def _raise_run_not_found(
+    span: SpanHandle,
+    run_id: uuid.UUID,
+    *,
+    cause: BaseException | None = None,
+) -> typ.NoReturn:
+    """Record the run-not-found outcome and raise the shared 404."""
+    span.set_attribute("outcome", "not_found")
+    span.set_attribute("failure_category", "run.not_found")
+    error = _run_not_found(run_id)
+    if cause is None:
+        raise error
+    raise error from cause
 
 
 class GenerationRunResource:

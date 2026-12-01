@@ -889,6 +889,11 @@ full_name = [
 ]
 reason = "Process launchers and structured exception consumers read these documented public contract values."
 
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = ["episodic.generation.launch_policy._AlwaysSchedulable.can_schedule"]
+reason = "EpisodeRunCreationService.create_or_reuse invokes the default SchedulingPolicy through its protocol; Skylos does not resolve protocol-typed dispatch."
+
 [tool.skylos.whitelist]
 names = []
 
@@ -923,6 +928,14 @@ names = []
 "snapshot_resolved_bindings" = "Public compatibility re-export listed in the service facade __all__."
 "StaleEventSequence" = "Reserved generation-run port error required by the accepted lifecycle contract."
 "UploadInitRequest" = "Reserved source-intake request DTO required by the accepted upload contract."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/canonical/storage/review_checkpoints.py", "episodic/canonical/generation_persistence.py", "episodic/generation/launcher_persistence.py", "episodic/generation/run_creation.py", "episodic/api/resources/generation_run_checkpoints.py"]
+reason = "Each generation-run persistence and boundary module imports the same domain, port, and unit-of-work types before declaring its own signatures; the shared block is an import list, not logic."
+
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/resources/episode_generation_runs.py", "episodic/api/resources/generation_runs_events.py", "episodic/api/resources/qa_artefacts.py"]
+reason = "Two-line span outcome and failure-category pairs at the HTTP boundary; each helper names its own stable labels, and a shared setter would still take the same two literals."
 
 # Detector settings for the blocking duplication gate, the installed
 # `df12-duplication` command from df12-python-lints. `version` is the only
@@ -1169,7 +1182,7 @@ reason = "Annotation-only imports of different modules: the canonical persistenc
 members = ["episodic/canonical/ingestion_service.py::_build_conflict_metadata", "episodic/canonical/ingestion_service.py::_build_ingestion_request"]
 reason = "Both build a dict from outcome and weighting data but with different keys and sources."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/episode_errors.py::__init__", "episodic/canonical/generation_persistence_types.py::__init__", "episodic/generation/run_creation.py::__init__", "episodic/generation/checkpoint_submission.py::__init__"]
+members = ["episodic/canonical/episode_errors.py::__init__", "episodic/canonical/generation_persistence_types.py::__init__", "episodic/generation/run_creation_errors.py::__init__", "episodic/generation/checkpoint_submission.py::__init__"]
 reason = "Exception types in different layers each format a message from their own identifiers; the shared shape is a single stored field and message."
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/storage/reference_mappers.py::_reference_document_from_record", "episodic/canonical/storage/reference_mappers.py::_reference_document_to_record"]
@@ -1308,7 +1321,7 @@ reason = "Sibling reference-binding helpers import the same validation types and
 
 
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/generation_persistence_types.py", "episodic/generation/run_creation.py", "episodic/api/resources/episode_generation_runs.py"]
+members = ["episodic/canonical/generation_persistence_types.py", "episodic/generation/run_creation.py", "episodic/generation/episode_run_commands.py", "episodic/api/resources/episode_generation_runs.py"]
 reason = "Each module imports the shared clock and UUID providers alongside its own annotation types; an import list cannot be factored into a helper."
 
 [[tool.duplication_gate.allow]]

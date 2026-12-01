@@ -1,4 +1,9 @@
-"""Idempotency and durable-reuse tests for episode generation-run creation."""
+"""Idempotency and durable-reuse tests for episode generation-run creation.
+
+Coverage spans HTTP replay, durable key scope, accepted-input comparison
+(including JSONB normalization), source pinning, launcher availability, and the
+creation span's outcomes.
+"""
 
 import datetime as dt
 import typing as typ
@@ -14,10 +19,10 @@ from episodic.canonical.idempotency import IdempotencyAcquireRequest
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.generation_run_models import GenerationRunRecord
 from episodic.generation.run_creation import durable_idempotency_key
+from episodic.observability import RecordingTracer
 from tests.canonical_storage._generation_run_support import count_records
 from tests.fixtures.episode_regeneration import (
     RegenerableEpisodeOptions,
-    add_later_success,
     seed_regenerable_episode,
 )
 from tests.fixtures.episode_regeneration_api import (
@@ -25,7 +30,6 @@ from tests.fixtures.episode_regeneration_api import (
     PRINCIPAL_A,
     PRINCIPAL_B,
     episode_payload,
-    expire_episode_record,
     post_episode_run,
     regeneration_client,
     run_records,
@@ -169,102 +173,6 @@ async def test_replay_does_not_require_a_configured_launcher(
 
 
 @pytest.mark.asyncio
-async def test_expired_response_record_reuses_the_durable_run(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """A reused pending run is reoffered to the launcher by ID."""
-    seeded = await seed_regenerable_episode(session_factory)
-    launcher = RecordingLauncher()
-    async with regeneration_client(session_factory, launcher=launcher) as client:
-        first = await post_episode_run(client, seeded.episode_id)
-        await expire_episode_record(session_factory, key="episode-key")
-        retry = await post_episode_run(client, seeded.episode_id)
-
-    run_id = uuid.UUID(first.json()["id"])
-    assert retry.status_code == 202, retry.text
-    assert retry.json()["id"] == str(run_id), retry.json()["id"]
-    assert launcher.run_ids == [run_id, run_id], launcher.run_ids
-    assert await count_records(session_factory, GenerationRunRecord) == 2, (
-        "unexpected value"
-    )
-
-
-@pytest.mark.asyncio
-async def test_expired_record_does_not_relaunch_a_running_run(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """A claimed run is returned from its snapshot without another launch."""
-    seeded = await seed_regenerable_episode(session_factory)
-    launcher = RecordingLauncher()
-    async with regeneration_client(session_factory, launcher=launcher) as client:
-        first = await post_episode_run(client, seeded.episode_id)
-        run_id = uuid.UUID(first.json()["id"])
-        async with SqlAlchemyUnitOfWork(session_factory) as uow:
-            await uow.generation_runs.claim_run_for_execution(
-                run_id,
-                current_node="draft",
-                started_at=NOW,
-                lease_expires_at=NOW + dt.timedelta(minutes=5),
-            )
-            await uow.commit()
-        await expire_episode_record(session_factory, key="episode-key")
-        retry = await post_episode_run(client, seeded.episode_id)
-
-    assert retry.status_code == 202, retry.text
-    assert retry.json()["id"] == str(run_id), retry.json()["id"]
-    assert retry.json()["status"] == "running", retry.json()["status"]
-    assert launcher.run_ids == [run_id], launcher.run_ids
-
-
-@pytest.mark.asyncio
-async def test_expired_record_with_changed_body_conflicts_durably(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """After the HTTP record expires, durable reuse still compares meaning."""
-    seeded = await seed_regenerable_episode(session_factory)
-    async with regeneration_client(
-        session_factory, launcher=RecordingLauncher()
-    ) as client:
-        accepted = await post_episode_run(client, seeded.episode_id)
-        await expire_episode_record(session_factory, key="episode-key")
-        changed = await post_episode_run(
-            client,
-            seeded.episode_id,
-            payload=episode_payload(skip_qa_rationale="Different meaning."),
-        )
-
-    assert accepted.status_code == 202, accepted.text
-    assert changed.status_code == 409, changed.text
-    assert changed.json()["code"] == "generation_run_request_conflict", (
-        "unexpected value"
-    )
-    assert await count_records(session_factory, GenerationRunRecord) == 2, (
-        "unexpected value"
-    )
-
-
-@pytest.mark.asyncio
-async def test_retry_keeps_the_source_pinned_by_the_first_creation(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """A later successful run does not invalidate an earlier retry."""
-    seeded = await seed_regenerable_episode(session_factory)
-    async with regeneration_client(
-        session_factory, launcher=RecordingLauncher()
-    ) as client:
-        first = await post_episode_run(client, seeded.episode_id)
-        await add_later_success(session_factory, seeded)
-        await expire_episode_record(session_factory, key="episode-key")
-        retry = await post_episode_run(client, seeded.episode_id)
-
-    assert first.status_code == retry.status_code == 202, first.status_code
-    assert retry.json()["id"] == first.json()["id"], retry.json()["id"]
-    assert retry.json()["source_bundle_id"] == str(seeded.source_bundle_id), (
-        "unexpected value"
-    )
-
-
-@pytest.mark.asyncio
 async def test_in_flight_request_is_reported_without_creating_a_run(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -355,11 +263,12 @@ async def test_stored_run_carries_the_server_scope_marker(
         stored = await _stored_configuration(session_factory)
 
     assert response.status_code == 202, response.text
-    marker = stored["_episodic_generation_scope"]
-    assert marker == {
-        "creation": "episode_regeneration",
-        "episode_id": str(seeded.episode_id),
-    }, marker
+    marker = typ.cast("dict[str, object]", stored["_episodic_generation_scope"])
+    assert marker["creation"] == "episode_regeneration", marker
+    assert marker["episode_id"] == str(seeded.episode_id), marker
+    fingerprint = marker.get("fingerprint")
+    assert isinstance(fingerprint, str), marker
+    assert len(fingerprint) == 64, marker
     assert "_episodic_generation_scope" not in response.json()["configuration"], (
         response.text
     )
@@ -373,27 +282,35 @@ async def _stored_configuration(
     return records[-1].configuration
 
 
-@pytest.mark.parametrize("field", ["prompt_overrides", "budget_hints"])
 @pytest.mark.asyncio
-async def test_durable_reuse_compares_json_meaning_type_sensitively(
+async def test_episode_create_span_records_acceptance_and_rejection(
     session_factory: async_sessionmaker[AsyncSession],
-    field: str,
 ) -> None:
-    """A boolean and an integer are different request meanings after expiry."""
+    """The creation span records accepted and rejected outcomes."""
     seeded = await seed_regenerable_episode(session_factory)
-    first_payload = episode_payload(**{field: {"nested": [True]}})
-    changed_payload = episode_payload(**{field: {"nested": [1]}})
+    tracer = RecordingTracer()
     async with regeneration_client(
-        session_factory, launcher=RecordingLauncher()
+        session_factory,
+        launcher=RecordingLauncher(),
+        tracer=tracer,
     ) as client:
-        first = await post_episode_run(client, seeded.episode_id, payload=first_payload)
-        await expire_episode_record(session_factory, key="episode-key")
-        changed = await post_episode_run(
-            client, seeded.episode_id, payload=changed_payload
+        accepted = await post_episode_run(client, seeded.episode_id)
+        rejected = await post_episode_run(
+            client,
+            seeded.episode_id,
+            payload=episode_payload(unknown_field="value"),
         )
 
-    assert first.status_code == 202, first.text
-    assert changed.status_code == 409, changed.text
-    assert changed.json()["code"] == "generation_run_request_conflict", changed.text
-    runs = await count_records(session_factory, GenerationRunRecord)
-    assert runs == 2, "only the seeded predecessor and one regeneration run exist"
+    assert accepted.status_code == 202, accepted.text
+    assert rejected.status_code == 400, rejected.text
+    spans = [
+        span for span in tracer.spans if span.name == "generation_run.episode_command"
+    ]
+    assert len(spans) == 2, spans
+    assert spans[0].attributes["operation"] == OPERATION, spans[0].attributes
+    assert spans[0].attributes["outcome"] == "accepted", spans[0].attributes
+    assert spans[0].attributes["run_id"] == accepted.json()["id"], spans[0].attributes
+    assert spans[1].attributes["outcome"] == "rejected", spans[1].attributes
+    assert spans[1].attributes["failure_category"] == "invalid_input", spans[
+        1
+    ].attributes

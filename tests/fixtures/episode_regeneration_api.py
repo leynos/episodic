@@ -1,4 +1,9 @@
-"""Fixtures for episode regeneration REST tests."""
+"""Fixtures for episode regeneration REST tests.
+
+The helpers seed a regenerable episode, build an authenticated ASGI client with
+a recording launcher, post episode-run requests, and expire the HTTP idempotency
+record so durable reuse can be exercised.
+"""
 
 import dataclasses as dc
 import typing as typ
@@ -47,12 +52,14 @@ def regeneration_client(
     *,
     launcher: GenerationRunLauncher | None,
     headers: dict[str, str] | None = None,
+    tracer: object | None = None,
 ) -> httpx.AsyncClient:
     """Build an ASGI client with the header-principal authorization fake."""
     dependencies: ApiDependencies = dc.replace(
         build_api_dependencies(session_factory),
         authorization=HeaderPrincipalAuthorization(),
         launcher=launcher,
+        **({} if tracer is None else {"tracer": tracer}),
     )
     transport = httpx.ASGITransport(
         app=typ.cast("_ASGIApp", create_app(dependencies)),

@@ -28,9 +28,6 @@ Accepted decision records:
 - [ADR 025: Central logging port](adrs/adr-0025-central-logging-port.md)
 - [ADR 026: QA artefact persistence contract](adrs/adr-0026-qa-artefact-persistence-contract.md)
 - [ADR 027: CLI client boundary](adrs/adr-0027-cli-client-boundary.md)
-
-Proposed decision records:
-
 - [ADR-033: Generation-run REST completion](adrs/adr-0033-generation-run-rest-completion.md)
 
 ## Overview

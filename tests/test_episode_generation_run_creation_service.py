@@ -1,4 +1,8 @@
-"""Application-policy tests for episode regeneration with fake ports."""
+"""Application-policy tests for episode regeneration with fake ports.
+
+The tests isolate durable reuse, eligibility, conflict, and launcher
+availability rules from HTTP parsing and from the SQL adapter.
+"""
 
 import dataclasses as dc
 import datetime as dt

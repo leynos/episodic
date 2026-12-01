@@ -147,6 +147,33 @@ episode, the evaluation, or its launcher run is missing or belongs to someone
 else. A row written by a newer release returns
 `422 qa_artefact_schema_unsupported` instead of being misread.
 
+## Generation-run REST surface
+
+The 0.2.0 release adds five generation-run endpoints:
+
+- `POST /v1/ingestion-jobs/{ingestion_job_id}/generation-runs` creates the
+  initial draft run for a ready ingestion job.
+- `GET /v1/generation-runs/{run_id}` polls one run, and
+  `GET /v1/generation-runs/{run_id}/events` reads its event log with the
+  `after_seq` cursor. Both routes are existing and unchanged: run and event
+  wire shapes and the event cursor contract are the same in 0.2.0.
+- `POST /v1/episodes/{episode_id}/generation-runs` creates an idempotent
+  regeneration run that reuses the episode's pinned source bundle.
+- `GET /v1/episodes/{episode_id}/generation-runs` lists the authenticated
+  principal's runs for an episode, filtered by optional `status` and paginated
+  with `limit` and `offset`.
+- `POST /v1/generation-runs/{run_id}/checkpoint` records a human review
+  decision.
+
+All five require the bearer token the service already accepts. Episode
+ownership is derived from run history, so a missing and a foreign episode are
+indistinguishable and return `404`. Creation requires an `Idempotency-Key`; an
+identical request replays for 24 hours, and a durable retry after that window
+reuses the run only when every accepted input still matches. Write bodies are
+capped at 16 KiB before parsing and return `413 payload_too_large`. A
+checkpoint response and its `checkpoint.responded` event commit in one
+transaction, so a rejected transition leaves neither durable.
+
 ## Authorization logging and adapter failures
 
 Authorization denials now emit a `WARNING` record for each `401` and `403`

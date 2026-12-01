@@ -1,4 +1,8 @@
-"""Behavioural coverage for observing and reviewing generation runs."""
+"""Behavioural coverage for observing and reviewing generation runs.
+
+The scenarios poll a run, read its event stream, and submit review decisions
+over REST, asserting the observable state transitions and error envelopes.
+"""
 
 import asyncio
 import dataclasses as dc

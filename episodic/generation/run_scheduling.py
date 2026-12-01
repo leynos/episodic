@@ -12,7 +12,11 @@ import dataclasses as dc
 import typing as typ
 
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
-from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotFound
+from episodic.canonical.generation_run_errors import (
+    RunAlreadyTerminal,
+    RunNotFound,
+    RunStatusConflict,
+)
 from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
 from episodic.generation.launcher import (
     GenerationRunAdmissionError,
@@ -51,7 +55,11 @@ async def record_launch_failure(
     *,
     clock: Clock = utc_now,
 ) -> None:
-    """Mark a run failed for a scheduling failure, ignoring terminal runs.
+    """Mark a still-pending run failed for a scheduling failure.
+
+    The write is conditional on the run's status at write time. A run that has
+    already been claimed for execution, or has reached a terminal state, is
+    left unchanged; its worker owns the lifecycle from that point.
 
     Parameters
     ----------
@@ -75,9 +83,10 @@ async def record_launch_failure(
                     ended_at=now,
                     error_message=failure.message,
                     error_category=failure.category,
+                    expected_status=GenerationRunStatus.PENDING,
                 ),
             )
-        except RunAlreadyTerminal, RunNotFound:
+        except RunAlreadyTerminal, RunNotFound, RunStatusConflict:
             await uow.rollback()
         else:
             await uow.commit()

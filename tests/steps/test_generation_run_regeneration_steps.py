@@ -1,4 +1,9 @@
-"""Behavioural coverage for episode regeneration through the REST API."""
+"""Behavioural coverage for episode regeneration through the REST API.
+
+The scenarios drive a seeded episode through acceptance, replay, and conflict
+paths, asserting the durable run and launcher behaviour rather than HTTP shapes
+alone.
+"""
 
 import typing as typ
 

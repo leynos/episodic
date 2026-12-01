@@ -12,9 +12,17 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.domain import IngestionJob
     from episodic.canonical.domain_enums import CheckpointAction
     from episodic.generation.launcher import GenerationRunLauncher
-    from episodic.observability import SpanHandle
 
 _RETRY_AFTER = "1"
+
+
+def _status_error(
+    error: falcon.HTTPError,
+    code: str,
+    details: dict[str, object] | None = None,
+) -> falcon.HTTPError:
+    """Attach the standard envelope, normalizing absent details."""
+    return http_error(error, code=code, details={} if details is None else details)
 
 
 def _not_found(
@@ -25,11 +33,7 @@ def _not_found(
     """Build a 404 carrying the standard error envelope."""
     return typ.cast(
         "falcon.HTTPNotFound",
-        http_error(
-            falcon.HTTPNotFound(description=description),
-            code=code,
-            details=details,
-        ),
+        _status_error(falcon.HTTPNotFound(description=description), code, details),
     )
 
 
@@ -41,11 +45,7 @@ def _conflict(
     """Build a 409 carrying the standard error envelope."""
     return typ.cast(
         "falcon.HTTPConflict",
-        http_error(
-            falcon.HTTPConflict(description=description),
-            code=code,
-            details=details,
-        ),
+        _status_error(falcon.HTTPConflict(description=description), code, details),
     )
 
 
@@ -53,9 +53,9 @@ def _unprocessable(code: str, description: str) -> falcon.HTTPUnprocessableEntit
     """Build a 422 carrying the standard error envelope."""
     return typ.cast(
         "falcon.HTTPUnprocessableEntity",
-        http_error(
+        _status_error(
             falcon.HTTPUnprocessableEntity(description=description),
-            code=code,
+            code,
         ),
     )
 
@@ -64,9 +64,9 @@ def _unavailable(code: str, description: str) -> falcon.HTTPServiceUnavailable:
     """Build a 503 carrying the standard error envelope."""
     return typ.cast(
         "falcon.HTTPServiceUnavailable",
-        http_error(
+        _status_error(
             falcon.HTTPServiceUnavailable(description=description),
-            code=code,
+            code,
         ),
     )
 
@@ -193,18 +193,3 @@ def _checkpoint_action_not_allowed(
     """Build the 400 for an action outside the checkpoint's stored options."""
     message = f"Review action is not allowed: {action.value}."
     return validation_error(message, field="action", constraint="allowed_values")
-
-
-def _raise_run_not_found(
-    span: SpanHandle,
-    run_id: uuid.UUID,
-    *,
-    cause: BaseException | None = None,
-) -> typ.NoReturn:
-    """Record a not-found outcome and raise the shared run 404."""
-    span.set_attribute("outcome", "not_found")
-    span.set_attribute("failure_category", "run.not_found")
-    error = _run_not_found(run_id)
-    if cause is None:
-        raise error
-    raise error from cause

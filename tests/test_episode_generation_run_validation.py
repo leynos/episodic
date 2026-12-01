@@ -1,4 +1,8 @@
-"""Validation, eligibility, and scheduling tests for episode regeneration."""
+"""Validation, eligibility, and scheduling tests for episode regeneration.
+
+The tests cover request parsing, the 16 KiB bound, prerequisite and ownership
+failures, and the two launcher failure categories.
+"""
 
 import datetime as dt
 import typing as typ

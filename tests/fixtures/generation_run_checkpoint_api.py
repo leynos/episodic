@@ -1,4 +1,9 @@
-"""Fixtures for the review-checkpoint REST tests."""
+"""Fixtures for the review-checkpoint REST tests.
+
+``checkpoint_client`` builds an authenticated ASGI client (optionally with a
+recording tracer), and ``submit_checkpoint`` posts one review decision so tests
+can focus on the resulting state and span attributes.
+"""
 
 import dataclasses as dc
 import typing as typ
@@ -23,11 +28,13 @@ def checkpoint_client(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     headers: dict[str, str] | None = None,
+    tracer: object | None = None,
 ) -> httpx.AsyncClient:
     """Build an ASGI client with the header-principal authorization fake."""
     dependencies = dc.replace(
         build_api_dependencies(session_factory),
         authorization=HeaderPrincipalAuthorization(),
+        **({} if tracer is None else {"tracer": tracer}),
     )
     transport = httpx.ASGITransport(
         app=typ.cast("_ASGIApp", create_app(dependencies)),

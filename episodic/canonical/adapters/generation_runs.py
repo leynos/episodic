@@ -18,6 +18,7 @@ from episodic.canonical.domain import (
 from episodic.canonical.generation_run_errors import (
     RunAlreadyTerminal,
     RunNotFound,
+    require_expected_status,
 )
 from episodic.canonical.generation_run_ports import (
     NO_RUN_FILTERS,
@@ -118,8 +119,7 @@ class InMemoryGenerationRunStore(
         Returns
         -------
         GenerationRun
-            Existing run for a matching idempotency key, or ``run`` after
-            creation.
+            Existing matching run, or ``run`` after creation.
         """
         async with self._lock:
             if idempotency_key is not None:
@@ -225,6 +225,11 @@ class InMemoryGenerationRunStore(
                     requested_status=update.status.value,
                 ),
             )
+            require_expected_status(
+                run_id,
+                current=run.status,
+                expected=update.expected_status,
+            )
             _validate_terminal_run_lifecycle(
                 status=update.status,
                 current_node=update.current_node,
@@ -260,10 +265,6 @@ class InMemoryGenerationRunStore(
         lease_expires_at: dt.datetime | None,
     ) -> GenerationRun | None:
         """Atomically claim a pending run for execution.
-
-        The reference adapter logs ``lease_expires_at`` for protocol parity but
-        does not retain it: ``GenerationRun`` has no lease field and no
-        in-memory consumer reads lease state.
 
         Returns
         -------

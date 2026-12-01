@@ -236,8 +236,8 @@ order it arrives.
 
 2026-11-29, EP-M2/EP-M4 tolerance escalation: measured delivery has passed both
 of the plan's size limits. Measured against the rebased target `33e047a5`,
-excluding this ExecPlan, the finished diff adds 6,743 net lines across 64 files
-(7,497 insertions, 754 deletions). The EP-M1 and EP-M2 milestones each exceeded
+excluding this ExecPlan, the finished diff adds 7,047 net lines across 69 files
+(7,853 insertions, 806 deletions). The EP-M1 and EP-M2 milestones each exceeded
 the 1,500-line per-milestone figure as well. The excess is concentrated in the
 verification obligations the plan itself requires: the V1-V6 finite cases, the
 fake-port policy tests, the live Vidai Mock scenarios, the Syrupy
@@ -250,12 +250,14 @@ launcher replacement has been added. The last increment is assessment-requested
 concurrency evidence: deadline observation that does not wait on cancellation,
 stalled-probe tracking with late-result rejection, pending-worker teardown
 deferral, the connection-timeout bound, and their deterministic regressions.
-Extracting the probe-observation and settlement helpers to satisfy CodeScene
-added the final lines without changing behaviour. Proposed change: raise the
-whole-implementation ceiling from 3,000 to 6,800 net added lines and the file
-cap from 45 to 70, and raise the per-milestone ceiling from 1,500 to 2,500
-lines. This is recorded for reviewer acceptance and does not alter an approved
-architectural decision.
+The formal review then required application-layer ownership and query/command
+services, a conditional pending-only launch failure, bounded body reads, a
+stored request fingerprint, span-outcome tests, module-docstring expansion, and
+the migration guide entry. Those changes add the final lines without changing
+the endpoint contracts. Proposed change: raise the whole-implementation ceiling
+from 3,000 to 7,500 net added lines and the file cap from 45 to 70, and raise
+the per-milestone ceiling from 1,500 to 2,500 lines. This is recorded for
+reviewer acceptance and does not alter an approved architectural decision.
 
 These proposed decisions are recorded in
 [ADR-033](../adrs/adr-0033-generation-run-rest-completion.md) and signposted

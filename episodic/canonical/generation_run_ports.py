@@ -49,6 +49,9 @@ class GenerationRunStatusUpdate:
     error_category : str | None
         Stable failure classification. An omitted value clears the persisted
         field.
+    expected_status : GenerationRunStatus | None
+        When set, the update applies only if the stored run still has this
+        status; otherwise a ``RunStatusConflict`` is raised.
     """
 
     status: GenerationRunStatus
@@ -56,6 +59,7 @@ class GenerationRunStatusUpdate:
     ended_at: dt.datetime | None
     error_message: str | None = None
     error_category: str | None = None
+    expected_status: GenerationRunStatus | None = None
 
 
 def event_seq(value: int) -> EventSeq:

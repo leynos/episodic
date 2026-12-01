@@ -1,4 +1,9 @@
-"""Integration tests for the episode generation-run collection endpoint."""
+"""Integration tests for the episode generation-run collection endpoint.
+
+Coverage includes ownership concealment, filtered totals, pagination and
+ordering, creation idempotency, and the span outcomes recorded for collection
+and command requests.
+"""
 
 import dataclasses as dc
 import datetime as dt

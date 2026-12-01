@@ -1,5 +1,13 @@
-"""Falcon resource for submitting durable review-checkpoint responses."""
+"""Falcon resource for submitting durable review-checkpoint responses.
 
+``GenerationRunCheckpointResource`` parses one review decision and delegates to
+``CheckpointSubmissionService``, which commits the response and its
+``checkpoint.responded`` event together. The resource maps application failures
+to stable HTTP errors and records the outcome on the request span; it never
+resumes a workflow or mutates episode content.
+"""
+
+import dataclasses as dc
 import typing as typ
 
 import falcon
@@ -7,11 +15,11 @@ import falcon
 from episodic.api.errors import validation_error
 from episodic.api.generation_serializers import serialize_generation_checkpoint
 from episodic.api.helpers_query import parse_uuid, require_payload_dict
+from episodic.api.request_body import read_bounded_json
 from episodic.api.resources.generation_runs_errors import (
     _checkpoint_action_not_allowed,
     _checkpoint_already_terminal,
     _checkpoint_not_found,
-    _raise_run_not_found,
     _run_already_terminal,
     _run_not_found,
 )
@@ -99,7 +107,7 @@ class GenerationRunCheckpointResource:
         ) as span:
             try:
                 parsed_run_id = parse_uuid(run_id, "run_id")
-                payload = require_payload_dict(await req.get_media())
+                payload = require_payload_dict(await read_bounded_json(req))
                 checkpoint_id, action, review = _parse_submission(payload)
             except falcon.HTTPError:
                 span.set_attribute("outcome", "rejected")
@@ -107,7 +115,9 @@ class GenerationRunCheckpointResource:
                 raise
             actor = principal_id(req)
             if actor is None:
-                _raise_run_not_found(span, parsed_run_id)
+                span.set_attribute("outcome", "not_found")
+                span.set_attribute("failure_category", "run.not_found")
+                raise _run_not_found(parsed_run_id)
             submission = CheckpointSubmission(
                 run_id=parsed_run_id,
                 checkpoint_id=checkpoint_id,
@@ -136,36 +146,57 @@ class GenerationRunCheckpointResource:
             CheckpointAlreadyTerminal,
             RunAlreadyTerminal,
         ) as exc:
-            raise _map_submission_error(exc, span, submission) from exc
+            mapping = _map_submission_error(exc, submission)
+            span.set_attribute("outcome", mapping.outcome)
+            span.set_attribute("failure_category", mapping.category)
+            raise mapping.error from exc
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _SubmissionError:
+    """HTTP error plus the span outcome and category for one failure."""
+
+    error: falcon.HTTPError
+    outcome: str
+    category: str
 
 
 def _map_submission_error(
     exc: BaseException,
-    span: SpanHandle,
     submission: CheckpointSubmission,
-) -> falcon.HTTPError:
-    """Map one submission failure to its HTTP error and safe span labels."""
+) -> _SubmissionError:
+    """Map one submission failure to its HTTP error and span labels."""
     match exc:
         case RunUnavailableError():
-            span.set_attribute("outcome", "not_found")
-            span.set_attribute("failure_category", "run.not_found")
-            return _run_not_found(submission.run_id)
+            return _SubmissionError(
+                _run_not_found(submission.run_id),
+                "not_found",
+                "run.not_found",
+            )
         case CheckpointUnavailableError():
-            span.set_attribute("outcome", "not_found")
-            span.set_attribute("failure_category", "checkpoint.not_found")
-            return _checkpoint_not_found(submission.checkpoint_id)
+            return _SubmissionError(
+                _checkpoint_not_found(submission.checkpoint_id),
+                "not_found",
+                "checkpoint.not_found",
+            )
         case CheckpointActionNotAllowedError():
-            span.set_attribute("outcome", "rejected")
-            span.set_attribute("failure_category", "checkpoint.action")
-            return _checkpoint_action_not_allowed(submission.action)
+            return _SubmissionError(
+                _checkpoint_action_not_allowed(submission.action),
+                "rejected",
+                "checkpoint.action",
+            )
         case CheckpointResolvedError() | CheckpointAlreadyTerminal():
-            span.set_attribute("outcome", "conflict")
-            span.set_attribute("failure_category", "checkpoint.terminal")
-            return _checkpoint_already_terminal(submission.checkpoint_id)
+            return _SubmissionError(
+                _checkpoint_already_terminal(submission.checkpoint_id),
+                "conflict",
+                "checkpoint.terminal",
+            )
         case RunAlreadyTerminal():
-            span.set_attribute("outcome", "conflict")
-            span.set_attribute("failure_category", "run.terminal")
-            return _run_already_terminal(submission.run_id)
+            return _SubmissionError(
+                _run_already_terminal(submission.run_id),
+                "conflict",
+                "run.terminal",
+            )
         case _:
             raise exc
 

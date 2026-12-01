@@ -8,6 +8,7 @@ import falcon
 from episodic.api.errors import map_source_intake_error
 from episodic.api.generation_serializers import serialize_generation_run
 from episodic.api.helpers import parse_uuid, require_payload_dict
+from episodic.api.request_body import read_bounded_json
 from episodic.api.resources.generation_runs_create_support import (
     _CreateGenerationRun,
     _parse_create_request,
@@ -41,12 +42,13 @@ from episodic.canonical.generation_persistence import (
 )
 from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.canonical.source_intake_service import SourceIntakeError
+from episodic.generation.ingestion_run_creation import persist_ingestion_run
 from episodic.generation.launcher import GenerationRunAdmissionError
+from episodic.generation.run_creation_errors import RunScopeConflictError
 from episodic.generation.run_scheduling import (
     LaunchFailure,
     record_launch_failure,
 )
-from episodic.generation.run_scope import is_episode_regeneration_run
 from episodic.observability import NoopTracer
 from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
@@ -150,7 +152,7 @@ class GenerationRunsResource:
         required; replay for the same principal returns the original response.
         """
         source_bundle_id = parse_uuid(ingestion_job_id, "ingestion_job_id")
-        payload = require_payload_dict(await req.get_media())
+        payload = require_payload_dict(await read_bounded_json(req))
         request = _parse_create_request(payload)
         launcher = _require_generation_launcher(self._launcher)
         idempotency_key = req.get_header("Idempotency-Key")
@@ -255,11 +257,14 @@ class GenerationRunsResource:
             if job is None or not _owns_ingestion_job(job, actor):
                 raise _ingestion_job_not_found(source_bundle_id)
             episode = await self._materialise_episode(uow, source_bundle_id)
-            run = await self._persist_run(
-                uow,
-                self._pending_run(request, episode, source_bundle_id, actor),
-                idempotency_key=idempotency_key,
-            )
+            try:
+                run = await persist_ingestion_run(
+                    uow,
+                    self._pending_run(request, episode, source_bundle_id, actor),
+                    idempotency_key=idempotency_key,
+                )
+            except RunScopeConflictError as exc:
+                raise _generation_run_scope_conflict() from exc
             await uow.commit()
             return run
 
@@ -316,23 +321,3 @@ class GenerationRunsResource:
             qa_status=QaStatus.SKIPPED,
             skip_qa_rationale=request.skip_qa_rationale,
         )
-
-    @staticmethod
-    async def _persist_run(
-        uow: CanonicalUnitOfWork,
-        run: GenerationRun,
-        *,
-        idempotency_key: str | None,
-    ) -> GenerationRun:
-        """Persist the pending run, rejecting a cross-scope key collision."""
-        run = await uow.generation_runs.create_run(
-            run,
-            idempotency_key=idempotency_key,
-            idempotency_principal_id=run.actor,
-        )
-        # A raw key can deliberately collide with the derived durable key of
-        # the episode-creation scope. Never schedule or return the other
-        # scope's run from this route.
-        if is_episode_regeneration_run(run):
-            raise _generation_run_scope_conflict()
-        return run

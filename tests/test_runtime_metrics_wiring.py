@@ -1,4 +1,9 @@
-"""Tests for production metrics wiring in the runtime composition root."""
+"""Tests for production metrics wiring in the runtime composition root.
+
+The tests verify that structured observability is composed from the runtime
+environment, that the injected monotonic clock drives latency, and that every
+instrumented route records its bounded operation label.
+"""
 
 import typing as typ
 from unittest import mock
@@ -221,8 +226,42 @@ async def test_runtime_disables_info_telemetry_above_info_level(
 
 
 @pytest.mark.asyncio
-async def test_generation_route_metrics_use_injected_monotonic_clock() -> None:
-    """Generation-route latency uses the dependency-injected clock seam."""
+@pytest.mark.parametrize(
+    ("method", "path", "operation"),
+    [
+        (
+            "POST",
+            "/v1/ingestion-jobs/not-a-uuid/generation-runs",
+            "generation_run.command",
+        ),
+        (
+            "GET",
+            "/v1/episodes/not-a-uuid/generation-runs",
+            "generation_run.episode_collection",
+        ),
+        (
+            "POST",
+            "/v1/episodes/not-a-uuid/generation-runs",
+            "generation_run.episode_create",
+        ),
+        ("GET", "/v1/episodes/not-a-uuid/tei", "episode_tei.read"),
+        ("GET", "/v1/episodes/not-a-uuid/qa-evaluations", "qa_evaluations.list"),
+        (
+            "POST",
+            "/v1/generation-runs/not-a-uuid/checkpoint",
+            "generation_run.checkpoint.submit",
+        ),
+        ("GET", "/v1/generation-runs/not-a-uuid", "generation_run.read"),
+        ("GET", "/v1/generation-runs/not-a-uuid/events", "generation_run.events.list"),
+        ("GET", "/v1/qa-evaluations/not-a-uuid", "qa_evaluation.read"),
+    ],
+)
+async def test_every_instrumented_route_records_metrics(
+    method: str,
+    path: str,
+    operation: str,
+) -> None:
+    """Each instrumented route shape records one bounded counter and latency."""
     from episodic.api import ApiDependencies, create_app
 
     metrics = _RecordingMetrics()
@@ -237,9 +276,9 @@ async def test_generation_route_metrics_use_injected_monotonic_clock() -> None:
         transport=transport,
         base_url="http://testserver",
     ) as client:
-        response = await client.get("/v1/generation-runs/not-a-uuid")
+        response = await client.request(method, path)
 
-    expected_labels = {"operation": "generation_run.read", "outcome": "rejected"}
+    expected_labels = {"operation": operation, "outcome": "rejected"}
     assert response.status_code == 400, response.text
     assert metrics.counters == [("generation_api_request_total", expected_labels)], (
         metrics.counters

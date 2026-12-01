@@ -1,4 +1,10 @@
-"""Storage and lifecycle tests for atomic checkpoint submission."""
+"""Storage and lifecycle tests for atomic checkpoint submission.
+
+These tests exercise the SQL unit of work directly: response staging, event
+sequencing, rollback on injected failures, and the compare-and-set conflict
+path. They do not go through Falcon, so a failure isolates the persistence
+contract.
+"""
 
 import asyncio
 import datetime as dt
