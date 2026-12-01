@@ -216,8 +216,9 @@ actor and status filtering through one `RunFilters` value object. The
 collection resource always supplies the authenticated principal, so omission
 remains an internal-only affordance rather than a public filter. A single
 predicate builder feeds both `list_runs` and the new `count_runs`, so a page
-and its total cannot disagree about which rows they describe. An absent episode
-and one owned by another principal share code
+and its total use the same row predicates. The reads are not a shared snapshot,
+so a concurrent status change can still make them disagree at the boundary. An
+absent episode and one owned by another principal share code
 `episode_generation_runs_not_found`, because distinguishing them would disclose
 episode existence. The value object replaces the planned pair of optional
 keywords after CodeScene's argument-count rule and the repository's
@@ -293,7 +294,7 @@ that carries this record.
   `tests/test_episode_generation_run_idempotency.py`,
   `tests/test_episode_generation_run_validation.py`,
   `tests/test_episode_generation_run_creation_service.py`,
-  `tests/test_generation_run_regeneration_steps.py`.
+  `tests/steps/test_generation_run_regeneration_steps.py`.
 - R2 (run and event reads): the existing
   `tests/test_generation_run_api.py`, `tests/test_generation_run_paging.py`, and
   `tests/test_generation_run_properties.py` remain green unchanged.
@@ -632,11 +633,12 @@ Use the authenticated principal and injected UTC clock for the response.
 Implement policy in `episodic/generation/checkpoint_submission.py` with a typed
 command and a result containing the resolved `Checkpoint`. Authorize the parent
 run, load the checkpoint, and check `checkpoint.generation_run_id == run.id`.
-Missing/inaccessible parent gives 404 `run_not_found`; missing or mismatched
-child gives 404 `checkpoint_not_found`. Invalid action or payload gives 400. An
-already resolved checkpoint gives 409 `checkpoint_already_terminal` and a
-terminal parent gives 409 `run_already_terminal`. Non-terminal pending,
-running, and paused parents are admissible; no run-status change is implied.
+Missing/inaccessible parent gives 404 `generation_run_not_found`; missing or
+mismatched child gives 404 `checkpoint_not_found`. Invalid action or payload
+gives 400. An already resolved checkpoint gives 409
+`checkpoint_already_terminal` and a terminal parent gives 409
+`run_already_terminal`. Non-terminal pending, running, and paused parents are
+admissible; no run-status change is implied.
 
 Within one unit of work, stage a `checkpoint.responded` event first, with
 checkpoint ID, action, and trusted responder metadata but no notes or patch.

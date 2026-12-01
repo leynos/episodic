@@ -2443,7 +2443,8 @@ The port surface is intentionally split:
   `count_runs(episode_id, *, filters=NO_RUN_FILTERS)` take a frozen
   `RunFilters` carrying optional `actor` and `status` fields; `NO_RUN_FILTERS`
   applies neither, while `count_runs` applies the same predicates without
-  pagination so an authorized page and its total cannot disagree.
+  pagination. The two reads are not a shared snapshot, so a concurrent status
+  change can make a page and its total disagree at the boundary.
   `get_run_by_idempotency_key(principal_id, key)` resolves durable reuse before
   creation policy runs. Filtering happens in storage.
   `GenerationRunStatusUpdate.expected_status` makes an update conditional: the
