@@ -214,20 +214,15 @@ async def test_claim_task_cancellation_recovers_its_claim(
     assert not run_launcher._scheduler._cancellation_tasks, "writes must be drained"
 
 
-@pytest.mark.asyncio
-async def test_stalled_reconciliation_is_bounded(  # ruff: ignore[too-many-locals]  # The scenario needs the claim, metrics, log records and task.
+def _stalled_claim_launcher(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A stalled reconciliation cannot hold a cancelled claim open.
-
-    The deadline is observable: a missed reconciliation increments its own
-    counter and logs the run, so an operator can distinguish a slow database
-    from a claim that genuinely failed.
-    """
+    entered: asyncio.Event,
+    reconcile_tasks: list[asyncio.Task[object]],
+) -> tuple[object, RecordingMetrics]:
+    """Build a launcher whose reconciliation records its task and stalls."""
     from episodic.generation.launcher_claim import GenerationRunClaimer
 
-    run_id, _ = await prepare_pending_qa_gated_run(session_factory)
     fault = CommitFault(lose_ack=True)
     run_launcher = dc.replace(
         launcher(
@@ -240,9 +235,6 @@ async def test_stalled_reconciliation_is_bounded(  # ruff: ignore[too-many-local
     )
     metrics = RecordingMetrics()
     run_launcher.metrics = metrics
-    claimer = run_launcher._components[0]
-    entered = asyncio.Event()
-    reconcile_tasks: list[asyncio.Task[object]] = []
 
     async def stalled_reconcile(
         self: GenerationRunClaimer,
@@ -259,6 +251,39 @@ async def test_stalled_reconciliation_is_bounded(  # ruff: ignore[too-many-local
         raise AssertionError
 
     monkeypatch.setattr(GenerationRunClaimer, "reconcile", stalled_reconcile)
+    return run_launcher, metrics
+
+
+async def _wait_done(task: asyncio.Task[object]) -> None:
+    """Wait for a cancelled task to unwind, up to one second."""
+    for _ in range(100):
+        if task.done():
+            return
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_stalled_reconciliation_is_bounded(  # ruff: ignore[too-many-locals]  # The scenario spans launcher, claim, task and observations.
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stalled reconciliation cannot hold a cancelled claim open.
+
+    The deadline is observable: a missed reconciliation increments its own
+    counter and logs the run, so an operator can distinguish a slow database
+    from a claim that genuinely failed. The retained task is cancelled, so the
+    stalled read cannot keep its unit of work open.
+    """
+    run_id, _ = await prepare_pending_qa_gated_run(session_factory)
+    entered = asyncio.Event()
+    reconcile_tasks: list[asyncio.Task[object]] = []
+    run_launcher, metrics = _stalled_claim_launcher(
+        session_factory,
+        monkeypatch,
+        entered,
+        reconcile_tasks,
+    )
+    claimer = typ.cast("typ.Any", run_launcher)._components[0]
 
     claim = RunClaim()
     with collect_log_records("episodic.generation.launcher_claim") as records:
@@ -270,15 +295,11 @@ async def test_stalled_reconciliation_is_bounded(  # ruff: ignore[too-many-local
             records,
             "generation_run_launcher.claim_reconcile_timeout",
         )
+
     assert claim_task.done(), "the bounded wait must release the claim task"
     assert claim.token is None, "an unverified claim must not be adopted"
     assert len(reconcile_tasks) == 1, reconcile_tasks
-    # The claimer retains the reconciliation task and cancels it on timeout,
-    # so the stalled read cannot keep its unit of work open.
-    for _ in range(100):
-        if reconcile_tasks[0].done():
-            break
-        await asyncio.sleep(0.01)
+    await _wait_done(reconcile_tasks[0])
     assert reconcile_tasks[0].done(), "the reconciliation task must be cleaned up"
     assert reconcile_tasks[0].cancelled(), reconcile_tasks[0]
     timeouts = [

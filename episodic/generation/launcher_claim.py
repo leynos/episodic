@@ -239,7 +239,7 @@ class GenerationRunClaimer:
             misses its deadline is counted and logged, and the claim remains
             unverified, so a later failure write must confirm the stored proof
             itself.
-        """
+        """  # ruff: ignore[docstring-extraneous-exception]  # Re-raised from _commit_claim.
         async with self.runtime.uow_factory() as uow:
             started_at = self.runtime.clock()
             run = await uow.generation_runs.claim_run_for_execution(
@@ -261,49 +261,80 @@ class GenerationRunClaimer:
                 payload={"current_node": "draft"},
                 occurred_at=started_at,
             )
-            try:
-                await uow.commit()
-            except asyncio.CancelledError:
-                # Retain the reconciliation task: cancelling a shield cancels
-                # only the shield, so the inner read would otherwise keep its
-                # unit of work open after this cancellation completes.
-                reconcile_task = asyncio.create_task(
-                    self.reconcile(run_id, claim),
-                    name=f"generation-run-{run_id}-reconcile",
-                )
-                try:
-                    await asyncio.wait_for(
-                        asyncio.shield(reconcile_task),
-                        timeout=self.runtime.reconcile_timeout_seconds,
-                    )
-                except TimeoutError:
-                    # The claim stays unverified; the failure path must
-                    # confirm the stored proof itself before it writes.
-                    self.runtime.metrics.increment_counter(
-                        _METRIC_RECONCILE_TIMEOUT,
-                        labels={},
-                    )
-                    log_info(
-                        logger,
-                        "generation_run_launcher.claim_reconcile_timeout run_id=%s",
-                        run_id,
-                    )
-                    await cancel_reconcile(reconcile_task)
-                except asyncio.CancelledError:
-                    # A second cancellation must not abandon a committed
-                    # claim's reconciliation: the task is shielded so it can
-                    # still land, and the durable proof carries the authority
-                    # even if it does not. Retain it and consume its outcome
-                    # rather than leaving an untracked task running.
-                    reconcile_task.add_done_callback(consume_task_exception)
-                    raise
-                raise
+            await self._commit_claim(uow, run_id, claim)
             token = ClaimToken(run.id, proof=claim.proof)
         return ClaimedRunResult(run=run, token=token)
 
     # A claimer never writes the caller's claim. Each method reports the token
     # it won; a later failure write that holds none re-derives authority from
     # the durable proof, which is the same comparison the store enforces.
+
+    async def _commit_claim(
+        self,
+        uow: CanonicalUnitOfWork,
+        run_id: uuid.UUID,
+        claim: RunClaim,
+    ) -> None:
+        """Commit a started claim, reconciling if the commit is cancelled.
+
+        Raises
+        ------
+        asyncio.CancelledError
+            If the commit is cancelled; the claim is reconciled first so a
+            committed claim keeps an owner.
+        """
+        try:
+            await uow.commit()
+        except asyncio.CancelledError:
+            await self._reconcile_after_cancelled_commit(run_id, claim)
+            raise
+
+    async def _reconcile_after_cancelled_commit(
+        self,
+        run_id: uuid.UUID,
+        claim: RunClaim,
+    ) -> None:
+        """Reconcile a cancelled commit, bounding the task's cleanup.
+
+        The task is retained explicitly: cancelling a shield cancels only the
+        shield, so the inner read would otherwise keep its unit of work open
+        after this cancellation completes.
+
+        Raises
+        ------
+        asyncio.CancelledError
+            If a second cancellation arrives while the reconciliation is
+            awaiting; the task is retained and its outcome consumed.
+        """
+        reconcile_task = asyncio.create_task(
+            self.reconcile(run_id, claim),
+            name=f"generation-run-{run_id}-reconcile",
+        )
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(reconcile_task),
+                timeout=self.runtime.reconcile_timeout_seconds,
+            )
+        except TimeoutError:
+            # The claim stays unverified; the failure path must confirm the
+            # stored proof itself before it writes.
+            self.runtime.metrics.increment_counter(
+                _METRIC_RECONCILE_TIMEOUT,
+                labels={},
+            )
+            log_info(
+                logger,
+                "generation_run_launcher.claim_reconcile_timeout run_id=%s",
+                run_id,
+            )
+            await cancel_reconcile(reconcile_task)
+        except asyncio.CancelledError:
+            # A second cancellation must not abandon a committed claim's
+            # reconciliation: the task is shielded so it can still land, and
+            # the durable proof carries the authority even if it does not.
+            # Retain it and consume its outcome.
+            reconcile_task.add_done_callback(consume_task_exception)
+            raise
 
     async def claim_for_failure(
         self,
