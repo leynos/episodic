@@ -352,3 +352,24 @@ async def test_repeated_submission_keeps_the_first_response(
     assert len(await _read_events(session_factory, run_id)) == 1, (
         "exactly one response event must be durable"
     )
+
+
+@pytest.mark.asyncio
+async def test_oversized_body_is_rejected_before_parsing(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A raw body above 16 KiB returns 413 without reaching the service."""
+    run_id = await _seed_run(session_factory)
+    checkpoint_id = await _seed_checkpoint(session_factory, run_id)
+    async with checkpoint_client(session_factory) as client:
+        response = await client.post(
+            f"/v1/generation-runs/{run_id}/checkpoint",
+            json={
+                "checkpoint_id": str(checkpoint_id),
+                "action": "approve",
+                "payload": {"notes": "x" * (17 * 1024)},
+            },
+        )
+
+    assert response.status_code == 413, response.text
+    assert response.json()["code"] == "payload_too_large", response.text
