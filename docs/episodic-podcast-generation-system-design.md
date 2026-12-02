@@ -83,13 +83,14 @@ high-concurrency pools (gevent or eventlet) and CPU-bound tasks to prefork
 pools, keeping long-running work from blocking orchestration throughput.
 
 The Content Generation Orchestrator and Audio Synthesis Pipeline employ
-LangGraph as the agentic orchestration framework. LangGraph StateGraphs manage
-iterative refinement cycles, enabling feedback from QA evaluators to drive
-regeneration rather than merely gating content. Conditional edges route
-workflows based on evaluation outcomes, whilst human-in-the-loop checkpoints
-support editorial approvals at configurable stages. Persistence and
-checkpointing provide resumable workflows that survive service restarts and
-enable long-running editorial review periods.
+LangGraph as the agentic orchestration framework. The implemented 4.4.1 slice
+routes a run once on its quality mode and reaches persistence or escalation.
+Iterative refinement cycles, so that QA feedback drives regeneration rather
+than merely gating content, are planned for roadmap item 4.4.3; editorial
+approval checkpoints and approval routing are planned for roadmap item 4.2.1,
+with persisted pause and resume in 4.4.4. Persistence and checkpointing remain
+the design's mechanism for resumable workflows that survive service restarts
+and long editorial review periods.
 
 For the canonical-content API specifically, the Falcon adapter is assembled in
 three steps: `episodic/api/app.py` creates the app and installs middleware,
@@ -307,16 +308,22 @@ The following rules are normative for LangGraph nodes and Celery tasks:
 - Accepts an explicit generation quality mode so the first source-to-script
   REST slice can request `draft_without_qa` output without pretending the full
   QA path has run.
-- Employs LangGraph StateGraphs to manage generation state, enabling iterative
-  refinement cycles driven by QA feedback.
-- Implements conditional edges that route content based on Pedante, Bromide,
-  Chiltern, Anthem, and Caesura findings plus Chrono runtime estimates: drafts
-  exceeding thresholds proceed to approval, whilst those below threshold
-  re-enter generation with targeted remediation prompts.
-- Supports parallel branches for multi-evaluator QA, allowing factuality,
-  trope detection, pronunciation checks, brand compliance, false-ending
-  detection, and runtime estimation to execute concurrently before aggregating
-  results.
+- Employs LangGraph StateGraphs to manage generation state. The 4.4.1 slice
+  forks once on the run's quality mode and terminates in persistence or
+  escalation; iterative refinement cycles driven by QA feedback are planned for
+  roadmap item 4.4.3.
+- Implements the 4.4.1 conditional edges: a passing aggregate persists the
+  draft, and a failing or inconclusive verdict escalates it. Routing on
+  Pedante, Bromide, Chiltern, Anthem and Caesura findings plus Chrono runtime
+  estimates — drafts over threshold proceeding to approval, those under
+  threshold re-entering generation with targeted remediation prompts — is
+  planned: evaluator binding in 4.4.2, refinement and iteration caps in 4.4.3,
+  and approval routing in 4.2.1.
+- Sequential evaluation is the implemented policy. Parallel branches for
+  multi-evaluator QA, allowing factuality, trope detection, pronunciation
+  checks, brand compliance, false-ending detection and runtime estimation to
+  execute concurrently before aggregating results, are planned for roadmap item
+  4.4.2.
 - Produces structured drafts, show notes, chapter markers, and sponsorship copy.
 - Treats show-notes generation as a composable enrichment service behind
   `LLMPort`: `episodic/generation/show_notes.py` accepts a TEI script, asks the
@@ -394,14 +401,19 @@ The following rules are normative for LangGraph nodes and Celery tasks:
   OpenAPI descriptions with `info.x-sla` links to SLA4OAI (Service Level
   Agreements for OpenAPI) pricing documents when scale or cost management
   warrants externalization.
-- QA evaluators operate as LangGraph nodes, enabling parallel execution within
-  the generation StateGraph.
-- Evaluation results drive conditional routing: passing scores advance content
-  to approval, whilst failing scores trigger re-entry into generation with
-  targeted prompts derived from QA findings.
-- Aggregation logic combines multi-evaluator results, applying configurable
-  policies (all must pass, weighted scoring, or majority rules) before routing
-  decisions.
+- QA evaluators operate as LangGraph nodes. The implemented 4.4.1 graph
+  evaluates them sequentially, one at a time under the configured timeout;
+  parallel evaluation within the generation StateGraph is planned for a later
+  iteration.
+- The implemented routing is deliberately narrow: a passing aggregate persists
+  the draft, and a failing or inconclusive verdict escalates the run. That is
+  distinct from a QA-gated run with no configured evaluator, which fails with
+  `qa.unavailable` before any inference is spent. Approval routing and re-entry
+  into generation with targeted prompts derived from QA findings are planned;
+  no such edge exists yet.
+- Aggregation is fail-closed: any failed evaluation fails the gate, and an
+  error-tagged result is inconclusive rather than passing. Configurable
+  policies such as weighted scoring or majority rules are planned.
 - QA results persist alongside generation runs, providing audit trails of
   iteration history and improvement trajectories. Durable artefacts live in
   `qa_evaluations` and its `qa_findings` children, each row carrying both the
@@ -760,8 +772,9 @@ iterative, feedback-driven processes. Key principles include:
   and escalation policies manifest as edge conditions rather than scattered
   if-else logic.
 - **Human-in-the-loop checkpoints pause execution.** Editorial approvals,
-  redlines, and audio feedback integrate as interruptible graph nodes with
-  persistence.
+  redlines, and audio feedback are designed as interruptible graph nodes with
+  persistence. Approval is planned for roadmap item 4.2.1 and persisted pause
+  and resume for 4.4.4; the 4.4.1 graph has no interrupt.
 
 #### Control and data plane separation
 
@@ -1000,64 +1013,88 @@ persistence land in later roadmap items.
 
 ### Content Generation Graph
 
-The content generation workflow operates as a cyclic StateGraph with the
-following node structure:
+The content generation workflow is a compiled LangGraph `StateGraph`. Roadmap
+item `4.4.1` implements its first slice: a quality branch immediately after
+`initialize` that either persists a no-QA draft directly or evaluates a
+QA-gated candidate before persistence or escalation. ADR 0029 records the
+decisions.
 
-1. **Initialize:** Load series profile, episode template, and canonical TEI
-   sources; construct the initial prompt scaffold; validate the requested
-   quality mode.
-2. **Generate:** Invoke `LLMPort` to produce draft content, show notes, and
-   guest biographies and enrichments.
-3. **Quality branch:** Route `draft_without_qa` runs directly to draft
-   persistence with QA status recorded as skipped. Route QA-gated runs to the
-   evaluator branch.
-4. **Evaluate (parallel branch):** Execute Pedante, Bromide, Chiltern, Anthem,
-   and Caesura checks, plus Chrono runtime estimation, concurrently; aggregate
-   results.
-5. **Route:** Conditional edge based on evaluation outcome:
-   - If all evaluators pass thresholds, proceed to **Prepare for Approval**.
-   - If evaluators fail but iteration count is below limit, proceed to
-     **Refine**.
-   - If iteration limit exceeded, proceed to **Escalate**.
-6. **Refine:** Construct remediation prompts from QA findings; return to
-   **Generate**.
-7. **Persist Draft:** Write generated script content into canonical TEI with
-   the generation run id, quality mode, content hash, and QA status.
-8. **Prepare for Approval:** Package content for human review; create
-   checkpoint.
-9. **Escalate:** Create review tasks for human intervention; pause graph.
+The implemented topology gives each branch its own nodes and terminal; only
+`initialize` is shared:
 
-For screen readers: Diagram showing the episodic content generation workflow
-from Initialize through Generate, Quality Mode, Persist Draft, Evaluate,
-Aggregate, Route, Refine, Escalate, Prepare for Approval, and Human Review.
+1. **Initialize:** Claim and hydrate the run, then validate the requested
+   quality mode. A QA-gated run on a deployment with no evaluators fails here,
+   before any generation spend.
+2. **Quality branch:** Route `draft_without_qa` to
+   `generate_draft_without_qa`. Route `qa_gated` to `generate_qa_candidate`.
+3. **Generate:** Invoke `LLMPort` to produce the branch's draft, and validate
+   the result as TEI before evaluation or persistence.
+4. **Evaluate (QA-gated):** Run each configured evaluator under its timeout,
+   isolate errors and timeouts as inconclusive results, and aggregate with "all
+   must pass".
+5. **Route (QA-gated):** A pass proceeds to `persist_qa_passed_draft`. Any
+   other verdict proceeds to `escalate`.
+6. **Persist:** Write TEI with the run identifier, quality mode, content hash,
+   and QA status (`skipped` or `passed`). No TEI is written for an escalation.
+7. **Escalate:** Fail the run with `qa.escalation_required`, record the
+   provider cost, and emit `qa.escalated`. The candidate draft stays in the run
+   session's memory.
+
+Later roadmap items extend the evaluation branch without changing this shape:
+
+- `4.4.2` binds Chrono and other evaluators in-loop.
+- `4.4.3` adds refinement and iteration caps, re-entering
+  `generate_qa_candidate`.
+- `4.4.4` replaces the failing escalate terminal with a paused run and a
+  persisted escalation checkpoint.
+- `4.2.1` adds the approval state machine and `Prepare for Approval`.
+
+For screen readers: Diagram showing the implemented content generation graph.
+Initialize forks into two branches. The no-QA branch runs Generate Draft
+Without QA and then Persist Draft Without QA. The QA-gated branch runs Generate
+QA Candidate, then Evaluate, then routes to either Persist QA-Passed Draft when
+every evaluator passes, or Escalate otherwise. Every terminal ends the graph.
 
 ```mermaid
 flowchart TD
-    A[Initialize] --> B[Generate]
-    B --> C{Quality Mode}
-    C -->|draft_without_qa| P[Persist Draft]
-    C -->|qa_gated| Q{Evaluate}
-    Q -->|Parallel| D1[Pedante]
-    Q -->|Parallel| D2[Bromide]
-    Q -->|Parallel| D3[Chiltern]
-    Q -->|Parallel| D4[Anthem]
-    Q -->|Parallel| D5[Caesura]
-    Q -->|Parallel| D6[Chrono]
-    D1 --> E[Aggregate]
-    D2 --> E
-    D3 --> E
-    D4 --> E
-    D5 --> E
-    D6 --> E
-    E --> F{Route}
-    F -->|Pass| P
-    F -->|Fail, retries remain| H[Refine]
-    F -->|Fail, limit exceeded| I[Escalate]
-    H --> B
-    P --> G[Prepare for Approval]
-    G --> J((Checkpoint))
-    I --> K((Human Review))
+    A[Initialize] --> C{Quality Mode}
+    C -->|draft_without_qa| B1[Generate Draft Without QA]
+    B1 --> P1[Persist Draft Without QA]
+    P1 --> E1((End))
+    C -->|qa_gated| B2[Generate QA Candidate]
+    B2 --> Q[Evaluate]
+    Q --> F{Route}
+    F -->|Pass| P2[Persist QA-Passed Draft]
+    P2 --> E2((End))
+    F -->|Failed or inconclusive| I[Escalate]
+    I --> E3((End))
 ```
+
+### Generation-run claim ownership and shutdown boundary
+
+One launcher invocation owns a run through a `RunClaim` that carries a
+per-attempt proof. The proof is stored on the run as
+`generation_runs.claim_token`, and a terminal write names it, so a run has one
+writer whose authority the store can check.
+
+The store, not only the launcher, enforces that ownership. Both generation-run
+adapters compare the token named by `GenerationRunStatusUpdate.claim_token`
+with the stored claim under their lock and refuse an absent or different proof
+with `RunClaimMismatch`, so a losing or foreign writer cannot terminate a run.
+A run with no stored claim has no owner to check, so an internal path may still
+terminate it.
+
+Cancellation is persisted as a terminal failure. The write is shielded so a
+second cancellation cannot lose it, and it is bounded by a default 10-second
+deadline during shutdown; a write that misses the deadline is abandoned and
+counted, not cancelled, so it can still land. The claim path's reconciliation
+after a cancelled claim commit has its own default 10-second deadline, so
+shutdown cannot hang on a stalled database call, and a reconciliation that
+misses it is not adopted.
+
+Failure writes are terminal-only. The failure authority is resolved inside the
+failure transaction, and the committed failure is observed in metrics and logs
+only after the write commits, so a rolled-back write emits nothing.
 
 ### Source-to-script vertical slice
 
@@ -1104,10 +1141,16 @@ the request uses `Accept: application/tei+xml`; this response uses the TEI
 media type registered by RFC 6129 and includes
 `Content-Disposition: attachment`.
 
-Generation creation accepts only `draft_without_qa`; the run and episode both
-record skipped-QA provenance and the supplied rationale. Recognized but
-unsupported QA-gated requests return `422`, malformed requests return `400`,
-and TEI retrieval returns `404` before generation has persisted a draft.
+Generation creation accepts `draft_without_qa` everywhere. It accepts
+`qa_gated` only where the deployment configures at least one QA evaluator; the
+accepted set comes from the launcher graph, so REST and execution cannot
+disagree. A no-QA run records `qa_status=skipped` and the supplied rationale. A
+QA-gated run records `qa_status=pending`, must not carry a rationale, and moves
+to `passed` or `failed` through evaluation. An unaccepted mode returns the
+unchanged `422 quality_mode_unsupported`, a gated request carrying
+`skip_qa_rationale` returns `400` with constraint
+`exclusive_with_quality_mode`, malformed requests return `400`, and TEI
+retrieval returns `404` before generation has persisted a draft.
 
 #### Episode TEI revision history
 
@@ -1665,17 +1708,21 @@ entry is linked to:
 
 ### Configuration and Tunables
 
-Agentic workflow behaviour is configurable per series profile:
+Agentic workflow behaviour is configurable per series profile. The 4.4.1 slice
+reads the evaluator timeout and the deployment's accepted quality modes; the
+remaining tunables are planned: evaluator binding in 4.4.2, refinement and
+iteration caps in 4.4.3, and persisted escalation and resume in 4.4.4:
 
 - **Maximum iteration count:** Limits regeneration cycles before escalation
-  (default: 3).
+  (default: 3). Planned.
 - **Evaluation thresholds:** Per-evaluator pass/fail scores (for example,
-  Pedante accuracy >= 0.85).
+  Pedante accuracy >= 0.85). Planned.
 - **Aggregation policy:** How multi-evaluator results combine (all-pass,
-  weighted, majority).
+  weighted, majority). The implemented policy is fail-closed all-must-pass;
+  configurable policies are planned.
 - **Checkpoint TTL:** Duration before abandoned workflows expire.
 - **Parallel evaluation toggle:** Enable or disable concurrent evaluator
-  execution.
+  execution. Planned; the implemented graph is sequential.
 - **Budget caps:** Token or cost limits per user, per episode, and per
   organization, plus the behaviour when budgets are exceeded.
 - **Model tiering:** Planning and execution model assignments tied to budget
@@ -2551,14 +2598,21 @@ stateDiagram-v2
 3. The graph checks the requested quality mode. `draft_without_qa` runs skip
    evaluator nodes, record the bypass actor and rationale, and persist draft
    TEI with QA status set to skipped.
-4. For QA-gated runs, Pedante, Bromide, Chiltern, Anthem, and Caesura execute
-   in parallel as graph nodes, with Chrono supplying runtime estimates,
-   producing structured findings.
-5. Conditional edges route based on aggregated evaluation scores:
-   - Passing scores advance content to the approval checkpoint.
-   - Failing scores trigger refinement: the graph constructs targeted prompts
-     from QA findings and re-enters generation.
-   - Repeated failures escalate to human review with accumulated context.
+4. For QA-gated runs, the implemented slice runs the configured evaluators one
+   at a time under a per-evaluator timeout and aggregates "all must pass".
+   Roadmap item `4.4.2` binds Pedante, Bromide, Chiltern, Anthem and Caesura as
+   graph nodes, with Chrono supplying runtime estimates and structured
+   findings; parallel execution is part of that item.
+5. Conditional edges route based on aggregated evaluation scores. The
+   implemented slice in `4.4.1` persists a passing draft or escalates a
+   non-passing one; the routing below is planned:
+   - Passing scores advance content to the approval checkpoint, owned by
+     roadmap item `4.2.1` (planned).
+   - Failing scores trigger refinement, owned by roadmap item `4.4.3`: the
+     graph constructs targeted prompts from QA findings and re-enters
+     generation (planned).
+   - Repeated failures escalate to human review with accumulated context
+     (planned; `4.4.1` escalates immediately on a non-passing verdict).
 6. Generated artefacts persist alongside confidence scores, iteration counts,
    and content hashes.
 7. Human-in-the-loop checkpoints pause the graph for editorial review; editors
@@ -2572,16 +2626,22 @@ stateDiagram-v2
    rather than a separate downstream step.
 2. Pedante, Bromide, Chiltern, Anthem, and Caesura analyse drafts within the
    graph, producing structured findings with severity levels and remediation
-   suggestions.
+   suggestions. The implemented 4.4.1 slice exposes the evaluator port and
+   aggregates their verdicts; binding each evaluator is roadmap item 4.4.2.
 3. Anthem runs vocabulary, forbidden-topic, tone, and sponsor-requirement
    checks as a concurrent graph node, whilst Chrono contributes runtime
-   estimates used by pacing-sensitive checks.
+   estimates used by pacing-sensitive checks. Concurrent execution is planned
+   for roadmap item 4.4.2; the implemented graph evaluates sequentially.
 4. Aggregated results drive conditional routing: passing content proceeds to
    approval checkpoints, failing content re-enters generation with targeted
-   remediation prompts.
+   remediation prompts. The 4.4.1 slice implements the fail-closed verdict and
+   the persist-or-escalate terminals; re-entry routing is planned for roadmap
+   item 4.4.3, and approval routing for roadmap item 4.2.1.
 5. Repeated failures (exceeding configured iteration limits) create escalation
    tasks for human intervention, preserving the full iteration history for
-   context.
+   context. Iteration limits are planned for roadmap item 4.4.3; the current
+   slice escalates on the first non-passing aggregate, and 4.4.4 adds the
+   persisted escalation and resume point.
 6. Content passing QA transitions into the approval state machine; reviewers
    complete approvals within SLA windows.
 7. Every evaluation, routing decision, and approval emits audit events,
