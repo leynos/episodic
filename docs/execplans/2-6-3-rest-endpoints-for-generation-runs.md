@@ -237,8 +237,8 @@ order it arrives.
 
 2026-11-29, EP-M2/EP-M4 tolerance escalation: measured delivery has passed both
 of the plan's size limits. Measured against the rebased target `33e047a5`,
-excluding this ExecPlan, the finished diff adds 8,812 net lines across 83 files
-(9,618 insertions, 806 deletions). The EP-M1 and EP-M2 milestones each exceeded
+excluding this ExecPlan, the finished diff adds 8,813 net lines across 83 files
+(9,619 insertions, 806 deletions). The EP-M1 and EP-M2 milestones each exceeded
 the 1,500-line per-milestone figure as well. The excess is concentrated in the
 verification obligations the plan itself requires: the V1-V6 finite cases, the
 fake-port policy tests, the live Vidai Mock scenarios, the Syrupy
