@@ -5,6 +5,7 @@ It keeps the launcher dependency out of the HTTP resource and converts launcher
 failures into application errors that carry the persisted run identifier.
 """
 
+import asyncio
 import typing as typ
 
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
@@ -26,6 +27,7 @@ from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import uuid
 
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
 
@@ -61,6 +63,8 @@ class EpisodeRunCommandService:
         self._uow_factory = uow_factory
         self._launcher = launcher
         self._clock = clock
+        self._offer_lock = asyncio.Lock()
+        self._offered: set[uuid.UUID] = set()
         self._creation = EpisodeRunCreationService(
             uow_factory,
             clock=clock,
@@ -85,31 +89,56 @@ class EpisodeRunCommandService:
         ------
         LauncherUnavailableError
             If a pending run exists but no launcher can schedule it.
-        RunSchedulingError
-            If the launcher rejects or fails to schedule the run.
         """
         run = await self._creation.create_or_reuse(command)
         if run.status is not GenerationRunStatus.PENDING:
             return run
-        if self._launcher is None:
+        launcher = self._launcher
+        if launcher is None:
             raise LauncherUnavailableError(run.episode_id)
+        if not await self._offer_once(run.id):
+            return run
+        await self._launch(run, launcher)
+        return run
+
+    async def _launch(
+        self,
+        run: GenerationRun,
+        launcher: GenerationRunLauncher,
+    ) -> None:
+        """Offer the run once, converting launcher failures to app errors.
+
+        Raises
+        ------
+        RunSchedulingError
+            If the launcher rejects or fails to schedule the run.
+        """
         try:
             await launch_pending_run(
                 self._uow_factory,
                 run,
-                launcher=self._launcher,
+                launcher=launcher,
                 clock=self._clock,
             )
         except GenerationRunAdmissionError as exc:
+            self._offered.discard(run.id)
             raise RunSchedulingError(
                 run.id,
                 category="launcher.overloaded",
                 message=str(exc),
             ) from exc
         except Exception as exc:
+            self._offered.discard(run.id)
             raise RunSchedulingError(
                 run.id,
                 category="launcher.scheduling",
                 message=str(exc),
             ) from exc
-        return run
+
+    async def _offer_once(self, run_id: uuid.UUID) -> bool:
+        """Return whether this process has not already offered the run."""
+        async with self._offer_lock:
+            if run_id in self._offered:
+                return False
+            self._offered.add(run_id)
+            return True

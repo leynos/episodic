@@ -102,3 +102,12 @@ async def test_malformed_json_from_a_chunked_body_is_a_media_error() -> None:
 
     with pytest.raises(falcon.MediaMalformedError):
         await read_bounded_json(typ.cast("falcon.Request", request))
+
+
+@pytest.mark.asyncio
+async def test_invalid_utf8_bytes_are_a_media_error() -> None:
+    """Raw surrogate bytes are rejected by strict UTF-8 decoding."""
+    request = _FakeRequest(b'{"x":"\xed\xa0\x80"}', content_length=None)
+
+    with pytest.raises(falcon.MediaMalformedError):
+        await read_bounded_json(typ.cast("falcon.Request", request))

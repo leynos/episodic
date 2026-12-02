@@ -13,6 +13,7 @@ import pytest
 
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.generation_run_models import GenerationRunRecord
+from episodic.generation.launcher import GenerationRunAdmissionError
 from tests.canonical_storage._generation_run_support import count_records
 from tests.fixtures.episode_regeneration import (
     add_later_success,
@@ -36,7 +37,7 @@ NOW = dt.datetime(2026, 8, 2, 9, 0, tzinfo=dt.UTC)
 async def test_expired_response_record_reuses_the_durable_run(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """A reused pending run is reoffered to the launcher by ID."""
+    """A durable retry returns the admitted pending run without reoffering it."""
     seeded = await seed_regenerable_episode(session_factory)
     launcher = RecordingLauncher()
     async with regeneration_client(session_factory, launcher=launcher) as client:
@@ -47,7 +48,7 @@ async def test_expired_response_record_reuses_the_durable_run(
     run_id = uuid.UUID(first.json()["id"])
     assert retry.status_code == 202, retry.text
     assert retry.json()["id"] == str(run_id), retry.json()["id"]
-    assert launcher.run_ids == [run_id, run_id], launcher.run_ids
+    assert launcher.run_ids == [run_id], launcher.run_ids
     assert await count_records(session_factory, GenerationRunRecord) == 2, (
         "unexpected value"
     )
@@ -179,3 +180,25 @@ async def test_durable_reuse_compares_json_meaning_type_sensitively(
     assert changed.json()["code"] == "generation_run_request_conflict", changed.text
     runs = await count_records(session_factory, GenerationRunRecord)
     assert runs == 2, "only the seeded predecessor and one regeneration run exist"
+
+
+@pytest.mark.asyncio
+async def test_durable_retry_does_not_fail_an_admitted_pending_run(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A rejected duplicate offer cannot terminalize the admitted run."""
+    seeded = await seed_regenerable_episode(session_factory)
+    launcher = RecordingLauncher()
+    launcher.launch.side_effect = [
+        None,
+        GenerationRunAdmissionError("capacity exhausted"),
+    ]
+    async with regeneration_client(session_factory, launcher=launcher) as client:
+        first = await post_episode_run(client, seeded.episode_id)
+        await expire_episode_record(session_factory, key="episode-key")
+        retry = await post_episode_run(client, seeded.episode_id)
+
+    assert first.status_code == 202, first.text
+    assert retry.status_code == 202, retry.text
+    assert retry.json()["status"] == "pending", retry.json()
+    assert launcher.launch.await_count == 1, launcher.launch.await_args_list

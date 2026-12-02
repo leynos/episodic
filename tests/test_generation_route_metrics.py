@@ -94,16 +94,16 @@ def _assert_observations(
 ) -> None:
     """Assert exactly one counter and latency observation for ``operation``."""
     labels = {"operation": operation, "outcome": "success"}
-    assert (_TOTAL, labels) in metrics.counters, metrics.counters
-    assert any(
-        name == _LATENCY and observed == labels
-        for name, _, observed in metrics.latencies
-    ), metrics.latencies
+    assert metrics.counters == [(_TOTAL, labels)], metrics.counters
+    assert len(metrics.latencies) == 1, metrics.latencies
+    name, _, observed = metrics.latencies[0]
+    assert name == _LATENCY, metrics.latencies
+    assert observed == labels, metrics.latencies
     if for_operation is not None:
         forbidden = {"operation": for_operation, "outcome": "success"}
-        assert all(observed != forbidden for _, observed in metrics.counters), (
-            metrics.counters
-        )
+        assert all(
+            observed_labels != forbidden for _, observed_labels in metrics.counters
+        ), metrics.counters
 
 
 @dc.dataclass(frozen=True, slots=True)

@@ -84,6 +84,6 @@ async def read_bounded_json(
     """  # ruff: ignore[docstring-extraneous-exception]  # The shared factory builds the concrete Falcon error.
     body = await _read_body(req, max_bytes)
     try:
-        return json.loads(body)
+        return json.loads(bytes(body).decode("utf-8"))
     except ValueError as exc:
         raise falcon.MediaMalformedError(falcon.MEDIA_JSON) from exc
