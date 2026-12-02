@@ -5,6 +5,7 @@ directly: source pinning, changed-body conflicts, type-sensitive comparison,
 JSONB number normalization, and launcher re-offer behaviour.
 """
 
+import dataclasses as dc
 import datetime as dt
 import typing as typ
 import uuid
@@ -182,9 +183,24 @@ async def test_durable_reuse_compares_json_meaning_type_sensitively(
     assert runs == 2, "only the seeded predecessor and one regeneration run exist"
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _OfferRetryCase:
+    """Whether the retry uses a second command-service instance."""
+
+    separate_instances: bool
+
+
+_OFFER_RETRY_CASES = (
+    pytest.param(_OfferRetryCase(separate_instances=False), id="same-instance"),
+    pytest.param(_OfferRetryCase(separate_instances=True), id="shared-registry"),
+)
+
+
+@pytest.mark.parametrize("case", _OFFER_RETRY_CASES)
 @pytest.mark.asyncio
 async def test_durable_retry_does_not_fail_an_admitted_pending_run(
     session_factory: async_sessionmaker[AsyncSession],
+    case: _OfferRetryCase,
 ) -> None:
     """A rejected duplicate offer cannot terminalize the admitted run."""
     seeded = await seed_regenerable_episode(session_factory)
@@ -193,10 +209,21 @@ async def test_durable_retry_does_not_fail_an_admitted_pending_run(
         None,
         GenerationRunAdmissionError("capacity exhausted"),
     ]
-    async with regeneration_client(session_factory, launcher=launcher) as client:
-        first = await post_episode_run(client, seeded.episode_id)
+    if case.separate_instances:
+        async with regeneration_client(
+            session_factory, launcher=launcher
+        ) as first_client:
+            first = await post_episode_run(first_client, seeded.episode_id)
         await expire_episode_record(session_factory, key="episode-key")
-        retry = await post_episode_run(client, seeded.episode_id)
+        async with regeneration_client(
+            session_factory, launcher=launcher
+        ) as second_client:
+            retry = await post_episode_run(second_client, seeded.episode_id)
+    else:
+        async with regeneration_client(session_factory, launcher=launcher) as client:
+            first = await post_episode_run(client, seeded.episode_id)
+            await expire_episode_record(session_factory, key="episode-key")
+            retry = await post_episode_run(client, seeded.episode_id)
 
     assert first.status_code == 202, first.text
     assert retry.status_code == 202, retry.text

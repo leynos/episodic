@@ -36,6 +36,31 @@ __all__ = ["EpisodeRunCommandService"]
 type UnitOfWorkFactory = cabc.Callable[[], CanonicalUnitOfWork]
 
 
+class _OfferRegistry:
+    """Process-wide set of runs already offered to the launcher."""
+
+    def __init__(self) -> None:
+        """Initialize the offer lock and set."""
+        self._lock = asyncio.Lock()
+        self._offered: set[uuid.UUID] = set()
+
+    async def claim(self, run_id: uuid.UUID) -> bool:
+        """Return whether this process has not already offered the run."""
+        async with self._lock:
+            if run_id in self._offered:
+                return False
+            self._offered.add(run_id)
+            return True
+
+    def release(self, run_id: uuid.UUID) -> None:
+        """Forget an offer whose launch failed so a retry can schedule it."""
+        if run_id in self._offered:
+            self._offered.remove(run_id)
+
+
+_OFFERS = _OfferRegistry()
+
+
 class EpisodeRunCommandService:
     """Create or reuse a run, then offer any pending result to the launcher.
 
@@ -63,8 +88,6 @@ class EpisodeRunCommandService:
         self._uow_factory = uow_factory
         self._launcher = launcher
         self._clock = clock
-        self._offer_lock = asyncio.Lock()
-        self._offered: set[uuid.UUID] = set()
         self._creation = EpisodeRunCreationService(
             uow_factory,
             clock=clock,
@@ -96,7 +119,7 @@ class EpisodeRunCommandService:
         launcher = self._launcher
         if launcher is None:
             raise LauncherUnavailableError(run.episode_id)
-        if not await self._offer_once(run.id):
+        if not await _OFFERS.claim(run.id):
             return run
         await self._launch(run, launcher)
         return run
@@ -121,24 +144,16 @@ class EpisodeRunCommandService:
                 clock=self._clock,
             )
         except GenerationRunAdmissionError as exc:
-            self._offered.discard(run.id)
+            _OFFERS.release(run.id)
             raise RunSchedulingError(
                 run.id,
                 category="launcher.overloaded",
                 message=str(exc),
             ) from exc
         except Exception as exc:
-            self._offered.discard(run.id)
+            _OFFERS.release(run.id)
             raise RunSchedulingError(
                 run.id,
                 category="launcher.scheduling",
                 message=str(exc),
             ) from exc
-
-    async def _offer_once(self, run_id: uuid.UUID) -> bool:
-        """Return whether this process has not already offered the run."""
-        async with self._offer_lock:
-            if run_id in self._offered:
-                return False
-            self._offered.add(run_id)
-            return True

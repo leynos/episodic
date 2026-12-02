@@ -159,9 +159,11 @@ new in this release, and three are existing and unchanged:
   regeneration run that reuses the episode's pinned source bundle.
 - New: `POST /v1/generation-runs/{run_id}/checkpoint` records a human review
   decision.
-- Existing and unchanged:
+- Existing with a tightened limit:
   `POST /v1/ingestion-jobs/{ingestion_job_id}/generation-runs` creates the
-  initial draft run for a ready ingestion job.
+  initial draft run for a ready ingestion job. Its wire shape is unchanged, but
+  raw request bodies above 16 KiB are now rejected with `413 payload_too_large`
+  before parsing.
 - Existing and unchanged: `GET /v1/generation-runs/{run_id}` polls one run, and
   `GET /v1/generation-runs/{run_id}/events` reads its event log with the
   `after_seq` cursor. Run and event wire shapes and the cursor contract are the
