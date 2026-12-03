@@ -165,7 +165,7 @@ def provider_call_record(request: ProviderCallRecordRequest) -> ProviderCallReco
         retry_attempt=0,
         billing_period_key=request.billing_period_key,
         workflow_run_id=str(request.run_id),
-        recorded_at=request.recorded_at.isoformat(),
+        recorded_at=request.recorded_at,
     )
 
 

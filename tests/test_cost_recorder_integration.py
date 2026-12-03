@@ -210,7 +210,7 @@ async def _record_pinned_provider_call(
                 retry_attempt=0,
                 billing_period_key=BillingPeriodKey("2026-06"),
                 workflow_run_id=_PINNED_RUN_ID,
-                recorded_at=_NOW.isoformat(),
+                recorded_at=_NOW,
             ),
         )
         await session.commit()

@@ -8,8 +8,11 @@ import dataclasses as dc
 import enum
 import typing as typ
 
+from episodic.cost._time import require_aware
+
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import datetime as dt
 
     from episodic.cost.ports import UsageSource
 
@@ -63,15 +66,38 @@ class LLMUsage:
 
 @dc.dataclass(frozen=True, slots=True)
 class ProviderCallUsage:
-    """Provider-specific usage envelope for cost accounting."""
+    """Provider-specific usage envelope for cost accounting.
+
+    Attributes
+    ----------
+    usage_metrics : Mapping[str, int]
+        Provider usage by canonical metric.
+    usage_source : UsageSource
+        How the metric values were obtained.
+    usage_complete : bool
+        Whether all expected metrics were available.
+    provider_response_id : str
+        Opaque response identifier supplied by the provider.
+    finish_reason : str | None
+        Provider completion reason, if supplied.
+    started_at : dt.datetime | None
+        Timezone-aware call start, if captured by the adapter.
+    latency_ms : int
+        Call latency in milliseconds.
+    """
 
     usage_metrics: cabc.Mapping[str, int]
     usage_source: UsageSource
     usage_complete: bool
     provider_response_id: str
     finish_reason: str | None
-    started_at: str
+    started_at: dt.datetime | None
     latency_ms: int
+
+    def __post_init__(self) -> None:
+        """Validate the call start when one is available."""
+        if self.started_at is not None:
+            require_aware(self.started_at, field="started_at")
 
 
 @dc.dataclass(frozen=True, slots=True)

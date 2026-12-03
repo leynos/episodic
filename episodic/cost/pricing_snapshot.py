@@ -12,6 +12,7 @@ snapshot or its hash.
 
 Examples
 --------
+>>> import datetime as dt
 >>> rate = MeteredRate.reduced(15, 1_000_000, UsageUnit.TOKEN)
 >>> snapshot = PricingSnapshot(
 ...     service_kind=PricedService.LLM,
@@ -30,11 +31,11 @@ Examples
 """
 
 import dataclasses as dc
-import datetime as dt
 import re
 import types
 import typing as typ
 
+from episodic.cost._time import require_aware
 from episodic.cost.pricing_snapshot_hash import pricing_snapshot_content_hash
 from episodic.cost.pricing_snapshot_values import (
     MeteredRate,
@@ -53,6 +54,7 @@ from episodic.cost.primitives import (
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import datetime as dt
 
 __all__ = [
     "MeteredRate",
@@ -97,18 +99,6 @@ def _require_non_blank(value: str, *, field: str) -> None:
     """Reject blank provider, model, and operation names."""
     if not isinstance(value, str) or not value.strip():
         msg = f"{field} must be a non-blank string."
-        raise ValueError(msg)
-
-
-def _require_aware(instant: dt.datetime, *, field: str) -> None:
-    """Reject non-datetime and naive instants."""
-    if not isinstance(instant, dt.datetime):
-        msg = f"{field} must be a datetime."
-        raise TypeError(msg)
-    # A tzinfo that reports no offset leaves the instant naive, and formatting
-    # it would then use the host's local zone and change the content hash.
-    if instant.tzinfo is None or instant.utcoffset() is None:
-        msg = f"{field} must be timezone-aware."
         raise ValueError(msg)
 
 
@@ -234,9 +224,9 @@ class PricingSnapshot:
         _require_non_blank(self.model, field="model")
         _require_non_blank(self.operation, field="operation")
         validate_currency_code(self.currency)
-        _require_aware(self.retrieved_at, field="retrieved_at")
+        require_aware(self.retrieved_at, field="retrieved_at")
         if self.effective_from is not None:
-            _require_aware(self.effective_from, field="effective_from")
+            require_aware(self.effective_from, field="effective_from")
         rates = _validated_rates(self.rates)
         source_metadata = _validated_metadata(self.source_metadata)
         self._validate_source(rates)

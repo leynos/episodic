@@ -1,6 +1,7 @@
 """Content addressing, round-trip, and tamper detection for snapshot storage."""
 
 import dataclasses as dc
+import datetime as dt
 import typing as typ
 import uuid
 
@@ -247,7 +248,7 @@ async def test_ensure_satisfies_a_run_pricing_pin(
                 billing_period_key=BillingPeriodKey("2026-06"),
             ),
             ensured.pricing_snapshot_id,
-            "2026-06-04T10:00:00Z",
+            dt.datetime(2026, 6, 4, 10, tzinfo=dt.UTC),
         )
         await session.commit()
 
