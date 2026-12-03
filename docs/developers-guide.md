@@ -1000,6 +1000,12 @@ Optional interpreter-pool flags:
   `EPISODIC_USE_INTERPRETER_POOL=1`, then use the other two variables as the
   tuning thresholds for that path.
 
+Worker startup emits `worker.startup` at INFO with the configured worker pools,
+concurrency limits, and the broker scheme, host, and port. It omits broker
+credentials, virtual hosts, and URL parameters. Enable DEBUG to see
+`worker.routes_materialized` with the time spent building the routes in
+milliseconds.
+
 Queue contract:
 
 - Exchange: `episodic.tasks` (`topic`)
