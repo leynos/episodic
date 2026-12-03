@@ -1,4 +1,24 @@
 # serializer version: 1
+# name: test_create_celery_app_logs_task_route_materialisation
+  tuple(
+    list([
+      'Building Celery worker task routes for 2 tasks.',
+      'Built Celery worker task routes for 2 tasks.',
+    ]),
+    list([
+    ]),
+  )
+# ---
+# name: test_create_celery_app_logs_task_route_validation_failures
+  tuple(
+    list([
+      'Building Celery worker task routes for 1 tasks.',
+    ]),
+    list([
+      "Celery worker task route validation failed for tasks=(42,), workloads=(<WorkloadClass.IO_BOUND: 'io_bound'>,): Worker task names must be non-empty dotted names.",
+    ]),
+  )
+# ---
 # name: test_task_routes_include_exchange_metadata_for_each_task
   dict({
     'exchange': 'episodic.tasks',
