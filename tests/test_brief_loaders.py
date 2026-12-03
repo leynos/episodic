@@ -1,4 +1,4 @@
-"""Tests for brief loaders in ``_brief_loaders``.
+"""Unit tests for bulk brief loading and ordered binding serialisation.
 
 Brief loaders load reference-document revisions and documents by ID,
 serialise reference bindings, and raise on missing IDs. They exercise
@@ -27,6 +27,8 @@ from episodic.canonical.profile_templates._brief_loaders import (
     _load_documents_by_id,
     _load_revisions_by_id,
     _raise_if_missing_ids,
+)
+from episodic.canonical.profile_templates._brief_serializers import (
     _serialize_bindings_for_owner,
 )
 

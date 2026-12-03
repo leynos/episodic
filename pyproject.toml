@@ -1099,9 +1099,6 @@ reason = "Two dispatch tables bind different repositories, labels and serializer
 members = ["episodic/canonical/source_intake_runtime.py", "episodic/canonical/storage/generation_run_storage_runtime.py", "episodic/canonical/storage/qa_artefact_storage_runtime.py", "episodic/canonical/storage/source_intake_repository_runtime.py"]
 reason = "A two-line guard in four factories, each returning its own runtime dataclass."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/reference_documents/_binding_creation.py", "episodic/canonical/reference_documents/_binding_validation.py"]
-reason = "Both modules import the same reference types for their own functions."
-[[tool.duplication_gate.allow]]
 members = ["episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/mappers.py"]
 reason = "Re-exported history mappers imported by the repositories that use them."
 [[tool.duplication_gate.allow]]

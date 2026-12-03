@@ -1,76 +1,25 @@
-"""Binding creation orchestration for reference-document services.
+"""Validate, construct, and persist reference-document bindings."""
 
-Orchestrates the creation of a ``ReferenceBinding``: parses identifiers via
-``_binding_validation``, loads the required revision and document, validates
-target ownership and episode constraints, constructs the domain object, and
-persists it. Duplicate target/revision conflicts are translated to
-``ReferenceConflictError`` by the storage adapter, so this module no longer
-inspects SQLAlchemy ``IntegrityError`` exceptions.
-
-Does not implement query operations. The public entry point
-``create_reference_binding`` is re-exported through the ``bindings`` façade.
-"""
-
-import datetime as dt
 import typing as typ
-import uuid
 
-from episodic.canonical.domain import ReferenceBinding
-
-from ._binding_validation import (
+from ._binding_effective_episode import (
     _assert_effective_from_series_profile_only,
-    _parse_binding_ids,
-    _validate_binding_target_alignment,
     _validate_effective_from_episode,
 )
+from ._binding_factory import _new_binding
+from ._binding_payload import _parse_binding_ids
+from ._binding_validation import _validate_binding_target_alignment
 from .helpers import (
     _BindingTargetAlignment,
     _require_reference_document,
     _require_reference_revision,
 )
-from .types import (
-    ReferenceBindingData,
-    ReferenceValidationError,
-    _ParsedBindingIds,
-)
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
+    from episodic.canonical.domain import ReferenceBinding
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
 
-
-def _new_binding(
-    *,
-    ids: _ParsedBindingIds,
-    revision_id: uuid.UUID,
-    effective_from_episode_id: uuid.UUID | None,
-    clock: cabc.Callable[[], dt.datetime] | None = None,
-) -> ReferenceBinding:
-    """Build a reference binding with a new identifier and creation timestamp."""
-    now = clock() if clock is not None else dt.datetime.now(dt.UTC)
-    try:
-        return ReferenceBinding(
-            id=uuid.uuid4(),
-            reference_document_revision_id=revision_id,
-            target_kind=ids.target_kind,
-            series_profile_id=ids.series_profile_id,
-            episode_template_id=ids.episode_template_id,
-            ingestion_job_id=ids.ingestion_job_id,
-            effective_from_episode_id=effective_from_episode_id,
-            created_at=now,
-        )
-    except ValueError as exc:
-        msg = (
-            "Invalid reference binding for "
-            f"revision_id={revision_id}, "
-            f"series_profile_id={ids.series_profile_id}, "
-            f"episode_template_id={ids.episode_template_id}, "
-            f"ingestion_job_id={ids.ingestion_job_id}, "
-            f"effective_from_episode_id={effective_from_episode_id}: "
-            f"{exc}"
-        )
-        raise ReferenceValidationError(msg) from exc
+    from .types import ReferenceBindingData
 
 
 async def _persist_binding(uow: CanonicalUnitOfWork, binding: ReferenceBinding) -> None:

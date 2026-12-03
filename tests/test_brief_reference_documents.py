@@ -17,9 +17,11 @@ from episodic.canonical.domain import (
     SeriesProfile,
     TeiHeader,
 )
+from episodic.canonical.profile_templates._brief_loaders import (
+    _validate_episode_for_brief,
+)
 from episodic.canonical.profile_templates._brief_reference_documents import (
     _load_legacy_reference_documents,
-    _validate_episode_for_brief,
 )
 from episodic.canonical.profile_templates.types import EntityNotFoundError
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
