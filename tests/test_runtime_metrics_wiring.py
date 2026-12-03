@@ -158,7 +158,11 @@ async def test_create_app_from_env_shares_production_observability(
 ) -> None:
     """Composition-root adapters should share production observability ports."""
     from episodic.generation import InProcessGenerationRunLauncher
-    from episodic.observability import StructuredLogMetrics, StructuredLogTracer
+    from episodic.observability import (
+        OpenTelemetryTracer,
+        StructuredLogMetrics,
+        StructuredLogTracer,
+    )
 
     dependencies, adapter_kwargs, uow_kwargs = (
         _compose_runtime_observability_dependencies(monkeypatch, tmp_path)
@@ -170,8 +174,11 @@ async def test_create_app_from_env_shares_production_observability(
     assert isinstance(dependencies.metrics, StructuredLogMetrics), (
         "the composition root must install structured-log metrics"
     )
-    assert isinstance(dependencies.tracer, StructuredLogTracer), (
-        "the composition root must install structured-log tracing"
+    assert isinstance(dependencies.tracer, OpenTelemetryTracer), (
+        "the composition root must connect the configured OpenTelemetry provider"
+    )
+    assert isinstance(dependencies.tracer.local_tracer, StructuredLogTracer), (
+        "the OpenTelemetry adapter must retain structured-log tracing"
     )
     assert dependencies.launcher.metrics is dependencies.metrics, (
         "the launcher must share the composition root's metrics sink"
@@ -203,7 +210,7 @@ async def test_runtime_disables_info_telemetry_above_info_level(
     tmp_path: Path,
 ) -> None:
     """Warning-level runtime logging keeps API errors without INFO telemetry."""
-    from episodic.observability import NoopMetrics, NoopTracer
+    from episodic.observability import NoopMetrics, NoopTracer, OpenTelemetryTracer
 
     dependencies, _, _ = _compose_runtime_observability_dependencies(
         monkeypatch,
@@ -214,7 +221,10 @@ async def test_runtime_disables_info_telemetry_above_info_level(
     assert isinstance(dependencies.metrics, NoopMetrics), (
         "INFO structured metrics must be disabled above INFO"
     )
-    assert isinstance(dependencies.tracer, NoopTracer), (
+    assert isinstance(dependencies.tracer, OpenTelemetryTracer), (
+        "OpenTelemetry export is independent of the local log level"
+    )
+    assert isinstance(dependencies.tracer.local_tracer, NoopTracer), (
         "INFO structured spans must be disabled above INFO"
     )
     await dependencies.shutdown_hooks[0]()

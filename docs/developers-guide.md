@@ -1758,6 +1758,23 @@ upload registration, object-store `put`/`open`/`delete`, idempotency `acquire`/
 `complete`, ingestion-job creation, and source attachment. Span attributes must
 use the same bounded vocabulary as metrics.
 
+The source-intake HTTP adapter opens `source_intake.idempotency.request` before
+acquiring the claim and closes it after replay, rejection, or work and its
+completion or failure transaction. SQLAlchemy nests
+`source_intake.idempotency.insert_in_flight` under
+`source_intake.idempotency.acquire` when it tries a new claim.
+`source_intake.upload.register` covers upload validation and nests
+`source_intake.upload.commit_pending`, `source_intake.object_store.put`, and
+`source_intake.upload.commit_ready` around the three persistence phases. These
+spans carry fixed `operation` and `outcome` attributes.
+
+The API runtime adapts the shared `TracerPort` to the process OpenTelemetry
+tracer provider while retaining structured span logs. The adapter forwards
+allow-listed attributes and disables automatic exception events and status
+descriptions because exception text can expose request or SQL parameters. A
+deployment supplies the tracer provider and exporters. Tests can instead inject
+the shared `RecordingTracer` through API and unit-of-work dependencies.
+
 Use log levels consistently:
 
 - `INFO` for successful upload registration, idempotency replay, ingestion-job
@@ -1790,21 +1807,22 @@ The SQLAlchemy source-intake adapters take their ambient dependencies from an
 injectable provider bundle rather than reaching for module-level globals. The
 bundle is the frozen dataclass `SourceIntakeStorageRuntime` in
 `episodic.canonical.storage.source_intake_repository_runtime`, and it carries
-four providers:
+five providers:
 
 - `clock` returns the current timestamp used for idempotency records.
 - `uuid_factory` returns identifiers for newly created rows.
 - `metrics` is the `MetricsPort` implementation the adapters report through.
 - `monotonic_clock` is the `MonotonicClockPort` used for latency measurement.
+- `tracer` is the `TracerPort` used for idempotency spans.
 
 Callers resolve the bundle through `source_intake_storage_runtime(runtime)`. A
 supplied runtime is returned unchanged, so an explicit bundle always wins. When
 `runtime` is `None`, the function constructs one from production defaults: UTC
 time via `datetime.now(datetime.UTC)`, identifiers via `uuid.uuid4()`,
-`NoopMetrics`, and `PerfCounterClock`. The optional `metrics` and
-`monotonic_clock` keyword arguments override those two defaults individually,
-while the unit of work takes those ports from its `UnitOfWorkRuntime` and
-forwards them to the repositories.
+`NoopMetrics`, `PerfCounterClock`, and `NoopTracer`. The optional `metrics`,
+`monotonic_clock`, and `tracer` keyword arguments override those defaults. The
+unit of work forwards these ports from its `UnitOfWorkRuntime` to the
+repositories.
 
 Tests inject deterministic providers instead of patching module state. The
 source-intake repository tests build a `SourceIntakeStorageRuntime` with a fixed

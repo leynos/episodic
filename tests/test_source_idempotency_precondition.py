@@ -15,6 +15,7 @@ from episodic.api.source_idempotency import (
     run_idempotent,
 )
 from episodic.canonical.idempotency import Acquired, Conflict, InFlight, Replay
+from episodic.observability import RecordingTracer
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -188,3 +189,31 @@ async def test_a_rejecting_precondition_outranks_the_conflict() -> None:
             work=_work,
             precondition=precondition,
         )
+
+
+@pytest.mark.asyncio
+async def test_idempotency_span_covers_failed_work() -> None:
+    """The request span stays open during work and closes on failure."""
+    tracer = RecordingTracer()
+
+    async def failing_work() -> IdempotentResponse:
+        """Check the span across an await before the error escapes."""
+        await asyncio.sleep(0)
+        assert len(tracer.spans) == 1, "expected a request span"
+        assert not tracer.spans[0].is_completed, "expected an active request span"
+        msg = "private work details"
+        raise RuntimeError(msg)
+
+    with pytest.raises(RuntimeError, match="private work details"):
+        await run_idempotent(
+            typ.cast("typ.Any", _factory(_IdempotencyStore(Acquired(uuid.uuid4())))),
+            context=dc.replace(_context(), tracer=tracer),
+            work=failing_work,
+        )
+
+    span = tracer.spans[0]
+    assert span.is_completed, "expected a closed request span"
+    assert span.attributes == {
+        "operation": "source_intake.idempotency.request",
+        "outcome": "failed",
+    }, "expected bounded attributes without work or request details"

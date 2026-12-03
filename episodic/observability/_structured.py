@@ -168,7 +168,7 @@ class _StructuredLogSpan:
         exc_type: type[BaseException] | None,
         exc_value: BaseException | None,
         traceback: object,
-    ) -> bool:
+    ) -> typ.Literal[False]:
         """Log completion without suppressing an operation exception."""
         del exc_value, traceback
         event = "trace_span_completed" if exc_type is None else "trace_span_failed"

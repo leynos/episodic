@@ -62,7 +62,8 @@ class SpanHandle(typ.Protocol):
         exc_type: type[BaseException] | None,
         exc_value: BaseException | None,
         traceback: object,
-    ) -> bool:
+        /,
+    ) -> typ.Literal[False]:
         """Complete the span without suppressing an operation exception."""
 
     def set_attribute(self, name: str, value: str) -> None:
@@ -143,7 +144,7 @@ class _NoopSpan:
         exc_type: type[BaseException] | None,
         exc_value: BaseException | None,
         traceback: object,
-    ) -> bool:
+    ) -> typ.Literal[False]:
         """Exit without suppressing an operation exception."""
         del exc_type, exc_value, traceback
         return False
