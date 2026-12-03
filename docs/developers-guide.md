@@ -33,10 +33,14 @@ Accepted design decisions relevant to current implementation work:
 - Run `make lint`, `make typecheck`, and `make test` before proposing changes.
 - Use the canonical content modules under `episodic/canonical` for schema and
   repository logic.
-- The Makefile exports `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1` so the
-  `tei-rapporteur` bindings build against Python 3.14.
+- The pinned [`tei-rapporteur` revision][tei-rapporteur-pin] builds its
+  native extension on CPython 3.14 with PyO3 0.28.3 and maturin 1.13.3. Verify
+  a pin change with an isolated build and native parse and emit tests, with
+  `PYO3_USE_ABI3_FORWARD_COMPATIBILITY` unset.
 - The build backend is `uv_build` (`>=0.11.32,<0.12.0`), declared in the
   `[build-system]` table of `pyproject.toml`.
+
+[tei-rapporteur-pin]: https://github.com/leynos/tei-rapporteur/commit/b9ba8c420a6d087a5c462c596c928aba12ee5757
 
 The transport-free validators in `episodic.canonical.validation` belong to the
 canonical domain layer. They provide dependency-free, side-effect-free
