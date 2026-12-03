@@ -7,6 +7,8 @@ import httpx
 import pytest
 
 from episodic.llm import LLMProviderResponseError, LLMTransientProviderError
+from episodic.observability import RecordingTracer
+from tests.llm_observability_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -74,6 +76,8 @@ async def test_generate_retries_transient_failure_then_succeeds(
     openai_request_builder: _OpenAIRequestBuilder,
 ) -> None:
     """Retry retryable provider failures before succeeding."""
+    tracer = RecordingTracer()
+    metrics = RecordingMetrics()
     handler, counter = _make_fail_once_handler(
         first_call=lambda r: openai_json_response(
             {"error": {"message": "rate limited"}}, 429
@@ -90,12 +94,29 @@ async def test_generate_retries_transient_failure_then_succeeds(
         transport=httpx.MockTransport(handler),
         max_attempts=2,
         retry_delay_seconds=0,
+        tracer=tracer,
+        metrics=metrics,
     ) as adapter:
         response = await adapter.generate(openai_request_builder())
 
     assert counter[0] == 2, "adapter should retry once after a transient 429 response"
     assert response.text == "Recovered.", (
         "adapter should return the successful retry payload text"
+    )
+
+    retry_span, failed_attempt, successful_attempt, _ = tracer.spans
+    assert retry_span.name == "llm.provider_retries", retry_span
+    assert retry_span.attributes == {
+        "operation": "chat_completions",
+        "outcome": "success",
+    }, retry_span
+    assert retry_span.is_completed, retry_span
+    assert failed_attempt.attributes["failure_category"] == "provider.transient", (
+        failed_attempt
+    )
+    assert successful_attempt.attributes["outcome"] == "success", successful_attempt
+    assert [name for name, _ in metrics.counters] == ["llm.provider_request"] * 2, (
+        metrics.counters
     )
 
 

@@ -1,17 +1,21 @@
-"""Map known provider failures to bounded request telemetry outcomes."""
+"""Observe provider HTTP attempts and classify failures with bounded labels."""
 
 import asyncio
+import contextlib
+import typing as typ
 
 import httpx
 
 from episodic.llm.ports import LLMProviderResponseError, LLMTransientProviderError
 
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+    from episodic.observability import MetricsPort, MonotonicClockPort, TracerPort
+
 
 def _provider_failure_outcome(
-    error: asyncio.CancelledError
-    | httpx.TransportError
-    | LLMTransientProviderError
-    | LLMProviderResponseError,
+    error: BaseException | None,
 ) -> tuple[str, str]:
     """Classify known provider failures into fixed telemetry labels."""
     match error:
@@ -21,5 +25,40 @@ def _provider_failure_outcome(
             return "timeout", "provider.timeout"
         case httpx.TransportError() | LLMTransientProviderError():
             return "retry", "provider.transient"
-        case _:
+        case LLMProviderResponseError():
             return "error", "provider.response_invalid"
+        case _:
+            return "error", "provider.unexpected_error"
+
+
+@contextlib.contextmanager
+def _observe_provider_attempt(
+    tracer: TracerPort,
+    metrics: MetricsPort,
+    clock: MonotonicClockPort,
+    operation: str,
+) -> cabc.Iterator[None]:
+    """Record one span, counter and duration for one send and decode attempt."""
+    started = clock.monotonic_seconds()
+    with tracer.start_span(
+        "llm.provider_request", attributes={"operation": operation}
+    ) as span:
+        outcome = "success"
+        failure_category = None
+        try:
+            yield
+        except BaseException as exc:
+            outcome, failure_category = _provider_failure_outcome(exc)
+            raise
+        finally:
+            span.set_attribute("outcome", outcome)
+            labels = {"operation": operation, "outcome": outcome}
+            if failure_category is not None:
+                span.set_attribute("failure_category", failure_category)
+                labels["failure_category"] = failure_category
+            metrics.increment_counter("llm.provider_request", labels=labels)
+            metrics.observe_latency_ms(
+                "llm.provider_request.duration_ms",
+                (clock.monotonic_seconds() - started) * 1000.0,
+                labels={"operation": operation, "outcome": outcome},
+            )
