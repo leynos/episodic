@@ -981,7 +981,9 @@ Required environment:
   as `amqp://guest:guest@localhost:5672//`.
 - `EPISODIC_CELERY_RESULT_BACKEND` is optional in this scaffold slice.
 - `EPISODIC_CELERY_IO_POOL` and `EPISODIC_CELERY_CPU_POOL` override the
-  default pool choices (`gevent` and `prefork` respectively).
+  launch profile pool. Both accept `gevent` or `prefork` and default to
+  `gevent` and `prefork` respectively. Pass the corresponding `--pool` flag
+  when launching workers directly through the Celery CLI.
 - `EPISODIC_CELERY_IO_CONCURRENCY` and `EPISODIC_CELERY_CPU_CONCURRENCY`
   override the default worker-profile concurrency values.
 - `EPISODIC_CELERY_ALWAYS_EAGER=true` is for tests and local contract checks
@@ -1017,12 +1019,11 @@ Queue contract:
 The following packages were added to `pyproject.toml` as part of this scaffold
 and must be present in the virtual environment:
 
-| Package    | Constraint     | Purpose                                                                                                   |
-| ---------- | -------------- | --------------------------------------------------------------------------------------------------------- |
-| `celery`   | `>=5.5,<6.0`   | Distributed task queue framework; provides the `Celery` app, worker process, and task-dispatch machinery. |
-| `kombu`    | `>=5.5,<6.0`   | AMQP messaging library used by Celery; defines `Exchange`, `Queue`, and the RabbitMQ connection layer.    |
-| `gevent`   | `>=24.0,<26.0` | Coroutine-based concurrency pool; default pool for I/O-bound workers (`episodic.io` queue).               |
-| `eventlet` | `>=0.39,<0.41` | Alternative green-thread pool; available as an opt-in via `EPISODIC_CELERY_IO_POOL=eventlet`.             |
+| Package  | Constraint       | Purpose                                                                                                   |
+| -------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `celery` | `>=5.5,<6.0`     | Distributed task queue framework; provides the `Celery` app, worker process, and task-dispatch machinery. |
+| `kombu`  | `>=5.5,<6.0`     | AMQP messaging library used by Celery; defines `Exchange`, `Queue`, and the RabbitMQ connection layer.    |
+| `gevent` | `>=26.8.0,<27.0` | Coroutine-based concurrency pool and the default for I/O-bound workers (`episodic.io` queue).             |
 
 After pulling this change, run:
 
