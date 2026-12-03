@@ -10,7 +10,9 @@ from episodic.cost.pricing_snapshot import PricedService
 from episodic.cost.recorder import CostProviderOperation, ProviderCallRecord
 from episodic.llm.ports import LLMError
 from episodic.logging import log_event as _log_event
+from episodic.observability import NoopValueMetrics
 
+from ._metrics import _observe_stage, _observe_tool, _observe_usage, _Stage
 from ._types import (
     ActionKind,
     PlanningResponseFormatError,
@@ -24,6 +26,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.cost import CostRecorderPort
     from episodic.llm.ports import ProviderCallUsage
+    from episodic.observability import ValueMetricsPort
 
     from ._dto import (
         ActionExecutionResult,
@@ -53,11 +56,24 @@ class _ProviderCallContext:
 
 @dc.dataclass(slots=True)
 class StructuredPlanningOrchestrator:
-    """Plan one orchestration run, then execute each planned action in order."""
+    """Plan one orchestration run, then execute each planned action in order.
+
+    Parameters
+    ----------
+    planner : PlannerPort
+        Planner that supplies the ordered execution plan.
+    tool_executor : ToolExecutorPort
+        Executor for individual planned actions.
+    cost_recorder : CostRecorderPort | None, optional
+        Ledger sink for provider calls and run cost roll-ups.
+    metrics : ValueMetricsPort, optional
+        Bounded stage, usage, and tool metrics sink. Defaults to a no-op.
+    """
 
     planner: PlannerPort
     tool_executor: ToolExecutorPort
     cost_recorder: CostRecorderPort | None = None
+    metrics: ValueMetricsPort = dc.field(default_factory=NoopValueMetrics)
 
     def _execute_single_action(
         self,
@@ -79,7 +95,8 @@ class StructuredPlanningOrchestrator:
             )
             t0 = time.monotonic()
             try:
-                result = await self.tool_executor.execute(action, request)
+                with _observe_tool(self.metrics, action.action_kind):
+                    result = await self.tool_executor.execute(action, request)
             except (LLMError, ToolExecutionError, UnsupportedActionError) as exc:
                 _log_event(
                     "error",
@@ -93,6 +110,7 @@ class StructuredPlanningOrchestrator:
                     error=str(exc),
                 )
                 raise
+            _observe_usage(self.metrics, _Stage.EXECUTE, result.usage)
             _log_event(
                 "debug",
                 "structured_planning_orchestrator.execute_plan.action.complete",
@@ -113,11 +131,11 @@ class StructuredPlanningOrchestrator:
         plan: ExecutionPlan,
     ) -> tuple[ActionExecutionResult, ...]:
         """Execute each plan step sequentially through the tool-execution port."""
-        results: list[ActionExecutionResult] = []
-        for action in plan.steps:
-            results.append(  # ruff: ignore[manual-list-comprehension] - keep execution sequential and explicit.
+        with _observe_stage(self.metrics, _Stage.EXECUTE):
+            results = [
                 await self._execute_single_action(action, request, plan)
-            )
+                for action in plan.steps
+            ]
         return tuple(results)
 
     async def _pin_cost_pricing(
@@ -263,14 +281,17 @@ class StructuredPlanningOrchestrator:
             "structured_planning_orchestrator.orchestrate.start",
             correlation_id=request.correlation_id,
         )
-        planner_result = await self._run_planner(request)
-        providers = _cost_provider_operations(planner_result)
-        billing_period_key = await self._pin_cost_pricing(request, providers)
-        await self._record_planner_cost(request, planner_result, billing_period_key)
+        with _observe_stage(self.metrics, _Stage.PLAN):
+            planner_result = await self._run_planner(request)
+            _observe_usage(self.metrics, _Stage.PLAN, planner_result.usage)
+            providers = _cost_provider_operations(planner_result)
+            billing_period_key = await self._pin_cost_pricing(request, providers)
+            await self._record_planner_cost(request, planner_result, billing_period_key)
         action_results = await self._run_execute_plan(request, planner_result.plan)
-        await self._record_action_costs(request, action_results, billing_period_key)
-        result = build_generation_result(planner_result, action_results)
-        await self._finalize_cost_recording(request)
+        with _observe_stage(self.metrics, _Stage.FINISH):
+            await self._record_action_costs(request, action_results, billing_period_key)
+            result = build_generation_result(planner_result, action_results)
+            await self._finalize_cost_recording(request)
         _log_event(
             "info",
             "structured_planning_orchestrator.orchestrate.complete",

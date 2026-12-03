@@ -21,12 +21,19 @@ from episodic.orchestration._checkpoint_payload import (
     _planner_result_to_payload,
 )
 from episodic.orchestration._graph_state import _require_request_and_planner
+from episodic.orchestration._metrics import (
+    _NOOP_METRICS,
+    _observe_stage,
+    _observe_usage,
+    _Stage,
+)
 from episodic.orchestration._usage import build_generation_result
 
 if typ.TYPE_CHECKING:
     import importlib
 
     from episodic.metrics_ports import BoundedMetricsPort
+    from episodic.observability import ValueMetricsPort
     from episodic.orchestration import _dto as dto
     from episodic.orchestration import _protocols as protocols
     from episodic.orchestration._graph_state import GenerationGraphState
@@ -201,12 +208,13 @@ async def resume_generation_orchestration(
     checkpoint_port: protocols.CheckpointPort,
     resume_port: protocols.TaskResumePort,
     command: dto.ResumeWorkflowCommand,
+    metrics: ValueMetricsPort = _NOOP_METRICS,
 ) -> dto.GenerationOrchestrationResult:
     """Resume a suspended generation workflow and return the final result.
 
     `resume_generation_orchestration` currently assumes one suspended action
     per checkpoint: `resume_port.resume(command)` returns one action result, and
-    `build_generation_result(planner_result, (action_result,))` finalises that
+    `build_generation_result(planner_result, (action_result,))` finalizes that
     single result. Any future model that allows one checkpoint to cover
     multiple `planner_result.plan.steps` entries must update this code path.
 
@@ -216,6 +224,17 @@ async def resume_generation_orchestration(
     partial failure is non-destructive, but retry safety then depends on the
     concrete `TaskResumePort` adapter treating duplicate resume commands
     idempotently.
+
+    Parameters
+    ----------
+    checkpoint_port : CheckpointPort
+        Loads the suspended checkpoint and marks it resumed.
+    resume_port : TaskResumePort
+        Supplies the external action result.
+    command : ResumeWorkflowCommand
+        Identifies the checkpoint and carries the external result.
+    metrics : ValueMetricsPort, optional
+        Records resume stage latency, failures, and reported action usage.
 
     Returns
     -------
@@ -237,19 +256,23 @@ async def resume_generation_orchestration(
         "generation_graph.resume.start",
         checkpoint_id=command.checkpoint_id,
     )
-    checkpoint = await checkpoint_port.get(command.checkpoint_id)
-    if checkpoint is None:
-        _log_event(
-            "error",
-            "generation_graph.resume.unknown_checkpoint",
-            checkpoint_id=command.checkpoint_id,
+    with _observe_stage(metrics, _Stage.RESUME):
+        checkpoint = await checkpoint_port.get(command.checkpoint_id)
+        if checkpoint is None:
+            _log_event(
+                "error",
+                "generation_graph.resume.unknown_checkpoint",
+                checkpoint_id=command.checkpoint_id,
+            )
+            msg = f"unknown checkpoint: {command.checkpoint_id}"
+            raise ValueError(msg)
+        planner_result = _restore_resume_planner_result(checkpoint.payload)
+        action_result = await resume_port.resume(command)
+        _observe_usage(metrics, _Stage.RESUME, action_result.usage)
+        result = build_generation_result(planner_result, (action_result,))
+        resumed_checkpoint = await checkpoint_port.mark_resumed(
+            checkpoint.checkpoint_id
         )
-        msg = f"unknown checkpoint: {command.checkpoint_id}"
-        raise ValueError(msg)
-    planner_result = _restore_resume_planner_result(checkpoint.payload)
-    action_result = await resume_port.resume(command)
-    result = build_generation_result(planner_result, (action_result,))
-    resumed_checkpoint = await checkpoint_port.mark_resumed(checkpoint.checkpoint_id)
     _log_event(
         "debug",
         "generation_graph.resume.finish",
