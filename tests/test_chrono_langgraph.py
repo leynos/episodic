@@ -82,7 +82,6 @@ def _result() -> ChronoRuntimeEstimate:
 
 def _capture_log_calls(
     monkeypatch: pytest.MonkeyPatch,
-    method_name: typ.Literal["log_error", "log_exception"],
 ) -> list[tuple[str, tuple[object, ...], dict[str, object]]]:
     """Capture messages emitted through one patched Chrono logging wrapper."""
     calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
@@ -97,7 +96,7 @@ def _capture_log_calls(
         del logger
         calls.append((msg, args, kwargs))
 
-    monkeypatch.setattr(f"episodic.qa.chrono_langgraph.{method_name}", capture)
+    monkeypatch.setattr("episodic.qa.chrono_langgraph.log_error", capture)
     return calls
 
 
@@ -118,7 +117,7 @@ async def test_chrono_node_logs_missing_request(
     """Graph node should log context before raising for missing input."""
     evaluator = _FakeChronoEvaluator(_result())
     graph = build_chrono_graph(evaluator)
-    errors = _capture_log_calls(monkeypatch, "log_error")
+    errors = _capture_log_calls(monkeypatch)
     with pytest.raises(KeyError, match="chrono_request"):
         await graph.ainvoke(ChronoGraphState())
 
@@ -169,7 +168,7 @@ async def test_chrono_node_logs_evaluation_failure(
     """Graph node should log context before propagating evaluator failures."""
     graph = build_chrono_graph(_FailingChronoEvaluator(ValueError("bad TEI")))
     request = _request()
-    exceptions = _capture_log_calls(monkeypatch, "log_exception")
+    errors = _capture_log_calls(monkeypatch)
     with pytest.raises(ValueError, match="bad TEI"):
         await graph.ainvoke(ChronoGraphState(chrono_request=request))
 
@@ -180,14 +179,14 @@ async def test_chrono_node_logs_evaluation_failure(
         },
         sort_keys=True,
     )
-    expected_exceptions = [
+    expected_errors = [
         (
             "%s",
             (expected_error_event,),
             {},
         )
     ]
-    assert exceptions == expected_exceptions, "Expected values to match"
+    assert errors == expected_errors, "Log the failure without evaluator exception text"
 
 
 @pytest.mark.asyncio
