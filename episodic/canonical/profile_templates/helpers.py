@@ -117,50 +117,53 @@ def _require_history_entity_field(
         raise ValueError(msg)
 
 
-# Pylint reports the finding the Ruff noqa below already accepts; the
-# refactor to parameter objects is tracked in leynos/episodic#345.
-# pylint: disable-next=too-many-arguments
-async def _update_versioned_entity[EntityT: _VersionedEntity, HistoryT](  # ruff: ignore[too-many-arguments]  # TODO(@episodic-dev): https://github.com/leynos/episodic/issues/345 dependency-injected collaborators keep this explicit
+@dc.dataclass(frozen=True, slots=True, kw_only=True)
+class _VersionedUpdate[EntityT: _VersionedEntity, HistoryT]:
+    """Bind the target, repositories, and history policy for one update."""
+
+    entity_id: uuid.UUID
+    expected_revision: int
+    entity_label: str
+    entity_repo: _EntityRepository[EntityT]
+    history_repo: _HistoryRepository[HistoryT]
+    fetch_latest: cabc.Callable[[uuid.UUID], cabc.Awaitable[_RevisionedEntry | None]]
+    history_entry_class: type[HistoryT]
+    entity_id_field: str
+    update_fields: cabc.Callable[[EntityT, dt.datetime], EntityT]
+    create_snapshot: cabc.Callable[[EntityT], JsonMapping]
+    audit: AuditMetadata
+
+
+async def _update_versioned_entity[EntityT: _VersionedEntity, HistoryT](
     uow: CanonicalUnitOfWork,
-    *,
-    entity_id: uuid.UUID,
-    expected_revision: int,
-    entity_label: str,
-    entity_repo: _EntityRepository[EntityT],
-    history_repo: _HistoryRepository[HistoryT],
-    fetch_latest: cabc.Callable[[uuid.UUID], cabc.Awaitable[_RevisionedEntry | None]],
-    history_entry_class: type[HistoryT],
-    entity_id_field: str,
-    update_fields: cabc.Callable[[EntityT, dt.datetime], EntityT],
-    create_snapshot: cabc.Callable[[EntityT], JsonMapping],
-    audit: AuditMetadata,
+    update: _VersionedUpdate[EntityT, HistoryT],
 ) -> tuple[EntityT, int]:
     """Update a versioned entity using optimistic locking."""
-    _require_history_entity_field(history_entry_class, entity_id_field)
+    _require_history_entity_field(update.history_entry_class, update.entity_id_field)
 
-    entity = await entity_repo.get(entity_id)
-    if entity is None:
-        msg = f"{entity_label} {entity_id} not found."
-        raise EntityNotFoundError(msg, entity_id=str(entity_id))
-
-    latest_revision = await _get_latest_revision(fetch_latest, entity_id)
+    entity, latest_revision = await _get_entity_with_latest_revision(
+        entity_id=update.entity_id,
+        entity_label=update.entity_label,
+        get_entity=update.entity_repo.get,
+        fetch_latest=update.fetch_latest,
+    )
     _check_revision_conflict(
-        expected_revision=expected_revision,
+        expected_revision=update.expected_revision,
         latest_revision=latest_revision,
-        entity_label=entity_label,
+        entity_label=update.entity_label,
     )
 
     now = dt.datetime.now(dt.UTC)
-    updated_entity = update_fields(entity, now)
+    updated_entity = update.update_fields(entity, now)
     next_revision = latest_revision + 1
-    history_entry = history_entry_class(
+    history_entry = update.history_entry_class(
         id=uuid.uuid4(),
         revision=next_revision,
-        actor=audit.actor,
-        note=audit.note,
-        snapshot=create_snapshot(updated_entity),
+        actor=update.audit.actor,
+        note=update.audit.note,
+        snapshot=update.create_snapshot(updated_entity),
         created_at=now,
-        **{entity_id_field: updated_entity.id},
+        **{update.entity_id_field: updated_entity.id},
     )
     # The storage adapter translates revision-uniqueness violations into
     # `RevisionConflictError`, so this domain helper does not need to inspect
@@ -171,8 +174,8 @@ async def _update_versioned_entity[EntityT: _VersionedEntity, HistoryT](  # ruff
     # update without its matching history revision. Other failures propagate
     # unchanged.
     try:
-        await entity_repo.update(updated_entity)
-        await history_repo.add(history_entry)
+        await update.entity_repo.update(updated_entity)
+        await update.history_repo.add(history_entry)
         await uow.commit()
     except RevisionConflictError:
         await uow.rollback()
