@@ -241,6 +241,7 @@ async def test_source_intake_response_envelope_snapshot(
 async def _acquire_and_run_failing_work(
     session_factory: async_sessionmaker[AsyncSession],
     idempotency_key: str,
+    failure: type[BaseException] = RuntimeError,
 ) -> Acquired:
     """Acquire an idempotency record and exercise failing work."""
     request = _idempotency_request(idempotency_key)
@@ -250,11 +251,11 @@ async def _acquire_and_run_failing_work(
     assert isinstance(outcome, Acquired), "Expected value to have the required type"
 
     async def failing_work() -> IdempotentResponse:
-        """Yield to the event loop, then raise a RuntimeError."""
+        """Yield before simulating a failing or cancelled operation."""
         await asyncio.sleep(0)
-        raise RuntimeError("boom")
+        raise failure("boom")
 
-    with pytest.raises(RuntimeError, match="boom"):
+    with pytest.raises(failure, match="boom"):
         await _idempotent_response(
             lambda: SqlAlchemyUnitOfWork(session_factory),
             outcome,
@@ -279,11 +280,13 @@ async def test_idempotent_response_deletes_in_flight_on_work_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
 async def test_idempotent_response_allows_retry_after_work_failure(
     session_factory: async_sessionmaker[AsyncSession],
+    failure: type[BaseException],
 ) -> None:
     """A failed acquired operation can be acquired again immediately."""
-    await _acquire_and_run_failing_work(session_factory, "failure-retry-key")
+    await _acquire_and_run_failing_work(session_factory, "failure-retry-key", failure)
 
     async with SqlAlchemyUnitOfWork(session_factory) as uow:
         retry_outcome = await uow.idempotency.acquire(
