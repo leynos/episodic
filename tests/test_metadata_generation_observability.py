@@ -1,0 +1,155 @@
+"""Verify metrics at the chapter-marker and show-notes generator boundaries."""
+
+import json
+
+import pytest
+from chapter_marker_generation_helpers import FakeLLMPort, valid_llm_response
+
+from episodic.generation.chapter_markers import (
+    ChapterMarkersGenerator,
+    ChapterMarkersGeneratorConfig,
+    ChapterMarkersResponseFormatError,
+)
+from episodic.generation.show_notes import (
+    ShowNotesGenerator,
+    ShowNotesGeneratorConfig,
+    ShowNotesResponseFormatError,
+)
+from tests.llm_observability_support import RecordingMetrics, SteppingClock
+
+
+@pytest.mark.parametrize(
+    ("response", "segments", "event", "error"),
+    [
+        pytest.param('{"chapters": []}', None, None, None, id="success"),
+        pytest.param("{", None, "response_invalid_json", "JSON", id="json"),
+        pytest.param("{}", None, "response_invalid_structure", "chapters", id="shape"),
+        pytest.param(
+            '{"chapters": [{"title": "Intro", "start": "yesterday"}]}',
+            None,
+            "response_invalid_timing",
+            "start",
+            id="duration",
+        ),
+        pytest.param(
+            '{"chapters": [{"title": "A", "start": "PT0S"}, '
+            '{"title": "B", "start": "PT0S"}]}',
+            None,
+            "response_invalid_timing",
+            "strictly increasing",
+            id="order",
+        ),
+        pytest.param(
+            '{"chapters": [{"title": "Intro", "start": "PT0S"}]}',
+            {"segments": [{"id": "intro", "start": "PT1S"}]},
+            "alignment_validation_failed",
+            "align",
+            id="alignment",
+        ),
+        pytest.param(
+            '{"chapters": [{"title": "Intro", "start": "PT0S"}]}',
+            {
+                "segments": [
+                    {"id": "intro", "start": "PT0S"},
+                    {"id": "intro", "start": "PT1S"},
+                ]
+            },
+            "alignment_validation_failed",
+            "Conflicting",
+            id="locator-conflict",
+        ),
+        pytest.param(
+            '{"chapters": [{"title": "Intro", "start": "PT0S"}]}',
+            {"segments": {"nested": json.loads("[" * 24 + "0" + "]" * 24)}},
+            "alignment_validation_failed",
+            "traversal depth exhausted",
+            id="depth",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_chapter_marker_metrics(
+    response: str,
+    segments: dict[str, object] | None,
+    event: str | None,
+    error: str | None,
+) -> None:
+    """Record one latency and count each rejected response once."""
+    metrics = RecordingMetrics()
+    generator = ChapterMarkersGenerator(
+        llm=FakeLLMPort(valid_llm_response(response)),
+        config=ChapterMarkersGeneratorConfig(model="test-model"),
+        metrics=metrics,
+        clock=SteppingClock(),
+    )
+
+    if error is None:
+        await generator.generate("<TEI/>", segment_structure=segments)
+    else:
+        with pytest.raises(ChapterMarkersResponseFormatError, match=error):
+            await generator.generate("<TEI/>", segment_structure=segments)
+
+    assert metrics.counters == (
+        [] if event is None else [(f"chapter_markers_{event}", {})]
+    ), "Count the chapter-marker rejection exactly once with no labels"
+    labels = (
+        {"outcome": "success"}
+        if error is None
+        else {
+            "outcome": "failed",
+            "failure_category": "invalid_response",
+        }
+    )
+    assert metrics.latencies == [
+        ("chapter_markers.generate.latency_ms", 500.0, labels)
+    ], "Time each chapter-marker attempt from dispatch through validation"
+
+
+@pytest.mark.parametrize(
+    ("response", "event", "error"),
+    [
+        pytest.param('{"entries": []}', None, None, id="success"),
+        pytest.param("{", "response_invalid_json", "JSON", id="json"),
+        pytest.param("{}", "response_invalid_structure", "entries", id="shape"),
+        pytest.param(
+            '{"entries": [{"topic": "Intro", "summary": "Opening", '
+            '"timestamp": "now"}]}',
+            "response_invalid_timing",
+            "ISO 8601 duration",
+            id="timestamp",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_show_notes_metrics(
+    response: str, event: str | None, error: str | None
+) -> None:
+    """Emit the equivalent metrics for show-notes generation."""
+    metrics = RecordingMetrics()
+    generator = ShowNotesGenerator(
+        llm=FakeLLMPort(valid_llm_response(response)),
+        config=ShowNotesGeneratorConfig(model="test-model"),
+        metrics=metrics,
+        clock=SteppingClock(),
+    )
+
+    if error is None:
+        await generator.generate("<TEI/>")
+    else:
+        with pytest.raises(ShowNotesResponseFormatError, match=error):
+            await generator.generate("<TEI/>")
+
+    assert metrics.counters == (
+        [] if event is None else [(f"show_notes_{event}", {})]
+    ), "Count the show-notes rejection exactly once with no labels"
+    labels = (
+        {"outcome": "success"}
+        if error is None
+        else {
+            "outcome": "failed",
+            "failure_category": "invalid_response",
+        }
+    )
+    assert metrics.latencies == [("show_notes.generate.latency_ms", 500.0, labels)], (
+        "Time each show-notes attempt from dispatch through validation"
+    )
