@@ -20,11 +20,12 @@ import dataclasses as dc
 import enum
 import importlib
 import os
+from time import perf_counter
 from urllib.parse import urlparse
 
 from celery import Celery
 
-from episodic.logging import get_logger, log_exception, log_info
+from episodic.logging import get_logger, log_event, log_exception, log_info
 
 from .tasks import SCAFFOLD_TASK_WORKLOADS, WorkerDependencies, register_scaffold_tasks
 from .topology import DEFAULT_WORKER_TOPOLOGY, WorkerTopology
@@ -266,7 +267,25 @@ def create_celery_app(
         "episodic.worker", broker=config.broker_url, backend=config.result_backend
     )
     default_queue = topology.queue_for(topology.default_workload)
+    broker = urlparse(config.broker_url)
+    # Log the broker endpoint without virtual hosts, credentials or parameters.
+    broker_host = broker.netloc.rsplit("@", maxsplit=1)[-1]
+    log_event(
+        "info",
+        "worker.startup",
+        broker_url=f"{broker.scheme}://{broker_host}",
+        io_pool=config.io_pool,
+        io_concurrency=config.io_concurrency,
+        cpu_pool=config.cpu_pool,
+        cpu_concurrency=config.cpu_concurrency,
+    )
+    started = perf_counter()
     task_routes = _build_task_routes(topology)
+    log_event(
+        "debug",
+        "worker.routes_materialized",
+        elapsed_ms=(perf_counter() - started) * 1000,
+    )
     app.conf.update(
         broker_url=config.broker_url,
         result_backend=config.result_backend,
