@@ -133,6 +133,7 @@ class UploadsResource:
                 req=req,
                 operation=_UPLOAD_OPERATION,
                 body_hash=body_hash,
+                fail_on_cancellation=True,
             ),
             work=work,
         )
@@ -215,6 +216,7 @@ class IngestionJobsResource:
                 req=req,
                 operation=_INGESTION_JOB_OPERATION,
                 body_hash=body_hash,
+                fail_on_cancellation=True,
             ),
             work=work,
         )
@@ -319,6 +321,7 @@ class IngestionJobSourcesResource:
                 req=req,
                 operation=_INGESTION_SOURCE_OPERATION,
                 body_hash=body_hash,
+                fail_on_cancellation=True,
             ),
             work=work,
         )

@@ -47,9 +47,11 @@ class IdempotentResponse:
 class IdempotencyContext:
     """Inputs required to acquire an idempotency record.
 
-    ``fail_on_cancellation`` is set only by routes whose write deduplicates on
-    its own natural key. Releasing the key after a cancellation is otherwise
-    unsafe: a write that already committed could be repeated by a retry.
+    ``fail_on_cancellation`` is set only by routes whose work can safely be
+    retried after cancellation: the write either deduplicates on its own
+    natural key or leaves only recoverable state. Releasing the key is
+    otherwise unsafe: a write that already committed could be repeated by a
+    retry.
     """
 
     req: falcon.Request
@@ -142,9 +144,9 @@ async def _idempotent_response(
     ----------
     fail_on_cancellation : bool
         Whether cancellation should fail the acquired record. Only a route
-        whose write deduplicates on its own natural key can safely release the
-        key: otherwise a cancellation after the write commits would let a retry
-        repeat it.
+        whose work can safely be retried after cancellation may release the
+        key: the write either deduplicates on its own natural key or leaves
+        only recoverable state.
 
     Returns
     -------

@@ -1834,6 +1834,12 @@ hash. A repeated request with the same key and same canonical body replays the
 stored response. A repeated request with the same key and a different canonical
 body returns `409 Conflict`.
 
+When source-intake work is cancelled, its acquired record is marked failed so
+the same key and body can acquire the claim again immediately. The route opts
+in with `fail_on_cancellation=True`, which is safe here because a repeated
+attempt leaves only recoverable state. Routes that cannot tolerate a retried
+write keep the default and leave the record in flight until it expires.
+
 The following error codes are reserved for the source-intake implementation:
 
 | Error code                 | HTTP status | Meaning                                                       |
