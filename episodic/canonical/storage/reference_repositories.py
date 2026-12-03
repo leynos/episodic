@@ -38,7 +38,7 @@ from .reference_models import (
     ReferenceDocumentRecord,
     ReferenceDocumentRevisionRecord,
 )
-from .repository_base import _RepositoryBase
+from .repository_base import _PageBounds, _RepositoryBase
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -111,12 +111,12 @@ class SqlAlchemyReferenceDocumentRepository(
     ) -> list[ReferenceDocument]:
         """List reusable reference documents for one series profile."""
         return await self._list_paginated(
-            ReferenceDocumentRecord,
-            _document_series_filter(series_profile_id, kind),
-            ReferenceDocumentRecord.created_at,
+            sa
+            .select(ReferenceDocumentRecord)
+            .where(_document_series_filter(series_profile_id, kind))
+            .order_by(ReferenceDocumentRecord.created_at),
             _reference_document_from_record,
-            limit=limit,
-            offset=offset,
+            _PageBounds(limit=limit, offset=offset),
         )
 
     async def count_for_series(
@@ -228,12 +228,12 @@ class SqlAlchemyReferenceDocumentRevisionRepository(
     ) -> list[ReferenceDocumentRevision]:
         """List revisions for one reusable reference document."""
         return await self._list_paginated(
-            ReferenceDocumentRevisionRecord,
-            ReferenceDocumentRevisionRecord.reference_document_id == document_id,
-            ReferenceDocumentRevisionRecord.created_at,
+            sa
+            .select(ReferenceDocumentRevisionRecord)
+            .where(ReferenceDocumentRevisionRecord.reference_document_id == document_id)
+            .order_by(ReferenceDocumentRevisionRecord.created_at),
             _reference_document_revision_from_record,
-            limit=limit,
-            offset=offset,
+            _PageBounds(limit=limit, offset=offset),
         )
 
     async def count_for_document(self, document_id: uuid.UUID) -> int:
@@ -323,15 +323,15 @@ class SqlAlchemyReferenceBindingRepository(_RepositoryBase, ReferenceBindingRepo
         """List reusable reference bindings for one target context."""
         target_field = self._target_field(target_kind)
         return await self._list_paginated(
-            ReferenceBindingRecord,
-            sa.and_(
+            sa
+            .select(ReferenceBindingRecord)
+            .where(
                 ReferenceBindingRecord.target_kind == target_kind,
                 target_field == target_id,
-            ),
-            ReferenceBindingRecord.created_at,
+            )
+            .order_by(ReferenceBindingRecord.created_at),
             _reference_binding_from_record,
-            limit=limit,
-            offset=offset,
+            _PageBounds(limit=limit, offset=offset),
         )
 
     async def list_for_targets(
