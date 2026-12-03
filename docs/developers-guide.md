@@ -1342,6 +1342,11 @@ async with SqlAlchemyUnitOfWork(session_factory) as uow:
     fetched = await uow.series_profiles.get(profile.id)
 ```
 
+Reference document, revision and binding repositories build their ordered
+queries and pass them to `_RepositoryBase._list_paginated`. SQLAlchemy
+repository adapters can share this helper with `_PageBounds`, which supports
+unbounded queries through `limit=None`.
+
 ### Unit-of-work transaction semantics
 
 The `SqlAlchemyUnitOfWork` manages transaction boundaries:
@@ -1545,6 +1550,10 @@ services in `episodic/canonical/profile_templates/`.
 - History is append-only and immutable:
   - `series_profile_history` stores profile snapshots per revision.
   - `episode_template_history` stores template snapshots per revision.
+
+The typed profile and template services construct a private `_VersionedUpdate`
+for each update. It carries the target, audit metadata, and entity-specific
+repository and history operations used by the shared optimistic update helper.
 
 ### Structured brief payloads
 
