@@ -1194,9 +1194,6 @@ reason = "Field-by-field copies between different domain and record types."
 members = ["episodic/canonical/source_intake_runtime.py", "episodic/canonical/storage/generation_run_storage_runtime.py", "episodic/canonical/storage/qa_artefact_storage_runtime.py", "episodic/canonical/storage/source_intake_repository_runtime.py"]
 reason = "A two-line guard in four factories, each returning its own runtime dataclass."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/reference_documents/_binding_creation.py", "episodic/canonical/reference_documents/_binding_validation.py"]
-reason = "Both modules import the same reference types for their own functions."
-[[tool.duplication_gate.allow]]
 members = ["episodic/api/resources/generation_runs_errors.py::_generation_input_error", "episodic/api/source_intake_support.py::_source_payload_invalid"]
 reason = "One-line wrappers over http_error with different error codes."
 [[tool.duplication_gate.allow]]
