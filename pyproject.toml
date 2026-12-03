@@ -20,7 +20,7 @@ dependencies = [
     "psycopg[binary]>=3.3.6,<4.0",
     "sqlalchemy>=2.0.52,<3.0.0",
     "tenacity>=8.0,<10",
-    "tei-rapporteur @ git+https://github.com/leynos/tei-rapporteur@89fc86ef3952ecfde0bb7f653cde217e2651b895",
+    "tei-rapporteur @ git+https://github.com/leynos/tei-rapporteur@b9ba8c420a6d087a5c462c596c928aba12ee5757",
     "eventlet>=0.41.2,<0.42",
     "gevent>=26.8.0,<27.0",
 ]
