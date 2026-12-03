@@ -30,13 +30,14 @@ from episodic.canonical.idempotency import (
     Replay,
 )
 from episodic.json_canonicalization import canonical_json_bytes
-from episodic.observability import NoopMetrics
+from episodic.observability import NoopMetrics, NoopTracer
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
     from episodic.api.types import JsonPayload, UowFactory
+    from episodic.observability import TracerPort
 
 _IDEMPOTENCY_TTL = dt.timedelta(hours=24)
 _IDEMPOTENCY_KEY_REQUIRED = "Idempotency-Key header is required."
@@ -98,6 +99,7 @@ class IdempotencyContext:
     body_hash: str
     fail_on_cancellation: bool = False
     recorder: ClaimReleaseRecorder | None = None
+    tracer: TracerPort = dataclasses.field(default_factory=NoopTracer)
 
 
 def attach_source_body_hash(job_id: uuid.UUID, payload: JsonPayload) -> str:
@@ -158,37 +160,49 @@ async def run_idempotent(
         If the idempotency key is missing, or ``precondition`` rejects the
         request.
     """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # validation_error builds the Falcon error.
-    key = context.req.get_header("Idempotency-Key")
-    if key is None or not key.strip():
-        raise validation_error(
-            _IDEMPOTENCY_KEY_REQUIRED,
-            field="Idempotency-Key",
-            constraint="required",
-        )
-    async with uow_factory() as uow:
-        outcome = await uow.idempotency.acquire(
-            request=IdempotencyAcquireRequest(
-                principal_id=principal_id(context.req),
-                operation=context.operation,
-                idempotency_key=key,
-                body_hash=context.body_hash,
-                expires_at=dt.datetime.now(dt.UTC) + _IDEMPOTENCY_TTL,
+    operation = "source_intake.idempotency.request"
+    with context.tracer.start_span(
+        operation, attributes={"operation": operation}
+    ) as span:
+        span.set_attribute("outcome", "failed")
+        key = context.req.get_header("Idempotency-Key")
+        if key is None or not key.strip():
+            raise validation_error(
+                _IDEMPOTENCY_KEY_REQUIRED,
+                field="Idempotency-Key",
+                constraint="required",
             )
+        async with uow_factory() as uow:
+            outcome = await uow.idempotency.acquire(
+                request=IdempotencyAcquireRequest(
+                    principal_id=principal_id(context.req),
+                    operation=context.operation,
+                    idempotency_key=key,
+                    body_hash=context.body_hash,
+                    expires_at=dt.datetime.now(dt.UTC) + _IDEMPOTENCY_TTL,
+                )
+            )
+            await uow.commit()
+        if context.recorder is not None:
+            context.recorder.observe_outcome(outcome)
+        if precondition is not None and isinstance(outcome, Conflict | InFlight):
+            precondition()
+        if isinstance(outcome, Conflict | InFlight):
+            label = "conflict" if isinstance(outcome, Conflict) else "in_flight"
+            span.set_attribute("outcome", label)
+        response = await _idempotent_response(
+            uow_factory,
+            outcome,
+            work,
+            IdempotentExecution(
+                policy=IdempotencyPolicy(context.fail_on_cancellation),
+                recorder=context.recorder,
+            ),
         )
-        await uow.commit()
-    if context.recorder is not None:
-        context.recorder.observe_outcome(outcome)
-    if precondition is not None and isinstance(outcome, Conflict | InFlight):
-        precondition()
-    return await _idempotent_response(
-        uow_factory,
-        outcome,
-        work,
-        IdempotentExecution(
-            policy=IdempotencyPolicy(context.fail_on_cancellation),
-            recorder=context.recorder,
-        ),
-    )
+        span.set_attribute(
+            "outcome", "replay" if isinstance(outcome, Replay) else "acquired"
+        )
+        return response
 
 
 def apply_response(resp: falcon.Response, response: IdempotentResponse) -> None:

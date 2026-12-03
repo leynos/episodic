@@ -214,6 +214,7 @@ class SqlAlchemyUnitOfWork(CanonicalUnitOfWork):
                 None,
                 metrics=self._runtime.metrics,
                 monotonic_clock=self._runtime.monotonic_clock,
+                tracer=self._runtime.tracer,
             ),
         )
         self.generation_runs = SqlAlchemyGenerationRunPortAdapter(

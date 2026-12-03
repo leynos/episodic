@@ -6,15 +6,17 @@ import typing as typ
 import pytest
 import sqlalchemy as sa
 
-from episodic.canonical.source_intake_service import (
-    UploadBytesRequest,
-    UploadHashMismatchError,
+from episodic.canonical.source_intake_errors import UploadHashMismatchError
+from episodic.canonical.source_intake_runtime import source_intake_runtime
+from episodic.canonical.source_intake_types import UploadBytesRequest
+from episodic.canonical.source_intake_uploads import (
     _validate_declared_upload,
     register_upload,
 )
 from episodic.canonical.storage import FilesystemObjectStore, SqlAlchemyUnitOfWork
 from episodic.canonical.storage.source_intake_models import UploadRecord
 from episodic.canonical.uploads import UploadState
+from episodic.observability import RecordingTracer
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -51,6 +53,7 @@ async def test_register_upload_keeps_pending_row_when_ready_commit_fails(
     tmp_path: Path,
 ) -> None:
     """A failed ready commit leaves the pending upload row recoverable."""
+    tracer = RecordingTracer()
     commit_counter = [0]
     object_store = FilesystemObjectStore(tmp_path / "objects")
     payload = b"recoverable upload\n"
@@ -72,8 +75,20 @@ async def test_register_upload_keeps_pending_row_when_ready_commit_fails(
                 max_bytes=1024,
                 metadata={"language": "en"},
             ),
+            runtime=source_intake_runtime(None, tracer=tracer),
         )
     assert commit_counter[0] == 2, "expected pending and ready commits to run"
+    expected_spans = [
+        ("source_intake.upload.register", "failed"),
+        ("source_intake.upload.commit_pending", "pending_committed"),
+        ("source_intake.object_store.put", "object_stored"),
+        ("source_intake.upload.commit_ready", "ready_commit_failed"),
+    ]
+    recorded_spans = [(span.name, span.attributes["outcome"]) for span in tracer.spans]
+    assert recorded_spans == expected_spans, (
+        "expected the failed transaction after prior phases"
+    )
+    assert all(span.is_completed for span in tracer.spans), "expected closed spans"
 
     async with session_factory() as session:
         records = (await session.scalars(sa.select(UploadRecord))).all()

@@ -14,7 +14,7 @@ from episodic.canonical.ingestion_sources import AttachmentKind
 from episodic.canonical.source_intake_errors import IngestionJobNotFoundError
 from episodic.canonical.source_intake_service import AttachSourceRequest
 from episodic.json_canonicalization import canonical_json_bytes
-from episodic.observability import MetricsPort, NoopMetrics
+from episodic.observability import MetricsPort, NoopMetrics, NoopTracer
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -22,6 +22,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.api.types import JsonPayload
     from episodic.canonical.object_store import ObjectStorePort
+    from episodic.observability import TracerPort
 
 _MULTIPART_REQUIRED = "multipart/form-data payload is required."
 _FILE_REQUIRED = "Missing required multipart field: file"
@@ -78,6 +79,7 @@ class UploadResourceConfig:
     max_bytes: int
     content_types: frozenset[str]
     metrics: MetricsPort = dataclasses.field(default_factory=NoopMetrics)
+    tracer: TracerPort = dataclasses.field(default_factory=NoopTracer)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

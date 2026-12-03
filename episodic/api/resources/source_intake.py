@@ -45,10 +45,10 @@ from episodic.canonical.idempotency_service import (
     multipart_request_hash,
 )
 from episodic.canonical.source_intake_errors import UploadNotFoundError
+from episodic.canonical.source_intake_runtime import source_intake_runtime
 from episodic.canonical.source_intake_service import (
     CreateIngestionJobRequest,
     SourceIntakeError,
-    UploadBytesRequest,
     attach_source_to_ingestion_job,
     create_ingestion_job,
     get_ingestion_job_status,
@@ -57,11 +57,12 @@ from episodic.canonical.source_intake_service import (
     list_ingestion_jobs,
     register_upload,
 )
-from episodic.observability import NoopMetrics
+from episodic.canonical.source_intake_types import UploadBytesRequest
+from episodic.observability import NoopMetrics, NoopTracer
 
 if typ.TYPE_CHECKING:
     from episodic.api.types import UowFactory
-    from episodic.observability import MetricsPort
+    from episodic.observability import MetricsPort, TracerPort
 
 _UPLOAD_OPERATION = "upload.create"
 _INGESTION_JOB_OPERATION = "ingestion_job.create"
@@ -127,6 +128,7 @@ class UploadsResource:
                         max_bytes=self._config.max_bytes,
                         metadata=parsed.metadata,
                     ),
+                    runtime=source_intake_runtime(None, tracer=self._config.tracer),
                 )
             except SourceIntakeError as exc:
                 raise map_source_intake_error(exc) from exc
@@ -137,6 +139,7 @@ class UploadsResource:
             context=IdempotencyContext(
                 req=req,
                 operation=_UPLOAD_OPERATION,
+                tracer=self._config.tracer,
                 body_hash=body_hash,
                 fail_on_cancellation=True,
                 recorder=ClaimReleaseObserver(self._config.metrics, _UPLOAD_OPERATION),
@@ -181,10 +184,12 @@ class IngestionJobsResource:
         uow_factory: UowFactory,
         *,
         metrics: MetricsPort | None = None,
+        tracer: TracerPort | None = None,
     ) -> None:
-        """Store the unit-of-work factory and release metrics sink."""
+        """Store the unit-of-work factory and observability sinks."""
         self._uow_factory = uow_factory
         self._metrics = NoopMetrics() if metrics is None else metrics
+        self._tracer = NoopTracer() if tracer is None else tracer
 
     async def on_post(self, req: falcon.Request, resp: falcon.Response) -> None:
         """Create one intake-stage ingestion job."""
@@ -227,6 +232,7 @@ class IngestionJobsResource:
             context=IdempotencyContext(
                 req=req,
                 operation=_INGESTION_JOB_OPERATION,
+                tracer=self._tracer,
                 body_hash=body_hash,
                 fail_on_cancellation=True,
                 recorder=ClaimReleaseObserver(self._metrics, _INGESTION_JOB_OPERATION),
@@ -301,10 +307,12 @@ class IngestionJobSourcesResource:
         uow_factory: UowFactory,
         *,
         metrics: MetricsPort | None = None,
+        tracer: TracerPort | None = None,
     ) -> None:
-        """Store the unit-of-work factory and release metrics sink."""
+        """Store the unit-of-work factory and observability sinks."""
         self._uow_factory = uow_factory
         self._metrics = NoopMetrics() if metrics is None else metrics
+        self._tracer = NoopTracer() if tracer is None else tracer
 
     async def on_post(
         self,
@@ -339,6 +347,7 @@ class IngestionJobSourcesResource:
             context=IdempotencyContext(
                 req=req,
                 operation=_INGESTION_SOURCE_OPERATION,
+                tracer=self._tracer,
                 body_hash=body_hash,
                 fail_on_cancellation=True,
                 recorder=ClaimReleaseObserver(
