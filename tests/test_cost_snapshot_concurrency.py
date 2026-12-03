@@ -145,7 +145,7 @@ async def test_concurrent_ensure_and_pin_persist_one_snapshot_and_pin(
             await SqlAlchemyCostLedgerStore(session).pin_run_pricing(
                 key,
                 ensured.pricing_snapshot_id,
-                "2026-06-04T10:00:00Z",
+                dt.datetime(2026, 6, 4, 10, tzinfo=dt.UTC),
             )
             await session.commit()
 
@@ -196,7 +196,7 @@ async def test_cancelled_transaction_leaves_no_partial_snapshot(
             await SqlAlchemyCostLedgerStore(session).pin_run_pricing(
                 key,
                 stored.pricing_snapshot_id,
-                "2026-06-04T10:00:00Z",
+                dt.datetime(2026, 6, 4, 10, tzinfo=dt.UTC),
             )
             ensured.set()
             # Hold the transaction open, uncommitted, until cancelled.
@@ -227,7 +227,7 @@ async def test_cancelled_transaction_leaves_no_partial_snapshot(
         await SqlAlchemyCostLedgerStore(session).pin_run_pricing(
             key,
             retried.pricing_snapshot_id,
-            "2026-06-04T10:00:00Z",
+            dt.datetime(2026, 6, 4, 10, tzinfo=dt.UTC),
         )
         await session.commit()
 

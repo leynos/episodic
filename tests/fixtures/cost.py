@@ -147,7 +147,7 @@ class RecordingLedger:
         self,
         key: RunPricingKey,
         pricing_snapshot_id: PricingSnapshotId,
-        pinned_at: str,
+        pinned_at: dt.datetime,
     ) -> None:
         """Accept a run-pricing pin, recording the call order."""
         _ = (key, pinned_at)

@@ -17,7 +17,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 
-from episodic.cost._time import parse_instant
+from episodic.cost._time import require_aware
 from episodic.cost.ports import (
     CostLedgerEntryId,
     LedgerScope,
@@ -32,6 +32,8 @@ from episodic.cost.ports import (
 from .models import CostLedgerEntryRecord, RunPricingPinRecord
 
 if typ.TYPE_CHECKING:
+    import datetime as dt
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -66,10 +68,7 @@ def _provider_call_values(entry: ProviderCallLedgerEntry) -> dict[str, object]:
         "retry_attempt": entry.retry_attempt,
         "billing_period_key": str(entry.billing_period_key),
         "workflow_run_id": entry.workflow_run_id,
-        "recorded_at": parse_instant(
-            entry.recorded_at,
-            error_message="timestamp must include timezone information.",
-        ),
+        "recorded_at": entry.recorded_at,
     }
 
 
@@ -94,10 +93,7 @@ def _task_rollup_values(rollup: TaskRollupLedgerEntry) -> dict[str, object]:
         "retry_attempt": 0,
         "billing_period_key": str(rollup.billing_period_key),
         "workflow_run_id": rollup.workflow_run_id,
-        "recorded_at": parse_instant(
-            rollup.recorded_at,
-            error_message="timestamp must include timezone information.",
-        ),
+        "recorded_at": rollup.recorded_at,
     }
 
 
@@ -118,9 +114,24 @@ class SqlAlchemyCostLedgerStore:
         self,
         key: RunPricingKey,
         pricing_snapshot_id: PricingSnapshotId,
-        pinned_at: str,
+        pinned_at: dt.datetime,
     ) -> None:
-        """Persist or reuse a run-level pricing pin."""
+        """Persist or reuse a run-level pricing pin.
+
+        Parameters
+        ----------
+        key : RunPricingKey
+            Provider operation and billing period within the run.
+        pricing_snapshot_id : PricingSnapshotId
+            Identifier of the persisted pricing snapshot to pin.
+        pinned_at : dt.datetime
+            Timezone-aware instant when the pin was created.
+        """
+        require_aware(
+            pinned_at,
+            field="pinned_at",
+            error_message="timestamp must include timezone information.",
+        )
         statement = (
             insert(RunPricingPinRecord)
             .values(
@@ -130,10 +141,7 @@ class SqlAlchemyCostLedgerStore:
                 operation=key.operation,
                 billing_period_key=str(key.billing_period_key),
                 pricing_snapshot_id=uuid.UUID(str(pricing_snapshot_id)),
-                pinned_at=parse_instant(
-                    pinned_at,
-                    error_message="timestamp must include timezone information.",
-                ),
+                pinned_at=pinned_at,
             )
             .on_conflict_do_nothing(
                 index_elements=[

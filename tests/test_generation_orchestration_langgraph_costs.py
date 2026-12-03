@@ -1,6 +1,7 @@
 """Cost-recording tests for the structured generation LangGraph seam."""
 
 import dataclasses as dc
+import datetime as dt
 import typing as typ
 
 import pytest
@@ -106,7 +107,7 @@ def _provider_call_usage(provider_response_id: str) -> ProviderCallUsage:
         usage_complete=True,
         provider_response_id=provider_response_id,
         finish_reason="stop",
-        started_at="2026-06-04T12:00:00+00:00",
+        started_at=dt.datetime(2026, 6, 4, 12, tzinfo=dt.UTC),
         latency_ms=10,
     )
 

@@ -186,7 +186,7 @@ def draft_result(tei_xml: str) -> DraftScriptResult:
             usage_complete=True,
             provider_response_id="resp-draft-1",
             finish_reason="stop",
-            started_at=NOW.isoformat(),
+            started_at=NOW,
             latency_ms=125,
         ),
     )

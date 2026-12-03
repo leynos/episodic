@@ -1171,9 +1171,6 @@ reason = "Cost port import blocks: the package surface, the recorder, and the st
 unit = "episodic/cost/ports.py"
 reason = "Both frozen cost records call the shared currency validator and check non-negative cost in __post_init__ over their own fields; the validators are already shared helpers."
 [[tool.duplication_gate.allow]]
-members = ["episodic/cost/pricing_snapshot.py::_require_aware", "episodic/canonical/qa_artefact_validation.py::_validate_aware_datetime"]
-reason = "Two timezone guards in independent packages: one raises over keyword-only pricing-snapshot fields to protect the content hash, the other over positional QA-artefact field names."
-[[tool.duplication_gate.allow]]
 members = ["episodic/cost/pricing_snapshot.py::_require_member", "episodic/qa/pedante/types.py::_require_enum_field"]
 reason = "Instance-of guards narrowed to a different expected type: the snapshot member is a value-object class, the Pedante field an enum member."
 [[tool.duplication_gate.allow]]
@@ -1463,6 +1460,9 @@ reason = "Registration, measurement and exposition each traverse the bounded met
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/source_intake_support.py", "episodic/api/source_idempotency.py"]
 reason = "The shared span is a standard adapter import preamble (errors, canonicalization and observability) in two unrelated units; import lists cannot be factored into a helper."
+[[tool.duplication_gate.allow]]
+members = ["episodic/cost/ports.py", "episodic/cost/recorder.py"]
+reason = "The pricing request and persisted ledger entry have separate lifecycles. Both carry call identity and usage, and share the timestamp validator."
 [tool.hecate]
 root_packages = ["episodic"]
 default_rule_id = "ARCH001"
@@ -1575,6 +1575,7 @@ prefixes = [
     "episodic.canonical.unit_of_work_protocols",
     "episodic.canonical.upload_protocols",
     "episodic.canonical.uploads",
+    "episodic.cost._time",
     "episodic.cost.ports",
     "episodic.cost.pricing_snapshot",
     "episodic.cost.pricing_snapshot_hash",

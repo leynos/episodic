@@ -18,6 +18,7 @@ import dataclasses as dc
 import enum
 import typing as typ
 
+from episodic.cost._time import require_aware
 from episodic.cost.primitives import (
     BillingPeriodKey,
     CostAccountingError,
@@ -119,10 +120,11 @@ class ProviderCallLedgerEntry:
     retry_attempt: int
     billing_period_key: BillingPeriodKey
     workflow_run_id: str
-    recorded_at: str
+    recorded_at: dt.datetime
 
     def __post_init__(self) -> None:
         """Validate ledger entry invariants."""
+        require_aware(self.recorded_at, field="recorded_at")
         validate_currency_code(self.currency)
         _validate_usage_metrics(self.usage)
         if self.computed_cost_minor < 0:
@@ -143,10 +145,11 @@ class TaskRollupLedgerEntry:
     computed_cost_minor: int
     currency: CurrencyCode
     billing_period_key: BillingPeriodKey
-    recorded_at: str
+    recorded_at: dt.datetime
 
     def __post_init__(self) -> None:
         """Validate roll-up entry invariants."""
+        require_aware(self.recorded_at, field="recorded_at")
         validate_currency_code(self.currency)
         if self.computed_cost_minor < 0:
             msg = "computed_cost_minor must be non-negative."
@@ -172,9 +175,19 @@ class CostLedgerPort(typ.Protocol):
         self,
         key: RunPricingKey,
         pricing_snapshot_id: PricingSnapshotId,
-        pinned_at: str,
+        pinned_at: dt.datetime,
     ) -> None:
-        """Record a run-level pricing pin; silently reuse an existing pin."""
+        """Record a run-level pricing pin or silently reuse an existing pin.
+
+        Parameters
+        ----------
+        key : RunPricingKey
+            Provider operation and billing period within the run.
+        pricing_snapshot_id : PricingSnapshotId
+            Identifier of the persisted pricing snapshot to pin.
+        pinned_at : dt.datetime
+            Timezone-aware instant when the pin was created.
+        """
         raise NotImplementedError
 
     async def get_run_pricing_pin(self, key: RunPricingKey) -> PricingSnapshotId | None:

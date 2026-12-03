@@ -8,6 +8,7 @@ tool adapter, show-notes tool output is preserved, and planner/action usage is
 rolled up into the final `GenerationOrchestrationResult`.
 """
 
+import datetime as dt
 import json
 import typing as typ
 
@@ -116,7 +117,7 @@ def _provider_call_usage(
         usage_complete=True,
         provider_response_id=provider_response_id,
         finish_reason="stop",
-        started_at="2026-06-04T12:00:00+00:00",
+        started_at=dt.datetime(2026, 6, 4, 12, tzinfo=dt.UTC),
         latency_ms=25,
     )
 
@@ -216,6 +217,9 @@ async def test_orchestrator_records_cost_entries_when_recorder_is_present() -> N
     assert cost_recorder.provider_calls[0].workflow_node == "planner", _MATCH
     assert cost_recorder.provider_calls[0].model == "gpt-4.1", _MATCH
     assert cost_recorder.provider_calls[0].usage == planner_usage.usage_metrics, _MATCH
+    assert cost_recorder.provider_calls[0].recorded_at == planner_usage.started_at, (
+        _MATCH
+    )
     assert cost_recorder.provider_calls[1].workflow_node == "generate_show_notes", (
         _MATCH
     )

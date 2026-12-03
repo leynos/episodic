@@ -333,7 +333,7 @@ def _normalize_chat_provider_call_usage(
         usage_complete=True,
         provider_response_id=typ.cast("str", payload_mapping["id"]),
         finish_reason=finish_reason,
-        started_at="",
+        started_at=None,
         latency_ms=_ZERO_LATENCY_PLACEHOLDER_MS,
     )
 
@@ -390,6 +390,6 @@ def _normalize_responses_provider_call_usage(
         usage_complete=True,
         provider_response_id=typ.cast("str", payload_mapping["id"]),
         finish_reason=finish_reason,
-        started_at="",
+        started_at=None,
         latency_ms=_ZERO_LATENCY_PLACEHOLDER_MS,
     )

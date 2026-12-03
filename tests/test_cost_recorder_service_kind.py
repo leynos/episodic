@@ -1,7 +1,7 @@
 """Service-kind handling in the cost recorder's subject resolution."""
 
 import dataclasses as dc
-import typing as typ
+import datetime as dt
 
 import pytest
 
@@ -28,9 +28,6 @@ from tests.fixtures.cost import (
     surrogate_snapshot_id,
     v1_pricing_snapshot,
 )
-
-if typ.TYPE_CHECKING:
-    import datetime as dt
 
 
 @dc.dataclass(slots=True)
@@ -75,7 +72,7 @@ def _record(provider_type: str = "llm") -> ProviderCallRecord:
         retry_attempt=0,
         billing_period_key=BillingPeriodKey("2026-06"),
         workflow_run_id="run-abc",
-        recorded_at="2026-06-04T00:00:00Z",
+        recorded_at=dt.datetime(2026, 6, 4, tzinfo=dt.UTC),
     )
 
 

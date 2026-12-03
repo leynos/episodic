@@ -73,7 +73,7 @@ class _InMemoryCostLedger:
         self,
         key: RunPricingKey,
         pricing_snapshot_id: PricingSnapshotId,
-        pinned_at: str,
+        pinned_at: dt.datetime,
     ) -> None:
         """Accept a fake run-pricing pin."""
         _ = (key, pricing_snapshot_id, pinned_at)
@@ -246,7 +246,7 @@ def test_llm_response_accepts_optional_provider_call_usage() -> None:
         usage_complete=True,
         provider_response_id="resp-123",
         finish_reason="stop",
-        started_at="2026-06-04T00:00:00Z",
+        started_at=dt.datetime(2026, 6, 4, tzinfo=dt.UTC),
         latency_ms=42,
     )
 
