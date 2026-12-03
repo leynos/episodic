@@ -5,10 +5,12 @@ import uuid
 import pytest
 
 from episodic.canonical.domain import ReferenceBindingTargetKind
+from episodic.canonical.reference_documents._binding_effective_episode import (
+    _assert_effective_from_series_profile_only,
+)
+from episodic.canonical.reference_documents._binding_payload import _parse_binding_ids
 from episodic.canonical.reference_documents._binding_validation import (
     _assert_binding_target_shape,
-    _assert_effective_from_series_profile_only,
-    _parse_binding_ids,
 )
 from episodic.canonical.reference_documents.types import (
     ReferenceBindingData,
@@ -84,7 +86,7 @@ class TestParseBindingIds:
         ("revision_id", "target_kind_str", "expected_match"),
         [
             ("not-a-uuid", "series_profile", "Invalid UUID"),
-            (str(uuid.uuid4()), "not-a-kind", "Unsupported"),
+            (str(uuid.UUID(int=1)), "not-a-kind", "Unsupported"),
         ],
     )
     def test_it_rejects_invalid_input(

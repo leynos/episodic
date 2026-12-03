@@ -1648,34 +1648,42 @@ to the generic error; the shared serializer owns emission for every resource.
 
 ### Internal service-module decomposition
 
-Canonical service modules that exceeded the 400-line limit have been split into
-focused submodules, each exposing a thin public façade. Callers must import
-only from the façade; the `_` prefix on submodule names signals they are
-package-internal.
+The binding and brief services use focused private submodules of at most 150
+lines. The underscore prefix marks an implementation detail. Production code
+outside the owning package imports through the public façade or package
+exports. Integration and behavioural tests use the same entry points. Focused
+unit tests may import a private helper directly to exercise its own contract,
+without adding test-only public exports. The canonical façade boundary tests
+check production imports, record the unit-test exceptions, and enforce the
+module size limit.
 
 **`reference_documents/bindings`**
 
-- `bindings.py` — thin façade re-exporting `create_reference_binding`,
-  `get_reference_binding`, and `list_reference_bindings`.
-- `_binding_validation.py` — target validation, alignment checks, and
-  identifier parsing (`_validate_*`, `_assert_*`, `_parse_binding_ids`).
-- `_binding_creation.py` — `create_reference_binding` orchestrator and
-  persistence helpers (`_new_binding`, `_persist_binding`).
-- `_binding_queries.py` — `get_reference_binding` and
-  `list_reference_bindings` query operations.
+- `bindings.py` re-exports creation and binding queries, including paged
+  queries.
+- `_binding_creation.py` coordinates validation and persistence.
+- `_binding_factory.py` constructs bindings and translates domain validation
+  errors into service errors.
+- `_binding_payload.py` parses incoming identifiers and target kinds into the
+  shared `_ParsedBindingIds` type in `types.py`.
+- `_binding_validation.py` checks target shape, existence, and ownership.
+- `_binding_effective_episode.py` checks whether the selected target accepts
+  an effective-from episode and verifies episode ownership.
+- `_binding_queries.py` retrieves and lists bindings.
 
-The shared `_ParsedBindingIds` dataclass lives in `types.py` so all binding
-submodules reference a single definition.
+These helpers are scoped to reference binding services.
 
 **`profile_templates/brief`**
 
-- `brief.py` — orchestration entry point; exports only `build_series_brief`.
-- `_brief_serializers.py` — pure data-shaping transforms to brief payloads
-  (no database dependencies).
-- `_brief_loaders.py` — entity loading, binding serialization with owner
-  alignment, and template-item resolution.
-- `_brief_reference_documents.py` — episode-aware and legacy reference
-  document resolution strategies.
+- `brief.py` exports `build_series_brief`.
+- `_brief_loaders.py` handles repository reads, batch loading, and episode
+  membership checks.
+- `_brief_serializers.py` shapes brief payloads and checks ownership of
+  documents during serialization.
+- `_brief_reference_documents.py` coordinates episode-aware and unfiltered
+  reference resolution, sharing the batch-loading path for unresolved bindings.
+
+These helpers are scoped to structured brief assembly.
 
 ### Reusable reference-document repositories
 
