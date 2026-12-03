@@ -120,9 +120,11 @@ The implemented endpoints are `POST /v1/uploads`, `POST /v1/ingestion-jobs`,
 `Idempotency-Key`; the server scopes that key by the authenticated principal
 from authorization. Repeated requests from the same principal with the same key
 and canonical body replay the stored response. Reusing the same key with a
-different canonical body returns `409 Conflict`. The resumable
-`POST /v1/uploads/init` flow remains a future extension for an object-store
-adapter that can use pre-signed upload URLs.
+different canonical body returns `409 Conflict`. If the server cancels an
+in-flight source-intake operation and releases its claim, retry the request
+with the same key and body. The resumable `POST /v1/uploads/init` flow remains
+a future extension for an object-store adapter that can use pre-signed upload
+URLs.
 
 #### Generate and download a no-QA draft
 

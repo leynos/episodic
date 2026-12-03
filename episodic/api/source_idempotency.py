@@ -1,5 +1,6 @@
 """HTTP-adapter idempotency helpers for source-intake routes."""
 
+import asyncio
 import dataclasses
 import datetime as dt
 import json
@@ -127,7 +128,8 @@ async def _idempotent_response(
         case Acquired(record_id=record_id):
             try:
                 response = await work()
-            except Exception:
+            except Exception, asyncio.CancelledError:
+                # A cancelled request has also abandoned its acquired claim.
                 async with uow_factory() as uow:
                     await uow.idempotency.fail(record_id=record_id)
                     await uow.commit()
