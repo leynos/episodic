@@ -1093,6 +1093,80 @@ When adding new worker tasks:
   `build_cpu_task_executor_from_environment(..., metrics=...)` directly at the
   composition root.
 
+## Structured orchestration metrics
+
+Create one `PrometheusOrchestrationMetrics` instance per process that hosts
+structured planning. Pass it through the shared `ValueMetricsPort` using
+`StructuredPlanningOrchestrator(metrics=metrics, ...)` or
+`GenerationGraphExtensions(orchestration_metrics=metrics, ...)`. When the host
+also calls `resume_generation_orchestration`, pass `metrics=metrics` on that
+call.
+
+```python
+from episodic.orchestration.prometheus import PrometheusOrchestrationMetrics
+
+metrics = PrometheusOrchestrationMetrics()
+scrape_app = metrics.create_scrape_app()
+```
+
+Serve `scrape_app` using an ASGI server in the same process as the instrumented
+workflow. For example, a host can expose the app on port 9108 on a private
+interface reachable by Prometheus. The scrape listener has no authentication.
+Configure a target for each process that records metrics, including processes
+that handle checkpoint resume. Each process resets its series on restart.
+
+```yaml
+scrape_configs:
+  - job_name: episodic-orchestration
+    metrics_path: /metrics
+    static_configs:
+      - targets: [orchestration-worker:9108]
+```
+
+| Metric                                          | Type                       | Labels and limits                                                                                                                          |
+| ----------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `episodic_orchestration_stage_duration_seconds` | Summary (`_count`, `_sum`) | `stage` is `plan`, `execute`, `finish`, `suspend`, or `resume`.                                                                            |
+| `episodic_orchestration_stage_failures_total`   | Counter                    | Same five stages.                                                                                                                          |
+| `episodic_orchestration_tokens_total`           | Counter                    | `stage` is `plan`, `execute`, or `resume`. `direction` is `input` or `output`.                                                             |
+| `episodic_orchestration_tool_executions_total`  | Counter                    | `action_kind` is a supported `ActionKind` (currently `generate_show_notes` or `generate_guest_bios`). `outcome` is `success` or `failure`. |
+
+The current schema exposes 25 series per process. Labels come from fixed
+vocabularies and exclude identifiers, model names, exception text, and request
+content. Stage metrics count attempts, including retries. Cancellation
+contributes elapsed stage time. The failure counter counts ordinary exceptions.
+Tool outcomes record returns and ordinary exceptions from the local executor.
+Resume measures receipt of the external result and reports its usage. Token
+counters accumulate reported usage as each result arrives, including results
+from attempts that later fail. Missing usage produces no increment.
+
+Add a Prometheus rule file to `rule_files` and choose a threshold for the
+expected workload. For example, to alert when a stage fails more than three
+times within ten minutes for five consecutive minutes:
+
+```yaml
+groups:
+  - name: episodic-orchestration
+    rules:
+      - alert: EpisodicOrchestrationStageFailures
+        expr: >-
+          sum by (stage) (increase(episodic_orchestration_stage_failures_total[10m]))
+          > 3
+        for: 5m
+        annotations:
+          summary: "Repeated failures in orchestration stage {{ $labels.stage }}"
+```
+
+Use `up{job="episodic-orchestration"}` to check scrape health. For average
+stage latency, divide the rate of the duration summary's `_sum` by the rate of
+its `_count`, aggregating each by `stage`. Cluster-wide Prometheus and
+collector deployment are tracked separately in the roadmap.
+
+To smoke-test the target, request `GET /metrics` before running a workflow and
+check that all four families have `HELP`, `TYPE`, and zero-valued samples. Run
+a successful plan with a tool and one that raises from the executor. Scrape
+again and check the stage counts, the reported token totals, the tool success
+and failure counters, and the execute-stage failure counter.
+
 ## Observability port abstractions
 
 Three canonical observability ports live in the `episodic/observability/`

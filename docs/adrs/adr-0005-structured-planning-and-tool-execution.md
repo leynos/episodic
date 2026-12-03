@@ -49,6 +49,18 @@ The accepted design is:
   domain result, fires only on the direct `plan -> execute -> finish` path, and
   is not part of the checkpoint suspend path.
 
+## Orchestration metrics
+
+The application service and LangGraph entry points report structured planning
+metrics through the shared `ValueMetricsPort`. Private orchestration helpers
+define the bounded stage, token direction, and tool outcome labels for both
+paths. A process hosting structured orchestration can inject a
+`PrometheusOrchestrationMetrics` recorder and serve its dedicated scrape app.
+The recorder owns a fixed set of series and is shared within the host process.
+See the
+[developer guide](../developers-guide.md#structured-orchestration-metrics) for
+wiring, scrape configuration, and alert examples.
+
 ## Rationale
 
 Strict planner output makes the orchestration contract testable and keeps
