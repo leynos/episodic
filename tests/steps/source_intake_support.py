@@ -45,7 +45,9 @@ class SourceIntakeContext:
     conflict_status: int | None = None
     job: dict[str, object] | None = None
     source: dict[str, object] | None = None
+    awaiting_status: dict[str, object] | None = None
     status: dict[str, object] | None = None
+    status_after_second_source: dict[str, object] | None = None
     error_status: int | None = None
     error_code: str | None = None
     source_list: dict[str, object] | None = None
@@ -306,6 +308,7 @@ async def _run_intake_api_calls(
     """Run the source-intake happy path and record response payloads."""
     profile_id = await create_series_profile(client)
     upload = await post_text_upload(client, key="bdd-upload-key", payload=b"source\n")
+    assert upload.status_code == 201, upload.text
     upload_replay = await post_text_upload(
         client,
         key="bdd-upload-key",
@@ -322,23 +325,36 @@ async def _run_intake_api_calls(
         payload=b"beta\n",
     )
     job = await create_ingestion_job_response(client, profile_id, "bdd-job-key")
+    assert job.status_code == 201, job.text
+    job_path = f"/v1/ingestion-jobs/{job.json()['id']}"
+    poll = await client.get(job_path)
+    assert poll.status_code == 200, poll.text
+    context.awaiting_status = typ.cast("dict[str, object]", poll.json())
     source = await client.post(
-        f"/v1/ingestion-jobs/{job.json()['id']}/sources",
+        f"{job_path}/sources",
         headers={"Idempotency-Key": "bdd-source-key"},
         json=upload_payload(typ.cast("str", upload.json()["id"])),
     )
-    status = await client.get(f"/v1/ingestion-jobs/{job.json()['id']}")
+    assert source.status_code == 201, source.text
+    poll = await client.get(job_path)
+    assert poll.status_code == 200, poll.text
+    context.status = typ.cast("dict[str, object]", poll.json())
+    response = await client.post(
+        f"{job_path}/sources",
+        headers={"Idempotency-Key": "bdd-second-source-key"},
+        json=source_uri_payload(),
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["id"] != source.json()["id"], response.text
+    poll = await client.get(job_path)
+    assert poll.status_code == 200, poll.text
+    context.status_after_second_source = typ.cast("dict[str, object]", poll.json())
 
-    assert upload.status_code == 201, upload.text
     assert upload_replay.status_code == 201, upload_replay.text
     assert conflict_first.status_code == 201, conflict_first.text
-    assert job.status_code == 201, job.text
-    assert source.status_code == 201, source.text
-    assert status.status_code == 200, status.text
     context.upload = typ.cast("dict[str, object]", upload.json())
     context.upload_replay = typ.cast("dict[str, object]", upload_replay.json())
     context.conflict = typ.cast("dict[str, object]", conflict.json())
     context.conflict_status = conflict.status_code
     context.job = typ.cast("dict[str, object]", job.json())
     context.source = typ.cast("dict[str, object]", source.json())
-    context.status = typ.cast("dict[str, object]", status.json())
