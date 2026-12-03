@@ -1012,6 +1012,20 @@ Queue contract:
   `episodic.cpu`, exchange `episodic.tasks`, exchange type `topic`, and routing
   key `episodic.cpu.diagnostic`.
 
+### Python 3.14 testing and coverage
+
+LangGraph imports the Pydantic V1 compatibility layer through LangChain Core.
+Pydantic 2.13 or later supports this import on CPython 3.14. The project
+requires that compatibility floor even when the resolved LangChain Core release
+permits older Pydantic versions. Pytest-bdd 9.0.1 uses the current pytest
+fixture scoping API.
+
+The serial coverage workflow starts Slipcover before pytest. The coverage steps
+disable pytest plug-in discovery and explicitly load the test plug-ins from the
+development environment. This avoids rewriting the already imported Slipcover
+package, which instruments the run and writes the Cobertura report. Update the
+plug-in list in both coverage steps when adding or removing a pytest plug-in.
+
 ### Python dependencies
 
 The following packages were added to `pyproject.toml` as part of this scaffold
