@@ -1303,7 +1303,11 @@ Key expectations:
   needs `CREATE DATABASE` (and `DROP DATABASE`) permission. See
   `tests/canonical_storage/_postgres_claim_race_support.py` for the guard that
   enforces the `_test` suffix, and
-  `docs/testing-sqlalchemy-with-pytest-and-py-pglite.md` for the full procedure.
+  `docs/testing-sqlalchemy-with-pytest-and-py-pglite.md` for the full
+  procedure. The source-intake transition property uses this fixture to run
+  competing conditional updates in independent transactions. The HTTP
+  idempotency property uses the standard py-pglite fixture to check replay,
+  conflict and persisted jobs across generated request histories.
 - If a non-SQLite backend is requested while py-pglite is unavailable, the
   fixtures raise a clear error instead of silently skipping tests.
 - `make check-migrations` uses the same database technology, but a separate
