@@ -136,34 +136,31 @@ class EpisodeRecord(Base):
     title: orm.Mapped[str] = orm.mapped_column(sa.String(240), nullable=False)
     tei_xml: orm.Mapped[str] = orm.mapped_column(sa.Text, nullable=False)
     tei_xml_zstd: orm.Mapped[bytes | None] = orm.mapped_column(
-        postgresql.BYTEA,
-        nullable=True,
+        postgresql.BYTEA, nullable=True
     )
     tei_revision: orm.Mapped[int] = orm.mapped_column(
-        sa.Integer,
-        nullable=False,
-        server_default="1",
+        sa.Integer, nullable=False, server_default="1"
     )
     tei_content_hash: orm.Mapped[str | None] = orm.mapped_column(
-        sa.String(128),
-        nullable=True,
+        sa.String(128), nullable=True
     )
-    qa_status: orm.Mapped[QaStatus | None] = orm.mapped_column(
-        QA_STATUS,
-        nullable=True,
-    )
+    qa_status: orm.Mapped[QaStatus | None] = orm.mapped_column(QA_STATUS, nullable=True)
     last_generation_run_id: orm.Mapped[uuid.UUID | None] = orm.mapped_column(
         postgresql.UUID(as_uuid=True),
-        sa.ForeignKey("generation_runs.id", ondelete="SET NULL"),
+        # Defer the reverse edge to match the migration and break the DDL cycle.
+        sa.ForeignKey(
+            "generation_runs.id",
+            name="fk_episodes_last_generation_run_id_generation_runs",
+            ondelete="SET NULL",
+            use_alter=True,
+        ),
         nullable=True,
     )
     status: orm.Mapped[EpisodeStatus] = orm.mapped_column(
-        EPISODE_STATUS,
-        nullable=False,
+        EPISODE_STATUS, nullable=False
     )
     approval_state: orm.Mapped[ApprovalState] = orm.mapped_column(
-        APPROVAL_STATE,
-        nullable=False,
+        APPROVAL_STATE, nullable=False
     )
     created_at: orm.Mapped[dt.datetime] = orm.mapped_column(
         sa.DateTime(timezone=True),

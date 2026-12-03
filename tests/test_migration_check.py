@@ -13,6 +13,8 @@ import pytest
 from sqlalchemy import text
 
 from episodic.canonical.storage import detect_schema_drift
+from episodic.canonical.storage.migration_check import _compare_schema
+from episodic.canonical.storage.models import Base
 from tests.conftest import temporary_drift_table
 
 if typ.TYPE_CHECKING:
@@ -46,3 +48,32 @@ async def test_drift_detected_for_unmigrated_table(
     with temporary_drift_table():
         diffs = await detect_schema_drift(migrated_engine)
         assert len(diffs) > 0, "Expected schema drift to be detected."
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings(
+    "error:Cannot correctly sort tables:sqlalchemy.exc.SAWarning"
+)
+async def test_drift_detected_for_deferred_cyclic_foreign_key(
+    migrated_engine: AsyncEngine,
+) -> None:
+    """Report a missing foreign key even when DDL must add it after its tables."""
+    constraint_name = "fk_episodes_last_generation_run_id_generation_runs"
+    # Roll back the DDL so later tests keep the migrated schema.
+    async with (
+        migrated_engine.connect() as connection,
+        connection.begin() as transaction,
+    ):
+        await connection.execute(
+            text(
+                "ALTER TABLE episodes DROP CONSTRAINT "
+                "fk_episodes_last_generation_run_id_generation_runs"
+            )
+        )
+        diffs = await connection.run_sync(_compare_schema, Base.metadata)
+        await transaction.rollback()
+
+    assert any(
+        change == "add_fk" and getattr(constraint, "name", None) == constraint_name
+        for change, constraint, *_ in diffs
+    ), f"Expected the missing generation-run foreign key in {diffs}"
