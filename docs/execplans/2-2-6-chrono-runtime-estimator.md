@@ -358,6 +358,17 @@ supported inputs.
   a normal gate rather than only documented as a manual instruction.
   Date/Author: 2026-05-17 / Codex.
 
+- Decision (#85, 2026-12-03): keep TEI parsing in `tei-rapporteur`. The
+  pinned spoken-text reader ignores document type declarations and resolves
+  references through its own entity resolver. Chrono has no Python XML parser
+  to replace with `defusedxml`. Estimator warnings and graph error logs record
+  the input length without attaching parser or evaluator exceptions, which can
+  contain input fragments. Callers continue to receive validation errors. Defer
+  a Chrono-specific size ceiling until a production caller is wired. That
+  caller must bound the accepted TEI size before parsing, based on the script
+  transport and generation limits. Chrono currently exposes an in-process
+  evaluator and a standalone graph seam.
+
 ## Outcomes & Retrospective
 
 Chrono now exposes a deterministic typed spoken-runtime estimate for TEI

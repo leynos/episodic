@@ -26,7 +26,7 @@ import typing as typ
 
 from langgraph.graph import END, START, StateGraph
 
-from episodic.logging import format_log_event, get_logger, log_error, log_exception
+from episodic.logging import format_log_event, get_logger, log_error
 
 from .chrono import (  # ruff: ignore[typing-only-first-party-import]  # LangGraph evaluates state annotations at runtime.
     ChronoEvaluationRequest,
@@ -81,7 +81,8 @@ def build_chrono_graph(
         try:
             result = await evaluator.evaluate(state.chrono_request)
         except Exception:
-            log_exception(
+            # Evaluator exceptions may carry input fragments.
+            log_error(
                 _log,
                 "%s",
                 format_log_event(
