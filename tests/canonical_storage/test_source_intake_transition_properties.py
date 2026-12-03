@@ -2,12 +2,12 @@
 
 import asyncio
 import datetime as dt
-import typing as typ
 import uuid
 
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker  # ruff: ignore[typing-only-third-party-import] - Hypothesis evaluates annotations during collection.
 
 from episodic.canonical.domain import (
     IngestionJob,
@@ -16,61 +16,64 @@ from episodic.canonical.domain import (
     SeriesProfile,
 )
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
+from tests.canonical_storage._postgres_claim_race_support import postgres_factory
 
-if typ.TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+__all__ = ["postgres_factory"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.hypothesis
-@given(
-    delays=st.lists(
-        st.floats(min_value=0.0, max_value=0.005, allow_nan=False),
-        min_size=2,
-        max_size=5,
-    )
-)
+@given(contenders=st.integers(min_value=2, max_value=5))
 @settings(
     deadline=None,
     max_examples=10,
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
 async def test_ingestion_job_transition_is_concurrently_at_most_once_property(
-    session_factory: object,
-    delays: list[float],
+    postgres_factory: async_sessionmaker[AsyncSession],
+    contenders: int,
 ) -> None:
-    """Property: concurrent intake-state transitions succeed at most once."""
-    factory = typ.cast("async_sessionmaker[AsyncSession]", session_factory)
+    """Exactly one PostgreSQL transaction can advance an awaiting job."""
     series = _make_series_profile()
     job = _make_ingestion_job(series.id)
-    async with SqlAlchemyUnitOfWork(factory) as uow:
+    async with SqlAlchemyUnitOfWork(postgres_factory) as uow:
         await uow.series_profiles.add(series)
         await uow.flush()
         await uow.ingestion_jobs.add(job)
         await uow.commit()
 
-    results = await asyncio.gather(
-        *(_transition(factory, job.id, delay) for delay in delays)
+    barrier = asyncio.Barrier(contenders)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        tasks = [
+            group.create_task(_transition(postgres_factory, job.id, barrier))
+            for _ in range(contenders)
+        ]
+    assert sum(task.result() for task in tasks) == 1, (
+        "exactly one contender should report a successful transition"
     )
 
-    async with SqlAlchemyUnitOfWork(factory) as uow:
+    async with SqlAlchemyUnitOfWork(postgres_factory) as uow:
         fetched = await uow.ingestion_jobs.get(job.id)
 
-    assert sum(results) == 1, "Expected values to match"
-    assert fetched is not None, "Expected value to be present"
+    assert fetched is not None, "the job must remain visible after the race"
     assert fetched.intake_state is IntakeState.READY_FOR_GENERATION, (
-        "Expected values to match"
+        fetched.intake_state
     )
 
 
 async def _transition(
     factory: async_sessionmaker[AsyncSession],
     job_id: uuid.UUID,
-    delay: float,
+    barrier: asyncio.Barrier,
 ) -> bool:
-    """Attempt one conditional intake-state transition after a delay."""
-    await asyncio.sleep(delay)
+    """Attempt one conditional update after every contender reads the job."""
     async with SqlAlchemyUnitOfWork(factory) as uow:
+        # Reading first ensures every contender has its own active transaction
+        # and has seen the starting state before any contender can update it.
+        job = await uow.ingestion_jobs.get(job_id)
+        assert job is not None, "the seeded job must be visible"
+        assert job.intake_state is IntakeState.AWAITING_SOURCES, job.intake_state
+        await barrier.wait()
         transitioned = await uow.ingestion_jobs.transition_intake_state(
             job_id,
             from_state=IntakeState.AWAITING_SOURCES,
