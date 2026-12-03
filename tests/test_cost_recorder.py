@@ -106,8 +106,18 @@ def _provider_call_record() -> ProviderCallRecord:
         retry_attempt=0,
         billing_period_key=BillingPeriodKey("2026-06"),
         workflow_run_id="run-abc",
-        recorded_at="2026-06-04T00:00:00Z",
+        recorded_at=dt.datetime(2026, 6, 4, tzinfo=dt.UTC),
     )
+
+
+def test_provider_call_rejects_naive_timestamp_at_construction() -> None:
+    """Reject an ambiguous pricing instant before resolving a snapshot."""
+    record = _provider_call_record()
+    with pytest.raises(
+        ValueError,
+        match="provider call recorded_at must include timezone information",
+    ):
+        dc.replace(record, recorded_at=record.recorded_at.replace(tzinfo=None))
 
 
 @pytest.mark.asyncio

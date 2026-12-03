@@ -348,6 +348,5 @@ def _provider_call_record(
         retry_attempt=0,
         billing_period_key=billing_period_key,
         workflow_run_id=context.workflow_run_id,
-        recorded_at=provider_call_usage.started_at
-        or dt.datetime.now(dt.UTC).isoformat(),
+        recorded_at=provider_call_usage.started_at or dt.datetime.now(dt.UTC),
     )

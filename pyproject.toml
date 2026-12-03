@@ -1122,9 +1122,6 @@ reason = "Cost port import blocks: the package surface, the recorder, and the st
 unit = "episodic/cost/ports.py"
 reason = "Both frozen cost records call the shared currency validator and check non-negative cost in __post_init__ over their own fields; the validators are already shared helpers."
 [[tool.duplication_gate.allow]]
-members = ["episodic/cost/pricing_snapshot.py::_require_aware", "episodic/canonical/qa_artefact_validation.py::_validate_aware_datetime"]
-reason = "Two timezone guards in independent packages: one raises over keyword-only pricing-snapshot fields to protect the content hash, the other over positional QA-artefact field names."
-[[tool.duplication_gate.allow]]
 members = ["episodic/cost/pricing_snapshot.py::_require_member", "episodic/qa/pedante/types.py::_require_enum_field"]
 reason = "Instance-of guards narrowed to a different expected type: the snapshot member is a value-object class, the Pedante field an enum member."
 [[tool.duplication_gate.allow]]
@@ -1364,6 +1361,9 @@ reason = "A one-line docstring terminator coincidence in two pure policy modules
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/unit_of_work_protocols.py", "episodic/api/serializers.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/storage/generation_runs.py", "episodic/orchestration/_planning_orchestrator.py", "episodic/generation/launcher_claim.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/upload_protocols.py", "episodic/api/handlers.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/operation_observation.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/profile_templates/types.py", "episodic/cost/storage/metering.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_session.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/api/resources/episode_tei.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/uow.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_protocols.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/orchestration/langgraph_costs.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/profile_templates/helpers.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py"]
 reason = "Annotation-only TYPE_CHECKING import blocks: each module imports the domain, port and observability names its own signatures use. An import list cannot be factored into a helper, and a re-export facade would add a hop every reader must follow."
+[[tool.duplication_gate.allow]]
+members = ["episodic/cost/ports.py", "episodic/cost/recorder.py"]
+reason = "The pricing request and persisted ledger entry have separate lifecycles. Both carry call identity and usage, and share the timestamp validator."
 [tool.hecate]
 root_packages = ["episodic"]
 default_rule_id = "ARCH001"
@@ -1475,6 +1475,7 @@ prefixes = [
     "episodic.canonical.unit_of_work_protocols",
     "episodic.canonical.upload_protocols",
     "episodic.canonical.uploads",
+    "episodic.cost._time",
     "episodic.cost.ports",
     "episodic.cost.pricing_snapshot",
     "episodic.cost.pricing_snapshot_hash",

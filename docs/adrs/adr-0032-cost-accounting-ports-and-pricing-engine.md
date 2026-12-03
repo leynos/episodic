@@ -222,6 +222,19 @@ The TTS consequence also changes. TTS pricing is now representable in a
 snapshot, but no TTS adapter or usage producer exercises it yet, so the
 reservation recorded above is a live shape rather than a reserved name.
 
+## Cost timestamp boundary
+
+Cost recording requests and ledger entries carry timezone-aware datetimes.
+Generation supplies the recording clock value directly. Planning uses the
+provider usage start when available and the current UTC instant otherwise. The
+ledger port takes an aware datetime for run-pricing pins, and SQLAlchemy binds
+these datetimes directly to timezone-aware columns.
+
+The pricing catalogue parses ISO-8601 timestamps at the YAML boundary using
+`parse_instant`. Typed records share the awareness check in
+`episodic.cost._time`, with existing boundary error messages preserved where
+callers depend on them. ADR-028 still defines the snapshot hash representation.
+
 ## References
 
 Roadmap item `2.4.4` in `docs/roadmap.md`.[^1] ExecPlan:

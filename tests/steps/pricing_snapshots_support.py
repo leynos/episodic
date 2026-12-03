@@ -255,7 +255,7 @@ async def record_llm_call(
         retry_attempt=0,
         billing_period_key=BILLING_PERIOD,
         workflow_run_id=run_id,
-        recorded_at=NOW.isoformat(),
+        recorded_at=NOW,
     )
     async with context.session_factory() as session:
         entry_id = await build_recorder(

@@ -1,5 +1,6 @@
 """Integration tests for the SQLAlchemy cost ledger adapter."""
 
+import dataclasses as dc
 import datetime as dt
 import typing as typ
 import uuid
@@ -52,7 +53,9 @@ def _provider_call_entry(
         retry_attempt=0,
         billing_period_key=BillingPeriodKey("2026-06"),
         workflow_run_id="workflow-run-1",
-        recorded_at="2026-06-04T10:00:00Z",
+        recorded_at=dt.datetime(
+            2026, 6, 4, 12, tzinfo=dt.timezone(dt.timedelta(hours=2))
+        ),
     )
 
 
@@ -83,39 +86,44 @@ async def test_record_call_is_idempotent(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """Repeated provider-call inserts converge on one ledger row."""
+    entry = _provider_call_entry()
     async with session_factory() as session:
         session.add(_pricing_snapshot_record())
         await session.flush()
         store = SqlAlchemyCostLedgerStore(session)
-        first_id = await store.record_call(_provider_call_entry())
-        second_id = await store.record_call(_provider_call_entry())
+        first_id = await store.record_call(entry)
+        second_id = await store.record_call(entry)
         await session.commit()
 
     async with session_factory() as session:
-        row_count = (
-            await session.execute(sa.select(sa.func.count(CostLedgerEntryRecord.id)))
+        recorded_at = (
+            await session.execute(sa.select(CostLedgerEntryRecord.recorded_at))
         ).scalar_one()
 
     assert first_id == second_id, "expected identical IDs for idempotent record_call"
-    assert row_count == 1, (
-        f"expected single ledger row after idempotent calls, got {row_count}"
-    )
+    assert recorded_at == entry.recorded_at, recorded_at
 
 
-@pytest.mark.asyncio
-async def test_record_task_rollup_is_idempotent(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """Repeated roll-up inserts converge on one ledger row."""
-    rollup = TaskRollupLedgerEntry(
+@pytest.fixture
+def rollup() -> TaskRollupLedgerEntry:
+    """Build a roll-up for a completed workflow run."""
+    return TaskRollupLedgerEntry(
         idempotency_key=IdempotencyKey("run:workflow-run-1:rollup"),
         workflow_run_id="workflow-run-1",
         workflow_node=None,
         computed_cost_minor=42,
         currency=CurrencyCode("USD"),
         billing_period_key=BillingPeriodKey("2026-06"),
-        recorded_at="2026-06-04T10:01:00Z",
+        recorded_at=dt.datetime(2026, 6, 4, 10, 1, tzinfo=dt.UTC),
     )
+
+
+@pytest.mark.asyncio
+async def test_record_task_rollup_is_idempotent(
+    session_factory: async_sessionmaker[AsyncSession],
+    rollup: TaskRollupLedgerEntry,
+) -> None:
+    """Repeated roll-up inserts converge on one ledger row."""
     async with session_factory() as session:
         store = SqlAlchemyCostLedgerStore(session)
         first_id = await store.record_task_rollup(rollup)
@@ -132,6 +140,7 @@ async def test_record_task_rollup_is_idempotent(
         "expected a single CostLedgerEntryRecord after idempotent inserts"
     )
     assert records[0].scope == LedgerScope.TASK, "expected record scope to be TASK"
+    assert records[0].recorded_at == rollup.recorded_at, records[0]
 
 
 @pytest.mark.asyncio
@@ -173,27 +182,25 @@ async def test_run_pricing_pin_is_idempotent(
         await store.pin_run_pricing(
             key,
             PricingSnapshotId("018f15f8-8c12-7c3a-9e9f-9f8f8f8f8f8f"),
-            "2026-06-04T10:00:00Z",
+            dt.datetime(2026, 6, 4, 10, tzinfo=dt.UTC),
         )
         await store.pin_run_pricing(
             key,
             PricingSnapshotId("018f15f8-8c12-7c3a-9e9f-9f8f8f8f8f8f"),
-            "2026-06-04T10:01:00Z",
+            dt.datetime(2026, 6, 4, 10, 1, tzinfo=dt.UTC),
         )
         pinned_id = await store.get_run_pricing_pin(key)
         await session.commit()
 
     async with session_factory() as session:
-        row_count = (
-            await session.execute(
-                sa.select(sa.func.count(RunPricingPinRecord.pinned_at))
-            )
+        pinned_at = (
+            await session.execute(sa.select(RunPricingPinRecord.pinned_at))
         ).scalar_one()
 
     assert pinned_id == PricingSnapshotId("018f15f8-8c12-7c3a-9e9f-9f8f8f8f8f8f"), (
         "expected the original pricing snapshot to be pinned"
     )
-    assert row_count == 1, "expected idempotent pinning to preserve one row"
+    assert pinned_at == dt.datetime(2026, 6, 4, 10, tzinfo=dt.UTC), pinned_at
 
 
 @pytest.mark.asyncio
@@ -215,7 +222,7 @@ async def test_run_pricing_pins_distinguish_models(
                     billing_period_key=BillingPeriodKey("2026-06"),
                 ),
                 PricingSnapshotId("018f15f8-8c12-7c3a-9e9f-9f8f8f8f8f8f"),
-                "2026-06-04T10:00:00Z",
+                dt.datetime(2026, 6, 4, 10, tzinfo=dt.UTC),
             )
         await session.commit()
 
@@ -229,8 +236,8 @@ async def test_run_pricing_pins_distinguish_models(
     assert row_count == 2, "expected separate pricing pins for each model"
 
 
-def test_recorded_at_fixture_is_timezone_aware() -> None:
-    """Keep date parsing expectations visible for storage tests."""
-    parsed = dt.datetime.fromisoformat("2026-06-04T10:00:00+00:00")
-
-    assert parsed.tzinfo is not None, "expected parsed datetime to be timezone-aware"
+def test_ledger_entries_reject_naive_timestamps(rollup: TaskRollupLedgerEntry) -> None:
+    """A ledger event must identify an instant before it reaches storage."""
+    for entry in (_provider_call_entry(), rollup):
+        with pytest.raises(ValueError, match="recorded_at must be timezone-aware"):
+            dc.replace(entry, recorded_at=entry.recorded_at.replace(tzinfo=None))

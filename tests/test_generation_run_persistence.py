@@ -130,7 +130,7 @@ async def test_persist_success_records_costs_and_terminal_metric() -> None:
     assert provider_call.billing_period_key == BillingPeriodKey("2026-09"), (
         provider_call
     )
-    assert provider_call.recorded_at == NOW.isoformat(), provider_call
+    assert provider_call.recorded_at == NOW, provider_call
     assert recorder.finalized == [(str(RUN_ID), "draft")], recorder.finalized
     assert metrics.counters == [
         (
