@@ -3354,13 +3354,22 @@ directory and asserts the corrected cached-input rate.
   `episodic.api.runtime` builds the adapter configuration; the adapter applies
   the options to provider payloads and the timeout to HTTP requests.
 
-Each provider attempt emits the `llm.provider_request` span and counter plus the
-`llm.provider_request.duration_ms` observation. An unexpected exception is
-recorded as `outcome=error` with `failure_category=provider.unexpected_error`;
-cancellation is recorded as `outcome=cancelled` with
-`failure_category=provider.cancelled`. Telemetry labels remain bounded to the
-operation, outcome, and fixed failure category; request payloads and credential
-values are not recorded.
+The adapter opens one `llm.provider_retries` span around the HTTP retry loop,
+including backoff. Each attempt opens its own `llm.provider_request` span and
+emits one counter of the same name and one `llm.provider_request.duration_ms`
+observation. An unexpected exception records `outcome=error` with
+`failure_category=provider.unexpected_error`. Cancellation records
+`outcome=cancelled` with `failure_category=provider.cancelled`. When retries
+run out, the outer span records `outcome=exhausted` and the last attempt's
+fixed failure category. The `openai_adapter.retries_exhausted` counter
+increments once with the operation and that category.
+
+The preflight and post-response checks each log the configured
+`chars_per_token` ratio on rejection. They increment
+`openai_adapter.preflight_budget_exceeded` or
+`openai_adapter.usage_budget_exceeded` once with the first exceeded limit as the
+`reason` label (`input`, `output`, or `total`). Request payloads, credentials,
+and token counts stay out of metric labels and span attributes.
 
 ### OpenAI-compatible adapter package layout
 
@@ -3378,8 +3387,8 @@ module remains responsible for HTTP lifecycle and retry orchestration.
   endpoint path and JSON payload.
 - `response.py` classifies HTTP status codes, decodes JSON bodies, and
   normalizes OpenAI-compatible payloads through `openai_client` adapters.
-- `telemetry.py` classifies known provider transport, response, and cancellation
-  failures into bounded outcome and failure-category labels.
+- `telemetry.py` observes individual HTTP attempts for this adapter and
+  classifies failures for both attempt and retry-loop spans.
 - `utils.py` is a façade over four helper modules and re-exports their
   functions for existing callers: `utils_config.py` validates configuration,
   `utils_preflight.py` estimates preflight token counts and enforces the input
