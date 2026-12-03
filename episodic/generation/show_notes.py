@@ -55,7 +55,9 @@ importing from this module.
 
 import dataclasses as dc
 import json
+import typing as typ
 
+from episodic.generation._validation_observation import _record_rejection
 from episodic.generation.show_notes_enrichment import enrich_tei_with_show_notes
 from episodic.generation.show_notes_models import (
     JsonMapping,
@@ -66,10 +68,17 @@ from episodic.generation.show_notes_models import (
 from episodic.generation.show_notes_parsing import (
     ShowNotesResponseFormatError,
     _decode_object,
+    _InvalidShowNotesTimingError,
     _parse_entry,
     _require_list,
 )
 from episodic.llm import LLMPort, LLMRequest, LLMResponse
+from episodic.logging import get_logger
+from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
+from episodic.operation_observation import OperationObservation
+
+if typ.TYPE_CHECKING:
+    from episodic.observability import MetricsPort, MonotonicClockPort
 
 __all__ = [
     "ShowNotesEntry",
@@ -79,6 +88,8 @@ __all__ = [
     "ShowNotesResult",
     "enrich_tei_with_show_notes",
 ]
+
+logger = get_logger(__name__)
 
 
 @dc.dataclass(slots=True)
@@ -91,10 +102,16 @@ class ShowNotesGenerator:
         LLM adapter for generating show-notes content.
     config : ShowNotesGeneratorConfig
         Generator configuration including model, operation, and token budget.
+    metrics : MetricsPort, optional
+        Sink for generation latency and validation rejection counts.
+    clock : MonotonicClockPort, optional
+        Clock used to measure elapsed generation time.
     """
 
     llm: LLMPort
     config: ShowNotesGeneratorConfig
+    metrics: MetricsPort = dc.field(default_factory=NoopMetrics, kw_only=True)
+    clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock, kw_only=True)
 
     @staticmethod
     def build_prompt(
@@ -122,36 +139,31 @@ class ShowNotesGenerator:
 
         return json.dumps(prompt_payload, indent=2)
 
-    @staticmethod
-    def _result_from_response(response: LLMResponse) -> ShowNotesResult:
-        """Parse an LLM response into a ShowNotesResult.
-
-        Parameters
-        ----------
-        response : LLMResponse
-            LLM response containing JSON-formatted show-notes entries.
-
-        Returns
-        -------
-        ShowNotesResult
-            Parsed show-notes result with validated entries.
-
-        Raises
-        ------
-        ShowNotesResponseFormatError
-            If the response text cannot be parsed as JSON or does not conform
-            to the expected schema.
-        """
+    def _result_from_response(self, response: LLMResponse) -> ShowNotesResult:
+        """Parse the provider response and record any validation rejection."""
         try:
             payload = json.loads(response.text)
         except json.JSONDecodeError as exc:
             msg = "LLM response is not valid JSON."
+            _record_rejection(logger, self.metrics, "show_notes_response_invalid_json")
             raise ShowNotesResponseFormatError(msg) from exc
 
-        payload_dict = _decode_object(payload, "response")
-        entries_raw = _require_list(payload_dict.get("entries"), "entries")
-
-        entries = tuple(_parse_entry(_decode_object(e, "entry")) for e in entries_raw)
+        try:
+            payload_dict = _decode_object(payload, "response")
+            entries_raw = _require_list(payload_dict.get("entries"), "entries")
+            entries = tuple(
+                _parse_entry(_decode_object(entry, "entry")) for entry in entries_raw
+            )
+        except _InvalidShowNotesTimingError:
+            _record_rejection(
+                logger, self.metrics, "show_notes_response_invalid_timing"
+            )
+            raise
+        except ShowNotesResponseFormatError:
+            _record_rejection(
+                logger, self.metrics, "show_notes_response_invalid_structure"
+            )
+            raise
 
         return ShowNotesResult(
             entries=entries,
@@ -206,5 +218,14 @@ class ShowNotesGenerator:
             token_budget=self.config.token_budget,
         )
 
-        response = await self.llm.generate(request)
-        return self._result_from_response(response)
+        with OperationObservation(
+            NoopTracer(), self.metrics, self.clock, "show_notes.generate"
+        ) as observation:
+            response = await self.llm.generate(request)
+            try:
+                result = self._result_from_response(response)
+            except ShowNotesResponseFormatError:
+                observation.failed("invalid_response")
+                raise
+            observation.succeeded()
+        return result

@@ -1149,6 +1149,34 @@ output.
 them. New code should depend on the canonical `MetricsPort` unless extending
 one of those existing feature ports.
 
+### Chapter-marker and show-notes generation metrics
+
+Both generators accept `metrics=` and `clock=` for the shared `MetricsPort` and
+`MonotonicClockPort`. `ShowNotesToolExecutor` passes its `metrics=` sink to the
+generator it constructs. The no-op sink is the default.
+
+`chapter_markers.generate.latency_ms` and `show_notes.generate.latency_ms`
+measure each attempt from `LLMPort.generate` dispatch through parsing and
+validation. The `outcome` label is `success` or `failed`. Failures also carry
+`failure_category`, with `invalid_response` for validation rejections and
+`unexpected_error` for other exceptional exits, including cancellation.
+
+The generation package shares a private helper that emits a warning and
+increments a counter with the same event name. Each rejection increments one
+counter with an empty label mapping.
+
+- Malformed JSON increments `chapter_markers_response_invalid_json` or
+  `show_notes_response_invalid_json`.
+- Invalid object, list or field shape increments
+  `chapter_markers_response_invalid_structure` or
+  `show_notes_response_invalid_structure`.
+- Invalid duration strings or non-increasing chapter starts increment
+  `chapter_markers_response_invalid_timing` or
+  `show_notes_response_invalid_timing`.
+- Segment alignment and metadata failures increment
+  `chapter_markers_alignment_validation_failed`. This includes locator
+  conflicts and traversal depth exhaustion.
+
 Adapters that satisfy `MetricsPort` also satisfy `BoundedMetricsPort` for
 callers that construct their label dictionaries as concrete `dict` instances.
 Tests should reuse `episodic.observability.NoopMetrics` and `PerfCounterClock`

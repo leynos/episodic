@@ -19,6 +19,10 @@ class ChapterMarkersResponseFormatError(ValueError):
     """Raised when an LLM response cannot be parsed into chapter markers."""
 
 
+class _InvalidChapterTimingError(ChapterMarkersResponseFormatError):
+    """Distinguish an invalid duration from an invalid response shape."""
+
+
 def _duration_to_seconds(duration: str, field_name: str) -> int:
     """Return a supported integer PT#H#M#S duration as seconds."""
     if not isinstance(duration, str):
@@ -172,4 +176,4 @@ def _parse_chapter(raw: dict[str, object]) -> ChapterMarker:
             tei_locator=tei_locator,
         )
     except (TypeError, ValueError) as exc:
-        raise ChapterMarkersResponseFormatError(str(exc)) from exc
+        raise _InvalidChapterTimingError(str(exc)) from exc
