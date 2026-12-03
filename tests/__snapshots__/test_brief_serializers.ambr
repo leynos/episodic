@@ -1,0 +1,57 @@
+# serializer version: 1
+# name: TestSerializeProfileForBrief.test_it_includes_all_expected_keys
+  dict({
+    'configuration': dict({
+      'tone': 'casual',
+    }),
+    'description': 'A test series',
+    'guardrails': dict({
+      'max_length': 100,
+    }),
+    'id': '<uuid>',
+    'revision': 3,
+    'slug': 'test-series',
+    'title': 'Test Series',
+    'updated_at': '2026-01-01T00:00:00+00:00',
+  })
+# ---
+# name: TestSerializeReferenceDocumentForBrief.test_it_includes_all_expected_keys_with_effective_from
+  dict({
+    'binding_id': '<uuid>',
+    'content': dict({
+      'rules': list([
+        'rule1',
+      ]),
+    }),
+    'content_hash': 'abc123',
+    'document_id': '<uuid>',
+    'effective_from_episode_id': '<uuid>',
+    'kind': 'style_guide',
+    'lifecycle_state': 'active',
+    'metadata': dict({
+      'version': '2.0',
+    }),
+    'revision_id': '<uuid>',
+    'target_kind': 'series_profile',
+  })
+# ---
+# name: TestSerializeTemplateForBrief.test_it_includes_all_expected_keys
+  dict({
+    'description': 'A test template',
+    'guardrails': dict({
+      'style': 'formal',
+    }),
+    'id': '<uuid>',
+    'revision': 1,
+    'series_profile_id': '<uuid>',
+    'slug': 'test-template',
+    'structure': dict({
+      'segments': list([
+        'intro',
+        'body',
+      ]),
+    }),
+    'title': 'Test Template',
+    'updated_at': '2026-01-01T00:00:00+00:00',
+  })
+# ---

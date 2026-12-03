@@ -2,10 +2,12 @@
 
 import dataclasses
 import datetime as dt
+import typing as typ
 import uuid
 
 from episodic.canonical.domain import (
     EpisodeTemplate,
+    JsonMapping,
     ReferenceBinding,
     ReferenceBindingTargetKind,
     ReferenceDocument,
@@ -19,16 +21,22 @@ from episodic.canonical.profile_templates._brief_serializers import (
     _serialize_reference_document_for_brief,
     _serialize_template_for_brief,
 )
+from tests.snapshot_redaction import redact_snapshot_uuids
+
+if typ.TYPE_CHECKING:
+    from syrupy.assertion import SnapshotAssertion
+
+_FIXED_TIMESTAMP = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
 
 
 class TestSerializeProfileForBrief:
     """Tests for this group."""
 
-    def test_it_includes_all_expected_keys(self) -> None:
-        """Test case."""
-        now = dt.datetime.now(tz=dt.UTC)
+    def test_it_includes_all_expected_keys(self, snapshot: SnapshotAssertion) -> None:
+        """Pin the complete profile brief payload."""
+        now = _FIXED_TIMESTAMP
         profile = SeriesProfile(
-            id=uuid.uuid4(),
+            id=uuid.UUID(int=1),
             slug="test-series",
             title="Test Series",
             description="A test series",
@@ -56,17 +64,21 @@ class TestSerializeProfileForBrief:
         assert result["updated_at"] == now.isoformat(), (
             "expected updated_at to match now.isoformat()"
         )
+        typ.assert_type(result, JsonMapping)
+        assert redact_snapshot_uuids(result) == snapshot, (
+            "Expected the complete profile payload"
+        )
 
 
 class TestSerializeTemplateForBrief:
     """Tests for this group."""
 
-    def test_it_includes_all_expected_keys(self) -> None:
-        """Test case."""
-        now = dt.datetime.now(tz=dt.UTC)
-        series_id = uuid.uuid4()
+    def test_it_includes_all_expected_keys(self, snapshot: SnapshotAssertion) -> None:
+        """Pin the complete template brief payload."""
+        now = _FIXED_TIMESTAMP
+        series_id = uuid.UUID(int=1)
         template = EpisodeTemplate(
-            id=uuid.uuid4(),
+            id=uuid.UUID(int=2),
             series_profile_id=series_id,
             slug="test-template",
             title="Test Template",
@@ -99,6 +111,10 @@ class TestSerializeTemplateForBrief:
         assert result["revision"] == 1, "expected revision to match input revision"
         assert result["updated_at"] == now.isoformat(), (
             "expected updated_at to match now.isoformat()"
+        )
+        typ.assert_type(result, JsonMapping)
+        assert redact_snapshot_uuids(result) == snapshot, (
+            "Expected the complete template payload"
         )
 
 
@@ -175,14 +191,16 @@ def _make_ref_doc_triple(
 class TestSerializeReferenceDocumentForBrief:
     """Tests for this group."""
 
-    def test_it_includes_all_expected_keys_with_effective_from(self) -> None:
-        """Test case."""
-        now = dt.datetime.now(tz=dt.UTC)
-        doc_id = uuid.uuid4()
-        series_id = uuid.uuid4()
-        revision_id = uuid.uuid4()
-        binding_id = uuid.uuid4()
-        episode_id = uuid.uuid4()
+    def test_it_includes_all_expected_keys_with_effective_from(
+        self, snapshot: SnapshotAssertion
+    ) -> None:
+        """Pin the complete reference document brief payload."""
+        now = _FIXED_TIMESTAMP
+        doc_id = uuid.UUID(int=1)
+        series_id = uuid.UUID(int=2)
+        revision_id = uuid.UUID(int=3)
+        binding_id = uuid.UUID(int=4)
+        episode_id = uuid.UUID(int=5)
 
         document, revision, binding = _make_ref_doc_triple(
             _TripleIds(
@@ -242,6 +260,10 @@ class TestSerializeReferenceDocumentForBrief:
         )
         assert result["content_hash"] == "abc123", (
             f"expected result content_hash abc123, got {result['content_hash']}"
+        )
+        typ.assert_type(result, JsonMapping)
+        assert redact_snapshot_uuids(result) == snapshot, (
+            "Expected the complete reference document payload"
         )
 
     def test_it_handles_none_effective_from_episode(self) -> None:
