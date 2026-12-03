@@ -882,6 +882,10 @@ require a live RabbitMQ broker.
   ratio by comparing sampled prompt character counts with provider-reported
   input-token usage, then use a conservative value that rejects oversized
   prompts before a provider call.
+- Compare `chars_per_token` in the
+  `openai_adapter.preflight_budget_exceeded` and
+  `openai_adapter.usage_budget_exceeded` logs when investigating overruns. The
+  matching counters group rejections by the first exceeded token limit.
 - Migration note: OpenAI adapter classes are no longer exported from
   `episodic.llm`. Import `OpenAICompatibleLLMAdapter` and
   `OpenAICompatibleLLMConfig` from `episodic.llm.openai_adapter`. Continue to
