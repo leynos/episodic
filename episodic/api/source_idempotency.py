@@ -16,12 +16,14 @@ from episodic.canonical.idempotency import (
     Replay,
 )
 from episodic.json_canonicalization import canonical_json_bytes
+from episodic.observability import NoopTracer
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
     from episodic.api.types import JsonPayload, UowFactory
+    from episodic.observability import SpanHandle, TracerPort
 
 _IDEMPOTENCY_TTL = dt.timedelta(hours=24)
 _IDEMPOTENCY_KEY_REQUIRED = "Idempotency-Key header is required."
@@ -49,6 +51,7 @@ class IdempotencyContext:
     req: falcon.Request
     operation: str
     body_hash: str
+    tracer: TracerPort = dataclasses.field(default_factory=NoopTracer)
 
 
 async def run_idempotent(
@@ -79,27 +82,32 @@ async def run_idempotent(
         If the idempotency key is missing, or ``precondition`` rejects the
         request.
     """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # validation_error builds the Falcon error.
-    key = context.req.get_header("Idempotency-Key")
-    if key is None or not key.strip():
-        raise validation_error(
-            _IDEMPOTENCY_KEY_REQUIRED,
-            field="Idempotency-Key",
-            constraint="required",
-        )
-    async with uow_factory() as uow:
-        outcome = await uow.idempotency.acquire(
-            request=IdempotencyAcquireRequest(
-                principal_id=principal_id(context.req),
-                operation=context.operation,
-                idempotency_key=key,
-                body_hash=context.body_hash,
-                expires_at=dt.datetime.now(dt.UTC) + _IDEMPOTENCY_TTL,
+    operation = "source_intake.idempotency.request"
+    with context.tracer.start_span(
+        operation, attributes={"operation": operation}
+    ) as span:
+        span.set_attribute("outcome", "failed")
+        key = context.req.get_header("Idempotency-Key")
+        if key is None or not key.strip():
+            raise validation_error(
+                _IDEMPOTENCY_KEY_REQUIRED,
+                field="Idempotency-Key",
+                constraint="required",
             )
-        )
-        await uow.commit()
-    if precondition is not None and isinstance(outcome, Conflict | InFlight):
-        precondition()
-    return await _idempotent_response(uow_factory, outcome, work)
+        async with uow_factory() as uow:
+            outcome = await uow.idempotency.acquire(
+                request=IdempotencyAcquireRequest(
+                    principal_id=principal_id(context.req),
+                    operation=context.operation,
+                    idempotency_key=key,
+                    body_hash=context.body_hash,
+                    expires_at=dt.datetime.now(dt.UTC) + _IDEMPOTENCY_TTL,
+                )
+            )
+            await uow.commit()
+        if precondition is not None and isinstance(outcome, Conflict | InFlight):
+            precondition()
+        return await _idempotent_response(uow_factory, outcome, work, span=span)
 
 
 def apply_response(resp: falcon.Response, response: IdempotentResponse) -> None:
@@ -121,6 +129,8 @@ async def _idempotent_response(
     uow_factory: UowFactory,
     outcome: Acquired | Replay | Conflict | InFlight,
     work: cabc.Callable[[], cabc.Awaitable[IdempotentResponse]],
+    *,
+    span: SpanHandle,
 ) -> IdempotentResponse:
     """Return the adapter response for an idempotency acquire outcome."""
     match outcome:
@@ -138,12 +148,17 @@ async def _idempotent_response(
                     serialised_outcome=_encode_outcome(response),
                 )
                 await uow.commit()
+            span.set_attribute("outcome", "acquired")
             return response
         case Replay(serialised_outcome=serialised_outcome):
-            return _decode_outcome(serialised_outcome)
+            response = _decode_outcome(serialised_outcome)
+            span.set_attribute("outcome", "replay")
+            return response
         case Conflict(record_id=record_id):
+            span.set_attribute("outcome", "conflict")
             raise _idempotency_conflict(record_id)
         case InFlight(record_id=record_id):
+            span.set_attribute("outcome", "in_flight")
             raise _idempotency_in_flight(record_id)
     typ.assert_never(outcome)
 

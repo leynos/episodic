@@ -183,38 +183,45 @@ class SqlAlchemyIdempotencyStore(_RepositoryBase, IdempotencyStore):
         now: dt.datetime,
     ) -> IdempotencyRecordModel | None:
         """Insert an in-flight idempotency record or return the conflicting row."""
-        try:
-            async with self._session.begin_nested():
-                self._session.add(
-                    IdempotencyRecordModel(
-                        id=record_id,
-                        principal_id=_principal_to_record(request.principal_id),
-                        operation=request.operation,
-                        idempotency_key=request.idempotency_key,
-                        body_hash=request.body_hash,
-                        state=IdempotencyState.IN_FLIGHT,
-                        serialised_outcome=None,
-                        expires_at=request.expires_at,
-                        created_at=now,
-                        updated_at=now,
+        operation = "source_intake.idempotency.insert_in_flight"
+        with self._runtime.tracer.start_span(
+            operation, attributes={"operation": operation}
+        ) as span:
+            span.set_attribute("outcome", "failed")
+            try:
+                async with self._session.begin_nested():
+                    self._session.add(
+                        IdempotencyRecordModel(
+                            id=record_id,
+                            principal_id=_principal_to_record(request.principal_id),
+                            operation=request.operation,
+                            idempotency_key=request.idempotency_key,
+                            body_hash=request.body_hash,
+                            state=IdempotencyState.IN_FLIGHT,
+                            serialised_outcome=None,
+                            expires_at=request.expires_at,
+                            created_at=now,
+                            updated_at=now,
+                        )
                     )
+                    await self._session.flush()
+            except IntegrityError:
+                log_warning(
+                    logger,
+                    ("source_intake_idempotency_acquire_conflict operation=%s"),
+                    request.operation,
                 )
-                await self._session.flush()
-        except IntegrityError:
-            log_warning(
-                logger,
-                ("source_intake_idempotency_acquire_conflict operation=%s"),
-                request.operation,
-            )
-            record = await self._get_record(
-                principal_id=request.principal_id,
-                operation=request.operation,
-                idempotency_key=request.idempotency_key,
-            )
-            if record is None:
-                raise
-            return record
-        return None
+                record = await self._get_record(
+                    principal_id=request.principal_id,
+                    operation=request.operation,
+                    idempotency_key=request.idempotency_key,
+                )
+                if record is None:
+                    raise
+                span.set_attribute("outcome", "existing_record")
+                return record
+            span.set_attribute("outcome", "inserted")
+            return None
 
     async def acquire(
         self,
@@ -222,43 +229,53 @@ class SqlAlchemyIdempotencyStore(_RepositoryBase, IdempotencyStore):
         request: IdempotencyAcquireRequest,
     ) -> IdempotencyOutcome:
         """Acquire or inspect an idempotency record."""
-        started_at = self._runtime.monotonic_clock.monotonic_seconds()
-        record = await self._get_record(
-            principal_id=request.principal_id,
-            operation=request.operation,
-            idempotency_key=request.idempotency_key,
-        )
-        now = self._runtime.clock()
-        if record is not None and record.expires_at <= now:
-            await self._session.delete(record)
-            await self._session.flush()
-            record = None
-        if record is None:
-            record_id = self._runtime.uuid_factory()
-            record = await self._insert_in_flight(
-                request=request,
-                record_id=record_id,
-                now=now,
+        operation = "source_intake.idempotency.acquire"
+        with self._runtime.tracer.start_span(
+            operation, attributes={"operation": operation}
+        ) as span:
+            span.set_attribute("outcome", "failed")
+            started_at = self._runtime.monotonic_clock.monotonic_seconds()
+            record = await self._get_record(
+                principal_id=request.principal_id,
+                operation=request.operation,
+                idempotency_key=request.idempotency_key,
             )
+            now = self._runtime.clock()
+            if record is not None and record.expires_at <= now:
+                await self._session.delete(record)
+                await self._session.flush()
+                record = None
             if record is None:
-                log_info(
-                    logger,
-                    ("source_intake_idempotency_acquired record_id=%s operation=%s"),
-                    record_id,
-                    request.operation,
+                record_id = self._runtime.uuid_factory()
+                record = await self._insert_in_flight(
+                    request=request,
+                    record_id=record_id,
+                    now=now,
                 )
-                self._record_acquire_metrics(started_at, "acquired")
-                return Acquired(record_id)
-        outcome = _idempotency_outcome_for_record(record, request.body_hash)
-        outcome_label = _outcome_metric_label(outcome)
-        log_info(
-            logger,
-            ("source_intake_idempotency_outcome outcome=%s operation=%s"),
-            outcome_label,
-            request.operation,
-        )
-        self._record_acquire_metrics(started_at, outcome_label)
-        return outcome
+                if record is None:
+                    log_info(
+                        logger,
+                        (
+                            "source_intake_idempotency_acquired "
+                            "record_id=%s operation=%s"
+                        ),
+                        record_id,
+                        request.operation,
+                    )
+                    self._record_acquire_metrics(started_at, "acquired")
+                    span.set_attribute("outcome", "acquired")
+                    return Acquired(record_id)
+            outcome = _idempotency_outcome_for_record(record, request.body_hash)
+            outcome_label = _outcome_metric_label(outcome)
+            log_info(
+                logger,
+                ("source_intake_idempotency_outcome outcome=%s operation=%s"),
+                outcome_label,
+                request.operation,
+            )
+            self._record_acquire_metrics(started_at, outcome_label)
+            span.set_attribute("outcome", outcome_label)
+            return outcome
 
     def _record_acquire_metrics(self, started_at: float, outcome: str) -> None:
         """Record bounded idempotency acquire metrics."""

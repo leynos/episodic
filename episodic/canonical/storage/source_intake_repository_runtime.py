@@ -17,11 +17,11 @@ import dataclasses as dc
 import uuid
 from typing import TYPE_CHECKING  # ruff: ignore[banned-import-from]  # Review requires this import form.
 
-from episodic.observability import NoopMetrics, PerfCounterClock
+from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
 from episodic.runtime_providers import Clock, UuidFactory, utc_now
 
 if TYPE_CHECKING:
-    from episodic.observability import MetricsPort, MonotonicClockPort
+    from episodic.observability import MetricsPort, MonotonicClockPort, TracerPort
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -38,12 +38,15 @@ class SourceIntakeStorageRuntime:
         Sink for source-intake repository metrics.
     monotonic_clock : MonotonicClockPort
         Provider for monotonic timing measurements.
+    tracer : TracerPort
+        Sink for idempotency repository spans.
     """
 
     clock: Clock
     uuid_factory: UuidFactory
     metrics: MetricsPort
     monotonic_clock: MonotonicClockPort
+    tracer: TracerPort = dc.field(default_factory=NoopTracer)
 
 
 def _new_uuid() -> uuid.UUID:
@@ -56,6 +59,7 @@ def source_intake_storage_runtime(
     *,
     metrics: MetricsPort | None = None,
     monotonic_clock: MonotonicClockPort | None = None,
+    tracer: TracerPort | None = None,
 ) -> SourceIntakeStorageRuntime:
     """Build SQLAlchemy source-intake providers with production defaults.
 
@@ -67,6 +71,8 @@ def source_intake_storage_runtime(
         Metrics sink, defaulting to ``NoopMetrics``.
     monotonic_clock : MonotonicClockPort | None, optional
         Monotonic clock, defaulting to ``PerfCounterClock``.
+    tracer : TracerPort | None, optional
+        Tracing sink, defaulting to ``NoopTracer``.
 
     Returns
     -------
@@ -76,6 +82,7 @@ def source_intake_storage_runtime(
     if runtime is not None:
         return runtime
     return SourceIntakeStorageRuntime(
+        tracer=NoopTracer() if tracer is None else tracer,
         clock=utc_now,
         uuid_factory=_new_uuid,
         metrics=NoopMetrics() if metrics is None else metrics,

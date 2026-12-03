@@ -30,6 +30,7 @@ from episodic.llm.openai_adapter import (
 from episodic.observability import (
     NoopMetrics,
     NoopTracer,
+    OpenTelemetryTracer,
     configure_structured_observability,
 )
 
@@ -292,9 +293,10 @@ def _psycopg_connection_kwargs(url: URL) -> PsycopgConnectKwargs:
 
 def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Composition root wiring.
     """Build the Falcon ASGI service from environment configuration."""
-    metrics, tracer = configure_structured_observability(
+    metrics, local_tracer = configure_structured_observability(
         os.environ.get("EPISODIC_LOG_LEVEL")
     )
+    tracer = OpenTelemetryTracer(local_tracer)
     monotonic_clock = PerfCounterClock()
     config = _load_runtime_config()
     database_probe, uow_factory, shutdown_hook = _build_database_probe(

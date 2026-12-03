@@ -23,6 +23,7 @@ from episodic.api.source_idempotency import (
 from episodic.canonical.idempotency import Acquired, IdempotencyAcquireRequest
 from episodic.canonical.storage import FilesystemObjectStore, SqlAlchemyUnitOfWork
 from episodic.canonical.storage.source_intake_models import IdempotencyRecordModel
+from episodic.observability import NoopTracer
 from tests.fixtures.api import build_api_dependencies
 
 if typ.TYPE_CHECKING:
@@ -259,6 +260,7 @@ async def _acquire_and_run_failing_work(
             lambda: SqlAlchemyUnitOfWork(session_factory),
             outcome,
             failing_work,
+            span=NoopTracer().start_span("test", attributes={}),
         )
     return outcome
 

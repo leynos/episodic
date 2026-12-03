@@ -155,12 +155,17 @@ Required metrics:
 
 Required trace spans:
 
-- `source_intake.upload.register` wraps metadata validation, stream hashing,
-  object-store write, upload-row persistence, and idempotency completion.
+- `source_intake.idempotency.request` wraps acquisition, work, and completion
+  or failure cleanup at the HTTP adapter.
+- `source_intake.upload.register` wraps metadata validation, hashing, and
+  upload persistence. The `source_intake.upload.commit_pending` and
+  `source_intake.upload.commit_ready` spans cover the two database phases.
 - `source_intake.object_store.put`, `source_intake.object_store.open`, and
   `source_intake.object_store.delete` wrap the storage adapter boundary.
 - `source_intake.idempotency.acquire` and
   `source_intake.idempotency.complete` wrap idempotency-store calls.
+  `source_intake.idempotency.insert_in_flight` covers the insert attempt within
+  acquire.
 - `source_intake.ingestion_job.create` and
   `source_intake.ingestion_job.attach_source` wrap job and source-attachment
   service operations.
