@@ -104,9 +104,9 @@ class PrometheusOrchestrationMetrics:
     def _observe(self, name: str, value: float, labels: cabc.Mapping[str, str]) -> None:
         """Update only a registered series with a finite, non-negative value."""
         family = _FAMILIES[name]
-        if labels.keys() != set(family.label_names) or not (
-            math.isfinite(value) and value >= 0
-        ):
+        is_measurable = math.isfinite(value) and value >= 0
+        has_registered_labels = labels.keys() == set(family.label_names)
+        if not (is_measurable and has_registered_labels):
             return
         key = tuple(labels[label] for label in family.label_names)
         with self._lock:
