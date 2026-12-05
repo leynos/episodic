@@ -4,8 +4,9 @@ This ExecPlan is a living document. Keep Constraints, Tolerances, Risks,
 Progress, Surprises & discoveries, Decision log, Outcomes & retrospective,
 Conformance basis, and Verification plan current throughout delivery.
 
-Status: COMPLETE (2026-11-29). Delivered through EP-M1 to EP-M4; see Outcomes &
-retrospective for the evidence ledger.
+Status: COMPLETE (2026-11-29); revalidated after merging main's QA-gated mode
+on 2026-12-05. Delivered through EP-M1 to EP-M4; see Outcomes & retrospective
+for the evidence ledger.
 
 ## Purpose / big picture
 
@@ -132,6 +133,21 @@ instructions.
       ADR-033 status, the documentation index, and roadmap item 2.6.3 are
       updated; the live Vidai Mock regeneration scenarios and the opt-in
       PostgreSQL 17 concurrency tests are recorded below.
+- [x] (2026-12-05) Merged `origin/main` at `5d3f84c9` (roadmap 4.4.1,
+      QA-gated mode). The merge adopts main's claim tokens, terminal-claim
+      checks, expected-status conditional updates, and two-phase body
+      parsing, while keeping this plan's durable-key reuse, process-local
+      offer registry, bounded body reader, and actor-scoped collection.
+      Launch-failure recording now delegates to the shared
+      `record_launch_failure` path so a claimed `RUNNING` run is never
+      overwritten.
+- [x] (2026-12-05) Restored the 400-line ceiling after the merge by
+      extracting the SQL and in-memory event-log operations into
+      `generation_run_event_log.py` mixins and splitting the offer-release
+      tests into their own module. The duplication allow list was reconciled
+      to the post-merge families: stale entries from both branches were
+      removed and the annotation-only import-block families were renamed to
+      their actual members.
 
 ## Surprises & discoveries
 
@@ -181,6 +197,18 @@ adapter simplification reduced the number of ranked families above it.
 ADR-024 explicitly limits py-pglite concurrency evidence. Existing storage
 helpers also emit some metrics before commit; new REST success spans must be
 emitted only after commit and must not imply those counters are commit counts.
+
+2026-12-05, merge revalidation: the merged tree's single-process `make test`
+repeatedly exhausted the session-scoped py-pglite WebAssembly server after
+about ten minutes (2,861-2,862 passed, then `psycopg.errors.OutOfMemory` at
+91-94%, with 65-66 DB-fixture setup errors cascading from the shutdown). The
+same 2,900 collected tests pass as three disjoint fresh-process chunks (2,889
+passed, 11 skipped, 0 failed, 0 errors), and the 66 tests errored by the
+exhausted server pass on their own in 27 seconds. One launcher-ownership
+concurrency case failed during a 36-minute run at host load average above 20
+and wedged the shared backend; it passes standalone in 5.7 seconds. The
+single-process failure is a harness capacity limit, not a code regression, and
+the chunked run is recorded as the local evidence for this tree.
 
 ## Decision log
 
@@ -263,6 +291,20 @@ cap from 45 to 85, and raise the per-milestone ceiling from 1,500 to 2,500
 lines. This is recorded for reviewer acceptance and does not alter an approved
 architectural decision.
 
+2026-12-05, merge-reconciliation tolerance escalation: the 9,300-line proposal
+above is superseded. Against the live target `5d3f84c9`, excluding this
+ExecPlan, the merged diff adds 10,379 net lines across 88 files (11,254
+insertions, 875 deletions). The increase over the pre-merge 9,166 is main's
+QA-gated generation-run mode: the merge adopts its claim tokens, terminal-claim
+checks, expected-status conditional updates, QA-status transitions, two-phase
+body parsing, and its tests, and reconciles them with this plan's durable reuse
+and scheduling paths in the same resources and adapters. The three extracted
+event-log modules and the split offer-release test module raise the file count
+by three without adding responsibilities; they exist to keep every module under
+the 400-line ceiling after the merge. Proposed change: raise the
+whole-implementation ceiling from 9,300 to 10,400 net added lines and the file
+cap from 85 to 90, retaining the 2,500-line per-milestone ceiling.
+
 These proposed decisions are recorded in
 [ADR-033](../adrs/adr-0033-generation-run-rest-completion.md) and signposted
 from the API and system designs. They become approved design when this plan is
@@ -342,6 +384,12 @@ through the scrutineer role, with logs under `/tmp`:
 - EP-M2: 2172 passed, 1 skipped; both Vidai Mock regeneration scenarios passed.
 - EP-M3: 2196 passed, 3 skipped (2 PostgreSQL opt-in, 1 Docker); the PostgreSQL
   pair was separately run and passed with a disposable database.
+- 2026-12-05 merge revalidation on `a627023b` (main `5d3f84c9` merged):
+  `make check-fmt`, `make lint` (all eleven stages, including duplication with
+  181 reasoned exceptions, Pylint 10.00/10, df12-pylint, C9112, and ambrleaks),
+  `make typecheck`, `make markdownlint`, `make nixie`, and `make spelling` pass.
+  `make test` passes as three fresh-process chunks: 2,889 passed, 11 skipped,
+  0 failed, 0 errors.
 
 ### Retrospective
 

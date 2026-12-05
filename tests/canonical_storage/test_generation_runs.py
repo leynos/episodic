@@ -41,6 +41,17 @@ if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
+from episodic.canonical.generation_claim import ExecutionClaim
+
+"""Generation-run SQLAlchemy adapter contract tests.
+These tests exercise durable generation-run and event-log persistence through
+`SqlAlchemyUnitOfWork.generation_runs` and the concrete
+event sequence allocation, terminal immutability, and transaction rollback.
+"""
+if typ.TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+
 @pytest.mark.asyncio
 async def test_generation_run_store_satisfies_run_and_event_ports(
     session_factory: async_sessionmaker[AsyncSession],
@@ -257,18 +268,22 @@ async def test_generation_run_store_claims_pending_run_once(
     async with SqlAlchemyUnitOfWork(session_factory) as first_uow:
         claimed = await first_uow.generation_runs.claim_run_for_execution(
             run.id,
-            current_node="draft",
-            started_at=NOW,
-            lease_expires_at=lease_expires_at,
+            ExecutionClaim(
+                current_node="draft",
+                started_at=NOW,
+                lease_expires_at=lease_expires_at,
+            ),
         )
         await first_uow.commit()
 
     async with SqlAlchemyUnitOfWork(session_factory) as second_uow:
         lost = await second_uow.generation_runs.claim_run_for_execution(
             run.id,
-            current_node="draft",
-            started_at=NOW,
-            lease_expires_at=lease_expires_at,
+            ExecutionClaim(
+                current_node="draft",
+                started_at=NOW,
+                lease_expires_at=lease_expires_at,
+            ),
         )
 
     assert claimed is not None, f"expected run {run.id} to be claimed, got {claimed!r}"

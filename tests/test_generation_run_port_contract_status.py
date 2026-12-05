@@ -10,6 +10,7 @@ import pytest
 
 from episodic.canonical.adapters.generation_runs import InMemoryGenerationRunStore
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.generation_claim import ExecutionClaim
 from episodic.canonical.generation_run_errors import RunStatusConflict
 from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
 from tests.test_generation_run_port_contract import make_generation_run
@@ -24,9 +25,11 @@ async def test_update_run_status_enforces_expected_status() -> None:
     run = await store.create_run(make_generation_run())
     claimed = await store.claim_run_for_execution(
         run.id,
-        current_node="draft",
-        started_at=NOW,
-        lease_expires_at=None,
+        ExecutionClaim(
+            current_node="draft",
+            started_at=NOW,
+            lease_expires_at=None,
+        ),
     )
     assert claimed is not None, "the pending run must be claimable"
 

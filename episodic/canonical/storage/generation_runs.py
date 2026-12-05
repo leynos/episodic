@@ -6,11 +6,9 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
 from episodic.canonical.domain import (
-    GenerationEvent,
     GenerationRun,
     GenerationRunStatus,
-    JsonMapping,
-    _validate_terminal_run_lifecycle,
+    apply_status_update,
 )
 from episodic.canonical.generation_run_errors import (
     RunAlreadyTerminal,
@@ -19,17 +17,19 @@ from episodic.canonical.generation_run_errors import (
 )
 from episodic.canonical.generation_run_ports import (
     NO_RUN_FILTERS,
+    GenerationRunStatusUpdate,
     RunFilters,
-    event_page_minimum_sequence,
 )
+from episodic.canonical.generation_run_terminal_claim import require_terminal_claim
 from episodic.canonical.pagination import validate_page_bounds
 from episodic.logging import log_event as _log_event
 
+from .generation_run_event_log import SqlAlchemyGenerationRunEventLogMixin
 from .generation_run_lease_reclamation import (
     GenerationRunLeaseReclamationMixin,
 )
-from .generation_run_mappers import event_from_record, run_from_record, run_to_record
-from .generation_run_models import GenerationEventRecord, GenerationRunRecord
+from .generation_run_mappers import run_from_record, run_to_record
+from .generation_run_models import GenerationRunRecord
 from .generation_run_queries import (
     filtered_run_query,
     run_by_idempotency_key_query,
@@ -38,22 +38,21 @@ from .generation_run_queries import (
 from .generation_run_storage_runtime import generation_run_storage_runtime
 
 if typ.TYPE_CHECKING:
-    import datetime as dt
     import uuid
 
     from sqlalchemy.engine import CursorResult
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from episodic.canonical.generation_run_ports import (
-        EventSeq,
-        GenerationRunStatusUpdate,
-    )
+    from episodic.canonical.generation_claim import ExecutionClaim
     from episodic.canonical.storage.generation_run_storage_runtime import (
         GenerationRunStorageRuntime,
     )
 
 
-class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
+class SqlAlchemyGenerationRunStore(
+    GenerationRunLeaseReclamationMixin,
+    SqlAlchemyGenerationRunEventLogMixin,
+):
     """Durable generation-run repository and event-log adapter.
 
     The expired-lease reclamation transaction is composed in from
@@ -63,7 +62,7 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
 
     def __init__(
         self,
-        session: "AsyncSession",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+        session: AsyncSession,
         *,
         runtime: GenerationRunStorageRuntime | None = None,
     ) -> None:
@@ -89,9 +88,8 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
                 .select(GenerationRunRecord)
                 .where(GenerationRunRecord.id == run_id)
                 .with_for_update()
-                # The lock is only meaningful if the identity map is
-                # refreshed: a caller that already loaded this run would
-                # otherwise decide terminal status from a stale copy.
+                # Refresh an identity-mapped row: a stale copy could hide a
+                # claim or a terminal status.
                 .execution_options(populate_existing=True)
             )
             record = result.scalar_one_or_none()
@@ -214,23 +212,34 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
         *,
         update: GenerationRunStatusUpdate,
     ) -> GenerationRun:
-        """Update lifecycle fields for a run."""
+        """Update lifecycle fields for a run.
+
+        A conditional update checks ``expected_status`` under the row lock. A
+        terminal transition must also name the claim that owns the run: the
+        stored ``claim_token`` is compared inside the same locked transaction,
+        so a caller cannot terminate a run another invocation claimed.
+
+        Returns
+        -------
+        GenerationRun
+            The updated run. A stale conditional status raises
+            ``RunStatusConflict``; a terminal transition that omits the token,
+            or names another claim, raises ``RunClaimMismatch``.
+        """
         record = await self._require_mutable_run(run_id, lock=True)
         require_expected_status(
             run_id,
             current=record.status,
             expected=update.expected_status,
         )
-        _validate_terminal_run_lifecycle(
-            status=update.status,
-            current_node=update.current_node,
-            ended_at=update.ended_at,
-        )
-        record.status = update.status
-        record.current_node = update.current_node
-        record.ended_at = update.ended_at
-        record.error_message = update.error_message
-        record.error_category = update.error_category
+        require_terminal_claim(run_id, update, record.claim_token)
+        resolved = apply_status_update(run_from_record(record), update)
+        record.status = resolved.status
+        record.current_node = resolved.current_node
+        record.ended_at = resolved.ended_at
+        record.error_message = resolved.error_message
+        record.error_category = resolved.error_category
+        record.qa_status = resolved.qa_status
         record.updated_at = self._runtime.clock()
         await self._session.flush()
         await self._session.refresh(record)
@@ -246,10 +255,7 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
     async def claim_run_for_execution(
         self,
         run_id: uuid.UUID,
-        *,
-        current_node: str | None,
-        started_at: dt.datetime,
-        lease_expires_at: dt.datetime | None,
+        claim: ExecutionClaim,
     ) -> GenerationRun | None:
         """Atomically move a pending run to running, or return None if lost."""
         now = self._runtime.clock()
@@ -262,9 +268,10 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
             )
             .values(
                 status=GenerationRunStatus.RUNNING,
-                current_node=current_node,
-                started_at=started_at,
-                lease_expires_at=lease_expires_at,
+                current_node=claim.current_node,
+                started_at=claim.started_at,
+                lease_expires_at=claim.lease_expires_at,
+                claim_token=claim.claim_token,
                 updated_at=now,
             )
         )
@@ -277,9 +284,9 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
                 "info",
                 "sql_generation_run_store.claim_run",
                 run_id=str(run_id),
-                current_node=current_node,
-                lease_expires_at=lease_expires_at.isoformat()
-                if lease_expires_at is not None
+                current_node=claim.current_node,
+                lease_expires_at=claim.lease_expires_at.isoformat()
+                if claim.lease_expires_at is not None
                 else None,
             )
             return run_from_record(record)
@@ -308,92 +315,7 @@ class SqlAlchemyGenerationRunStore(GenerationRunLeaseReclamationMixin):
         )
         return None
 
-    async def append_event(
-        self,
-        run_id: uuid.UUID,
-        *,
-        kind: str,
-        payload: JsonMapping,
-        occurred_at: dt.datetime | None = None,
-    ) -> GenerationEvent:
-        """Append an event with an adapter-allocated sequence."""
-        await self._require_mutable_run(run_id, lock=True)
-        now = self._runtime.clock()
-        max_seq = await self._session.scalar(
-            sa.select(sa.func.max(GenerationEventRecord.seq)).where(
-                GenerationEventRecord.generation_run_id == run_id
-            )
-        )
-        record = GenerationEventRecord(
-            id=self._runtime.uuid_factory(),
-            generation_run_id=run_id,
-            seq=(max_seq or 0) + 1,
-            kind=kind,
-            payload=payload,
-            occurred_at=occurred_at or now,
-            created_at=now,
-        )
-        self._session.add(record)
-        await self._session.flush()
-        await self._session.refresh(record)
-        _log_event(
-            "info",
-            "sql_generation_run_store.append_event",
-            run_id=str(run_id),
-            event_id=str(record.id),
-            seq=record.seq,
-            kind=kind,
-        )
-        return event_from_record(record)
-
-    async def list_events(
-        self,
-        run_id: uuid.UUID,
-        *,
-        after_seq: EventSeq | None = None,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> tuple[GenerationEvent, ...]:
-        """List events for a run after an optional sequence cursor."""
-        minimum_seq = event_page_minimum_sequence(
-            after_seq=after_seq,
-            limit=limit,
-            offset=offset,
-        )
-        if await self._get_record(run_id) is None:
-            raise RunNotFound(run_id)
-        with self._session.no_autoflush:
-            result = await self._session.execute(
-                sa
-                .select(GenerationEventRecord)
-                .where(
-                    GenerationEventRecord.generation_run_id == run_id,
-                    GenerationEventRecord.seq > minimum_seq,
-                )
-                .order_by(GenerationEventRecord.seq)
-                .limit(limit)
-                .offset(offset)
-            )
-        return tuple(event_from_record(record) for record in result.scalars())
-
-    async def count_events(
-        self,
-        run_id: uuid.UUID,
-        *,
-        after_seq: EventSeq | None = None,
-    ) -> int:
-        """Count events for a run after an optional sequence cursor."""
-        if await self._get_record(run_id) is None:
-            raise RunNotFound(run_id)
-        minimum_seq = int(after_seq) if after_seq is not None else 0
-        with self._session.no_autoflush:
-            count = await self._session.scalar(
-                sa
-                .select(sa.func.count())
-                .select_from(GenerationEventRecord)
-                .where(
-                    GenerationEventRecord.generation_run_id == run_id,
-                    GenerationEventRecord.seq > minimum_seq,
-                )
-            )
-        return typ.cast("int", count)
+    async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the token of the claim that owns a run, if any."""
+        record = await self._get_record(run_id)
+        return None if record is None else record.claim_token

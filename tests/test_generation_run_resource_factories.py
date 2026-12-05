@@ -30,6 +30,12 @@ if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
+"""Deterministic factory seams for generation-run HTTP resource creation."""
+if typ.TYPE_CHECKING:
+    from httpx._transports.asgi import _ASGIApp
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+
 @pytest.mark.asyncio
 async def test_generation_run_resource_uses_injected_factories(
     session_factory: async_sessionmaker[AsyncSession],

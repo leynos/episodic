@@ -25,6 +25,7 @@ from episodic.api.request_body import read_bounded_json
 from episodic.api.resources.generation_runs_create_support import (
     _CreateGenerationRun,
     _parse_create_request,
+    _validate_quality_request,
     episode_create_body_hash,
     reject_unknown_create_fields,
     require_bounded_create_body,
@@ -44,6 +45,7 @@ from episodic.api.source_idempotency import (
     run_idempotent,
 )
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
+from episodic.canonical.generation_quality import QualityMode
 from episodic.generation.episode_run_commands import (
     EpisodeRunCommandService,
     RunCommandDependencies,
@@ -324,7 +326,12 @@ async def _parse_episode_create(
         payload = require_payload_dict(await read_bounded_json(req))
         require_bounded_create_body(payload)
         reject_unknown_create_fields(payload)
-        return parsed, _parse_create_request(payload)
+        request = _parse_create_request(payload)
+        return parsed, _validate_quality_request(
+            request,
+            payload,
+            frozenset({QualityMode.DRAFT_WITHOUT_QA}),
+        )
     except falcon.HTTPError:
         span.set_attribute("outcome", "rejected")
         span.set_attribute("failure_category", "invalid_input")
@@ -342,7 +349,7 @@ def _build_command(
         episode_id=episode_id,
         actor=actor,
         idempotency_key=req.get_header("Idempotency-Key") or "",
-        skip_qa_rationale=request.skip_qa_rationale,
+        skip_qa_rationale=typ.cast("str", request.skip_qa_rationale),
         configuration=request.configuration,
         budget_snapshot=request.budget_snapshot,
     )

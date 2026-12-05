@@ -13,8 +13,10 @@ import pytest
 
 from episodic.api.resources.generation_runs_create_support import (
     _parse_create_request,
+    _validate_quality_request,
     episode_create_body_hash,
 )
+from episodic.canonical.generation_quality import QualityMode
 from episodic.canonical.idempotency import IdempotencyAcquireRequest
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.generation_run_models import GenerationRunRecord
@@ -179,7 +181,13 @@ async def test_in_flight_request_is_reported_without_creating_a_run(
 ) -> None:
     """An identical request still in flight is a 409, not a second run."""
     seeded = await seed_regenerable_episode(session_factory)
-    request = _parse_create_request(episode_payload())
+    payload = episode_payload()
+    request = _parse_create_request(payload)
+    request = _validate_quality_request(
+        request,
+        payload,
+        frozenset({QualityMode.DRAFT_WITHOUT_QA}),
+    )
     async with SqlAlchemyUnitOfWork(session_factory) as uow:
         await uow.idempotency.acquire(
             request=IdempotencyAcquireRequest(

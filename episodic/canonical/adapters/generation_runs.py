@@ -5,15 +5,19 @@ import bisect
 import collections.abc as cabc
 import dataclasses as dc
 import datetime as dt
-import uuid
+import typing as typ
 
+from episodic.canonical.adapters.generation_run_claim_store import (
+    InMemoryClaimTokens,
+    claimed_run,
+    log_claim,
+)
 from episodic.canonical.domain import (
     Checkpoint,
     GenerationEvent,
     GenerationRun,
     GenerationRunStatus,
-    JsonMapping,
-    _validate_terminal_run_lifecycle,
+    apply_status_update,
 )
 from episodic.canonical.generation_run_errors import (
     RunAlreadyTerminal,
@@ -22,27 +26,32 @@ from episodic.canonical.generation_run_errors import (
 )
 from episodic.canonical.generation_run_ports import (
     NO_RUN_FILTERS,
-    EventSeq,
     GenerationRunStatusUpdate,
     RunFilters,
-    event_page_minimum_sequence,
-    event_seq,
 )
+from episodic.canonical.generation_run_terminal_claim import require_terminal_claim
 from episodic.canonical.pagination import validate_page_bounds
 from episodic.logging import log_event as _log_event
 from episodic.runtime_providers import utc_now
 
 from .generation_checkpoints import InMemoryGenerationCheckpointMixin
+from .generation_run_event_log import InMemoryGenerationRunEventLogMixin
 from .generation_run_lease_reclamation import (
     InMemoryGenerationRunLeaseReclamationMixin,
 )
 
 type TimeProvider = cabc.Callable[[], dt.datetime]
 
+if typ.TYPE_CHECKING:
+    import uuid
+
+    from episodic.canonical.generation_claim import ExecutionClaim
+
 
 @dc.dataclass(slots=True)
 class InMemoryGenerationRunStore(
     InMemoryGenerationCheckpointMixin,
+    InMemoryGenerationRunEventLogMixin,
     InMemoryGenerationRunLeaseReclamationMixin,
 ):
     """In-memory reference adapter for the composite generation-run port."""
@@ -58,6 +67,7 @@ class InMemoryGenerationRunStore(
         default_factory=dict
     )
     _lock: asyncio.Lock = dc.field(default_factory=asyncio.Lock)
+    _claim_tokens: InMemoryClaimTokens = dc.field(default_factory=InMemoryClaimTokens)
 
     def _require_mutable_run(
         self,
@@ -90,22 +100,6 @@ class InMemoryGenerationRunStore(
             if (actor is None or self._runs[run_id].actor == actor)
             and (status is None or self._runs[run_id].status is status)
         ]
-
-    def _event_page_for_run(
-        self,
-        run_id: uuid.UUID,
-        *,
-        minimum_seq: int,
-        limit: int,
-        offset: int,
-    ) -> tuple[GenerationEvent, ...]:
-        """Return one in-memory event page for an existing run."""
-        if run_id not in self._runs:
-            raise RunNotFound(run_id)
-        events = tuple(
-            event for event in self._events.get(run_id, []) if event.seq > minimum_seq
-        )
-        return events[offset : offset + limit]
 
     async def create_run(
         self,
@@ -167,6 +161,13 @@ class InMemoryGenerationRunStore(
             existing_id = self._idempotency_keys.get((principal_id, idempotency_key))
             return None if existing_id is None else self._runs.get(existing_id)
 
+    async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the token of the claim that owns a run, if any."""
+        async with self._lock:
+            return self._claim_tokens.tokens.get(run_id)
+
+    # pylint: disable-next=too-many-arguments  # Port signature is fixed.
+
     async def list_runs(
         self,
         episode_id: uuid.UUID,
@@ -207,7 +208,19 @@ class InMemoryGenerationRunStore(
         *,
         update: GenerationRunStatusUpdate,
     ) -> GenerationRun:
-        """Update lifecycle fields for a run."""
+        """Update lifecycle fields for a run.
+
+        A conditional update checks ``expected_status`` under the adapter lock.
+        A terminal transition must also name the run's stored claim token,
+        compared here under the same lock, matching the SQL adapter.
+
+        Returns
+        -------
+        GenerationRun
+            The updated run. A stale conditional status raises
+            ``RunStatusConflict``; terminating a claimed run without its token
+            raises ``RunClaimMismatch``.
+        """
         async with self._lock:
             run = self._require_mutable_run(
                 run_id,
@@ -230,18 +243,13 @@ class InMemoryGenerationRunStore(
                 current=run.status,
                 expected=update.expected_status,
             )
-            _validate_terminal_run_lifecycle(
-                status=update.status,
-                current_node=update.current_node,
-                ended_at=update.ended_at,
+            require_terminal_claim(
+                run_id,
+                update,
+                self._claim_tokens.tokens.get(run_id),
             )
             updated = dc.replace(
-                run,
-                status=update.status,
-                current_node=update.current_node,
-                ended_at=update.ended_at,
-                error_message=update.error_message,
-                error_category=update.error_category,
+                apply_status_update(run, update),
                 updated_at=self.time_provider(),
             )
             self._runs[run_id] = updated
@@ -255,14 +263,10 @@ class InMemoryGenerationRunStore(
             )
             return updated
 
-    # pylint: disable-next=too-many-arguments  # Port signature is fixed.
     async def claim_run_for_execution(
         self,
         run_id: uuid.UUID,
-        *,
-        current_node: str | None,
-        started_at: dt.datetime,
-        lease_expires_at: dt.datetime | None,
+        claim: ExecutionClaim,
     ) -> GenerationRun | None:
         """Atomically claim a pending run for execution.
 
@@ -294,107 +298,8 @@ class InMemoryGenerationRunStore(
                     status=run.status.value,
                 )
                 return None
-            updated = dc.replace(
-                run,
-                status=GenerationRunStatus.RUNNING,
-                current_node=current_node,
-                started_at=started_at,
-                updated_at=self.time_provider(),
-            )
+            updated = claimed_run(run, claim, updated_at=self.time_provider())
             self._runs[run_id] = updated
-            _log_event(
-                "info",
-                "generation_run_store.claim_run",
-                run_id=str(run_id),
-                current_node=current_node,
-                lease_expires_at=lease_expires_at.isoformat()
-                if lease_expires_at is not None
-                else None,
-            )
+            self._claim_tokens.record(run_id, claim)
+            log_claim(run_id, claim)
             return updated
-
-    # pylint: disable-next=too-many-arguments  # Port signature is fixed.
-    async def append_event(
-        self,
-        run_id: uuid.UUID,
-        *,
-        kind: str,
-        payload: JsonMapping,
-        occurred_at: dt.datetime | None = None,
-    ) -> GenerationEvent:
-        """Append an event with an adapter-allocated sequence."""
-        async with self._lock:
-            self._require_mutable_run(
-                run_id,
-                on_missing=lambda: _log_event(
-                    "warning",
-                    "generation_run_store.append_event_missing_run",
-                    run_id=str(run_id),
-                    kind=kind,
-                ),
-                on_terminal=lambda run: _log_event(
-                    "warning",
-                    "generation_run_store.append_event_terminal_run",
-                    run_id=str(run_id),
-                    status=run.status.value,
-                    kind=kind,
-                ),
-            )
-            events = self._events.setdefault(run_id, [])
-            now = self.time_provider()
-            event = GenerationEvent(
-                id=uuid.uuid7(),
-                generation_run_id=run_id,
-                seq=event_seq(len(events) + 1),
-                kind=kind,
-                payload=payload,
-                created_at=now,
-                occurred_at=occurred_at or now,
-            )
-            events.append(event)
-            _log_event(
-                "info",
-                "generation_run_store.append_event",
-                run_id=str(run_id),
-                event_id=str(event.id),
-                seq=int(event.seq),
-                kind=kind,
-            )
-            return event
-
-    async def list_events(
-        self,
-        run_id: uuid.UUID,
-        *,
-        after_seq: EventSeq | None = None,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> tuple[GenerationEvent, ...]:
-        """List events for a run after an optional sequence cursor."""
-        minimum_seq = event_page_minimum_sequence(
-            after_seq=after_seq,
-            limit=limit,
-            offset=offset,
-        )
-        async with self._lock:
-            return self._event_page_for_run(
-                run_id,
-                minimum_seq=minimum_seq,
-                limit=limit,
-                offset=offset,
-            )
-
-    async def count_events(
-        self,
-        run_id: uuid.UUID,
-        *,
-        after_seq: EventSeq | None = None,
-    ) -> int:
-        """Count events for a run after an optional sequence cursor."""
-        async with self._lock:
-            if run_id not in self._runs:
-                raise RunNotFound(run_id)
-            minimum_seq = int(after_seq) if after_seq is not None else 0
-            return sum(
-                event.seq > minimum_seq for event in self._events.get(run_id, [])
-            )

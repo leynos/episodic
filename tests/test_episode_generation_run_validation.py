@@ -14,6 +14,7 @@ import pytest
 from episodic.api.generation_serializers import serialize_generation_run
 from episodic.api.resources.generation_runs_create_support import (
     _parse_create_request,
+    _validate_quality_request,
 )
 from episodic.api.source_idempotency import IdempotentResponse, _encode_outcome
 from episodic.canonical.domain import GenerationRunStatus, IntakeState
@@ -254,6 +255,11 @@ _BUDGET_NOW = dt.datetime(2026, 8, 8, 9, 0, tzinfo=dt.UTC)
 def _encoded_outcome_size(payload: dict[str, object]) -> tuple[int, int]:
     """Return the canonical request and stored outcome sizes for a payload."""
     request = _parse_create_request(payload)
+    request = _validate_quality_request(
+        request,
+        payload,
+        frozenset({QualityMode.DRAFT_WITHOUT_QA}),
+    )
     run = GenerationRun(
         id=_BUDGET_RUN_ID,
         episode_id=_BUDGET_EPISODE_ID,

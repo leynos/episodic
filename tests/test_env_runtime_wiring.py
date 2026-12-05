@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 import tests.test_http_service_scaffold_support as scaffold_support
+from episodic.observability import NoopValueMetrics, PerfCounterClock
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -101,6 +102,7 @@ async def test_build_generation_launcher_wires_cost_recorder(
         _build_generation_launcher,
         _GenerationLauncherRuntime,
     )
+    from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
     from episodic.canonical.storage import SqlAlchemyUnitOfWork
     from episodic.cost.recorder import CostRecorder
     from episodic.generation import (
@@ -108,6 +110,7 @@ async def test_build_generation_launcher_wires_cost_recorder(
         InProcessGenerationRunLauncher,
     )
     from episodic.observability import StructuredLogMetrics, StructuredLogTracer
+    from episodic.orchestration import LangGraphContentGenerationGraph
 
     launcher = _build_generation_launcher(
         lambda: SqlAlchemyUnitOfWork(session_factory),
@@ -115,6 +118,11 @@ async def test_build_generation_launcher_wires_cost_recorder(
         _GenerationLauncherRuntime(
             metrics=StructuredLogMetrics(),
             tracer=StructuredLogTracer(),
+            content_graph=LangGraphContentGenerationGraph(
+                QualityEvaluatorSet(()),
+                metrics=NoopValueMetrics(),
+                monotonic_clock=PerfCounterClock(),
+            ),
         ),
         config=RuntimeConfig(
             database_url="postgresql+psycopg://unused",
@@ -351,29 +359,6 @@ async def test_create_app_from_env_runs_shutdown_hooks_during_lifespan(
         {"type": "lifespan.shutdown.complete"},
     ], f"unexpected lifespan events: {sent_events!r}"
     assert shutdown_hook_called, "engine.dispose shutdown hook was not called"
-
-
-def test_runtime_exposes_container_granian_contract() -> None:
-    """Keep container and orchestration code anchored to the HTTP runtime."""
-    from episodic.api import runtime
-
-    module_name, separator, factory_name = runtime.GRANIAN_FACTORY_TARGET.partition(":")
-    assert module_name == "episodic.api.runtime", (
-        f"unexpected Granian module target: {module_name!r}"
-    )
-    assert separator == ":", "Granian factory target must include a ':' separator."
-    assert factory_name == "create_app_from_env", (
-        f"unexpected Granian factory name: {factory_name!r}"
-    )
-    assert getattr(runtime, factory_name) is runtime.create_app_from_env, (
-        "Granian factory target must point at create_app_from_env."
-    )
-    assert runtime.GRANIAN_INTERFACE == "asgi", (
-        f"unexpected Granian interface: {runtime.GRANIAN_INTERFACE!r}"
-    )
-    assert runtime.HTTP_BIND_PORT == 8080, (
-        f"unexpected container HTTP bind port: {runtime.HTTP_BIND_PORT}"
-    )
 
 
 class _UnusedLLMPort:

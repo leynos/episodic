@@ -10,6 +10,7 @@ import pytest
 
 from episodic.api import create_app
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.generation_claim import ExecutionClaim
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.generation import GenerationRunAdmissionError
 from episodic.observability import RecordingTracer
@@ -59,9 +60,11 @@ class _ClaimingLauncher:
         async with SqlAlchemyUnitOfWork(self._session_factory) as uow:
             await uow.generation_runs.claim_run_for_execution(
                 run_id,
-                current_node="draft",
-                started_at=_NOW,
-                lease_expires_at=None,
+                ExecutionClaim(
+                    current_node="draft",
+                    started_at=_NOW,
+                    lease_expires_at=None,
+                ),
             )
             await uow.commit()
         msg = "capacity exhausted"
