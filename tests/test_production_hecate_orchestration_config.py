@@ -18,6 +18,7 @@ EXPECTED_PRODUCTION_ORCHESTRATION_GROUPS = {
     "episodic.orchestration._graph_protocols": "orchestration_nodes",
     "episodic.orchestration._graph_state": "orchestration_nodes",
     "episodic.orchestration._guest_bios_executor": "orchestration",
+    "episodic.orchestration._metrics": "orchestration_nodes",
     "episodic.orchestration._payload_dto": "orchestration_checkpoint",
     "episodic.orchestration._planning_orchestrator": "orchestration",
     "episodic.orchestration._protocols": "orchestration",
@@ -31,6 +32,7 @@ EXPECTED_PRODUCTION_ORCHESTRATION_GROUPS = {
     "episodic.orchestration.generation": "orchestration",
     "episodic.orchestration.langgraph": "orchestration",
     "episodic.orchestration.langgraph_costs": "orchestration",
+    "episodic.orchestration.prometheus": "orchestration",
 }
 
 

@@ -203,6 +203,23 @@ async def _suspend_execute_node(
     return {"suspended_result": suspended_result}
 
 
+async def _load_suspended_checkpoint(
+    checkpoint_port: protocols.CheckpointPort,
+    command: dto.ResumeWorkflowCommand,
+) -> tuple[dto.WorkflowCheckpoint, dto.PlannerResult]:
+    """Load the suspended checkpoint and restore its planner result."""
+    checkpoint = await checkpoint_port.get(command.checkpoint_id)
+    if checkpoint is None:
+        _log_event(
+            "error",
+            "generation_graph.resume.unknown_checkpoint",
+            checkpoint_id=command.checkpoint_id,
+        )
+        msg = f"unknown checkpoint: {command.checkpoint_id}"
+        raise ValueError(msg)
+    return checkpoint, _restore_resume_planner_result(checkpoint.payload)
+
+
 async def resume_generation_orchestration(
     *,
     checkpoint_port: protocols.CheckpointPort,
@@ -257,16 +274,9 @@ async def resume_generation_orchestration(
         checkpoint_id=command.checkpoint_id,
     )
     with _observe_stage(metrics, _Stage.RESUME):
-        checkpoint = await checkpoint_port.get(command.checkpoint_id)
-        if checkpoint is None:
-            _log_event(
-                "error",
-                "generation_graph.resume.unknown_checkpoint",
-                checkpoint_id=command.checkpoint_id,
-            )
-            msg = f"unknown checkpoint: {command.checkpoint_id}"
-            raise ValueError(msg)
-        planner_result = _restore_resume_planner_result(checkpoint.payload)
+        checkpoint, planner_result = await _load_suspended_checkpoint(
+            checkpoint_port, command
+        )
         action_result = await resume_port.resume(command)
         _observe_usage(metrics, _Stage.RESUME, action_result.usage)
         result = build_generation_result(planner_result, (action_result,))
