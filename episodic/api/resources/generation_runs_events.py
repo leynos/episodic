@@ -5,11 +5,14 @@ import typing as typ
 import falcon
 
 from episodic.api.errors import validation_error
-from episodic.api.helpers import parse_uuid
-from episodic.api.resources.generation_runs_errors import _RETRY_AFTER, _run_not_found
-from episodic.api.serializers import (
+from episodic.api.generation_serializers import (
     serialize_generation_event,
     serialize_generation_run,
+)
+from episodic.api.helpers import parse_uuid
+from episodic.api.resources.generation_runs_errors import (
+    _RETRY_AFTER,
+    _run_not_found,
 )
 from episodic.api.source_idempotency import principal_id
 from episodic.canonical.generation_run_errors import RunNotFound
@@ -17,11 +20,28 @@ from episodic.canonical.generation_run_ports import event_seq
 from episodic.observability import NoopTracer
 
 if typ.TYPE_CHECKING:
+    import uuid
+
     from episodic.api.types import UowFactory
-    from episodic.observability import TracerPort
+    from episodic.observability import SpanHandle, TracerPort
 
 _MAX_EVENT_LIMIT = 100
 _DEFAULT_EVENT_LIMIT = 20
+
+
+def _raise_run_not_found(
+    span: SpanHandle,
+    run_id: uuid.UUID,
+    *,
+    cause: BaseException | None = None,
+) -> typ.NoReturn:
+    """Record the run-not-found outcome and raise the shared 404."""
+    span.set_attribute("outcome", "not_found")
+    span.set_attribute("failure_category", "run.not_found")
+    error = _run_not_found(run_id)
+    if cause is None:
+        raise error
+    raise error from cause
 
 
 class GenerationRunResource:
@@ -53,19 +73,11 @@ class GenerationRunResource:
                 raise
             actor = principal_id(req)
             if actor is None:
-                span.set_attribute("outcome", "not_found")
-                span.set_attribute("failure_category", "run.not_found")
-                raise _run_not_found(parsed_run_id)
+                _raise_run_not_found(span, parsed_run_id)
             async with self._uow_factory() as uow:
                 run = await uow.generation_runs.get_run(parsed_run_id)
-            if run is None:
-                span.set_attribute("outcome", "not_found")
-                span.set_attribute("failure_category", "run.not_found")
-                raise _run_not_found(parsed_run_id)
-            if run.actor != actor:
-                span.set_attribute("outcome", "not_found")
-                span.set_attribute("failure_category", "run.not_found")
-                raise _run_not_found(parsed_run_id)
+            if run is None or run.actor != actor:
+                _raise_run_not_found(span, parsed_run_id)
             resp.media = serialize_generation_run(run)
             resp.status = falcon.HTTP_200
             if not run.status.is_terminal():
@@ -115,15 +127,11 @@ class GenerationRunEventsResource:
             )
             actor = principal_id(req)
             if actor is None:
-                span.set_attribute("outcome", "not_found")
-                span.set_attribute("failure_category", "run.not_found")
-                raise _run_not_found(parsed_run_id)
+                _raise_run_not_found(span, parsed_run_id)
             async with self._uow_factory() as uow:
                 run = await uow.generation_runs.get_run(parsed_run_id)
                 if run is None or run.actor != actor:
-                    span.set_attribute("outcome", "not_found")
-                    span.set_attribute("failure_category", "run.not_found")
-                    raise _run_not_found(parsed_run_id)
+                    _raise_run_not_found(span, parsed_run_id)
                 try:
                     events = await uow.generation_runs.list_events(
                         parsed_run_id,
@@ -136,9 +144,7 @@ class GenerationRunEventsResource:
                         after_seq=None if after_seq is None else event_seq(after_seq),
                     )
                 except RunNotFound as exc:
-                    span.set_attribute("outcome", "not_found")
-                    span.set_attribute("failure_category", "run.not_found")
-                    raise _run_not_found(parsed_run_id) from exc
+                    _raise_run_not_found(span, parsed_run_id, cause=exc)
             resp.media = {
                 "items": [serialize_generation_event(event) for event in events],
                 "after_seq": after_seq,

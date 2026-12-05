@@ -14,13 +14,13 @@ import uuid
 import pytest
 
 from episodic.canonical.domain import GenerationRunStatus
-from episodic.canonical.generation_claim import ExecutionClaim
 from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.canonical.generation_run_errors import RunAlreadyTerminal
 from episodic.canonical.generation_run_ports import (
     GenerationEventLog,
     GenerationRunRepository,
     GenerationRunStatusUpdate,
+    RunFilters,
     event_seq,
 )
 from episodic.canonical.storage import (
@@ -37,6 +37,17 @@ from tests.canonical_storage._generation_run_support import (
     persist_generation_run_prerequisites,
 )
 
+if typ.TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+
+from episodic.canonical.generation_claim import ExecutionClaim
+
+"""Generation-run SQLAlchemy adapter contract tests.
+These tests exercise durable generation-run and event-log persistence through
+`SqlAlchemyUnitOfWork.generation_runs` and the concrete
+event sequence allocation, terminal immutability, and transaction rollback.
+"""
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -326,7 +337,7 @@ async def test_generation_run_store_lists_runs_by_episode_status_and_page(
         page = await uow.generation_runs.list_runs(episode_id, limit=1, offset=1)
         running_only = await uow.generation_runs.list_runs(
             episode_id,
-            status=GenerationRunStatus.RUNNING,
+            filters=RunFilters(status=GenerationRunStatus.RUNNING),
         )
 
     assert page == (running,), f"expected second paged run {running.id}, got {page!r}"

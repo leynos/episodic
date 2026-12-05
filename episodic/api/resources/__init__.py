@@ -1,7 +1,8 @@
-"""Falcon resources for canonical profile and template endpoints.
+"""Falcon resources for canonical profile, template, and generation-run endpoints.
 
 This package exposes route adapter classes that translate Falcon request/
-response handling into calls to canonical profile/template services.
+response handling into calls to canonical profile, template, source-intake,
+QA-artefact, and generation-run services.
 
 Resource modules deliberately add no per-handler logs. Unmapped domain errors
 carry detached diagnostics to the shared Falcon error serializer, where the
@@ -17,6 +18,10 @@ Utilities provided
 - Episode template resources:
   ``EpisodeTemplatesResource``, ``EpisodeTemplateResource``,
   ``EpisodeTemplateHistoryResource``
+- Generation-run resources:
+  ``GenerationRunsResource``, ``GenerationRunResource``,
+  ``GenerationRunEventsResource``, ``EpisodeGenerationRunsResource``,
+  ``EpisodeGenerationRunsResourceConfig``, ``GenerationRunCheckpointResource``
 - Reusable reference resources:
   ``ReferenceDocumentsResource``, ``ReferenceDocumentResource``,
   ``ReferenceDocumentRevisionsResource``,
@@ -38,12 +43,17 @@ Examples
 """
 
 from .base import _GetHistoryResourceBase, _GetResourceBase
+from .episode_generation_runs import (
+    EpisodeGenerationRunsResource,
+    EpisodeGenerationRunsResourceConfig,
+)
 from .episode_tei import EpisodeTeiResource
 from .episode_templates import (
     EpisodeTemplateHistoryResource,
     EpisodeTemplateResource,
     EpisodeTemplatesResource,
 )
+from .generation_run_checkpoints import GenerationRunCheckpointResource
 from .generation_runs import (
     GenerationRunEventsResource,
     GenerationRunResource,
@@ -74,11 +84,14 @@ from .source_intake import (
 )
 
 __all__ = [
+    "EpisodeGenerationRunsResource",
+    "EpisodeGenerationRunsResourceConfig",
     "EpisodeQaEvaluationsResource",
     "EpisodeTeiResource",
     "EpisodeTemplateHistoryResource",
     "EpisodeTemplateResource",
     "EpisodeTemplatesResource",
+    "GenerationRunCheckpointResource",
     "GenerationRunEventsResource",
     "GenerationRunResource",
     "GenerationRunsResource",

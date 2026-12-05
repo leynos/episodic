@@ -3,6 +3,10 @@
 import typing as typ
 
 from episodic.canonical.generation_run_errors import CheckpointNotFound, RunNotFound
+from episodic.canonical.generation_run_ports import (
+    NO_RUN_FILTERS,
+    RunFilters,
+)
 
 if typ.TYPE_CHECKING:
     import datetime as dt
@@ -14,7 +18,6 @@ if typ.TYPE_CHECKING:
         CheckpointStatus,
         GenerationEvent,
         GenerationRun,
-        GenerationRunStatus,
         JsonMapping,
     )
     from episodic.canonical.generation_claim import ExecutionClaim
@@ -52,11 +55,19 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
         """Report that no run exists under any identifier."""
         return None
 
+    async def get_run_by_idempotency_key(
+        self,
+        principal_id: str | None,
+        idempotency_key: str,
+    ) -> GenerationRun | None:
+        """Report that no run is recorded for any scoped key."""
+        return None
+
     async def list_runs(
         self,
         episode_id: uuid.UUID,
         *,
-        status: GenerationRunStatus | None = None,
+        filters: RunFilters = NO_RUN_FILTERS,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[GenerationRun, ...]:
@@ -66,8 +77,8 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
         ----------
         episode_id
             Episode whose runs would be listed; none exist here.
-        status
-            Optional lifecycle filter, accepted and unused.
+        filters
+            Ownership and lifecycle filters, accepted and unused.
         limit
             Page cap, accepted and unused.
         offset
@@ -79,6 +90,15 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
             Always empty, because this stub creates no runs.
         """
         return ()
+
+    async def count_runs(
+        self,
+        episode_id: uuid.UUID,
+        *,
+        filters: RunFilters = NO_RUN_FILTERS,
+    ) -> int:
+        """Count zero runs for every episode and filter."""
+        return 0
 
     async def update_run_status(
         self,

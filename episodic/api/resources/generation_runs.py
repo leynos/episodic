@@ -1,22 +1,4 @@
-"""Falcon resources for generation-run creation and polling.
-
-Creation accepts ``qa_gated`` only when ``accepted_quality_modes`` includes
-it; otherwise the historical ``422`` stands.
-
-The request rules run on exactly one of two named paths, chosen by the
-idempotency key and the requested mode:
-
-| Key     | Mode             | Path                   | Why                          |
-| ------- | ---------------- | ---------------------- | ---------------------------- |
-| absent  | any              | before idempotency     | no replay; nothing is masked |
-| present | draft_without_qa | before idempotency     | a key cannot hide a 400      |
-| present | qa_gated         | in the idempotent work | a stored 202 still replays   |
-
-A path validates once: the before-idempotency path passes its prepared result
-into the work, and the in-work path validates inside it. Neither path
-re-validates after a conflict, so a keyed gated conflict reports its ``409``
-without a second rules pass.
-"""
+"""Falcon resources for no-QA generation-run creation and polling."""
 
 import dataclasses as dc
 import functools
@@ -24,8 +6,10 @@ import typing as typ
 
 import falcon
 
-from episodic.api.errors import http_error, map_source_intake_error
+from episodic.api.errors import map_source_intake_error
+from episodic.api.generation_serializers import serialize_generation_run
 from episodic.api.helpers import parse_uuid, require_payload_dict
+from episodic.api.request_body import read_bounded_json
 from episodic.api.resources.generation_runs_create_support import (
     PreparedRequest,
     RequestRuleOrder,
@@ -38,8 +22,10 @@ from episodic.api.resources.generation_runs_create_support import (
 from episodic.api.resources.generation_runs_errors import (
     _RETRY_AFTER,
     _generation_input_error,
+    _generation_run_scope_conflict,
     _ingestion_job_not_found,
     _owns_ingestion_job,
+    _require_generation_launcher,
 )
 from episodic.api.resources.generation_runs_events import (
     GenerationRunEventsResource,
@@ -49,7 +35,6 @@ from episodic.api.resources.generation_runs_scheduling import (
     SchedulingContext,
     create_and_schedule_run,
 )
-from episodic.api.serializers import serialize_generation_run
 from episodic.api.source_idempotency import (
     IdempotencyContext,
     IdempotentResponse,
@@ -66,6 +51,8 @@ from episodic.canonical.generation_persistence import (
 )
 from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.canonical.source_intake_service import SourceIntakeError
+from episodic.generation.ingestion_run_creation import persist_ingestion_run
+from episodic.generation.run_creation_errors import RunScopeConflictError
 from episodic.observability import NoopTracer
 from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
@@ -73,9 +60,10 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.api.types import UowFactory
+    from episodic.canonical.domain_episodes import CanonicalEpisode
+    from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.launcher import GenerationRunLauncher
     from episodic.observability import SpanHandle, TracerPort
-
 
 __all__ = [
     "GenerationRunEventsResource",
@@ -189,7 +177,7 @@ class GenerationRunsResource:
         required; replay for the same principal returns the original response.
         """
         source_bundle_id = parse_uuid(ingestion_job_id, "ingestion_job_id")
-        payload = require_payload_dict(await req.get_media())
+        payload = require_payload_dict(await read_bounded_json(req))
         request = _parse_create_request(payload)
         actor = principal_id(req)
         if actor is None:
@@ -315,14 +303,7 @@ class GenerationRunsResource:
 
     def _require_launcher(self) -> GenerationRunLauncher:
         """Return the configured launcher or raise a 503 error if absent."""
-        if self._launcher is None:
-            raise http_error(
-                falcon.HTTPServiceUnavailable(
-                    description="Generation launcher is not configured."
-                ),
-                code="service_unavailable",
-            )
-        return self._launcher
+        return _require_generation_launcher(self._launcher)
 
     async def _create_run(
         self,
@@ -337,54 +318,72 @@ class GenerationRunsResource:
             job = await uow.ingestion_jobs.get(source_bundle_id)
             if job is None or not _owns_ingestion_job(job, actor):
                 raise _ingestion_job_not_found(source_bundle_id)
+            episode = await self._materialise_episode(uow, source_bundle_id)
             try:
-                episode = await materialise_episode_from_ingestion(
+                run = await persist_ingestion_run(
                     uow,
-                    EpisodeMaterialisationRequest(
-                        ingestion_job_id=source_bundle_id,
-                        title=f"Episode {source_bundle_id}",
-                        clock=self._clock,
-                        uuid_factory=self._uuid_factory,
-                        max_source_count=(
-                            _DEFAULT_MAX_SOURCE_COUNT
-                            if self._max_source_count is None
-                            else self._max_source_count
-                        ),
-                    ),
+                    self._pending_run(request, episode, source_bundle_id, actor),
+                    idempotency_key=idempotency_key,
                 )
-            except SourceIntakeError as exc:
-                raise map_source_intake_error(
-                    exc,
-                ) from exc
-            except DraftScriptPersistenceError as exc:
-                raise _generation_input_error(str(exc)) from exc
-            now = self._clock()
-            run = GenerationRun(
-                id=self._uuid_factory(),
-                episode_id=episode.id,
-                source_bundle_id=source_bundle_id,
-                actor=actor,
-                status=GenerationRunStatus.PENDING,
-                current_node=None,
-                budget_snapshot=request.budget_snapshot,
-                configuration=request.configuration,
-                created_at=now,
-                updated_at=now,
-                started_at=None,
-                ended_at=None,
-                error_message=None,
-                quality_mode=request.quality_mode,
-                qa_status=(
-                    QaStatus.PENDING
-                    if request.quality_mode is QualityMode.QA_GATED
-                    else QaStatus.SKIPPED
-                ),
-                skip_qa_rationale=request.skip_qa_rationale,
-            )
-            run = await uow.generation_runs.create_run(
-                run,
-                idempotency_key=idempotency_key,
-                idempotency_principal_id=actor,
-            )
+            except RunScopeConflictError as exc:
+                raise _generation_run_scope_conflict() from exc
             await uow.commit()
             return run
+
+    async def _materialise_episode(
+        self,
+        uow: CanonicalUnitOfWork,
+        source_bundle_id: uuid.UUID,
+    ) -> CanonicalEpisode:
+        """Materialise the owned ingestion job as its canonical episode."""
+        try:
+            return await materialise_episode_from_ingestion(
+                uow,
+                EpisodeMaterialisationRequest(
+                    ingestion_job_id=source_bundle_id,
+                    title=f"Episode {source_bundle_id}",
+                    clock=self._clock,
+                    uuid_factory=self._uuid_factory,
+                    max_source_count=(
+                        _DEFAULT_MAX_SOURCE_COUNT
+                        if self._max_source_count is None
+                        else self._max_source_count
+                    ),
+                ),
+            )
+        except SourceIntakeError as exc:
+            raise map_source_intake_error(exc) from exc
+        except DraftScriptPersistenceError as exc:
+            raise _generation_input_error(str(exc)) from exc
+
+    def _pending_run(
+        self,
+        request: _CreateGenerationRun,
+        episode: CanonicalEpisode,
+        source_bundle_id: uuid.UUID,
+        actor: str,
+    ) -> GenerationRun:
+        """Build the pending run for a materialised ingestion job."""
+        now = self._clock()
+        return GenerationRun(
+            id=self._uuid_factory(),
+            episode_id=episode.id,
+            source_bundle_id=source_bundle_id,
+            actor=actor,
+            status=GenerationRunStatus.PENDING,
+            current_node=None,
+            budget_snapshot=request.budget_snapshot,
+            configuration=request.configuration,
+            created_at=now,
+            updated_at=now,
+            started_at=None,
+            ended_at=None,
+            error_message=None,
+            quality_mode=request.quality_mode,
+            qa_status=(
+                QaStatus.PENDING
+                if request.quality_mode is QualityMode.QA_GATED
+                else QaStatus.SKIPPED
+            ),
+            skip_qa_rationale=request.skip_qa_rationale,
+        )

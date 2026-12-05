@@ -22,3 +22,11 @@ def generation_slice_context(
     ctx = NoQaGenerationSliceContext(session_factory, _function_scoped_runner)
     yield ctx
     ctx.tear_down()
+
+
+@pytest.fixture
+def context(
+    generation_slice_context: NoQaGenerationSliceContext,
+) -> NoQaGenerationSliceContext:
+    """Alias the shared scenario context for feature-specific step modules."""
+    return generation_slice_context

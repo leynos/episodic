@@ -150,6 +150,9 @@ Create a draft run for a ready ingestion job with
 `draft_without_qa` and `skip_qa_rationale`. The server derives the run actor
 from the authenticated principal rather than the request body. It returns
 `202 Accepted`, a `Location` header for the run, and `Retry-After` guidance.
+Raw request bodies above 16 KiB are rejected with `413` and code
+`payload_too_large` before parsing, matching the regeneration route described
+below.
 
 Poll the `Location` resource until its status is `succeeded` or `failed`. The
 `202 Accepted` representation includes `episode_id`, and the polled run
@@ -162,6 +165,49 @@ is rejected as invalid. This cursor contract is distinct from the general
 offset-pagination guidance. Replaying the original request with the same key
 and body returns the same run and polling headers; changing the body under that
 key returns `409 Conflict`.
+
+##### Regenerate an existing episode
+
+Once an episode has a successful generation run, its owner can start another
+draft for the same episode with
+`POST /v1/episodes/{episode_id}/generation-runs`. The body accepts the same
+`quality_mode` and `skip_qa_rationale` fields plus optional `template_id` (a
+UUID string), `prompt_overrides`, and `budget_hints` (JSON objects). It does
+not accept `actor`, a source bundle, or internal metadata, and it never
+materializes a second episode: the run reuses the source bundle pinned by the
+episode's last successful run.
+
+An owned episode with no successful predecessor returns `409` with code
+`generation_prerequisite`; create the initial run from its ingestion job first.
+A missing or foreign episode returns `404`, and the two cases are
+indistinguishable. A canonical JSON body above 16 KiB returns `413` with code
+`payload_too_large` before any idempotency record or run is written. The
+accepted response is `202 Accepted` with `Location` and `Retry-After` headers,
+like the initial creation route.
+
+List the runs the authenticated principal owns for an episode with
+`GET /v1/episodes/{episode_id}/generation-runs`. It accepts an optional
+`status`, plus `limit` (1–100, default 20) and `offset` (default 0), and returns
+`items`, `limit`, `offset`, and the filtered `total`. Runs are ordered oldest
+first by creation time and then identifier. Pending and failed first runs
+remain visible because ownership comes from run history, not the
+last-successful-run pointer. `total` observes the database at read time, so a
+page and its count are not a frozen snapshot while runs change state.
+
+An `Idempotency-Key` header is required. For 24 hours, an identical request
+replays the stored response; changing the target episode or any accepted field
+under the same key returns `409` with code `idempotency_conflict`. After that
+window, the durable run is reused only when every accepted input still matches;
+a mismatch returns `409` with code `generation_run_request_conflict`. The first
+creation's source bundle stays pinned even if a later run changes the episode
+pointer. A reused pending run is offered to the launcher again by identifier,
+and the launcher's execution claim prevents duplicate work; a running or
+terminal run is returned without relaunching. The durable key includes the
+target episode, so the same key on another episode is a separate attempt. The
+ingestion-job and episode creation routes keep separate key scopes: a
+deliberate collision returns `409` with `generation_run_scope_conflict` from
+the ingestion route, or `generation_run_request_conflict` from the episode
+route.
 
 Generation applies four positive source limits before a draft-provider request:
 `GENERATION_MAX_SOURCE_COUNT` (default 32), `GENERATION_MAX_SOURCE_BYTES`
@@ -284,8 +330,9 @@ Generation workflows now persist an internal checkpoint before a suspendable
 execution step runs. If the same workflow step is retried with the same
 idempotency key, Episodic reuses the existing checkpoint instead of dispatching
 the side-effecting execution step twice. Operators do not need to manage these
-checkpoints directly in this release; public generation-run checkpoint APIs are
-planned for a later roadmap item.
+checkpoints directly. Human review checkpoints are a different mechanism and
+are submitted through the generation-run endpoint below; they never resume a
+workflow.
 
 #### Generation runs and review checkpoints
 
@@ -298,11 +345,29 @@ or guess event positions.
 
 Human review checkpoints are separate records attached to a generation run.
 They start in the `created` state and can finish as `responded`, `timed_out`, or
-`cancelled`. Reviewer responses record the action (`approve`,
-`request_changes`, or `edit`), response payload, reviewer identity, and
-timestamp. The public HTTP endpoints for creating and reviewing these resources
-are still planned; this release establishes the domain model and in-memory
-reference port used by those later endpoints.
+`cancelled`. Submit a decision with
+`POST /v1/generation-runs/{run_id}/checkpoint` and a JSON object containing
+`checkpoint_id`, `action`, and an object `payload` for review data such as
+notes or a proposed patch. The action must be `approve`, `request_changes`, or
+`edit`, and it must also appear in the stored checkpoint's `options`. Unknown
+top-level fields are rejected, including any attempt to supply an actor or a
+response time; the server uses the authenticated principal and its own clock.
+
+A successful submission returns `200` with the resolved checkpoint, including
+`status: responded`, `responded_by`, `responded_at`, `response_action`, and
+`response_payload`. The checkpoint's response and its `checkpoint.responded`
+event commit in one transaction: if either write fails, neither is durable. The
+event records the checkpoint identifier, action, and responder, but never the
+notes or patch, and the endpoint does not resume a workflow or change the
+episode TEI.
+
+Errors are deliberate: a missing or foreign parent run returns `404` with
+`generation_run_not_found`; a missing checkpoint, or one that belongs to a
+different run, returns `404` with `checkpoint_not_found`; an invalid action or
+payload shape returns `400`; an already resolved checkpoint returns `409` with
+`checkpoint_already_terminal`; and a terminal parent run returns `409` with
+`run_already_terminal`. Submitting a second successful decision is a conflict,
+not an overwrite: the first response is retained.
 
 Poll a generation run until its status is `succeeded`, `failed`, or
 `cancelled`. Terminal runs always have `current_node: null` and a non-null

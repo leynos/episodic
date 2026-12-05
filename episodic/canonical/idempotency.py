@@ -4,6 +4,8 @@ import dataclasses as dc
 import enum
 import typing as typ
 
+from .domain_validation import _validate_non_empty_text
+
 if typ.TYPE_CHECKING:
     import datetime as dt
     import uuid
@@ -14,13 +16,6 @@ class IdempotencyState(enum.StrEnum):
 
     IN_FLIGHT = "in_flight"
     COMPLETED = "completed"
-
-
-def _require_non_empty(value: str, field: str) -> None:
-    """Raise ``ValueError`` when ``value`` is blank."""
-    if not value.strip():
-        msg = f"{field} must be a non-empty string."
-        raise ValueError(msg)
 
 
 def _validate_completed_state(
@@ -49,9 +44,9 @@ class IdempotencyRecord:
 
     def __post_init__(self) -> None:
         """Validate domain-only idempotency state."""
-        _require_non_empty(self.operation, "operation")
-        _require_non_empty(self.idempotency_key, "idempotency_key")
-        _require_non_empty(self.body_hash, "body_hash")
+        _validate_non_empty_text(self.operation, "operation")
+        _validate_non_empty_text(self.idempotency_key, "idempotency_key")
+        _validate_non_empty_text(self.body_hash, "body_hash")
         _validate_completed_state(self.state, self.serialised_outcome)
 
 
@@ -67,9 +62,9 @@ class IdempotencyAcquireRequest:
 
     def __post_init__(self) -> None:
         """Validate logical idempotency-key input."""
-        _require_non_empty(self.operation, "operation")
-        _require_non_empty(self.idempotency_key, "idempotency_key")
-        _require_non_empty(self.body_hash, "body_hash")
+        _validate_non_empty_text(self.operation, "operation")
+        _validate_non_empty_text(self.idempotency_key, "idempotency_key")
+        _validate_non_empty_text(self.body_hash, "body_hash")
 
 
 @dc.dataclass(frozen=True, slots=True)

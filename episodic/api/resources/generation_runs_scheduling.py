@@ -9,16 +9,15 @@ import dataclasses as dc
 import typing as typ
 
 from episodic.api.resources.generation_runs_errors import _generation_overloaded
-from episodic.canonical.domain import GenerationRun, GenerationRunStatus
-from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotFound
-from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
 from episodic.generation.launcher import GenerationRunAdmissionError
+from episodic.generation.run_scheduling import LaunchFailure, record_launch_failure
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
     from episodic.api.types import UowFactory
+    from episodic.canonical.domain import GenerationRun
     from episodic.generation.launcher import GenerationRunLauncher
     from episodic.observability import SpanHandle
     from episodic.runtime_providers import Clock
@@ -97,24 +96,13 @@ async def mark_launch_failed(
     error_message: str,
     error_category: str,
 ) -> None:
-    """Mark a run failed, ignoring runs that are terminal or missing."""
-    now = context.clock()
-    async with context.uow_factory() as uow:
-        try:
-            await uow.generation_runs.update_run_status(
-                run_id,
-                update=GenerationRunStatusUpdate(
-                    status=GenerationRunStatus.FAILED,
-                    current_node=None,
-                    ended_at=now,
-                    error_message=error_message,
-                    error_category=error_category,
-                ),
-            )
-        except RunAlreadyTerminal, RunNotFound:
-            await uow.rollback()
-        else:
-            await uow.commit()
+    """Mark a still-pending run failed, ignoring terminal or missing runs."""
+    await record_launch_failure(
+        context.uow_factory,
+        run_id,
+        LaunchFailure(message=error_message, category=error_category),
+        clock=context.clock,
+    )
 
 
 __all__ = ["SchedulingContext", "create_and_schedule_run", "mark_launch_failed"]

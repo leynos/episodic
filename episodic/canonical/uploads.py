@@ -4,6 +4,8 @@ import dataclasses as dc
 import enum
 import typing as typ
 
+from .domain_validation import _validate_non_empty_text
+
 if typ.TYPE_CHECKING:
     import datetime as dt
     import uuid
@@ -34,13 +36,6 @@ def _require_non_negative_if_present(value: int | None, field: str) -> None:
         raise ValueError(msg)
 
 
-def _require_non_empty(value: str, field: str) -> None:
-    """Raise ``ValueError`` when ``value`` is blank."""
-    if not value.strip():
-        msg = f"{field} must be a non-empty string."
-        raise ValueError(msg)
-
-
 @dc.dataclass(frozen=True, slots=True)
 class Upload:
     """Metadata record for uploaded bytes."""
@@ -62,8 +57,8 @@ class Upload:
         """Validate upload invariants at the domain boundary."""
         _require_non_negative(self.declared_size, "declared_size")
         _require_non_negative_if_present(self.actual_size, "actual_size")
-        _require_non_empty(self.content_type, "content_type")
-        _require_non_empty(self.storage_key, "storage_key")
+        _validate_non_empty_text(self.content_type, "content_type")
+        _validate_non_empty_text(self.storage_key, "storage_key")
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -79,4 +74,4 @@ class UploadInitRequest:
     def __post_init__(self) -> None:
         """Validate the client-declared upload metadata."""
         _require_non_negative(self.declared_size, "declared_size")
-        _require_non_empty(self.content_type, "content_type")
+        _validate_non_empty_text(self.content_type, "content_type")

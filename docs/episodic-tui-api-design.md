@@ -255,14 +255,22 @@ ingestion-job source.
 
 ### Generation runs
 
-Each generation run is created from a ready ingestion job and is a first-class
-resource with an append-only event log and checkpoint support for
-human-in-the-loop intervention.
+Each generation run is a first-class resource with an append-only event log and
+checkpoint support for human-in-the-loop intervention. The initial run is
+created from a ready ingestion job. After a successful run, episode-scoped
+creation can start a regeneration using the source bundle pinned on that run.
+The route and lifecycle decisions for roadmap item `2.6.3` are recorded in
+[ADR-033](adrs/adr-0033-generation-run-rest-completion.md) and implemented as
+described under [Implementation status](#generation-runs-implementation-status).
 
 ```plaintext
 POST   /v1/ingestion-jobs/{ingestion_job_id}/generation-runs
        Body: template_id, quality_mode, prompt_overrides,
-             budget_hints, skip_qa_rationale, actor
+             budget_hints, skip_qa_rationale
+       Header: Idempotency-Key
+POST   /v1/episodes/{episode_id}/generation-runs
+       Body: template_id, quality_mode, prompt_overrides,
+             budget_hints, skip_qa_rationale
        Header: Idempotency-Key
 GET    /v1/episodes/{episode_id}/generation-runs
        Query: status, limit, offset
@@ -279,6 +287,33 @@ POST   /v1/generation-runs/{run_id}/checkpoint
        Body: checkpoint_id, action (approve | request_changes | edit),
        payload (notes, patch)
 ```
+
+The ingestion-job route materializes an initial episode. The episode route
+requires a successful prior generation, uses its pinned source bundle and
+preserves the episode identifier. Collection access is based on an actor-owned
+run, so pending and failed initial runs remain visible. Pagination filters by
+actor, episode and optional status before applying the limit and offset. The
+`total` field is observational while run state changes. See
+[ADR-033](adrs/adr-0033-generation-run-rest-completion.md) for idempotency,
+checkpoint submission and transaction details.
+
+#### Generation runs: implementation status
+
+Roadmap item `2.6.3` is delivered. All five routes above exist, and the run and
+event wire shapes are unchanged from the polling resources that preceded them.
+The episode collection returns `items`, `limit`, `offset`, and the filtered
+`total`, ordered by `(created_at, id)`; an inaccessible episode and an absent
+one share one `404`. Creation from an episode requires a successful prior run
+and reuses its pinned source bundle; an owned episode without one returns
+`409 generation_prerequisite`. The checkpoint route commits its response and its
+`checkpoint.responded` event in one transaction, keeps the first response on a
+repeated submission, and never resumes a workflow or mutates TEI. Idempotent
+creation keeps two distinct lifetimes: a 24-hour HTTP response replay and
+durable run reuse keyed by principal, operation, and target episode. The
+user-facing behaviour is documented in the
+[users' guide](users-guide.md#regenerate-an-existing-episode), and the
+transaction and locking rules in the
+[developers' guide](developers-guide.md#generation-run-rest-composition).
 
 `quality_mode` is required. The accepted set is a deployment capability, not a
 client choice:

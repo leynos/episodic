@@ -66,6 +66,17 @@ class NoQaGenerationSliceContext:
     events_response: httpx.Response | None = None
     tei_response: httpx.Response | None = None
     stderr_file: typ.TextIO | None = None
+    episode_id: str | None = None
+    initial_run_id: str | None = None
+    initial_tei_version: int | None = None
+    regeneration_responses: list[httpx.Response] = dc.field(default_factory=list)
+    inference_requests: int = 0
+    inference_bodies: list[bytes] = dc.field(default_factory=list)
+
+    async def record_inference_request(self, request: httpx.Request) -> None:
+        """Count one provider request and retain its body for boundary checks."""
+        self.inference_requests += 1
+        self.inference_bodies.append(request.content)
 
     async def request(
         self,
@@ -139,6 +150,59 @@ def require[RequiredValue](
     """Return initialized scenario state or fail with a useful assertion."""
     assert value is not None, f"Expected {label} to be initialized."
     return value
+
+
+def create_ingestion_job_with_source(
+    context: NoQaGenerationSliceContext,
+) -> None:
+    """Persist a ready ingestion job with one deterministic source document."""
+    profile_id = require(context.profile_id, "series profile")
+    job = context.runner.run(
+        context.request(
+            "POST",
+            "/v1/ingestion-jobs",
+            headers={"Idempotency-Key": "no-qa-job"},
+            json={"series_profile_id": profile_id},
+        )
+    )
+    assert job.status_code == 201, job.text
+    context.ingestion_job_id = job.json()["id"]
+    source = context.runner.run(
+        context.request(
+            "POST",
+            f"/v1/ingestion-jobs/{context.ingestion_job_id}/sources",
+            headers={"Idempotency-Key": "no-qa-source"},
+            json={
+                "type": "source_uri",
+                "source_uri": "https://example.test/source.txt",
+                "source_type": "research_note",
+                "weight": 1.0,
+                "metadata": {"content": "A deterministic source for the episode."},
+            },
+        )
+    )
+    assert source.status_code == 201, source.text
+
+
+def post_no_qa_run(
+    context: NoQaGenerationSliceContext,
+    payload: dict[str, object],
+    key: str = "no-qa-run",
+) -> httpx.Response:
+    """Post an ingestion-job generation run and drain the launcher."""
+    job_id = require(context.ingestion_job_id, "ingestion job")
+    response = context.runner.run(
+        context.request(
+            "POST",
+            f"/v1/ingestion-jobs/{job_id}/generation-runs",
+            headers={"Idempotency-Key": key},
+            json=payload,
+        )
+    )
+    context.responses.append(response)
+    launcher = require(context.launcher, "generation launcher")
+    context.runner.run(launcher.drain())
+    return response
 
 
 def assert_response_status(response: httpx.Response, expected: int) -> None:
@@ -217,7 +281,9 @@ def configure_vidaimock(context: NoQaGenerationSliceContext, tmp_path: Path) -> 
         label="the no-QA generation-slice behavioural test",
     )
 
-    context.llm_client = httpx.AsyncClient()
+    context.llm_client = httpx.AsyncClient(
+        event_hooks={"request": [context.record_inference_request]}
+    )
     context.llm_adapter = OpenAICompatibleLLMAdapter(
         config=OpenAICompatibleLLMConfig(
             base_url=context.base_url,
