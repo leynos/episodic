@@ -33,6 +33,7 @@ EXPECTED_PRODUCTION_ORCHESTRATION_GROUPS = {
     "episodic.orchestration.langgraph": "orchestration",
     "episodic.orchestration.langgraph_costs": "orchestration",
     "episodic.orchestration.prometheus": "orchestration",
+    "episodic.orchestration.prometheus_asgi": "orchestration",
 }
 
 

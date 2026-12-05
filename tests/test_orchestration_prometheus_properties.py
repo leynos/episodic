@@ -19,12 +19,12 @@ _TOKEN_STAGES = ("plan", "execute", "resume")
 
 
 def _samples(metrics: PrometheusOrchestrationMetrics) -> dict[str, float]:
-    """Read numeric samples from the recorder's text exposition."""
+    """Read numeric samples from the recorder's rendered exposition."""
     return {
         sample: float(value)
         for sample, value in (
             line.rsplit(" ", 1)
-            for line in metrics._render_lines()
+            for line in metrics.render().splitlines()
             if not line.startswith("#")
         )
     }

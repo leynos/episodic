@@ -130,7 +130,10 @@ stage latency, failures, token usage, and tool outcomes through the shared
 token direction, and tool outcome labels for both paths. A process hosting
 structured orchestration can inject a `PrometheusOrchestrationMetrics` recorder
 and serve its dedicated scrape app; the recorder owns a fixed set of series and
-is shared within the host process. Cluster-wide Prometheus deployment and alert
-routing remain roadmap item `6.3.2`. See the
+is shared within the host process. The recorder renders the text exposition but
+carries no HTTP dependency; a thin Falcon ASGI adapter in `prometheus_asgi.py`
+serves it. Stage and action durations use an injected `MonotonicClockPort`, so
+hosts and tests can substitute deterministic timing. Cluster-wide Prometheus
+deployment and alert routing remain roadmap item `6.3.2`. See the
 [developer guide](../developers-guide.md#structured-orchestration-metrics) for
 wiring, scrape configuration, and alert examples.

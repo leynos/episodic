@@ -6,8 +6,6 @@ import math
 import threading
 import typing as typ
 
-from falcon import asgi
-
 from ._metrics import (
     _STAGE_FAILURES,
     _STAGE_LATENCY,
@@ -84,11 +82,12 @@ class PrometheusOrchestrationMetrics:
     The recorder implements the shared `ValueMetricsPort`. Hosts create one
     instance per process and inject it into their orchestration entry points.
     A lock keeps scrapes consistent with updates made by concurrent runs.
+    Transport adapters read `render()`; the recorder has no HTTP dependency.
 
     Examples
     --------
     >>> metrics = PrometheusOrchestrationMetrics()
-    >>> scrape_app = metrics.create_scrape_app()
+    >>> text = metrics.render()
     """
 
     def __init__(self) -> None:
@@ -142,23 +141,10 @@ class PrometheusOrchestrationMetrics:
         if name == _USAGE_METRIC:
             self._observe(name, value, labels)
 
-    def create_scrape_app(self) -> asgi.App:
-        """Build a dedicated ASGI application serving this recorder.
-
-        Returns
-        -------
-        falcon.asgi.App
-            Application exposing Prometheus text format at `GET /metrics`.
-        """
-        app = asgi.App()
-        app.add_route("/metrics", self)
-        return app
-
-    async def on_get(self, _req: asgi.Request, resp: asgi.Response) -> None:
-        """Respond to a scrape with a consistent snapshot of the series."""
+    def render(self) -> str:
+        """Render a consistent Prometheus text exposition of the series."""
         with self._lock:
-            resp.text = "\n".join(self._render_lines()) + "\n"
-        resp.content_type = "text/plain; version=0.0.4; charset=utf-8"
+            return "\n".join(self._render_lines()) + "\n"
 
     def _render_lines(self) -> cabc.Iterator[str]:
         """Yield metadata and samples in Prometheus text format."""
