@@ -6,6 +6,12 @@ import typing as typ
 
 from episodic.logging import log_event as _log_event
 from episodic.orchestration._graph_state import _require_request_and_planner
+from episodic.orchestration._metrics import (
+    _NOOP_METRICS,
+    _observe_tool,
+    _observe_usage,
+    _Stage,
+)
 from episodic.orchestration._usage import build_generation_result
 
 if typ.TYPE_CHECKING:
@@ -13,6 +19,7 @@ if typ.TYPE_CHECKING:
 
     import episodic.orchestration._dto as dto
     import episodic.orchestration._graph_protocols as protocols
+    from episodic.observability import ValueMetricsPort
     from episodic.orchestration._graph_state import GenerationGraphState
 else:
     dto = importlib.import_module("episodic.orchestration._dto")
@@ -31,6 +38,7 @@ class _ActionExecutionContext:
 
     tool_executor: protocols.ToolExecutorPort
     selected_execution_model: str
+    metrics: ValueMetricsPort
 
 
 class ExecuteNodeFn(typ.Protocol):
@@ -40,7 +48,6 @@ class ExecuteNodeFn(typ.Protocol):
         self, state: GenerationGraphState
     ) -> cabc.Awaitable[ExecuteNodeResult]:
         """Return the async execute-node update for *state*."""
-        ...
 
 
 async def _plan_node(
@@ -95,7 +102,10 @@ async def _execute_single_action(
         "execution_model": execution_context.selected_execution_model,
     }
     try:
-        action_result = await execution_context.tool_executor.execute(action, request)
+        with _observe_tool(execution_context.metrics, action.action_kind):
+            action_result = await execution_context.tool_executor.execute(
+                action, request
+            )
     except Exception as exc:
         _log_event(
             "error",
@@ -105,6 +115,7 @@ async def _execute_single_action(
             error=str(exc),
         )
         raise
+    _observe_usage(execution_context.metrics, _Stage.EXECUTE, action_result.usage)
     action_fields["execution_model"] = action_result.model
     _log_event(
         "debug",
@@ -120,6 +131,7 @@ async def _execute_node(
     *,
     tool_executor: protocols.ToolExecutorPort,
     monotonic_clock: cabc.Callable[[], float],
+    metrics: ValueMetricsPort = _NOOP_METRICS,
 ) -> dict[str, tuple[dto.ActionExecutionResult, ...]]:
     """Validate state and execute each planned action through the tool executor."""
     request = state.request
@@ -133,6 +145,7 @@ async def _execute_node(
     execution_context = _ActionExecutionContext(
         tool_executor=tool_executor,
         selected_execution_model=planner_result.plan.selected_execution_model,
+        metrics=metrics,
     )
 
     # Keep tool execution ordered so the graph mirrors application-service semantics.
