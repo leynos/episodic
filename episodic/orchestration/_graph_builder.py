@@ -2,7 +2,6 @@
 
 import dataclasses as dc
 import importlib
-import time
 import typing as typ
 
 from langgraph.graph import END, START, StateGraph
@@ -113,23 +112,21 @@ def _invoke_finish_callback(
 
 def _build_execute_node(
     tool_executor: protocols.ToolExecutorPort,
-    extensions: GenerationGraphExtensions,
     *,
-    monotonic_clock: cabc.Callable[[], float],
+    checkpoint_port: protocols.CheckpointPort | None,
+    stage_metrics: StageMetrics,
+    checkpoint_metrics: BoundedMetricsPort | None,
 ) -> tuple[ExecuteNodeFn, str]:
     """Return *(execute_node_fn, execute_target)* for the graph.
 
-    When ``extensions.checkpoint_port`` is ``None``, returns the direct
-    execute node targeting ``"finish"``. Otherwise returns the
-    suspend-before-execute node targeting ``END``.
+    When *checkpoint_port* is ``None``, returns the direct execute node
+    targeting ``"finish"``. Otherwise returns the suspend-before-execute node
+    targeting ``END``.
 
     Returns
     -------
         The execute node callable and its graph target.
     """
-    checkpoint_port = extensions.checkpoint_port
-    metrics = extensions.orchestration_metrics
-    stage_metrics = StageMetrics(metrics, extensions.stage_clock)
     if checkpoint_port is None:
 
         async def _run_execute_node(
@@ -140,8 +137,8 @@ def _build_execute_node(
                 return await _execute_node(
                     state,
                     tool_executor=tool_executor,
-                    monotonic_clock=monotonic_clock,
-                    metrics=metrics,
+                    monotonic_clock=stage_metrics.clock.monotonic_seconds,
+                    metrics=stage_metrics.metrics,
                 )
 
         return _run_execute_node, "finish"
@@ -154,7 +151,7 @@ def _build_execute_node(
             return await _suspend_execute_node(
                 state,
                 checkpoint_port=checkpoint_port,
-                metrics=extensions.metrics,
+                metrics=checkpoint_metrics,
             )
 
     return _run_suspend_execute_node, END
@@ -231,22 +228,26 @@ def build_generation_orchestration_graph(
     """
     graph_extensions = extensions or GenerationGraphExtensions()
     graph = StateGraph(GenerationGraphState)
+    stage_metrics = StageMetrics(
+        graph_extensions.orchestration_metrics, graph_extensions.stage_clock
+    )
 
     async def _run_plan_node(
         state: GenerationGraphState,
     ) -> dict[str, dto.PlannerResult]:
         """Async entry point for the plan graph node."""
-        metrics = graph_extensions.orchestration_metrics
-        stage_metrics = StageMetrics(metrics, graph_extensions.stage_clock)
         with _observe_stage(stage_metrics, _Stage.PLAN):
             result = await _plan_node(state, planner=planner)
-            _observe_usage(metrics, _Stage.PLAN, result["planner_result"].usage)
+            _observe_usage(
+                stage_metrics.metrics, _Stage.PLAN, result["planner_result"].usage
+            )
             return result
 
     execute_node, execute_target = _build_execute_node(
         tool_executor,
-        graph_extensions,
-        monotonic_clock=time.monotonic,
+        checkpoint_port=graph_extensions.checkpoint_port,
+        stage_metrics=stage_metrics,
+        checkpoint_metrics=graph_extensions.metrics,
     )
 
     graph.add_node("plan", _run_plan_node)

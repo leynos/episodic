@@ -1100,17 +1100,25 @@ structured planning. Pass it through the shared `ValueMetricsPort` using
 `StructuredPlanningOrchestrator(metrics=metrics, ...)` or
 `GenerationGraphExtensions(orchestration_metrics=metrics, ...)`. When the host
 also calls `resume_generation_orchestration`, pass
-`stage_metrics=StageMetrics(metrics)` on that call. `StageMetrics` pairs the
-sink with the monotonic clock that times stage attempts; supply an explicit
-`clock` when a host or test needs deterministic timings.
+`stage_metrics=StageMetrics(metrics)` on that call.
+
+`StageMetrics` pairs the sink with the monotonic clock that times stage
+attempts. Each entry point takes its clock from a separate seam: the service
+path uses `StructuredPlanningOrchestrator.clock`, the graph path uses
+`GenerationGraphExtensions.stage_clock`, and resume uses the clock carried by
+its `stage_metrics` argument. The execute stage shares its clock with action
+timing, so a deterministic clock controls both the reported stage duration and
+the action-duration log fields. Supply an explicit clock on those seams when a
+host or test needs deterministic timings.
 
 ```python
 from episodic.orchestration import StageMetrics
 from episodic.orchestration.prometheus import PrometheusOrchestrationMetrics
+from episodic.orchestration.prometheus_asgi import create_scrape_app
 
 metrics = PrometheusOrchestrationMetrics()
 stage_metrics = StageMetrics(metrics)
-scrape_app = metrics.create_scrape_app()
+scrape_app = create_scrape_app(metrics)
 ```
 
 Serve `scrape_app` using an ASGI server in the same process as the instrumented

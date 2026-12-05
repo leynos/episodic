@@ -517,9 +517,27 @@ reason = "The orchestrator calls these callbacks through ValueMetricsPort, verif
 type = "method"
 full_name = [
     "episodic.orchestration.prometheus.PrometheusOrchestrationMetrics._observe",
+    "episodic.orchestration.prometheus.PrometheusOrchestrationMetrics.render",
     "episodic.orchestration.prometheus.PrometheusOrchestrationMetrics._render_lines",
 ]
-reason = "The ValueMetricsPort callbacks call _observe and the Falcon GET handler calls _render_lines. Skylos misses calls from these dynamic entry points."
+reason = "The ValueMetricsPort callbacks call _observe; the ASGI scrape adapter calls render, which calls _render_lines. Skylos misses calls from these dynamic entry points."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = ["episodic.orchestration.prometheus_asgi.create_scrape_app"]
+reason = "Host composition roots and the ASGI scrape tests call create_scrape_app to build the /metrics application."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "class"
+full_name = ["episodic.orchestration.prometheus_asgi.PrometheusScrapeResource"]
+reason = "Constructed by create_scrape_app for the /metrics route; Falcon dispatches its on_get handler dynamically."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic.orchestration.prometheus_asgi.PrometheusScrapeResource.on_get",
+]
+reason = "Falcon dispatches on_get dynamically for GET /metrics; Skylos does not follow framework routing."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"

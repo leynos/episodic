@@ -2,7 +2,6 @@
 
 import dataclasses as dc
 import datetime as dt
-import time
 import typing as typ
 
 from episodic.cost.ports import BillingPeriodKey, IdempotencyKey, PricingModel
@@ -108,7 +107,7 @@ class StructuredPlanningOrchestrator:
                 action_kind=str(action.action_kind),
                 execution_model=plan.selected_execution_model,
             )
-            t0 = time.monotonic()
+            t0 = self.clock.monotonic_seconds()
             try:
                 with _observe_tool(self.metrics, action.action_kind):
                     result = await self.tool_executor.execute(action, request)
@@ -120,7 +119,7 @@ class StructuredPlanningOrchestrator:
                     action_id=action.action_id,
                     action_kind=str(action.action_kind),
                     execution_model=plan.selected_execution_model,
-                    elapsed_ms=round((time.monotonic() - t0) * 1000, 1),
+                    elapsed_ms=round((self.clock.monotonic_seconds() - t0) * 1000, 1),
                     error_type=type(exc).__name__,
                     error=str(exc),
                 )
@@ -133,7 +132,7 @@ class StructuredPlanningOrchestrator:
                 action_id=action.action_id,
                 action_kind=str(action.action_kind),
                 execution_model=plan.selected_execution_model,
-                elapsed_ms=round((time.monotonic() - t0) * 1000, 1),
+                elapsed_ms=round((self.clock.monotonic_seconds() - t0) * 1000, 1),
             )
             return result
 

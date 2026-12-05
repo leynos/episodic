@@ -11,6 +11,7 @@ from episodic.orchestration import (
     ResumeWorkflowCommand,
     StageMetrics,
     StructuredPlanningOrchestrator,
+    ToolExecutionError,
 )
 from episodic.orchestration.langgraph import (
     GenerationGraphExtensions,
@@ -19,6 +20,7 @@ from episodic.orchestration.langgraph import (
     resume_generation_orchestration,
 )
 from episodic.orchestration.prometheus import PrometheusOrchestrationMetrics
+from episodic.orchestration.prometheus_asgi import create_scrape_app
 from tests.fixtures.langgraph_orchestration_support import (
     FakePlanner,
     FakeResumePort,
@@ -46,9 +48,9 @@ class _FailingExecutor:
     async def execute(
         self, action: PlannedAction, context: GenerationOrchestrationRequest
     ) -> ActionExecutionResult:
-        """Raise an error containing the caller's correlation identifier."""
+        """Raise a tool error containing the caller's correlation identifier."""
         del action
-        raise RuntimeError(context.correlation_id)
+        raise ToolExecutionError(context.correlation_id)
 
 
 class _FailingPlanner:
@@ -75,7 +77,7 @@ class _SteppingClock:
 
 async def _scrape(metrics: PrometheusOrchestrationMetrics) -> testing.Result:
     """Request the recorder's scrape endpoint through Falcon."""
-    async with testing.ASGIConductor(metrics.create_scrape_app()) as client:
+    async with testing.ASGIConductor(create_scrape_app(metrics)) as client:
         result = await client.simulate_get("/metrics")
     assert result.status_code == 200, "the metrics endpoint should respond to scrapes"
     return result
@@ -151,9 +153,11 @@ async def test_scrape_counts_completed_and_failed_structured_runs(
 
     samples = _samples(await _scrape(metrics))
     duration = "episodic_orchestration_stage_duration_seconds"
+    # The execute stage shares its clock with action timing, so each action
+    # contributes two extra readings to the measured stage duration.
     for stage, count, elapsed in (
         ("plan", 2, 0.5),
-        ("execute", 2, 0.5),
+        ("execute", 2, 1.5),
         ("finish", 1, 0.25),
     ):
         assert samples[f'{duration}_count{{stage="{stage}"}}'] == count, stage
