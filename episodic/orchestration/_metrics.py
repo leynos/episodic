@@ -1,6 +1,7 @@
 """Bounded measurements shared by the service and graph orchestration paths."""
 
 import contextlib
+import dataclasses as dc
 import enum
 import typing as typ
 
@@ -18,7 +19,6 @@ if typ.TYPE_CHECKING:
 
 
 _NOOP_METRICS = NoopValueMetrics()
-_STAGE_CLOCK: MonotonicClockPort = PerfCounterClock()
 
 _STAGE_LATENCY = "orchestration.stage.latency_ms"
 _STAGE_FAILURES = "orchestration.stage.failures"
@@ -38,20 +38,28 @@ class _Stage(enum.StrEnum):
     RESUME = "resume"
 
 
+@dc.dataclass(frozen=True, slots=True)
+class StageMetrics:
+    """Bounded stage-metrics sink paired with the clock that times it."""
+
+    metrics: ValueMetricsPort
+    clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
+
+
 @contextlib.contextmanager
-def _observe_stage(metrics: MetricsPort, stage: _Stage) -> cabc.Iterator[None]:
+def _observe_stage(stage_metrics: StageMetrics, stage: _Stage) -> cabc.Iterator[None]:
     """Time each stage attempt and count exceptions that escape it."""
-    started_at = _STAGE_CLOCK.monotonic_seconds()
+    started_at = stage_metrics.clock.monotonic_seconds()
     labels = {"stage": stage.value}
     try:
         yield
     except Exception:
-        metrics.increment_counter(_STAGE_FAILURES, labels=labels)
+        stage_metrics.metrics.increment_counter(_STAGE_FAILURES, labels=labels)
         raise
     finally:
-        metrics.observe_latency_ms(
+        stage_metrics.metrics.observe_latency_ms(
             _STAGE_LATENCY,
-            (_STAGE_CLOCK.monotonic_seconds() - started_at) * 1000,
+            (stage_metrics.clock.monotonic_seconds() - started_at) * 1000,
             labels=labels,
         )
 

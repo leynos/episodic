@@ -8,7 +8,7 @@ import typing as typ
 from langgraph.graph import END, START, StateGraph
 
 from episodic.logging import log_event as _log_event
-from episodic.observability import NoopValueMetrics
+from episodic.observability import NoopValueMetrics, PerfCounterClock
 from episodic.orchestration._checkpoint_resume import _suspend_execute_node
 from episodic.orchestration._graph_nodes import (
     ExecuteNodeFn,
@@ -17,7 +17,12 @@ from episodic.orchestration._graph_nodes import (
     _plan_node,
 )
 from episodic.orchestration._graph_state import GenerationGraphState
-from episodic.orchestration._metrics import _observe_stage, _observe_usage, _Stage
+from episodic.orchestration._metrics import (
+    StageMetrics,
+    _observe_stage,
+    _observe_usage,
+    _Stage,
+)
 from episodic.orchestration.langgraph_costs import (
     _record_costs_from_finished_state,
 )
@@ -29,7 +34,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.cost import CostRecorderPort
     from episodic.metrics_ports import BoundedMetricsPort
-    from episodic.observability import ValueMetricsPort
+    from episodic.observability import MonotonicClockPort, ValueMetricsPort
     from episodic.orchestration import _dto as dto
     from episodic.orchestration import _protocols as protocols
 else:
@@ -53,6 +58,8 @@ class GenerationGraphExtensions:
         Optional metrics sink used to count rejected checkpoint payloads.
     orchestration_metrics : ValueMetricsPort
         Stage, usage, and tool metrics sink. Defaults to a no-op.
+    stage_clock : MonotonicClockPort
+        Clock used to time orchestration stages. Defaults to the perf counter.
     """
 
     checkpoint_port: protocols.CheckpointPort | None = None
@@ -62,6 +69,7 @@ class GenerationGraphExtensions:
     cost_recorder: CostRecorderPort | None = None
     metrics: BoundedMetricsPort | None = None
     orchestration_metrics: ValueMetricsPort = dc.field(default_factory=NoopValueMetrics)
+    stage_clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
 
 
 class _FinishNodeFn(typ.Protocol):
@@ -106,12 +114,14 @@ def _invoke_finish_callback(
 def _build_execute_node(
     tool_executor: protocols.ToolExecutorPort,
     extensions: GenerationGraphExtensions,
+    *,
+    monotonic_clock: cabc.Callable[[], float],
 ) -> tuple[ExecuteNodeFn, str]:
     """Return *(execute_node_fn, execute_target)* for the graph.
 
-    When *checkpoint_port* is ``None``, returns the direct execute node
-    targeting ``"finish"``. Otherwise returns the suspend-before-execute node
-    targeting ``END``.
+    When ``extensions.checkpoint_port`` is ``None``, returns the direct
+    execute node targeting ``"finish"``. Otherwise returns the
+    suspend-before-execute node targeting ``END``.
 
     Returns
     -------
@@ -119,17 +129,18 @@ def _build_execute_node(
     """
     checkpoint_port = extensions.checkpoint_port
     metrics = extensions.orchestration_metrics
+    stage_metrics = StageMetrics(metrics, extensions.stage_clock)
     if checkpoint_port is None:
 
         async def _run_execute_node(
             state: GenerationGraphState,
         ) -> dict[str, tuple[dto.ActionExecutionResult, ...]]:
             """Async entry point for the execute graph node."""
-            with _observe_stage(metrics, _Stage.EXECUTE):
+            with _observe_stage(stage_metrics, _Stage.EXECUTE):
                 return await _execute_node(
                     state,
                     tool_executor=tool_executor,
-                    monotonic_clock=time.monotonic,
+                    monotonic_clock=monotonic_clock,
                     metrics=metrics,
                 )
 
@@ -139,7 +150,7 @@ def _build_execute_node(
         state: GenerationGraphState,
     ) -> dict[str, dto.SuspendedWorkflowResult]:
         """Async entry point for the suspend-before-execute graph node."""
-        with _observe_stage(metrics, _Stage.SUSPEND):
+        with _observe_stage(stage_metrics, _Stage.SUSPEND):
             return await _suspend_execute_node(
                 state,
                 checkpoint_port=checkpoint_port,
@@ -158,7 +169,10 @@ def _build_finish_node(
         state: GenerationGraphState,
     ) -> dict[str, dto.GenerationOrchestrationResult]:
         """Entry point for the finish graph node."""
-        with _observe_stage(extensions.orchestration_metrics, _Stage.FINISH):
+        stage_metrics = StageMetrics(
+            extensions.orchestration_metrics, extensions.stage_clock
+        )
+        with _observe_stage(stage_metrics, _Stage.FINISH):
             result = _finish_node(state)
             await _record_costs_from_finished_state(
                 state, cost_recorder=extensions.cost_recorder
@@ -223,12 +237,17 @@ def build_generation_orchestration_graph(
     ) -> dict[str, dto.PlannerResult]:
         """Async entry point for the plan graph node."""
         metrics = graph_extensions.orchestration_metrics
-        with _observe_stage(metrics, _Stage.PLAN):
+        stage_metrics = StageMetrics(metrics, graph_extensions.stage_clock)
+        with _observe_stage(stage_metrics, _Stage.PLAN):
             result = await _plan_node(state, planner=planner)
             _observe_usage(metrics, _Stage.PLAN, result["planner_result"].usage)
             return result
 
-    execute_node, execute_target = _build_execute_node(tool_executor, graph_extensions)
+    execute_node, execute_target = _build_execute_node(
+        tool_executor,
+        graph_extensions,
+        monotonic_clock=time.monotonic,
+    )
 
     graph.add_node("plan", _run_plan_node)
     graph.add_node("execute", execute_node)

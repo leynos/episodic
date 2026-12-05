@@ -10,9 +10,15 @@ from episodic.cost.pricing_snapshot import PricedService
 from episodic.cost.recorder import CostProviderOperation, ProviderCallRecord
 from episodic.llm.ports import LLMError
 from episodic.logging import log_event as _log_event
-from episodic.observability import NoopValueMetrics
+from episodic.observability import NoopValueMetrics, PerfCounterClock
 
-from ._metrics import _observe_stage, _observe_tool, _observe_usage, _Stage
+from ._metrics import (
+    StageMetrics,
+    _observe_stage,
+    _observe_tool,
+    _observe_usage,
+    _Stage,
+)
 from ._types import (
     ActionKind,
     PlanningResponseFormatError,
@@ -26,7 +32,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.cost import CostRecorderPort
     from episodic.llm.ports import ProviderCallUsage
-    from episodic.observability import ValueMetricsPort
+    from episodic.observability import MonotonicClockPort, ValueMetricsPort
 
     from ._dto import (
         ActionExecutionResult,
@@ -68,12 +74,21 @@ class StructuredPlanningOrchestrator:
         Ledger sink for provider calls and run cost roll-ups.
     metrics : ValueMetricsPort, optional
         Bounded stage, usage, and tool metrics sink. Defaults to a no-op.
+    clock : MonotonicClockPort, optional
+        Clock used to time orchestration stages. Defaults to the performance
+        counter.
     """
 
     planner: PlannerPort
     tool_executor: ToolExecutorPort
     cost_recorder: CostRecorderPort | None = None
     metrics: ValueMetricsPort = dc.field(default_factory=NoopValueMetrics)
+    clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
+
+    @property
+    def _stage_metrics(self) -> StageMetrics:
+        """Stage observation sink for this orchestrator."""
+        return StageMetrics(self.metrics, self.clock)
 
     def _execute_single_action(
         self,
@@ -131,7 +146,7 @@ class StructuredPlanningOrchestrator:
         plan: ExecutionPlan,
     ) -> tuple[ActionExecutionResult, ...]:
         """Execute each plan step sequentially through the tool-execution port."""
-        with _observe_stage(self.metrics, _Stage.EXECUTE):
+        with _observe_stage(self._stage_metrics, _Stage.EXECUTE):
             results = [
                 await self._execute_single_action(action, request, plan)
                 for action in plan.steps
@@ -281,14 +296,14 @@ class StructuredPlanningOrchestrator:
             "structured_planning_orchestrator.orchestrate.start",
             correlation_id=request.correlation_id,
         )
-        with _observe_stage(self.metrics, _Stage.PLAN):
+        with _observe_stage(self._stage_metrics, _Stage.PLAN):
             planner_result = await self._run_planner(request)
             _observe_usage(self.metrics, _Stage.PLAN, planner_result.usage)
             providers = _cost_provider_operations(planner_result)
             billing_period_key = await self._pin_cost_pricing(request, providers)
             await self._record_planner_cost(request, planner_result, billing_period_key)
         action_results = await self._run_execute_plan(request, planner_result.plan)
-        with _observe_stage(self.metrics, _Stage.FINISH):
+        with _observe_stage(self._stage_metrics, _Stage.FINISH):
             await self._record_action_costs(request, action_results, billing_period_key)
             result = build_generation_result(planner_result, action_results)
             await self._finalize_cost_recording(request)
