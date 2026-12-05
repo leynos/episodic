@@ -1099,13 +1099,17 @@ Create one `PrometheusOrchestrationMetrics` instance per process that hosts
 structured planning. Pass it through the shared `ValueMetricsPort` using
 `StructuredPlanningOrchestrator(metrics=metrics, ...)` or
 `GenerationGraphExtensions(orchestration_metrics=metrics, ...)`. When the host
-also calls `resume_generation_orchestration`, pass `metrics=metrics` on that
-call.
+also calls `resume_generation_orchestration`, pass
+`stage_metrics=StageMetrics(metrics)` on that call. `StageMetrics` pairs the
+sink with the monotonic clock that times stage attempts; supply an explicit
+`clock` when a host or test needs deterministic timings.
 
 ```python
+from episodic.orchestration import StageMetrics
 from episodic.orchestration.prometheus import PrometheusOrchestrationMetrics
 
 metrics = PrometheusOrchestrationMetrics()
+stage_metrics = StageMetrics(metrics)
 scrape_app = metrics.create_scrape_app()
 ```
 
@@ -1502,10 +1506,12 @@ The enforced groups are:
   `episodic.orchestration._graph_protocols`,
   `episodic.orchestration._graph_state`,
   `episodic.orchestration._content_graph_nodes`,
-  `episodic.orchestration._content_graph_state`, and
-  `episodic.orchestration._usage`. This group may depend on the
-  `orchestration_checkpoint` DTO group and `domain_ports`, and must be ordered
-  before the broader `orchestration` group.
+  `episodic.orchestration._content_graph_state`,
+  `episodic.orchestration._usage`, and `episodic.orchestration._metrics`, which
+  defines the bounded stage, token-direction, and tool-outcome label
+  vocabularies shared by both orchestration paths and the Prometheus adapter.
+  This group may depend on the `orchestration_checkpoint` DTO group and
+  `domain_ports`, and must be ordered before the broader `orchestration` group.
 - `orchestration_checkpoint`: `episodic.orchestration._dto`,
   `episodic.orchestration._action_result_dto`,
   `episodic.orchestration._result_dto`,

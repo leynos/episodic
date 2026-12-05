@@ -23,6 +23,7 @@ from episodic.orchestration._checkpoint_payload import (
 from episodic.orchestration._graph_state import _require_request_and_planner
 from episodic.orchestration._metrics import (
     _NOOP_METRICS,
+    StageMetrics,
     _observe_stage,
     _observe_usage,
     _Stage,
@@ -33,7 +34,6 @@ if typ.TYPE_CHECKING:
     import importlib
 
     from episodic.metrics_ports import BoundedMetricsPort
-    from episodic.observability import ValueMetricsPort
     from episodic.orchestration import _dto as dto
     from episodic.orchestration import _protocols as protocols
     from episodic.orchestration._graph_state import GenerationGraphState
@@ -225,15 +225,14 @@ async def resume_generation_orchestration(
     checkpoint_port: protocols.CheckpointPort,
     resume_port: protocols.TaskResumePort,
     command: dto.ResumeWorkflowCommand,
-    metrics: ValueMetricsPort = _NOOP_METRICS,
+    stage_metrics: StageMetrics | None = None,
 ) -> dto.GenerationOrchestrationResult:
     """Resume a suspended generation workflow and return the final result.
 
-    `resume_generation_orchestration` currently assumes one suspended action
-    per checkpoint: `resume_port.resume(command)` returns one action result, and
-    `build_generation_result(planner_result, (action_result,))` finalizes that
-    single result. Any future model that allows one checkpoint to cover
-    multiple `planner_result.plan.steps` entries must update this code path.
+    `resume_generation_orchestration` assumes one suspended action per
+    checkpoint: `resume_port.resume(command)` returns one result, and
+    `build_generation_result(planner_result, (action_result,))` finalizes it.
+    Any future multi-step checkpoint model must update this code path.
 
     The resume action executes before the checkpoint is marked ``resumed``. If
     the action completes and `checkpoint_port.mark_resumed` fails or the caller
@@ -250,8 +249,9 @@ async def resume_generation_orchestration(
         Supplies the external action result.
     command : ResumeWorkflowCommand
         Identifies the checkpoint and carries the external result.
-    metrics : ValueMetricsPort, optional
-        Records resume stage latency, failures, and reported action usage.
+    stage_metrics : StageMetrics | None, optional
+        Records resume stage latency and failures. Defaults to a no-op sink
+        and the performance-counter clock.
 
     Returns
     -------
@@ -273,12 +273,13 @@ async def resume_generation_orchestration(
         "generation_graph.resume.start",
         checkpoint_id=command.checkpoint_id,
     )
-    with _observe_stage(metrics, _Stage.RESUME):
+    observation = stage_metrics or StageMetrics(_NOOP_METRICS)
+    with _observe_stage(observation, _Stage.RESUME):
         checkpoint, planner_result = await _load_suspended_checkpoint(
             checkpoint_port, command
         )
         action_result = await resume_port.resume(command)
-        _observe_usage(metrics, _Stage.RESUME, action_result.usage)
+        _observe_usage(observation.metrics, _Stage.RESUME, action_result.usage)
         result = build_generation_result(planner_result, (action_result,))
         resumed_checkpoint = await checkpoint_port.mark_resumed(
             checkpoint.checkpoint_id

@@ -49,18 +49,6 @@ The accepted design is:
   domain result, fires only on the direct `plan -> execute -> finish` path, and
   is not part of the checkpoint suspend path.
 
-## Orchestration metrics
-
-The application service and LangGraph entry points report structured planning
-metrics through the shared `ValueMetricsPort`. Private orchestration helpers
-define the bounded stage, token direction, and tool outcome labels for both
-paths. A process hosting structured orchestration can inject a
-`PrometheusOrchestrationMetrics` recorder and serve its dedicated scrape app.
-The recorder owns a fixed set of series and is shared within the host process.
-See the
-[developer guide](../developers-guide.md#structured-orchestration-metrics) for
-wiring, scrape configuration, and alert examples.
-
 ## Rationale
 
 Strict planner output makes the orchestration contract testable and keeps
@@ -132,3 +120,17 @@ later roadmap items:
   `tests/test_generation_orchestration_langgraph.py`,
   `tests/features/generation_orchestration.feature`,
   `tests/steps/test_generation_orchestration_steps.py`
+
+## Addendum (2026-12-05): Orchestration metrics
+
+Issue `#76` adds process-local Prometheus metrics to the accepted structured
+planning design. The application service and LangGraph entry points report
+stage latency, failures, token usage, and tool outcomes through the shared
+`ValueMetricsPort`. Private orchestration helpers define the bounded stage,
+token direction, and tool outcome labels for both paths. A process hosting
+structured orchestration can inject a `PrometheusOrchestrationMetrics` recorder
+and serve its dedicated scrape app; the recorder owns a fixed set of series and
+is shared within the host process. Cluster-wide Prometheus deployment and alert
+routing remain roadmap item `6.3.2`. See the
+[developer guide](../developers-guide.md#structured-orchestration-metrics) for
+wiring, scrape configuration, and alert examples.

@@ -101,18 +101,26 @@ class PrometheusOrchestrationMetrics:
             for name, family in _FAMILIES.items()
         }
 
-    def _observe(self, name: str, value: float, labels: cabc.Mapping[str, str]) -> None:
+    def _observe(
+        self,
+        name: str,
+        value: float,
+        labels: cabc.Mapping[str, str],
+        *,
+        divisor: float = 1.0,
+    ) -> None:
         """Update only a registered series with a finite, non-negative value."""
         family = _FAMILIES[name]
         is_measurable = math.isfinite(value) and value >= 0
         has_registered_labels = labels.keys() == set(family.label_names)
         if not (is_measurable and has_registered_labels):
             return
+        stored_value = value / divisor
         key = tuple(labels[label] for label in family.label_names)
         with self._lock:
             sample = self._samples[name].get(key)
             if sample is not None:
-                sample.total += value
+                sample.total += stored_value
                 sample.count += 1
 
     def increment_counter(self, name: str, *, labels: cabc.Mapping[str, str]) -> None:
@@ -125,7 +133,7 @@ class PrometheusOrchestrationMetrics:
     ) -> None:
         """Record a stage duration, converting milliseconds to seconds."""
         if name == _STAGE_LATENCY:
-            self._observe(name, value / 1000, labels)
+            self._observe(name, value, labels, divisor=1000)
 
     def observe_value(
         self, name: str, value: float, *, labels: cabc.Mapping[str, str]
