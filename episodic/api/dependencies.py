@@ -13,6 +13,7 @@ from episodic.canonical.validation import (
     validate_async_callable,
     validate_sync_callable,
 )
+from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
 
 from .authorization import AuthorizationPort, PermitAll
@@ -117,6 +118,7 @@ class ApiDependencies:
     tracer: TracerPort = dc.field(default_factory=NoopTracer)
     authorization: AuthorizationPort = dc.field(default_factory=PermitAll)
     unmapped_error_emitter: UnmappedErrorEmitter | None = None
+    offers: RunOfferRegistry = dc.field(default_factory=RunOfferRegistry)
 
     def __post_init__(self) -> None:
         """Validate the dependency contract."""

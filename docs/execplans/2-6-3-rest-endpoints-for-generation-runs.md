@@ -237,8 +237,8 @@ order it arrives.
 
 2026-11-29, EP-M2/EP-M4 tolerance escalation: measured delivery has passed both
 of the plan's size limits. Measured against the rebased target `33e047a5`,
-excluding this ExecPlan, the finished diff adds 8,813 net lines across 83 files
-(9,619 insertions, 806 deletions). The EP-M1 and EP-M2 milestones each exceeded
+excluding this ExecPlan, the finished diff adds 9,166 net lines across 84 files
+(9,972 insertions, 806 deletions). The EP-M1 and EP-M2 milestones each exceeded
 the 1,500-line per-milestone figure as well. The excess is concentrated in the
 verification obligations the plan itself requires: the V1-V6 finite cases, the
 fake-port policy tests, the live Vidai Mock scenarios, the Syrupy
@@ -258,7 +258,7 @@ the migration guide entry. The last reconciliation added real-SQL read-only
 query tests, streamed and missing-Content-Length body regressions, and the
 remaining module-docstring and migration text. These add the final lines
 without changing the endpoint contracts. Proposed change: raise the
-whole-implementation ceiling from 3,000 to 8,900 net added lines and the file
+whole-implementation ceiling from 3,000 to 9,300 net added lines and the file
 cap from 45 to 85, and raise the per-milestone ceiling from 1,500 to 2,500
 lines. This is recorded for reviewer acceptance and does not alter an approved
 architectural decision.
@@ -267,6 +267,18 @@ These proposed decisions are recorded in
 [ADR-033](../adrs/adr-0033-generation-run-rest-completion.md) and signposted
 from the API and system designs. They become approved design when this plan is
 accepted. No standalone Terms of Reference exists for this task.
+
+2026-12-02, review-driven launch-offer boundary: launch-offer deduplication
+uses a process-local `RunOfferRegistry` injected through `ApiDependencies` and
+shared by command-service instances in one API process. An offer is released
+when launch admission does not complete, including cancellation while a failure
+is being recorded, so a retry may re-offer the run by identifier. A second API
+process has no visibility into the registry; the launcher's execution claim and
+the `expected_status` conditional failure write remain the cross-process guard.
+Launch failures emit the bounded `generation_launch_failure_total` metric and
+logs with the fixed category. The HTTP resource no longer performs a separate
+authorization unit-of-work read; creation policy enforces ownership in the
+application layer.
 
 ## Outcomes & retrospective
 

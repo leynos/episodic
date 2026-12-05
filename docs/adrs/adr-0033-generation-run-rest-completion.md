@@ -176,6 +176,12 @@ contracts:
   conditional on the run still being pending.
 - Write bodies are read through `episodic.api.request_body.read_bounded_json`
   before parsing, and span outcome labels are recorded at the resource boundary.
+- Launch offers are deduplicated by a process-local `RunOfferRegistry` injected
+  through `ApiDependencies`; a second API process has no visibility into it and
+  relies on the launcher's execution claim plus the conditional failure write.
+  An offer is released when admission does not complete, including cancellation
+  during failure recording, so a retry may re-offer an admitted run by
+  identifier while the launcher keeps execution single.
 
 ## References
 

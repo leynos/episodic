@@ -150,7 +150,8 @@ else. A row written by a newer release returns
 ## Generation-run REST surface
 
 The 0.2.0 release documents the generation-run REST surface. Three routes are
-new in this release, and three are existing and unchanged:
+new in this release, one existing route has a tightened request-body limit, and
+two existing routes are unchanged:
 
 - New: `GET /v1/episodes/{episode_id}/generation-runs` lists the authenticated
   principal's runs for an episode, filtered by optional `status` and paginated

@@ -47,19 +47,36 @@ def episode_payload(**overrides: object) -> dict[str, object]:
     return payload
 
 
+@dc.dataclass(frozen=True, slots=True)
+class RegenerationInstrumentation:
+    """Optional observability and offer collaborators for a test client."""
+
+    tracer: object | None = None
+    offers: object | None = None
+    metrics: object | None = None
+
+
 def regeneration_client(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     launcher: GenerationRunLauncher | None,
     headers: dict[str, str] | None = None,
-    tracer: object | None = None,
+    instrumentation: RegenerationInstrumentation | None = None,
 ) -> httpx.AsyncClient:
     """Build an ASGI client with the header-principal authorization fake."""
+    overrides: dict[str, object] = {}
+    if instrumentation is not None:
+        if instrumentation.tracer is not None:
+            overrides["tracer"] = instrumentation.tracer
+        if instrumentation.offers is not None:
+            overrides["offers"] = instrumentation.offers
+        if instrumentation.metrics is not None:
+            overrides["metrics"] = instrumentation.metrics
     dependencies: ApiDependencies = dc.replace(
         build_api_dependencies(session_factory),
         authorization=HeaderPrincipalAuthorization(),
         launcher=launcher,
-        **({} if tracer is None else {"tracer": tracer}),
+        **overrides,
     )
     transport = httpx.ASGITransport(
         app=typ.cast("_ASGIApp", create_app(dependencies)),

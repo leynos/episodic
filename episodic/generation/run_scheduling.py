@@ -22,6 +22,7 @@ from episodic.generation.launcher import (
     GenerationRunAdmissionError,
     GenerationRunLauncher,
 )
+from episodic.logging import get_logger, log_info, log_warning
 from episodic.runtime_providers import Clock, utc_now
 
 if typ.TYPE_CHECKING:
@@ -30,6 +31,8 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
 
 type UnitOfWorkFactory = cabc.Callable[[], CanonicalUnitOfWork]
+
+logger = get_logger(__name__)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -86,9 +89,34 @@ async def record_launch_failure(
                     expected_status=GenerationRunStatus.PENDING,
                 ),
             )
-        except RunAlreadyTerminal, RunNotFound, RunStatusConflict:
+        except RunAlreadyTerminal:
+            log_warning(
+                logger,
+                "generation_run.launch_failure_skipped run_id=%s reason=terminal",
+                run_id,
+            )
+            await uow.rollback()
+        except RunNotFound:
+            log_warning(
+                logger,
+                "generation_run.launch_failure_skipped run_id=%s reason=missing",
+                run_id,
+            )
+            await uow.rollback()
+        except RunStatusConflict:
+            log_warning(
+                logger,
+                "generation_run.launch_failure_skipped run_id=%s reason=status_changed",
+                run_id,
+            )
             await uow.rollback()
         else:
+            log_info(
+                logger,
+                "generation_run.launch_failure_recorded run_id=%s category=%s",
+                run_id,
+                failure.category,
+            )
             await uow.commit()
 
 

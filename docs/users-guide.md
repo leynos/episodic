@@ -150,6 +150,9 @@ Create a draft run for a ready ingestion job with
 `draft_without_qa` and `skip_qa_rationale`. The server derives the run actor
 from the authenticated principal rather than the request body. It returns
 `202 Accepted`, a `Location` header for the run, and `Retry-After` guidance.
+Raw request bodies above 16 KiB are rejected with `413` and code
+`payload_too_large` before parsing, matching the regeneration route described
+below.
 
 Poll the `Location` resource until its status is `succeeded` or `failed`. The
 `202 Accepted` representation includes `episode_id`, and the polled run

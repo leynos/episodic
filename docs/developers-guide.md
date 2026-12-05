@@ -2546,7 +2546,30 @@ Framework-free policy lives under `episodic/generation/`:
 - `run_scheduling.py` owns the shared launch policy: a pending run is offered
   to the launcher, an admission rejection is recorded as `launcher.overloaded`,
   and any other scheduling fault as `launcher.scheduling`. Ingestion creation
-  and regeneration call the same helper.
+  and regeneration call the same helper. The conditional failure write skips a
+  terminal, missing, or no-longer-pending run and logs the skip with its
+  bounded reason; a successful failure write is logged with the run and
+  category.
+- `episode_run_commands.py` owns creation-plus-scheduling orchestration.
+  `RunOfferRegistry` is process-local: every command-service instance that
+  receives the same registry suppresses a duplicate offer for a run, while a
+  second API process has no visibility into it and relies on the launcher's
+  execution claim and the conditional failure write. The API factory creates
+  one registry in `ApiDependencies` and passes it through the resource config.
+  An offer is released whenever launch admission does not complete, including
+  cancellation while a failure is being recorded, so a retry may offer the run
+  again. A cancellation after the launcher admitted the run may therefore
+  re-offer it by identifier; the launcher's claim keeps execution single.
+  Launch failures increment `generation_launch_failure_total` with the fixed
+  `launcher.overloaded` or `launcher.scheduling` category and log the run and
+  category.
+- `launch_policy.py` declares `SchedulingPolicy` and its launcher-backed
+  `LauncherSchedulingPolicy`; `EpisodeRunCreationService` takes an optional
+  `scheduling` policy and refuses to persist fresh work when it cannot schedule.
+- `run_creation_errors.py` holds the creation, ownership, prerequisite,
+  request-conflict, scope-conflict, launcher-unavailable, and scheduling
+  errors. The HTTP resources map each subclass to its documented status and
+  code; no application error carries request payloads or credentials.
 - `checkpoint_submission.py` stages a `checkpoint.responded` event, applies
   the checkpoint's compare-and-set transition, and commits once. It is the only
   place that ties a review decision to its event.

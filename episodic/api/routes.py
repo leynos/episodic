@@ -203,6 +203,8 @@ def _register_generation_run_routes(
             EpisodeGenerationRunsResourceConfig(
                 launcher=dependencies.launcher,
                 tracer=dependencies.tracer,
+                offers=dependencies.offers,
+                metrics=dependencies.metrics,
             ),
         ),
     )

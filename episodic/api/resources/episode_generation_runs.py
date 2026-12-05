@@ -44,8 +44,11 @@ from episodic.api.source_idempotency import (
     run_idempotent,
 )
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
-from episodic.generation.episode_run_access import require_episode_run_access
-from episodic.generation.episode_run_commands import EpisodeRunCommandService
+from episodic.generation.episode_run_commands import (
+    EpisodeRunCommandService,
+    RunCommandDependencies,
+    RunOfferRegistry,
+)
 from episodic.generation.episode_run_queries import (
     EpisodeRunQuery,
     list_episode_runs,
@@ -67,7 +70,7 @@ from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 if typ.TYPE_CHECKING:
     from episodic.api.types import UowFactory
     from episodic.generation.launcher import GenerationRunLauncher
-    from episodic.observability import SpanHandle, TracerPort
+    from episodic.observability import MetricsPort, SpanHandle, TracerPort
 
 __all__ = ["EpisodeGenerationRunsResource"]
 
@@ -89,12 +92,18 @@ class EpisodeGenerationRunsResourceConfig:
         Identifier source used for a fresh run.
     tracer
         Optional tracing port used by the resource.
+    offers
+        Process-local launch-offer registry shared with sibling services.
+    metrics
+        Bounded metrics sink for launch-failure categories.
     """
 
     launcher: GenerationRunLauncher | None
     clock: Clock = utc_now
     uuid_factory: UuidFactory = uuid7
     tracer: TracerPort | None = None
+    offers: RunOfferRegistry | None = None
+    metrics: MetricsPort | None = None
 
 
 class EpisodeGenerationRunsResource:
@@ -116,9 +125,13 @@ class EpisodeGenerationRunsResource:
         self._tracer = NoopTracer() if config.tracer is None else config.tracer
         self._commands = EpisodeRunCommandService(
             uow_factory,
-            launcher=config.launcher,
-            clock=config.clock,
-            uuid_factory=config.uuid_factory,
+            dependencies=RunCommandDependencies(
+                launcher=config.launcher,
+                clock=config.clock,
+                uuid_factory=config.uuid_factory,
+                offers=config.offers,
+                metrics=config.metrics,
+            ),
         )
 
     async def on_get(
@@ -217,7 +230,7 @@ class EpisodeGenerationRunsResource:
             If the canonical request body exceeds 16 KiB.
         falcon.HTTPServiceUnavailable
             If no launcher is configured or bounded admission rejects the run.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Raised through the query helpers and error builders named above.
+        """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # Raised through the query helpers and error builders named above.
         with self._tracer.start_span(
             "generation_run.episode_command",
             attributes={"operation": EPISODE_CREATE_OPERATION},
@@ -225,9 +238,9 @@ class EpisodeGenerationRunsResource:
             parsed_episode_id, request = await _parse_episode_create(
                 episode_id, req, span
             )
-            actor = await _require_authorized_actor(
-                self._uow_factory, parsed_episode_id, req, span
-            )
+            actor = principal_id(req)
+            if actor is None:
+                raise _episode_runs_not_found(parsed_episode_id)
             command = _build_command(parsed_episode_id, actor, req, request)
             result = await run_idempotent(
                 self._uow_factory,
@@ -316,24 +329,6 @@ async def _parse_episode_create(
         span.set_attribute("outcome", "rejected")
         span.set_attribute("failure_category", "invalid_input")
         raise
-
-
-async def _require_authorized_actor(
-    uow_factory: UowFactory,
-    episode_id: uuid.UUID,
-    req: falcon.Request,
-    span: SpanHandle,
-) -> str:
-    """Return the authenticated principal once episode access is verified."""
-    actor = principal_id(req)
-    try:
-        async with uow_factory() as uow:
-            await require_episode_run_access(uow, episode_id, actor)
-    except EpisodeNotOwnedError as exc:
-        span.set_attribute("outcome", "not_found")
-        span.set_attribute("failure_category", "episode.not_found")
-        raise _episode_runs_not_found(episode_id) from exc
-    return typ.cast("str", actor)
 
 
 def _build_command(

@@ -29,6 +29,7 @@ from tests.fixtures.episode_regeneration_api import (
     OPERATION,
     PRINCIPAL_A,
     PRINCIPAL_B,
+    RegenerationInstrumentation,
     episode_payload,
     post_episode_run,
     regeneration_client,
@@ -292,7 +293,7 @@ async def test_episode_create_span_records_acceptance_and_rejection(
     async with regeneration_client(
         session_factory,
         launcher=RecordingLauncher(),
-        tracer=tracer,
+        instrumentation=RegenerationInstrumentation(tracer=tracer),
     ) as client:
         accepted = await post_episode_run(client, seeded.episode_id)
         rejected = await post_episode_run(

@@ -3,9 +3,14 @@
 The command owns the ordering between durable creation and launcher admission.
 It keeps the launcher dependency out of the HTTP resource and converts launcher
 failures into application errors that carry the persisted run identifier.
+Launch-offer deduplication is process-local: instances that share an injected
+``RunOfferRegistry`` suppress duplicate offers for the same run, while a second
+API process has no visibility into that registry and relies on the launcher's
+execution claim and the conditional failure write.
 """
 
 import asyncio
+import dataclasses as dc
 import typing as typ
 
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
@@ -23,6 +28,8 @@ from episodic.generation.run_creation_errors import (
     RunSchedulingError,
 )
 from episodic.generation.run_scheduling import launch_pending_run
+from episodic.logging import get_logger, log_info, log_warning
+from episodic.observability import MetricsPort, NoopMetrics
 from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
 if typ.TYPE_CHECKING:
@@ -31,13 +38,27 @@ if typ.TYPE_CHECKING:
 
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
 
-__all__ = ["EpisodeRunCommandService"]
+__all__ = [
+    "EpisodeRunCommandService",
+    "RunCommandDependencies",
+    "RunOfferRegistry",
+]
 
 type UnitOfWorkFactory = cabc.Callable[[], CanonicalUnitOfWork]
 
+logger = get_logger(__name__)
 
-class _OfferRegistry:
-    """Process-wide set of runs already offered to the launcher."""
+_LAUNCH_FAILURE_METRIC = "generation_launch_failure_total"
+
+
+class RunOfferRegistry:
+    """Process-local set of runs already offered to the launcher.
+
+    A registry deduplicates only the command-service instances that receive the
+    same object. Construct one per API process and inject it into every service
+    that should share the guarantee; a separately started process has its own
+    registry and no visibility into this one.
+    """
 
     def __init__(self) -> None:
         """Initialize the offer lock and set."""
@@ -45,7 +66,7 @@ class _OfferRegistry:
         self._offered: set[uuid.UUID] = set()
 
     async def claim(self, run_id: uuid.UUID) -> bool:
-        """Return whether this process has not already offered the run."""
+        """Return whether this registry has not already offered the run."""
         async with self._lock:
             if run_id in self._offered:
                 return False
@@ -53,12 +74,35 @@ class _OfferRegistry:
             return True
 
     def release(self, run_id: uuid.UUID) -> None:
-        """Forget an offer whose launch failed so a retry can schedule it."""
+        """Forget an offer whose launch did not complete successfully."""
         if run_id in self._offered:
             self._offered.remove(run_id)
 
 
-_OFFERS = _OfferRegistry()
+@dc.dataclass(frozen=True, slots=True)
+class RunCommandDependencies:
+    """Collaborators for one command-service instance.
+
+    Attributes
+    ----------
+    launcher
+        Configured launcher, or ``None`` when scheduling is unavailable.
+    clock
+        UTC timestamp seam for run and failure timestamps.
+    uuid_factory
+        Identifier seam for a fresh run.
+    offers
+        Offer registry shared by services in this process. A fresh registry is
+        created when omitted, so only explicitly shared instances deduplicate.
+    metrics
+        Bounded metrics sink for launch-failure categories.
+    """
+
+    launcher: GenerationRunLauncher | None
+    clock: Clock = utc_now
+    uuid_factory: UuidFactory = uuid7
+    offers: RunOfferRegistry | None = None
+    metrics: MetricsPort | None = None
 
 
 class EpisodeRunCommandService:
@@ -68,31 +112,31 @@ class EpisodeRunCommandService:
     ----------
     uow_factory
         Callable producing a canonical unit of work.
-    launcher
-        Configured launcher, or ``None`` when scheduling is unavailable.
-    clock
-        UTC timestamp seam for run and failure timestamps.
-    uuid_factory
-        Identifier seam for a fresh run.
+    dependencies
+        Launcher, seams, offer registry, and metrics for this service.
     """
 
     def __init__(
         self,
         uow_factory: UnitOfWorkFactory,
         *,
-        launcher: GenerationRunLauncher | None,
-        clock: Clock = utc_now,
-        uuid_factory: UuidFactory = uuid7,
+        dependencies: RunCommandDependencies,
     ) -> None:
-        """Store the scheduling dependency and construct the creation service."""
+        """Store the scheduling dependencies and creation service."""
         self._uow_factory = uow_factory
-        self._launcher = launcher
-        self._clock = clock
+        self._launcher = dependencies.launcher
+        self._clock = dependencies.clock
+        self._offers = (
+            RunOfferRegistry() if dependencies.offers is None else dependencies.offers
+        )
+        self._metrics = (
+            NoopMetrics() if dependencies.metrics is None else dependencies.metrics
+        )
         self._creation = EpisodeRunCreationService(
             uow_factory,
-            clock=clock,
-            uuid_factory=uuid_factory,
-            scheduling=LauncherSchedulingPolicy(launcher),
+            clock=dependencies.clock,
+            uuid_factory=dependencies.uuid_factory,
+            scheduling=LauncherSchedulingPolicy(dependencies.launcher),
         )
 
     async def create_or_reuse(self, command: EpisodeRunCommand) -> GenerationRun:
@@ -119,7 +163,12 @@ class EpisodeRunCommandService:
         launcher = self._launcher
         if launcher is None:
             raise LauncherUnavailableError(run.episode_id)
-        if not await _OFFERS.claim(run.id):
+        if not await self._offers.claim(run.id):
+            log_info(
+                logger,
+                "generation_run.launch_offer_duplicate run_id=%s",
+                run.id,
+            )
             return run
         await self._launch(run, launcher)
         return run
@@ -131,11 +180,20 @@ class EpisodeRunCommandService:
     ) -> None:
         """Offer the run once, converting launcher failures to app errors.
 
+        The offer is released on every path that does not complete admission,
+        including cancellation while a failure is being recorded. A run whose
+        launch was cancelled may therefore be offered again on retry; a
+        launcher that already admitted it still owns the execution claim, and
+        the conditional failure write cannot terminalize a claimed run.
+
         Raises
         ------
         RunSchedulingError
             If the launcher rejects or fails to schedule the run.
+        asyncio.CancelledError
+            If the caller is cancelled while the run is being offered.
         """
+        admitted = False
         try:
             await launch_pending_run(
                 self._uow_factory,
@@ -143,17 +201,41 @@ class EpisodeRunCommandService:
                 launcher=launcher,
                 clock=self._clock,
             )
+            admitted = True
+        except asyncio.CancelledError:
+            log_warning(
+                logger,
+                "generation_run.launch_cancelled run_id=%s",
+                run.id,
+            )
+            raise
         except GenerationRunAdmissionError as exc:
-            _OFFERS.release(run.id)
+            self._record_failure(run, "launcher.overloaded")
             raise RunSchedulingError(
                 run.id,
                 category="launcher.overloaded",
                 message=str(exc),
             ) from exc
         except Exception as exc:
-            _OFFERS.release(run.id)
+            self._record_failure(run, "launcher.scheduling")
             raise RunSchedulingError(
                 run.id,
                 category="launcher.scheduling",
                 message=str(exc),
             ) from exc
+        finally:
+            if not admitted:
+                self._offers.release(run.id)
+
+    def _record_failure(self, run: GenerationRun, category: str) -> None:
+        """Emit the bounded failure metric and log for one launch failure."""
+        self._metrics.increment_counter(
+            _LAUNCH_FAILURE_METRIC,
+            labels={"category": category},
+        )
+        log_warning(
+            logger,
+            "generation_run.launch_failed run_id=%s category=%s",
+            run.id,
+            category,
+        )
