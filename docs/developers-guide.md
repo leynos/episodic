@@ -3747,9 +3747,11 @@ to learn why validation failed:
 - Counter labels stay bounded: `error_type` plus either `validation_kind`
   (`unsupported_task_kwargs` or `unsupported_metadata_keys`) or `field_name`
   (`operation_name`, `correlation_id`, or `priority_hint`).
-- The counter is recorded only when the configured level admits INFO telemetry.
-  At the default `WARNING` level the runtime installs no-op adapters, so the
-  ERROR record is still emitted but no increment is recorded.
+- The counter is recorded only when the API runtime's `EPISODIC_LOG_LEVEL`
+  admits INFO telemetry. At `WARNING` and above that runtime installs no-op
+  adapters, so the ERROR record is still emitted but no increment is recorded.
+  A sink configured directly through `configure_task_validation_metrics` is not
+  subject to that selection.
 
 Telemetry is best-effort: each emission is isolated, so a failing logging or
 metrics sink can never replace the `TypeError` or `ValueError` the caller

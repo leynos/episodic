@@ -239,9 +239,11 @@ logged.
 
 Each failure also increments the `episodic.task_validation.failures` counter
 with bounded labels: `error_type` plus either `validation_kind` or the metadata
-`field_name`. The counter is recorded only when `EPISODIC_LOG_LEVEL` admits
-INFO telemetry; at `WARNING` and above the runtime installs no-op adapters, so
-the ERROR record is still emitted but the counter is not incremented. See
+`field_name`. The API runtime records the counter only when its
+`EPISODIC_LOG_LEVEL` admits INFO telemetry; at `WARNING` and above it installs
+no-op adapters, so the ERROR record is still emitted but the counter is not
+incremented. A host that installs its own sink with
+`configure_task_validation_metrics` is not governed by that selection. See
 [the users' guide counter description][task-validation-counter].
 
 The exception types raised to callers are unchanged: task creation still raises

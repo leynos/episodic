@@ -527,9 +527,11 @@ counter carries `error_type` plus either `validation_kind`
 (`unsupported_task_kwargs` or `unsupported_metadata_keys`) or `field_name`
 (`operation_name`, `correlation_id`, or `priority_hint`). Task names appear in
 the accompanying ERROR log record, never in metric labels, so cardinality stays
-bounded. The counter is emitted only while `EPISODIC_LOG_LEVEL` admits INFO
-telemetry: at `WARNING` and above the runtime installs its no-op metrics sink,
-so a rejected request is still logged but not counted.
+bounded. The runtime records the counter only while `EPISODIC_LOG_LEVEL` admits
+INFO telemetry: at `WARNING` and above it installs its no-op metrics sink, so a
+rejected request is still logged but not counted. A host that installs its own
+sink through `configure_task_validation_metrics` is not governed by that
+selection.
 
 ### Migration note for the next minor release
 

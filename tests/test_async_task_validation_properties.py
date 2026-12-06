@@ -1,6 +1,7 @@
 """Generated invariants for task-validation diagnostics."""
 
 import asyncio
+import json
 import typing as typ
 
 import hypothesis.strategies as st
@@ -50,6 +51,7 @@ _UNSUPPORTED_KWARGS: typ.Final = typ.cast(
     "dict[str, object]",
     UNSUPPORTED_TASK_KWARGS,
 )
+_LEAK_SENTINEL = "task-validation-leak-sentinel-9f3c"
 _ORDINARY_ERRORS = st.sampled_from([
     ValueError,
     TypeError,
@@ -142,10 +144,16 @@ def test_generated_metadata_field_values_report_once(
             {"error_type": expected_type.__name__, "field_name": field_name},
         )
     ], "expected exactly one counter increment"
+    payload = typ.cast(
+        "dict[str, object]",
+        json.loads(harness.logger.calls[0][1]),
+    )
     value_text = str(value)
+    logged_values = {str(field_value) for field_value in payload.values()}
     if value_text:
-        assert value_text not in harness.logger.calls[0][1], (
-            f"the log must not contain the rejected value {value_text!r}"
+        assert value_text not in logged_values, (
+            f"the log must not contain the rejected value {value_text!r} "
+            f"as a field value: {payload!r}"
         )
 
 
@@ -178,6 +186,19 @@ def test_generated_unsupported_metadata_keys_report_once(key: object) -> None:
             },
         )
     ], "expected exactly one counter increment"
+
+
+def test_metadata_value_never_appears_in_the_log() -> None:
+    """A distinctive metadata value must never reach the log record."""
+    harness = _harness()
+    kwargs = {"metadata": {"unsupported_key": _LEAK_SENTINEL}}
+
+    with pytest.raises(ValueError, match="Unsupported task metadata keys"):
+        _validated_task_kwargs_reported(harness.reporter, kwargs)
+
+    assert _LEAK_SENTINEL not in harness.logger.calls[0][1], (
+        "the serialized log must not contain the rejected metadata value"
+    )
 
 
 class _RaisingLogger:
