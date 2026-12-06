@@ -316,7 +316,11 @@ def _validated_task_kwargs_reported(
         return _validated_task_kwargs(kwargs)
     except (_TaskValidationTypeError, _TaskValidationValueError) as error:
         _reporter.report(task_name, error)
-        raise
+        # Keep the public contract on the exact built-in exception type.
+        public_type = (
+            ValueError if isinstance(error, _TaskValidationValueError) else TypeError
+        )
+        raise public_type(str(error)) from error
 
 
 def _create_with_optional_metadata[T](

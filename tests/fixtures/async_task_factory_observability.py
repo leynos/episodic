@@ -179,6 +179,7 @@ class ValidationCase(typ.NamedTuple):
     make_call: cabc.Callable[[cabc.Coroutine[object, object, object], str], object]
     expected_error: type[Exception]
     exception_pattern: str
+    exception_message: str
     log_fields: dict[str, object]
     metric_labels: dict[str, str]
     forbidden_log_values: tuple[str, ...] = ()
@@ -188,6 +189,7 @@ UNSUPPORTED_KWARGS_CASE = ValidationCase(
     make_call=create_with_unsupported_kwargs,
     expected_error=TypeError,
     exception_pattern="unsupported_kwarg",
+    exception_message="Unsupported task creation kwargs: unsupported_kwarg",
     log_fields={
         "validation_kind": "unsupported_task_kwargs",
         "unexpected_keys": "unsupported_kwarg",
@@ -202,6 +204,7 @@ UNSUPPORTED_METADATA_CASE = ValidationCase(
     make_call=create_with_unsupported_metadata_key,
     expected_error=ValueError,
     exception_pattern="unsupported_key",
+    exception_message="Unsupported task metadata keys: 'unsupported_key'",
     log_fields={
         "validation_kind": "unsupported_metadata_keys",
         "unexpected_keys": "'unsupported_key'",
@@ -216,6 +219,7 @@ MIXED_METADATA_CASE = ValidationCase(
     make_call=create_with_mixed_type_metadata_keys,
     expected_error=ValueError,
     exception_pattern="unsupported_key",
+    exception_message="Unsupported task metadata keys: 'unsupported_key', 1",
     log_fields={
         "validation_kind": "unsupported_metadata_keys",
         "unexpected_keys": "'unsupported_key', 1",
@@ -230,6 +234,7 @@ NON_STRING_FIELD_CASE = ValidationCase(
     make_call=create_with_non_string_operation_name,
     expected_error=TypeError,
     exception_pattern="operation_name",
+    exception_message="Task metadata 'operation_name' must be a string, got 'int'.",
     log_fields={
         "validation_kind": "metadata_field_type",
         "field_name": "operation_name",
@@ -243,6 +248,7 @@ EMPTY_FIELD_CASE = ValidationCase(
     make_call=create_with_empty_operation_name,
     expected_error=ValueError,
     exception_pattern="non-empty string",
+    exception_message="Task metadata 'operation_name' must be a non-empty string.",
     log_fields={
         "validation_kind": "metadata_field_empty",
         "field_name": "operation_name",
@@ -255,6 +261,7 @@ NON_INTEGER_PRIORITY_CASE = ValidationCase(
     make_call=create_with_non_integer_priority_hint,
     expected_error=TypeError,
     exception_pattern="priority_hint",
+    exception_message="Task metadata 'priority_hint' must be an integer.",
     log_fields={
         "validation_kind": "metadata_field_type",
         "field_name": "priority_hint",
@@ -268,6 +275,7 @@ NON_STRING_CORRELATION_CASE = ValidationCase(
     make_call=create_with_non_string_correlation_id,
     expected_error=TypeError,
     exception_pattern="correlation_id",
+    exception_message="Task metadata 'correlation_id' must be a string, got 'int'.",
     log_fields={
         "validation_kind": "metadata_field_type",
         "field_name": "correlation_id",
@@ -281,6 +289,7 @@ EMPTY_CORRELATION_CASE = ValidationCase(
     make_call=create_with_empty_correlation_id,
     expected_error=ValueError,
     exception_pattern="non-empty string",
+    exception_message="Task metadata 'correlation_id' must be a non-empty string.",
     log_fields={
         "validation_kind": "metadata_field_empty",
         "field_name": "correlation_id",
@@ -293,6 +302,7 @@ BOOLEAN_PRIORITY_CASE = ValidationCase(
     make_call=create_with_boolean_priority_hint,
     expected_error=TypeError,
     exception_pattern="priority_hint",
+    exception_message="Task metadata 'priority_hint' must be an integer.",
     log_fields={
         "validation_kind": "metadata_field_type",
         "field_name": "priority_hint",

@@ -53,13 +53,23 @@ def validation_metrics() -> cabc.Iterator[FakeTaskValidationMetrics]:
 
 
 def _trigger(case: ValidationCase, *, task_name: str = TASK_NAME) -> None:
-    """Invoke one validation failure and close the unstarted coroutine."""
+    """Invoke one validation failure and assert its public exception."""
     coro = asyncio.sleep(0)
     try:
-        with pytest.raises(case.expected_error, match=case.exception_pattern):
+        with pytest.raises(
+            case.expected_error,
+            match=case.exception_pattern,
+        ) as excinfo:
             case.make_call(coro, task_name)
     finally:
         coro.close()
+    assert type(excinfo.value) is case.expected_error, (
+        f"expected the built-in {case.expected_error.__name__}, "
+        f"got {type(excinfo.value).__name__}"
+    )
+    assert str(excinfo.value) == case.exception_message, (
+        f"expected message {case.exception_message!r}, got {str(excinfo.value)!r}"
+    )
 
 
 def _single_log_payload(spy: SpyLogger) -> dict[str, object]:
@@ -145,7 +155,7 @@ def test_task_group_creation_records_validation_failure(
     """`create_task_in_group` reports failures through the same path."""
     coro = asyncio.sleep(0)
     try:
-        with pytest.raises(TypeError, match="unsupported_kwarg"):
+        with pytest.raises(TypeError, match="unsupported_kwarg") as excinfo:
             create_task_in_group(
                 asyncio.TaskGroup(),
                 coro,
@@ -154,6 +164,13 @@ def test_task_group_creation_records_validation_failure(
             )
     finally:
         coro.close()
+    assert type(excinfo.value) is TypeError, (
+        f"expected the built-in TypeError, got {type(excinfo.value).__name__}"
+    )
+    assert str(excinfo.value) == UNSUPPORTED_KWARGS_CASE.exception_message, (
+        f"expected message {UNSUPPORTED_KWARGS_CASE.exception_message!r}, "
+        f"got {str(excinfo.value)!r}"
+    )
 
     payload = _single_log_payload(spy_logger)
     assert payload["task_name"] == TASK_NAME, (
