@@ -187,19 +187,6 @@ class _RaisingLogger:
         """Store the exception type every call raises."""
         self._error_type = error_type
 
-    def error(
-        self,
-        message: str,
-        /,
-        *,
-        exc_info: object | None = None,
-        stack_info: bool = False,
-    ) -> None:
-        """Raise the configured logging failure."""
-        del message, exc_info, stack_info
-        msg = "log sink unavailable"
-        raise self._error_type(msg)
-
     def log(
         self,
         level: int | str,
@@ -273,15 +260,12 @@ def _raising_metrics_reporter(
     return reporter, logger
 
 
-@given(error_type=_ORDINARY_ERRORS)
-@_SETTINGS
-def test_ordinary_logging_failures_preserve_the_validation_error(
-    error_type: type[Exception],
-) -> None:
-    """A generated ordinary logging failure leaves the error and count intact."""
-    reporter, metrics = _raising_logger_reporter(error_type)
-
-    with pytest.raises(TypeError, match="Unsupported task creation kwargs") as excinfo:
+def _assert_validation_error_preserved(reporter: _TaskValidationReporter) -> None:
+    """Assert that a sink failure leaves the validation error unchanged."""
+    with pytest.raises(
+        TypeError,
+        match="Unsupported task creation kwargs",
+    ) as excinfo:
         _validated_task_kwargs_reported(reporter, _UNSUPPORTED_KWARGS)
 
     assert type(excinfo.value) is TypeError, (
@@ -290,26 +274,24 @@ def test_ordinary_logging_failures_preserve_the_validation_error(
     assert str(excinfo.value) == _validation_message(), (
         f"expected message {_validation_message()!r}, got {str(excinfo.value)!r}"
     )
-    assert len(metrics.counters) == 1, "logging failure must not suppress the count"
 
 
+@pytest.mark.parametrize("failing_sink", ["logger", "metrics"])
 @given(error_type=_ORDINARY_ERRORS)
 @_SETTINGS
-def test_ordinary_metrics_failures_preserve_the_validation_error(
+def test_ordinary_sink_failures_preserve_the_validation_error(
     error_type: type[Exception],
+    failing_sink: str,
 ) -> None:
-    """A generated ordinary metrics failure leaves the error and log intact."""
+    """An ordinary sink failure leaves the validation error unchanged."""
+    if failing_sink == "logger":
+        reporter, metrics = _raising_logger_reporter(error_type)
+        _assert_validation_error_preserved(reporter)
+        assert len(metrics.counters) == 1, "logging failure must not suppress the count"
+        return
+
     reporter, logger = _raising_metrics_reporter(error_type)
-
-    with pytest.raises(TypeError, match="Unsupported task creation kwargs") as excinfo:
-        _validated_task_kwargs_reported(reporter, _UNSUPPORTED_KWARGS)
-
-    assert type(excinfo.value) is TypeError, (
-        f"expected TypeError, got {type(excinfo.value).__name__}"
-    )
-    assert str(excinfo.value) == _validation_message(), (
-        f"expected message {_validation_message()!r}, got {str(excinfo.value)!r}"
-    )
+    _assert_validation_error_preserved(reporter)
     assert len(logger.calls) == 1, "metrics failure must not suppress the log"
 
 
