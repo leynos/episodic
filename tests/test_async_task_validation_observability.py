@@ -218,62 +218,86 @@ def test_legacy_helpers_reject_creator_kwarg(
     )
 
 
-def test_creation_validates_kwargs_before_coroutine(harness: Harness) -> None:
-    """Valid metadata failures win over an invalid positional coroutine."""
-    not_a_coro = typ.cast("cabc.Coroutine[object, object, object]", object())
+class _OrderCase(typ.NamedTuple):
+    """Describe one positional-versus-kwargs validation-order case."""
 
-    with pytest.raises(ValueError, match="non-empty string") as excinfo:
-        harness.creator.create_task(
-            not_a_coro,
-            metadata=typ.cast("TaskMetadata", {"operation_name": ""}),
-        )
-
-    assert type(excinfo.value) is ValueError, (
-        f"expected the built-in ValueError, got {type(excinfo.value).__name__}"
-    )
-    assert str(excinfo.value) == (
-        "Task metadata 'operation_name' must be a non-empty string."
-    ), f"expected the metadata message, got {str(excinfo.value)!r}"
-    payload = _single_log_payload(harness.logger)
-    assert payload["field_name"] == "operation_name", (
-        f"expected operation_name diagnostics, got {payload!r}"
-    )
-    assert harness.metrics.counters == [
-        (
-            METRIC_NAME,
-            {"error_type": "ValueError", "field_name": "operation_name"},
-        )
-    ], f"expected one counter increment, got {harness.metrics.counters!r}"
+    mode: str
+    metadata: dict[str, object]
+    expected_error: type[Exception]
+    expected_message: str
+    field_name: str
 
 
-def test_group_creation_validates_kwargs_before_group(harness: Harness) -> None:
-    """Valid metadata failures win over an invalid task group."""
-    not_a_group = typ.cast("asyncio.TaskGroup", object())
+_ORDER_CASES = [
+    pytest.param(
+        _OrderCase(
+            mode="task",
+            metadata={"operation_name": ""},
+            expected_error=ValueError,
+            expected_message=(
+                "Task metadata 'operation_name' must be a non-empty string."
+            ),
+            field_name="operation_name",
+        ),
+        id="create_task",
+    ),
+    pytest.param(
+        _OrderCase(
+            mode="group",
+            metadata={"priority_hint": True},
+            expected_error=TypeError,
+            expected_message="Task metadata 'priority_hint' must be an integer.",
+            field_name="priority_hint",
+        ),
+        id="create_task_in_group",
+    ),
+]
+
+
+@pytest.mark.parametrize("case", _ORDER_CASES)
+def test_positional_checks_follow_kwargs_validation(
+    harness: Harness,
+    case: _OrderCase,
+) -> None:
+    """Metadata failures win over an invalid positional argument."""
     coro = asyncio.sleep(0)
-    try:
-        with pytest.raises(TypeError, match="priority_hint") as excinfo:
-            harness.creator.create_task_in_group(
-                not_a_group,
-                coro,
-                metadata=typ.cast("TaskMetadata", {"priority_hint": True}),
+
+    def _invoke() -> object:
+        """Invoke the creator with the invalid positional argument."""
+        if case.mode == "task":
+            return harness.creator.create_task(
+                typ.cast("cabc.Coroutine[object, object, object]", object()),
+                metadata=typ.cast("TaskMetadata", case.metadata),
             )
+        return harness.creator.create_task_in_group(
+            typ.cast("asyncio.TaskGroup", object()),
+            coro,
+            metadata=typ.cast("TaskMetadata", case.metadata),
+        )
+
+    try:
+        with pytest.raises(case.expected_error) as excinfo:
+            _invoke()
     finally:
         coro.close()
 
-    assert type(excinfo.value) is TypeError, (
-        f"expected the built-in TypeError, got {type(excinfo.value).__name__}"
+    assert type(excinfo.value) is case.expected_error, (
+        f"expected {case.expected_error.__name__}, got {type(excinfo.value).__name__}"
     )
-    assert str(excinfo.value) == "Task metadata 'priority_hint' must be an integer.", (
-        f"expected the metadata message, got {str(excinfo.value)!r}"
+    assert str(excinfo.value) == case.expected_message, (
+        f"expected message {case.expected_message!r}, got {str(excinfo.value)!r}"
     )
     payload = _single_log_payload(harness.logger)
-    assert payload["field_name"] == "priority_hint", (
-        f"expected priority_hint diagnostics, got {payload!r}"
+    assert payload["field_name"] == case.field_name, (
+        f"expected {case.field_name} diagnostics, got {payload!r}"
     )
     assert harness.metrics.counters == [
         (
             METRIC_NAME,
-            {"error_type": "TypeError", "field_name": "priority_hint"},
+            {
+                "error_type": case.expected_error.__name__,
+                "field_name": case.field_name,
+            },
         )
     ], f"expected one counter increment, got {harness.metrics.counters!r}"
 

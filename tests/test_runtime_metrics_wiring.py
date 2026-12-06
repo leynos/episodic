@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 import tests.test_http_service_scaffold_support as scaffold_support
+from episodic.canonical.ingestion import MultiSourceRequest
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -16,9 +17,11 @@ if typ.TYPE_CHECKING:
     from httpx._transports.asgi import _ASGIApp
 
     from episodic.api.dependencies import ApiDependencies
+    from episodic.canonical.domain import SeriesProfile
     from episodic.canonical.storage import UnitOfWorkRuntime
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.llm.openai_adapter import OpenAICompatibleLLMRuntime
+    from episodic.observability import MetricsPort, TracerPort
 
 
 class _RecordingMetrics:
@@ -101,6 +104,7 @@ def _patched_runtime_composition(
     *,
     log_level: str,
     capture_dependencies: cabc.Callable[[ApiDependencies], object],
+    sinks: tuple[MetricsPort, TracerPort] | None = None,
 ) -> cabc.Iterator[_CompositionMocks]:
     """Patch the runtime composition seams and yield their tracking mocks."""
     from episodic.api import runtime as runtime_module
@@ -116,7 +120,9 @@ def _patched_runtime_composition(
         mock.patch.object(
             runtime_module,
             "configure_structured_observability",
-            return_value=(
+            return_value=sinks
+            if sinks is not None
+            else (
                 (NoopValueMetrics(), NoopTracer())
                 if log_level == "WARNING"
                 else (StructuredLogMetrics(), StructuredLogTracer())
@@ -290,6 +296,28 @@ async def test_generation_route_metrics_use_injected_monotonic_clock() -> None:
     ], metrics.latencies
 
 
+def _invalid_ingestion_request() -> tuple[SeriesProfile, MultiSourceRequest]:
+    """Return a profile and request whose normalisation metadata is invalid."""
+    from episodic.canonical.ingestion import RawSourceInput
+    from tests.fixtures.async_task_factory import make_profile
+
+    profile = make_profile(slug="")
+    request = MultiSourceRequest(
+        raw_sources=[
+            RawSourceInput(
+                source_type="transcript",
+                source_uri="s3://bucket/source.txt",
+                content="Source",
+                content_hash="hash",
+                metadata={},
+            )
+        ],
+        series_slug="",
+        requested_by=None,
+    )
+    return profile, request
+
+
 @pytest.mark.asyncio
 async def test_composition_root_ingestion_reports_validation_counter(
     monkeypatch: pytest.MonkeyPatch,
@@ -299,11 +327,8 @@ async def test_composition_root_ingestion_reports_validation_counter(
     _configure_runtime_environment(monkeypatch, tmp_path, log_level="INFO")
 
     from episodic.api import runtime as runtime_module
-    from episodic.canonical.ingestion import MultiSourceRequest, RawSourceInput
     from episodic.canonical.ingestion_service import ingest_multi_source
-    from episodic.llm.openai_adapter import OpenAICompatibleLLMAdapter
     from episodic.observability import NoopTracer
-    from tests.fixtures.async_task_factory import make_profile
 
     metrics = _RecordingMetrics()
     captured_dependencies: ApiDependencies | None = None
@@ -315,50 +340,17 @@ async def test_composition_root_ingestion_reports_validation_counter(
         return object()
 
     try:
-        with (
-            mock.patch.object(
-                runtime_module,
-                "configure_structured_observability",
-                return_value=(metrics, NoopTracer()),
-            ),
-            mock.patch.object(
-                runtime_module,
-                "create_app",
-                side_effect=capture_dependencies,
-            ),
-            mock.patch.object(
-                runtime_module,
-                "OpenAICompatibleLLMAdapter",
-                wraps=OpenAICompatibleLLMAdapter,
-            ),
-            mock.patch.object(
-                runtime_module,
-                "SqlAlchemyUnitOfWork",
-                autospec=True,
-            ),
+        with _patched_runtime_composition(
+            log_level="INFO",
+            capture_dependencies=capture_dependencies,
+            sinks=(metrics, NoopTracer()),
         ):
             runtime_module.create_app_from_env()
 
         assert captured_dependencies is not None, "expected captured dependencies"
         pipeline = captured_dependencies.ingestion_pipeline
-        assert pipeline is not None, (
-            "the composition root must build an ingestion pipeline"
-        )
-        profile = make_profile(slug="")
-        request = MultiSourceRequest(
-            raw_sources=[
-                RawSourceInput(
-                    source_type="transcript",
-                    source_uri="s3://bucket/source.txt",
-                    content="Source",
-                    content_hash="hash",
-                    metadata={},
-                )
-            ],
-            series_slug="",
-            requested_by=None,
-        )
-
+        assert pipeline is not None, "expected an ingestion pipeline"
+        profile, request = _invalid_ingestion_request()
         with pytest.raises(ValueError, match="correlation_id"):
             await ingest_multi_source(
                 typ.cast("CanonicalUnitOfWork", object()),
