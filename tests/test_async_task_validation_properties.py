@@ -8,21 +8,21 @@ import hypothesis.strategies as st
 import pytest
 from hypothesis import HealthCheck, given, settings
 
-from episodic.asyncio_tasks import (
-    _TaskValidationReporter,
-    _validated_task_kwargs_reported,
-)
+from episodic.asyncio_task_validation import _TaskValidationReporter
+from episodic.asyncio_tasks import _validated_task_kwargs_reported
 from episodic.logging import LoggerHandle
 from tests.fixtures.async_task_factory_observability import (
     METRIC_NAME,
     UNSUPPORTED_TASK_KWARGS,
-    FakeTaskValidationMetrics,
-    SpyLogger,
     build_harness,
 )
-
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
+from tests.fixtures.async_task_validation_doubles import (
+    FakeTaskValidationMetrics,
+    ProcessControlError,
+    RaisingLogger,
+    RaisingMetrics,
+    SpyLogger,
+)
 
 _SETTINGS = settings(
     max_examples=40,
@@ -59,10 +59,6 @@ _ORDINARY_ERRORS = st.sampled_from([
     RuntimeError,
     AssertionError,
 ])
-
-
-class _ProcessControlError(BaseException):
-    """Stand-in for a process-control exception that must propagate."""
 
 
 def _expected_field_failure(
@@ -131,8 +127,8 @@ def test_generated_metadata_field_values_report_once(
 
     if expected is None:
         _validated_task_kwargs_reported(harness.reporter, kwargs)
-        assert harness.logger.calls == [], "valid metadata must not log"
-        assert harness.metrics.counters == [], "valid metadata must not count"
+        assert not harness.logger.calls, "valid metadata must not log"
+        assert not harness.metrics.counters, "valid metadata must not count"
         return
 
     expected_type, message, fields = expected
@@ -212,57 +208,6 @@ def test_generated_unsupported_metadata_keys_report_once(key: object) -> None:
     )
 
 
-class _RaisingLogger:
-    """Logging backend that raises a configured exception."""
-
-    def __init__(self, error_type: type[BaseException]) -> None:
-        """Store the exception type every call raises."""
-        self._error_type = error_type
-
-    def log(
-        self,
-        level: int | str,
-        message: str,
-        /,
-        *,
-        exc_info: object | None = None,
-        stack_info: bool = False,
-    ) -> None:
-        """Raise the configured logging failure."""
-        del level, message, exc_info, stack_info
-        msg = "log sink unavailable"
-        raise self._error_type(msg)
-
-
-class _RaisingMetrics:
-    """Metrics sink that raises a configured exception."""
-
-    def __init__(self, error_type: type[BaseException]) -> None:
-        """Store the exception type every increment raises."""
-        self._error_type = error_type
-
-    def increment_counter(
-        self,
-        name: str,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Raise the configured metrics failure."""
-        del name, labels
-        msg = "metrics sink unavailable"
-        raise self._error_type(msg)
-
-    def observe_latency_ms(
-        self,
-        name: str,
-        value: float,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Ignore latency observations."""
-        del name, value, labels
-
-
 def _validation_message() -> str:
     """Return the public message for an unsupported kwargs failure."""
     return "Unsupported task creation kwargs: unsupported_kwarg"
@@ -274,7 +219,7 @@ def _raising_logger_reporter(
     """Build a reporter whose logger raises and whose metrics record."""
     metrics = FakeTaskValidationMetrics()
     reporter = _TaskValidationReporter(
-        logger=LoggerHandle(_RaisingLogger(error_type)),
+        logger=LoggerHandle(RaisingLogger(error_type)),
         metrics=metrics,
     )
     return reporter, metrics
@@ -287,7 +232,7 @@ def _raising_metrics_reporter(
     logger = SpyLogger()
     reporter = _TaskValidationReporter(
         logger=LoggerHandle(logger),
-        metrics=_RaisingMetrics(error_type=error_type),
+        metrics=RaisingMetrics(error_type),
     )
     return reporter, logger
 
@@ -327,7 +272,7 @@ def test_ordinary_sink_failures_preserve_the_validation_error(
     assert len(logger.calls) == 1, "metrics failure must not suppress the log"
 
 
-@given(error_type=st.sampled_from([_ProcessControlError, asyncio.CancelledError]))
+@given(error_type=st.sampled_from([ProcessControlError, asyncio.CancelledError]))
 @_SETTINGS
 def test_process_control_failures_propagate_from_either_sink(
     error_type: type[BaseException],

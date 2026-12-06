@@ -6,30 +6,31 @@ import typing as typ
 
 import pytest
 
-from episodic import asyncio_tasks
+from episodic.asyncio_task_validation import _TaskValidationReporter
 from episodic.asyncio_tasks import (
-    _TaskValidationReporter,
     _validated_task_kwargs_reported,
-    configure_task_validation_metrics,
     create_task,
     create_task_in_group,
 )
 from episodic.logging import LoggerHandle, LogLevel
-from episodic.observability import NoopMetrics
 from tests.fixtures.async_task_factory_observability import (
     METRIC_NAME,
     TASK_NAME,
     UNSUPPORTED_KWARGS_CASE,
     UNSUPPORTED_TASK_KWARGS,
     VALIDATION_CASES,
-    FailingTaskValidationMetrics,
-    FakeTaskValidationMetrics,
-    SpyLogger,
+    Harness,
     ValidationCase,
+    build_harness,
 )
-
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
+from tests.fixtures.async_task_validation_doubles import (
+    FakeTaskValidationMetrics,
+    ProcessControlError,
+    ProcessControlMetrics,
+    RaisingLogger,
+    RaisingMetrics,
+    SpyLogger,
+)
 
 _UNSUPPORTED_KWARGS: typ.Final = typ.cast(
     "dict[str, object]",
@@ -37,36 +38,17 @@ _UNSUPPORTED_KWARGS: typ.Final = typ.cast(
 )
 
 
-class _ReporterHarness(typ.NamedTuple):
-    """A reporter with recording logging and metrics ports."""
-
-    reporter: _TaskValidationReporter
-    logger: SpyLogger
-    metrics: FakeTaskValidationMetrics
+class _CustomSinkError(Exception):
+    """Stand-in for an adapter-specific telemetry failure."""
 
 
 @pytest.fixture
-def harness() -> _ReporterHarness:
-    """Build a reporter with recording ports for one test."""
-    logger = SpyLogger()
-    metrics = FakeTaskValidationMetrics()
-    reporter = _TaskValidationReporter(
-        logger=LoggerHandle(logger),
-        metrics=metrics,
-    )
-    return _ReporterHarness(reporter, logger, metrics)
+def harness() -> Harness:
+    """Build a creator with recording logging and metrics ports."""
+    return build_harness()
 
 
-@pytest.fixture
-def validation_metrics() -> cabc.Iterator[FakeTaskValidationMetrics]:
-    """Install a recording metrics sink on the default reporter."""
-    metrics = FakeTaskValidationMetrics()
-    configure_task_validation_metrics(metrics)
-    yield metrics
-    configure_task_validation_metrics(None)
-
-
-def _trigger(case: ValidationCase, harness: _ReporterHarness) -> None:
+def _trigger(case: ValidationCase, harness: Harness) -> None:
     """Invoke one validation failure and assert its public exception."""
     with pytest.raises(case.expected_error, match=case.exception_pattern) as excinfo:
         case.make_call(harness.reporter, TASK_NAME)
@@ -88,7 +70,7 @@ def _single_log_payload(logger: SpyLogger) -> dict[str, object]:
 @pytest.mark.parametrize("case", VALIDATION_CASES)
 def test_validation_failure_emits_one_error_record(
     case: ValidationCase,
-    harness: _ReporterHarness,
+    harness: Harness,
 ) -> None:
     """Each validation failure emits one structured ERROR record."""
     _trigger(case, harness)
@@ -125,7 +107,7 @@ def test_validation_failure_emits_one_error_record(
 @pytest.mark.parametrize("case", VALIDATION_CASES)
 def test_validation_failure_increments_categorised_counter(
     case: ValidationCase,
-    harness: _ReporterHarness,
+    harness: Harness,
 ) -> None:
     """Each validation failure increments the counter with its category."""
     _trigger(case, harness)
@@ -136,9 +118,7 @@ def test_validation_failure_increments_categorised_counter(
     )
 
 
-def test_validation_record_names_unnamed_tasks(
-    harness: _ReporterHarness,
-) -> None:
+def test_validation_record_names_unnamed_tasks(harness: Harness) -> None:
     """A caller that omits the task name is reported as `<unnamed>`."""
     with pytest.raises(TypeError, match="unsupported_kwarg"):
         _validated_task_kwargs_reported(harness.reporter, _UNSUPPORTED_KWARGS)
@@ -149,16 +129,16 @@ def test_validation_record_names_unnamed_tasks(
     )
 
 
-def test_task_group_creation_records_validation_failure(
-    validation_metrics: FakeTaskValidationMetrics,
+def test_public_create_task_reports_through_injected_creator(
+    harness: Harness,
 ) -> None:
-    """`create_task_in_group` reports failures through the same path."""
+    """The public helper reports through the creator it is given."""
     coro = asyncio.sleep(0)
     try:
         with pytest.raises(TypeError, match="unsupported_kwarg") as excinfo:
-            create_task_in_group(
-                asyncio.TaskGroup(),
+            create_task(
                 coro,
+                _creator=harness.creator,
                 name=TASK_NAME,
                 **UNSUPPORTED_TASK_KWARGS,
             )
@@ -171,17 +151,44 @@ def test_task_group_creation_records_validation_failure(
         f"expected message {UNSUPPORTED_KWARGS_CASE.exception_message!r}, "
         f"got {str(excinfo.value)!r}"
     )
-    assert validation_metrics.counters == [
+    payload = _single_log_payload(harness.logger)
+    assert payload["task_name"] == TASK_NAME, (
+        f"expected task_name {TASK_NAME!r}, got {payload['task_name']!r}"
+    )
+    assert harness.metrics.counters == [
         (
             METRIC_NAME,
             {"error_type": "TypeError", "validation_kind": "unsupported_task_kwargs"},
         )
-    ], f"expected one counter increment, got {validation_metrics.counters!r}"
+    ], f"expected one counter increment, got {harness.metrics.counters!r}"
 
 
-def test_successful_validation_is_not_reported(
-    harness: _ReporterHarness,
+def test_task_group_creation_records_validation_failure(
+    harness: Harness,
 ) -> None:
+    """`create_task_in_group` reports failures through the same path."""
+    coro = asyncio.sleep(0)
+    try:
+        with pytest.raises(TypeError, match="unsupported_kwarg") as excinfo:
+            create_task_in_group(
+                asyncio.TaskGroup(),
+                coro,
+                _creator=harness.creator,
+                name=TASK_NAME,
+                **UNSUPPORTED_TASK_KWARGS,
+            )
+    finally:
+        coro.close()
+    assert type(excinfo.value) is TypeError, (
+        f"expected the built-in TypeError, got {type(excinfo.value).__name__}"
+    )
+    payload = _single_log_payload(harness.logger)
+    assert payload["task_name"] == TASK_NAME, (
+        f"expected task_name {TASK_NAME!r}, got {payload['task_name']!r}"
+    )
+
+
+def test_successful_validation_is_not_reported(harness: Harness) -> None:
     """A valid kwargs mapping logs nothing and counts nothing."""
     task_kwargs = _validated_task_kwargs_reported(
         harness.reporter,
@@ -194,67 +201,8 @@ def test_successful_validation_is_not_reported(
     assert task_kwargs["name"] == "observability-ok", (
         f"expected the task name to survive validation, got {task_kwargs!r}"
     )
-    assert harness.logger.calls == [], "valid validation must not log"
-    assert harness.metrics.counters == [], "valid validation must not count"
-
-
-def test_configure_task_validation_metrics_installs_and_clears_sink() -> None:
-    """The configuration seam drives the default reporter's sink."""
-    metrics = FakeTaskValidationMetrics()
-    configure_task_validation_metrics(metrics)
-    try:
-        coro = asyncio.sleep(0)
-        try:
-            with pytest.raises(TypeError, match="unsupported_kwarg"):
-                create_task(coro, name=TASK_NAME, **UNSUPPORTED_TASK_KWARGS)
-        finally:
-            coro.close()
-        assert metrics.counters == [
-            (
-                METRIC_NAME,
-                {
-                    "error_type": "TypeError",
-                    "validation_kind": "unsupported_task_kwargs",
-                },
-            )
-        ], f"expected one counter increment, got {metrics.counters!r}"
-
-        configure_task_validation_metrics(None)
-        coro = asyncio.sleep(0)
-        try:
-            with pytest.raises(TypeError, match="unsupported_kwarg"):
-                create_task(coro, name=TASK_NAME, **UNSUPPORTED_TASK_KWARGS)
-        finally:
-            coro.close()
-    finally:
-        configure_task_validation_metrics(None)
-
-    assert len(metrics.counters) == 1, (
-        "a cleared metrics sink must not receive further increments"
-    )
-
-
-class _CustomSinkError(Exception):
-    """Stand-in for an adapter-specific telemetry failure."""
-
-
-class _ProcessControlError(BaseException):
-    """Stand-in for a process-control exception that must propagate."""
-
-
-class _ProcessControlMetrics(NoopMetrics):
-    """Metrics sink that raises a process-control exception."""
-
-    def increment_counter(
-        self,
-        name: str,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Raise the process-control failure."""
-        del name, labels
-        msg = "interrupted while counting"
-        raise _ProcessControlError(msg)
+    assert not harness.logger.calls, "valid validation must not log"
+    assert not harness.metrics.counters, "valid validation must not count"
 
 
 @pytest.mark.parametrize(
@@ -263,28 +211,21 @@ class _ProcessControlMetrics(NoopMetrics):
     ids=["os_error", "assertion_error", "custom_error"],
 )
 def test_validation_error_survives_logging_sink_failure(
-    monkeypatch: pytest.MonkeyPatch,
-    harness: _ReporterHarness,
     error_type: type[Exception],
 ) -> None:
     """A failing log sink must not replace the validation error."""
+    metrics = FakeTaskValidationMetrics()
+    reporter = _TaskValidationReporter(
+        logger=LoggerHandle(RaisingLogger(error_type)),
+        metrics=metrics,
+    )
 
-    def _fail(logger: object, template: str, *args: object) -> None:
-        """Raise as a broken logging backend would."""
-        del logger, template, args
-        msg = "log sink unavailable"
-        raise error_type(msg)
+    with pytest.raises(TypeError, match="Unsupported task creation kwargs"):
+        _validated_task_kwargs_reported(reporter, _UNSUPPORTED_KWARGS)
 
-    monkeypatch.setattr(asyncio_tasks, "log_error", _fail)
-
-    _trigger(UNSUPPORTED_KWARGS_CASE, harness)
-
-    assert harness.metrics.counters == [
-        (
-            METRIC_NAME,
-            {"error_type": "TypeError", "validation_kind": "unsupported_task_kwargs"},
-        )
-    ], "a logging failure must not suppress the counter increment"
+    assert len(metrics.counters) == 1, (
+        "a logging failure must not suppress the counter increment"
+    )
 
 
 @pytest.mark.parametrize(
@@ -299,39 +240,30 @@ def test_validation_error_survives_metrics_sink_failure(
     logger = SpyLogger()
     reporter = _TaskValidationReporter(
         logger=LoggerHandle(logger),
-        metrics=FailingTaskValidationMetrics(error_type=error_type),
+        metrics=RaisingMetrics(error_type),
     )
 
-    with pytest.raises(TypeError, match="unsupported_kwarg") as excinfo:
+    with pytest.raises(TypeError, match="Unsupported task creation kwargs"):
         _validated_task_kwargs_reported(reporter, _UNSUPPORTED_KWARGS)
 
-    assert type(excinfo.value) is TypeError, (
-        f"expected the built-in TypeError, got {type(excinfo.value).__name__}"
-    )
     payload = _single_log_payload(logger)
     assert payload["task_name"] == "<unnamed>", (
         "a metrics failure must not suppress the ERROR log record"
     )
 
 
-def test_logging_sink_process_control_errors_propagate(
-    monkeypatch: pytest.MonkeyPatch,
-    harness: _ReporterHarness,
-) -> None:
+def test_logging_sink_process_control_errors_propagate() -> None:
     """Process-control failures from a logging sink are never swallowed."""
+    metrics = FakeTaskValidationMetrics()
+    reporter = _TaskValidationReporter(
+        logger=LoggerHandle(RaisingLogger(ProcessControlError)),
+        metrics=metrics,
+    )
 
-    def _interrupt(logger: object, template: str, *args: object) -> None:
-        """Raise as an interrupted process would."""
-        del logger, template, args
-        msg = "interrupted while logging"
-        raise _ProcessControlError(msg)
+    with pytest.raises(ProcessControlError):
+        _validated_task_kwargs_reported(reporter, _UNSUPPORTED_KWARGS)
 
-    monkeypatch.setattr(asyncio_tasks, "log_error", _interrupt)
-
-    with pytest.raises(_ProcessControlError):
-        _validated_task_kwargs_reported(harness.reporter, _UNSUPPORTED_KWARGS)
-
-    assert harness.metrics.counters == [], (
+    assert not metrics.counters, (
         "a process-control failure must stop the telemetry path"
     )
 
@@ -341,10 +273,10 @@ def test_metrics_sink_process_control_errors_propagate() -> None:
     logger = SpyLogger()
     reporter = _TaskValidationReporter(
         logger=LoggerHandle(logger),
-        metrics=_ProcessControlMetrics(),
+        metrics=ProcessControlMetrics(),
     )
 
-    with pytest.raises(_ProcessControlError):
+    with pytest.raises(ProcessControlError):
         _validated_task_kwargs_reported(reporter, _UNSUPPORTED_KWARGS)
 
     payload = _single_log_payload(logger)

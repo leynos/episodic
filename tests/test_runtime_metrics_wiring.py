@@ -93,7 +93,6 @@ class _CompositionMocks(typ.NamedTuple):
     """Tracking mocks for the patched runtime composition seams."""
 
     observability_configurer: mock.Mock
-    task_validation_configurer: mock.Mock
     adapter_factory: mock.Mock
     unit_of_work_constructor: mock.Mock
 
@@ -126,10 +125,6 @@ def _patched_runtime_composition(
         ) as observability_configurer,
         mock.patch.object(
             runtime_module,
-            "configure_task_validation_metrics",
-        ) as task_validation_configurer,
-        mock.patch.object(
-            runtime_module,
             "create_app",
             side_effect=capture_dependencies,
         ),
@@ -146,7 +141,6 @@ def _patched_runtime_composition(
     ):
         yield _CompositionMocks(
             observability_configurer,
-            task_validation_configurer,
             adapter_factory,
             unit_of_work_constructor,
         )
@@ -157,7 +151,7 @@ def _compose_runtime_observability_dependencies(
     tmp_path: Path,
     *,
     log_level: str = "INFO",
-) -> tuple[ApiDependencies, dict[str, object], dict[str, object], mock.Mock]:
+) -> tuple[ApiDependencies, dict[str, object], dict[str, object]]:
     """Capture runtime adapter arguments while composing the production app."""
     _configure_runtime_environment(monkeypatch, tmp_path, log_level=log_level)
 
@@ -196,12 +190,7 @@ def _compose_runtime_observability_dependencies(
         unit_of_work_kwargs = typ.cast("dict[str, object]", unit_of_work_call.kwargs)
 
     assert captured_dependencies is not None, "expected captured dependencies, got None"
-    return (
-        captured_dependencies,
-        adapter_kwargs,
-        unit_of_work_kwargs,
-        seams.task_validation_configurer,
-    )
+    return captured_dependencies, adapter_kwargs, unit_of_work_kwargs
 
 
 @pytest.mark.asyncio
@@ -210,10 +199,11 @@ async def test_create_app_from_env_shares_production_observability(
     tmp_path: Path,
 ) -> None:
     """Composition-root adapters should share production observability ports."""
+    from episodic.asyncio_tasks import TaskCreator
     from episodic.generation import InProcessGenerationRunLauncher
     from episodic.observability import StructuredLogMetrics, StructuredLogTracer
 
-    dependencies, adapter_kwargs, uow_kwargs, task_validation_configurer = (
+    dependencies, adapter_kwargs, uow_kwargs = (
         _compose_runtime_observability_dependencies(monkeypatch, tmp_path)
     )
     assert isinstance(dependencies.launcher, InProcessGenerationRunLauncher), (
@@ -226,7 +216,9 @@ async def test_create_app_from_env_shares_production_observability(
     assert isinstance(dependencies.tracer, StructuredLogTracer), (
         "the composition root must install structured-log tracing"
     )
-    task_validation_configurer.assert_called_once_with(dependencies.metrics)
+    assert isinstance(dependencies.task_creator, TaskCreator), (
+        "the composition root must build a task creator"
+    )
     assert dependencies.launcher.metrics is dependencies.metrics, (
         "the launcher must share the composition root's metrics sink"
     )
@@ -259,7 +251,7 @@ async def test_runtime_disables_info_telemetry_above_info_level(
     """Warning-level runtime logging keeps API errors without INFO telemetry."""
     from episodic.observability import NoopMetrics, NoopTracer
 
-    dependencies, _, _, _ = _compose_runtime_observability_dependencies(
+    dependencies, _, _ = _compose_runtime_observability_dependencies(
         monkeypatch,
         tmp_path,
         log_level="WARNING",
@@ -311,7 +303,6 @@ async def test_composition_root_delivers_task_validation_counter(
     """A real validation failure reaches the sink the runtime installs."""
     _configure_runtime_environment(monkeypatch, tmp_path, log_level="INFO")
 
-    from episodic import asyncio_tasks
     from episodic.api import runtime as runtime_module
     from episodic.llm.openai_adapter import OpenAICompatibleLLMAdapter
     from episodic.observability import NoopTracer
@@ -354,7 +345,7 @@ async def test_composition_root_delivers_task_validation_counter(
         coro = asyncio.sleep(0)
         try:
             with pytest.raises(TypeError, match="unsupported_kwarg"):
-                asyncio_tasks.create_task(
+                captured_dependencies.task_creator.create_task(
                     coro,
                     name="runtime-wiring-task",
                     **typ.cast("TaskCreateKwargs", {"unsupported_kwarg": "value"}),
@@ -362,7 +353,6 @@ async def test_composition_root_delivers_task_validation_counter(
         finally:
             coro.close()
     finally:
-        asyncio_tasks.configure_task_validation_metrics(None)
         if captured_dependencies is not None:
             await captured_dependencies.shutdown_hooks[0]()
 

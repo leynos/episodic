@@ -528,10 +528,10 @@ counter carries `error_type` plus either `validation_kind`
 (`operation_name`, `correlation_id`, or `priority_hint`). Task names appear in
 the accompanying ERROR log record, never in metric labels, so cardinality stays
 bounded. The runtime records the counter only while `EPISODIC_LOG_LEVEL` admits
-INFO telemetry: at `WARNING` and above it installs its no-op metrics sink, so a
-rejected request is still logged but not counted. A host that installs its own
-sink through `configure_task_validation_metrics` is not governed by that
-selection.
+INFO telemetry: at `WARNING` or `ERROR` it installs its no-op metrics sink, so
+a rejected request is still logged but not counted; `CRITICAL` also filters the
+ERROR record. A host that builds its own creator with
+`build_task_creator(metrics)` is not governed by that selection.
 
 ### Migration note for the next minor release
 

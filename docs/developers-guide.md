@@ -3733,10 +3733,10 @@ schema). Passing an unrecognized key raises `TypeError`.
 
 Validation helpers in `episodic.asyncio_tasks` are pure: they raise a typed
 validation error carrying the validation kind, field name, expected and actual
-types, or unexpected keys. A private `_TaskValidationReporter` at the
-`create_task` and `create_task_in_group` boundary owns the logging and metrics
-ports. It emits one ERROR record with the `task_validation_failed` event and
-increments `episodic.task_validation.failures`, then the original `TypeError` or
+types, or unexpected keys. `TaskCreator` owns a `TaskValidationReporter` with
+explicit logging and metrics ports. It emits one ERROR record with the
+`task_validation_failed` event and increments
+`episodic.task_validation.failures`, then the original `TypeError` or
 `ValueError` is re-raised, so a deployment does not need to reproduce the call
 to learn why validation failed:
 
@@ -3748,10 +3748,10 @@ to learn why validation failed:
   (`unsupported_task_kwargs` or `unsupported_metadata_keys`) or `field_name`
   (`operation_name`, `correlation_id`, or `priority_hint`).
 - The counter is recorded only when the API runtime's `EPISODIC_LOG_LEVEL`
-  admits INFO telemetry. At `WARNING` and above that runtime installs no-op
-  adapters, so the ERROR record is still emitted but no increment is recorded.
-  A sink configured directly through `configure_task_validation_metrics` is not
-  subject to that selection.
+  admits INFO telemetry. At `WARNING` or `ERROR` that runtime installs no-op
+  adapters, so the ERROR record is still emitted but no increment is recorded;
+  `CRITICAL` also filters the ERROR record. The creator built directly with
+  `build_task_creator(metrics)` is not subject to that runtime selection.
 
 Telemetry is best-effort: each emission is isolated, so a failing logging or
 metrics sink can never replace the `TypeError` or `ValueError` the caller
@@ -3759,12 +3759,13 @@ expects. Process-control `BaseException` failures still propagate.
 
 `TaskValidationMetricsPort` narrows the canonical
 `episodic.observability.MetricsPort` without adding methods, so a composition
-root can share one sink across features. Call
-`configure_task_validation_metrics(metrics)` once during start-up. The module
-keeps one default reporter because the public helpers are free functions whose
-signature is the task-creation kwargs; the API composition root in
-`create_app_from_env` configures it with the sink it builds for its adapters.
-Passing `None` restores the no-op default, which keeps library embedding quiet.
+root can share one sink across features. Build a creator with
+`build_task_creator(metrics)` at the composition root and pass it to the task
+helpers through their private `_creator` keyword, or expose it on the
+dependency object. The API composition root builds one in `create_app_from_env`
+and stores it on `ApiDependencies.task_creator`. Public callers that pass no
+creator build an inert reporter with the no-op sink, which keeps library
+embedding quiet.
 
 ## YAML lint
 
