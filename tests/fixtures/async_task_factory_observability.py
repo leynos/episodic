@@ -9,14 +9,14 @@ from episodic import logging as episodic_logging
 from episodic.asyncio_tasks import (
     TaskCreateKwargs,
     TaskMetadata,
+    _TaskValidationReporter,
     _validated_task_kwargs_reported,
 )
+from episodic.logging import LoggerHandle
 from episodic.observability import NoopMetrics
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-    from episodic.asyncio_tasks import _TaskValidationReporter
 
 TASK_NAME = "observability-task"
 METRIC_NAME = "episodic.task_validation.failures"
@@ -338,3 +338,22 @@ VALIDATION_CASES = [
     pytest.param(EMPTY_CORRELATION_CASE, id="empty_correlation_id"),
     pytest.param(BOOLEAN_PRIORITY_CASE, id="boolean_priority_hint"),
 ]
+
+
+class Harness(typ.NamedTuple):
+    """A reporter with recording logging and metrics ports."""
+
+    reporter: _TaskValidationReporter
+    logger: SpyLogger
+    metrics: FakeTaskValidationMetrics
+
+
+def build_harness() -> Harness:
+    """Build a reporter with recording logging and metrics ports."""
+    logger = SpyLogger()
+    metrics = FakeTaskValidationMetrics()
+    reporter = _TaskValidationReporter(
+        logger=LoggerHandle(logger),
+        metrics=metrics,
+    )
+    return Harness(reporter, logger, metrics)

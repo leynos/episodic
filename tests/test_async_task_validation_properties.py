@@ -18,6 +18,7 @@ from tests.fixtures.async_task_factory_observability import (
     UNSUPPORTED_TASK_KWARGS,
     FakeTaskValidationMetrics,
     SpyLogger,
+    build_harness,
 )
 
 if typ.TYPE_CHECKING:
@@ -51,7 +52,6 @@ _UNSUPPORTED_KWARGS: typ.Final = typ.cast(
     "dict[str, object]",
     UNSUPPORTED_TASK_KWARGS,
 )
-_LEAK_SENTINEL = "task-validation-leak-sentinel-9f3c"
 _ORDINARY_ERRORS = st.sampled_from([
     ValueError,
     TypeError,
@@ -65,44 +65,51 @@ class _ProcessControlError(BaseException):
     """Stand-in for a process-control exception that must propagate."""
 
 
-class _Harness(typ.NamedTuple):
-    """A reporter with recording logging and metrics ports."""
-
-    reporter: _TaskValidationReporter
-    logger: SpyLogger
-    metrics: FakeTaskValidationMetrics
-
-
-def _harness() -> _Harness:
-    """Build a reporter with recording ports."""
-    logger = SpyLogger()
-    metrics = FakeTaskValidationMetrics()
-    reporter = _TaskValidationReporter(
-        logger=LoggerHandle(logger),
-        metrics=metrics,
-    )
-    return _Harness(reporter, logger, metrics)
-
-
 def _expected_field_failure(
     field_name: str,
     value: object,
-) -> tuple[type[Exception], str] | None:
-    """Return the expected exception and message, or ``None`` when valid."""
+) -> tuple[type[Exception], str, dict[str, object]] | None:
+    """Return the expected exception, message, and log fields, or ``None``."""
     if value is None:
         return None
     if field_name == "priority_hint":
         if isinstance(value, bool) or not isinstance(value, int):
-            return TypeError, "Task metadata 'priority_hint' must be an integer."
+            fields: dict[str, object] = {
+                "validation_kind": "metadata_field_type",
+                "field_name": "priority_hint",
+                "expected_type": "int",
+                "actual_type": type(value).__name__,
+            }
+            return (
+                TypeError,
+                "Task metadata 'priority_hint' must be an integer.",
+                fields,
+            )
         return None
     if not isinstance(value, str):
         message = (
             f"Task metadata {field_name!r} must be a string, "
             f"got {type(value).__name__!r}."
         )
-        return TypeError, message
+        fields: dict[str, object] = {
+            "validation_kind": "metadata_field_type",
+            "field_name": field_name,
+            "expected_type": "str",
+            "actual_type": type(value).__name__,
+        }
+        return TypeError, message, fields
     if not value:
-        return ValueError, f"Task metadata {field_name!r} must be a non-empty string."
+        fields: dict[str, object] = {
+            "validation_kind": "metadata_field_empty",
+            "field_name": field_name,
+            "expected_type": "non-empty str",
+            "actual_type": "empty str",
+        }
+        return (
+            ValueError,
+            f"Task metadata {field_name!r} must be a non-empty string.",
+            fields,
+        )
     return None
 
 
@@ -118,7 +125,7 @@ def test_generated_metadata_field_values_report_once(
     value: object,
 ) -> None:
     """Generated field values either pass silently or report exactly once."""
-    harness = _harness()
+    harness = build_harness()
     expected = _expected_field_failure(field_name, value)
     kwargs = _metadata_kwargs(field_name, value)
 
@@ -128,7 +135,7 @@ def test_generated_metadata_field_values_report_once(
         assert harness.metrics.counters == [], "valid metadata must not count"
         return
 
-    expected_type, message = expected
+    expected_type, message, fields = expected
     with pytest.raises(expected_type) as excinfo:
         _validated_task_kwargs_reported(harness.reporter, kwargs)
     assert type(excinfo.value) is expected_type, (
@@ -148,20 +155,22 @@ def test_generated_metadata_field_values_report_once(
         "dict[str, object]",
         json.loads(harness.logger.calls[0][1]),
     )
-    value_text = str(value)
-    logged_values = {str(field_value) for field_value in payload.values()}
-    if value_text:
-        assert value_text not in logged_values, (
-            f"the log must not contain the rejected value {value_text!r} "
-            f"as a field value: {payload!r}"
-        )
+    expected_payload = {
+        "event": "task_validation_failed",
+        "task_name": "property-task",
+        "error_type": expected_type.__name__,
+        **fields,
+    }
+    assert payload == expected_payload, (
+        f"expected payload {expected_payload!r}, got {payload!r}"
+    )
 
 
 @given(key=_UNSUPPORTED_KEYS)
 @_SETTINGS
 def test_generated_unsupported_metadata_keys_report_once(key: object) -> None:
     """Generated unsupported keys raise, log, and count exactly once."""
-    harness = _harness()
+    harness = build_harness()
     metadata = typ.cast("dict[str, object]", {key: "value"})
     kwargs = {"name": "property-task", "metadata": metadata}
     keys = ", ".join(repr(item) for item in sorted({key}, key=repr))
@@ -186,18 +195,20 @@ def test_generated_unsupported_metadata_keys_report_once(key: object) -> None:
             },
         )
     ], "expected exactly one counter increment"
-
-
-def test_metadata_value_never_appears_in_the_log() -> None:
-    """A distinctive metadata value must never reach the log record."""
-    harness = _harness()
-    kwargs = {"metadata": {"unsupported_key": _LEAK_SENTINEL}}
-
-    with pytest.raises(ValueError, match="Unsupported task metadata keys"):
-        _validated_task_kwargs_reported(harness.reporter, kwargs)
-
-    assert _LEAK_SENTINEL not in harness.logger.calls[0][1], (
-        "the serialized log must not contain the rejected metadata value"
+    payload = typ.cast(
+        "dict[str, object]",
+        json.loads(harness.logger.calls[0][1]),
+    )
+    expected_payload = {
+        "event": "task_validation_failed",
+        "task_name": "property-task",
+        "error_type": "ValueError",
+        "validation_kind": "unsupported_metadata_keys",
+        "unexpected_keys": keys,
+        "expected_keys": "correlation_id, operation_name, priority_hint",
+    }
+    assert payload == expected_payload, (
+        f"expected payload {expected_payload!r}, got {payload!r}"
     )
 
 
