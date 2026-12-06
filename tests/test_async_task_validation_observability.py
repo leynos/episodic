@@ -6,14 +6,13 @@ import typing as typ
 
 import pytest
 
-from episodic.asyncio_task_validation import _TaskValidationReporter
 from episodic.asyncio_tasks import (
     TaskMetadata,
     _validated_task_kwargs_reported,
     create_task,
     create_task_in_group,
 )
-from episodic.logging import LoggerHandle, LogLevel
+from episodic.logging import LogLevel
 from tests.fixtures.async_task_factory_observability import (
     METRIC_NAME,
     TASK_NAME,
@@ -24,13 +23,7 @@ from tests.fixtures.async_task_factory_observability import (
     ValidationCase,
     build_harness,
 )
-from tests.fixtures.async_task_validation_doubles import (
-    FakeTaskValidationMetrics,
-    ProcessControlError,
-    RaisingLogger,
-    RaisingMetrics,
-    SpyLogger,
-)
+from tests.fixtures.async_task_validation_assertions import single_error_log_payload
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -39,10 +32,6 @@ _UNSUPPORTED_KWARGS: typ.Final = typ.cast(
     "dict[str, object]",
     UNSUPPORTED_TASK_KWARGS,
 )
-
-
-class _CustomSinkError(Exception):
-    """Stand-in for an adapter-specific telemetry failure."""
 
 
 @pytest.fixture
@@ -62,12 +51,6 @@ def _trigger(case: ValidationCase, harness: Harness) -> None:
     assert str(excinfo.value) == case.exception_message, (
         f"expected message {case.exception_message!r}, got {str(excinfo.value)!r}"
     )
-
-
-def _single_log_payload(logger: SpyLogger) -> dict[str, object]:
-    """Return the parsed payload of the single expected log record."""
-    assert len(logger.calls) == 1, f"expected one log call, got {logger.calls!r}"
-    return typ.cast("dict[str, object]", json.loads(logger.calls[0][1]))
 
 
 @pytest.mark.parametrize("case", VALIDATION_CASES)
@@ -126,7 +109,7 @@ def test_validation_record_names_unnamed_tasks(harness: Harness) -> None:
     with pytest.raises(TypeError, match="unsupported_kwarg"):
         _validated_task_kwargs_reported(harness.reporter, _UNSUPPORTED_KWARGS)
 
-    payload = _single_log_payload(harness.logger)
+    payload = single_error_log_payload(harness.logger)
     assert payload["task_name"] == "<unnamed>", (
         f"expected task_name '<unnamed>', got {payload['task_name']!r}"
     )
@@ -153,7 +136,7 @@ def test_task_creator_reports_validation_failure(
         f"expected message {UNSUPPORTED_KWARGS_CASE.exception_message!r}, "
         f"got {str(excinfo.value)!r}"
     )
-    payload = _single_log_payload(harness.logger)
+    payload = single_error_log_payload(harness.logger)
     assert payload["task_name"] == TASK_NAME, (
         f"expected task_name {TASK_NAME!r}, got {payload['task_name']!r}"
     )
@@ -183,10 +166,16 @@ def test_task_group_creation_records_validation_failure(
     assert type(excinfo.value) is TypeError, (
         f"expected the built-in TypeError, got {type(excinfo.value).__name__}"
     )
-    payload = _single_log_payload(harness.logger)
+    payload = single_error_log_payload(harness.logger)
     assert payload["task_name"] == TASK_NAME, (
         f"expected task_name {TASK_NAME!r}, got {payload['task_name']!r}"
     )
+    assert harness.metrics.counters == [
+        (
+            METRIC_NAME,
+            {"error_type": "TypeError", "validation_kind": "unsupported_task_kwargs"},
+        )
+    ], f"expected one counter increment, got {harness.metrics.counters!r}"
 
 
 @pytest.mark.parametrize(
@@ -287,7 +276,7 @@ def test_positional_checks_follow_kwargs_validation(
     assert str(excinfo.value) == case.expected_message, (
         f"expected message {case.expected_message!r}, got {str(excinfo.value)!r}"
     )
-    payload = _single_log_payload(harness.logger)
+    payload = single_error_log_payload(harness.logger)
     assert payload["field_name"] == case.field_name, (
         f"expected {case.field_name} diagnostics, got {payload!r}"
     )
@@ -317,83 +306,3 @@ def test_successful_validation_is_not_reported(harness: Harness) -> None:
     )
     assert not harness.logger.calls, "valid validation must not log"
     assert not harness.metrics.counters, "valid validation must not count"
-
-
-@pytest.mark.parametrize(
-    "error_type",
-    [OSError, AssertionError, _CustomSinkError],
-    ids=["os_error", "assertion_error", "custom_error"],
-)
-def test_validation_error_survives_logging_sink_failure(
-    error_type: type[Exception],
-) -> None:
-    """A failing log sink must not replace the validation error."""
-    metrics = FakeTaskValidationMetrics()
-    reporter = _TaskValidationReporter(
-        logger=LoggerHandle(RaisingLogger(error_type)),
-        metrics=metrics,
-    )
-
-    with pytest.raises(TypeError, match="Unsupported task creation kwargs"):
-        _validated_task_kwargs_reported(reporter, _UNSUPPORTED_KWARGS)
-
-    assert len(metrics.counters) == 1, (
-        "a logging failure must not suppress the counter increment"
-    )
-
-
-@pytest.mark.parametrize(
-    "error_type",
-    [OSError, AssertionError, _CustomSinkError],
-    ids=["os_error", "assertion_error", "custom_error"],
-)
-def test_validation_error_survives_metrics_sink_failure(
-    error_type: type[Exception],
-) -> None:
-    """A failing metrics sink must not replace the validation error."""
-    logger = SpyLogger()
-    reporter = _TaskValidationReporter(
-        logger=LoggerHandle(logger),
-        metrics=RaisingMetrics(error_type),
-    )
-
-    with pytest.raises(TypeError, match="Unsupported task creation kwargs"):
-        _validated_task_kwargs_reported(reporter, _UNSUPPORTED_KWARGS)
-
-    payload = _single_log_payload(logger)
-    assert payload["task_name"] == "<unnamed>", (
-        "a metrics failure must not suppress the ERROR log record"
-    )
-
-
-def test_logging_sink_process_control_errors_propagate() -> None:
-    """Process-control failures from a logging sink are never swallowed."""
-    metrics = FakeTaskValidationMetrics()
-    reporter = _TaskValidationReporter(
-        logger=LoggerHandle(RaisingLogger(ProcessControlError)),
-        metrics=metrics,
-    )
-
-    with pytest.raises(ProcessControlError):
-        _validated_task_kwargs_reported(reporter, _UNSUPPORTED_KWARGS)
-
-    assert not metrics.counters, (
-        "a process-control failure must stop the telemetry path"
-    )
-
-
-def test_metrics_sink_process_control_errors_propagate() -> None:
-    """Process-control failures from a metrics sink are never swallowed."""
-    logger = SpyLogger()
-    reporter = _TaskValidationReporter(
-        logger=LoggerHandle(logger),
-        metrics=RaisingMetrics(ProcessControlError),
-    )
-
-    with pytest.raises(ProcessControlError):
-        _validated_task_kwargs_reported(reporter, _UNSUPPORTED_KWARGS)
-
-    payload = _single_log_payload(logger)
-    assert payload["task_name"] == "<unnamed>", (
-        "the ERROR record must precede the metrics emission"
-    )

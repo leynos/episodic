@@ -3747,11 +3747,14 @@ to learn why validation failed:
 - Counter labels stay bounded: `error_type` plus either `validation_kind`
   (`unsupported_task_kwargs` or `unsupported_metadata_keys`) or `field_name`
   (`operation_name`, `correlation_id`, or `priority_hint`).
-- The counter is recorded only when the API runtime's `EPISODIC_LOG_LEVEL`
-  admits INFO telemetry. At `WARNING` or `ERROR` that runtime installs no-op
-  adapters, so the ERROR record is still emitted but no increment is recorded;
-  `CRITICAL` also filters the ERROR record. The creator built directly with
-  `build_task_creator(metrics)` is not subject to that runtime selection.
+- The counter reaches a sink only when the host supplies one to
+  `build_task_creator(metrics)`; the API runtime does not run ingestion and
+  builds no task-validation creator. A host that builds the creator from
+  `configure_structured_observability` records the counter only when
+  `EPISODIC_LOG_LEVEL` admits INFO telemetry. At `WARNING` or `ERROR` that
+  configuration installs no-op adapters, so the ERROR record is still emitted
+  but no increment is recorded; `CRITICAL` also filters the ERROR record. An
+  independently supplied sink is not governed by that selection.
 
 Telemetry is best-effort: each emission is isolated, so a failing logging or
 metrics sink can never replace the `TypeError` or `ValueError` the caller
@@ -3759,14 +3762,15 @@ expects. Process-control `BaseException` failures still propagate.
 
 `TaskValidationMetricsPort` narrows the canonical
 `episodic.observability.MetricsPort` without adding methods, so a composition
-root can share one sink across features. Build a creator with
-`build_task_creator(metrics)` and pass it to
-`IngestionPipeline(task_creator=...)`, which is the production task-creation
-path. The API composition root builds the pipeline with its structured
-observability sink and stores it on `ApiDependencies.ingestion_pipeline`. The
-legacy `create_task` and `create_task_in_group` helpers build an inert creator
-with the no-op sink per call, so library embedding stays quiet unless a caller
-uses a configured creator.
+root can share one sink across features. The multi-source ingestion service is
+a library: a host that owns ingestion composes
+`IngestionPipeline(task_creator=build_task_creator(metrics))` and calls
+`ingest_multi_source`. This repository's API intake routes persist uploads,
+ingestion jobs, and source attachments; they do not run normalization, so no
+in-process API path constructs the pipeline. The legacy `create_task` and
+`create_task_in_group` helpers, and an `IngestionPipeline` built without an
+explicit creator, use the no-op sink, so library embedding stays quiet unless a
+host supplies metrics.
 
 ## YAML lint
 

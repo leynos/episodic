@@ -20,7 +20,6 @@ from .authorization import AuthorizationPort, PermitAll
 
 if typ.TYPE_CHECKING:
     from episodic.canonical.health import HealthObserver
-    from episodic.canonical.ingestion_service import IngestionPipeline
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.generation import GenerationRunLauncher, GenerationSourceLimits
     from episodic.llm import LLMPort
@@ -148,7 +147,6 @@ class ApiDependencies:
     launcher: GenerationRunLauncher | None = None
     generation_source_limits: GenerationSourceLimits | None = None
     metrics: MetricsPort = dc.field(default_factory=NoopMetrics)
-    ingestion_pipeline: IngestionPipeline | None = None
     monotonic_clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
     tracer: TracerPort = dc.field(default_factory=NoopTracer)
     authorization: AuthorizationPort = dc.field(default_factory=PermitAll)

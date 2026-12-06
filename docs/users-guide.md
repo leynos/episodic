@@ -522,19 +522,21 @@ identifier derived from the exception type; it does not log the type name or
 exception message. Metrics continue to use only the bounded category label.
 
 Rejected asyncio task-creation requests increment the
-`episodic.task_validation.failures` counter through the task creator the
-ingestion host supplies. The API runtime builds that creator from its
-structured metrics sink and its composed ingestion pipeline carries it; the
-standalone `create_task` and `create_task_in_group` helpers use an inert no-op
-sink. The counter carries `error_type` plus either `validation_kind`
-(`unsupported_task_kwargs` or `unsupported_metadata_keys`) or `field_name`
-(`operation_name`, `correlation_id`, or `priority_hint`). Task names appear in
-the accompanying ERROR log record, never in metric labels, so cardinality stays
-bounded. The API runtime records the counter only while `EPISODIC_LOG_LEVEL`
-admits INFO telemetry: at `WARNING` or `ERROR` it installs no-op adapters, so a
-rejected request is still logged but not counted; `CRITICAL` also filters the
-ERROR record. A host that supplies its own creator is not governed by that
-selection.
+`episodic.task_validation.failures` counter when the host that runs
+multi-source ingestion supplies a metrics sink through
+`build_task_creator(metrics)` and passes the resulting creator to
+`IngestionPipeline`. The counter carries `error_type` plus either
+`validation_kind` (`unsupported_task_kwargs` or `unsupported_metadata_keys`) or
+`field_name` (`operation_name`, `correlation_id`, or `priority_hint`). Task
+names appear in the accompanying ERROR log record, never in metric labels, so
+cardinality stays bounded. When the host builds the creator from
+`configure_structured_observability`, the counter is recorded only while
+`EPISODIC_LOG_LEVEL` admits INFO telemetry: at `WARNING` or `ERROR` that
+configuration installs no-op adapters, so a rejected request is still logged
+but not counted; `CRITICAL` also filters the ERROR record. An independently
+supplied sink is not governed by that selection. The standalone `create_task`
+and `create_task_in_group` helpers, and a pipeline built without a configured
+creator, use an inert no-op sink, so the library stays quiet by default.
 
 ### Migration note for the next minor release
 
