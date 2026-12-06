@@ -227,6 +227,31 @@ The new `log_debug` helper falls back to a logger's generic `log` method when a
 legacy adapter lacks a compatible `debug` method. See
 [Logging in the users' guide](users-guide.md#logging).
 
+## Task-validation diagnostics
+
+Rejected asyncio task-creation requests now emit an ERROR record named
+`task_validation_failed` through the central logging port. It covers
+unsupported task-creation kwargs, unsupported metadata keys, metadata field
+type and empty-value failures, and invalid `priority_hint` values. The record
+names the task (`<unnamed>` when absent), the exception type, the rejected
+field or keys, and the expected and actual types. Metadata values are not
+logged.
+
+Each failure also increments the `episodic.task_validation.failures` counter
+with bounded labels: `error_type` plus either `validation_kind` or the metadata
+`field_name`. The counter is recorded only when `EPISODIC_LOG_LEVEL` admits
+INFO telemetry; at `WARNING` and above the runtime installs no-op adapters, so
+the ERROR record is still emitted but the counter is not incremented. See
+[the users' guide counter description][task-validation-counter].
+
+The exception types raised to callers are unchanged: task creation still raises
+the built-in `TypeError` or `ValueError` with the same message. Python hosts
+that compose their own runtime can call
+`configure_task_validation_metrics(metrics)` to share their metrics sink, or
+pass `None` to restore the no-op sink.
+
+[task-validation-counter]: users-guide.md#http-service-health-and-runtime
+
 ## QA retrieval from the CLI
 
 The `episodic` command is a REST client for the running API:

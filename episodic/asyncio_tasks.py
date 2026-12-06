@@ -78,27 +78,6 @@ class _TaskValidationContext:
     unexpected_keys: str | None = None
     expected_keys: str | None = None
 
-    def log_fields(self) -> dict[str, object]:
-        """Return the structured log fields for this failure."""
-        fields: dict[str, object] = {"validation_kind": self.validation_kind}
-        if self.field_name is not None:
-            fields["field_name"] = self.field_name
-        if self.expected_type is not None:
-            fields["expected_type"] = self.expected_type
-        if self.actual_type is not None:
-            fields["actual_type"] = self.actual_type
-        if self.unexpected_keys is not None:
-            fields["unexpected_keys"] = self.unexpected_keys
-        if self.expected_keys is not None:
-            fields["expected_keys"] = self.expected_keys
-        return fields
-
-    def metric_labels(self) -> dict[str, str]:
-        """Return the bounded counter labels for this failure."""
-        if self.field_name is not None:
-            return {"field_name": self.field_name}
-        return {"validation_kind": self.validation_kind}
-
 
 class _TaskValidationError(Exception):
     """Shared structured diagnostics for task-validation errors."""
@@ -122,14 +101,25 @@ class _TaskValidationValueError(_TaskValidationError, ValueError):
 type _TaskValidationFailure = _TaskValidationTypeError | _TaskValidationValueError
 
 
-@dc.dataclass(frozen=True, slots=True)
+def _render_log_fields(context: _TaskValidationContext) -> dict[str, object]:
+    """Return the structured log fields for one failure."""
+    fields = dc.asdict(context)
+    return {name: value for name, value in fields.items() if value is not None}
+
+
+def _render_metric_labels(context: _TaskValidationContext) -> dict[str, str]:
+    """Return the bounded counter labels for one failure."""
+    if context.field_name is not None:
+        return {"field_name": context.field_name}
+    return {"validation_kind": context.validation_kind}
+
+
+@dc.dataclass(slots=True)
 class _TaskValidationReporter:
     """Report rejected task-creation requests through explicit ports."""
 
-    logger: LoggerHandle = dc.field(default_factory=lambda: get_logger(__name__))
-    metrics: TaskValidationMetricsPort = dc.field(
-        default_factory=_NoopTaskValidationMetrics
-    )
+    logger: LoggerHandle
+    metrics: TaskValidationMetricsPort
 
     def report(self, task_name: str | None, error: _TaskValidationFailure) -> None:
         """Emit one ERROR record and one counter increment for a failure."""
@@ -142,20 +132,26 @@ class _TaskValidationReporter:
                     "task_validation_failed",
                     task_name=_display_task_name(task_name),
                     error_type=error_type,
-                    **error.context.log_fields(),
+                    **_render_log_fields(error.context),
                 ),
             )
         with contextlib.suppress(*_TELEMETRY_SINK_FAILURES):
             self.metrics.increment_counter(
                 _METRIC_VALIDATION_FAILURES,
-                labels={"error_type": error_type, **error.context.metric_labels()},
+                labels={
+                    "error_type": error_type,
+                    **_render_metric_labels(error.context),
+                },
             )
 
 
 # The public helpers are free functions whose signature is the task-creation
-# kwargs, so the reporter is configured once at the composition root rather
-# than threaded through every caller.
-_reporter: _TaskValidationReporter = _TaskValidationReporter()
+# kwargs, so one default reporter is shared and configured at the composition
+# root. This is the module's only mutable configuration point.
+_reporter = _TaskValidationReporter(
+    logger=get_logger(__name__),
+    metrics=_NoopTaskValidationMetrics(),
+)
 
 
 def configure_task_validation_metrics(
@@ -163,10 +159,10 @@ def configure_task_validation_metrics(
 ) -> None:
     """Install the metrics sink that counts task-validation failures.
 
-    The module keeps one default reporter because ``create_task`` and
-    ``create_task_in_group`` are free functions whose public signature is the
-    task-creation kwargs. The approved design configures the sink at the
-    composition root instead of widening that signature.
+    This function is the module's only mutable configuration point. The public
+    helpers are free functions whose signature is the task-creation kwargs, so
+    the composition root configures the shared default reporter instead of
+    widening that signature.
 
     Parameters
     ----------
@@ -180,9 +176,7 @@ def configure_task_validation_metrics(
 
     >>> configure_task_validation_metrics(None)
     """
-    global _reporter
-    effective = _NoopTaskValidationMetrics() if metrics is None else metrics
-    _reporter = dc.replace(_reporter, metrics=effective)
+    _reporter.metrics = _NoopTaskValidationMetrics() if metrics is None else metrics
 
 
 def _display_task_name(task_name: str | None) -> str:
@@ -307,15 +301,15 @@ def _validated_task_kwargs(
 
 
 def _validated_task_kwargs_reported(
+    reporter: _TaskValidationReporter,
     kwargs: cabc.Mapping[str, object],
-    *,
-    task_name: str | None,
 ) -> TaskCreateKwargs:
     """Validate kwargs, reporting any failure before re-raising it."""
+    task_name = typ.cast("str | None", kwargs.get("name"))
     try:
         return _validated_task_kwargs(kwargs)
     except (_TaskValidationTypeError, _TaskValidationValueError) as error:
-        _reporter.report(task_name, error)
+        reporter.report(task_name, error)
         # Keep the public contract on the exact built-in exception type.
         public_type = (
             ValueError if isinstance(error, _TaskValidationValueError) else TypeError
@@ -359,8 +353,7 @@ def create_task[T](
     **kwargs: typ.Unpack[TaskCreateKwargs],
 ) -> asyncio.Task[T]:
     """Create an asyncio task with optional task-factory metadata."""
-    task_name = kwargs.get("name")
-    task_kwargs = _validated_task_kwargs_reported(kwargs, task_name=task_name)
+    task_kwargs = _validated_task_kwargs_reported(_reporter, kwargs)
     loop = asyncio.get_running_loop()
     loop_task_creator = typ.cast(
         "cabc.Callable[..., asyncio.Task[T]]",
@@ -381,8 +374,7 @@ def create_task_in_group[T](
     **kwargs: typ.Unpack[TaskCreateKwargs],
 ) -> asyncio.Task[T]:
     """Create a task in `task_group` with optional task-factory metadata."""
-    task_name = kwargs.get("name")
-    task_kwargs = _validated_task_kwargs_reported(kwargs, task_name=task_name)
+    task_kwargs = _validated_task_kwargs_reported(_reporter, kwargs)
     loop = asyncio.get_running_loop()
     group_task_creator = typ.cast(
         "cabc.Callable[..., asyncio.Task[T]]",

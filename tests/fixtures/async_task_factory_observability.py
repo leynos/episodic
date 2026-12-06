@@ -6,11 +6,17 @@ import typing as typ
 import pytest
 
 from episodic import logging as episodic_logging
-from episodic.asyncio_tasks import TaskCreateKwargs, TaskMetadata, create_task
+from episodic.asyncio_tasks import (
+    TaskCreateKwargs,
+    TaskMetadata,
+    _validated_task_kwargs_reported,
+)
 from episodic.observability import NoopMetrics
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from episodic.asyncio_tasks import _TaskValidationReporter
 
 TASK_NAME = "observability-task"
 METRIC_NAME = "episodic.task_validation.failures"
@@ -91,92 +97,101 @@ class FailingTaskValidationMetrics(NoopMetrics):
         raise self.error_type(msg)
 
 
+def _validated_with(
+    reporter: _TaskValidationReporter,
+    task_name: str,
+    **kwargs: object,
+) -> object:
+    """Validate one task-creation kwargs mapping through the reporter seam."""
+    return _validated_task_kwargs_reported(reporter, {"name": task_name, **kwargs})
+
+
 def create_with_unsupported_kwargs(
-    coro: cabc.Coroutine[object, object, object],
+    reporter: _TaskValidationReporter,
     task_name: str,
 ) -> object:
-    """Create a task with an unsupported keyword argument."""
-    return create_task(coro, name=task_name, **UNSUPPORTED_TASK_KWARGS)
+    """Validate kwargs with an unsupported keyword argument."""
+    return _validated_with(reporter, task_name, **UNSUPPORTED_TASK_KWARGS)
 
 
 def create_with_unsupported_metadata_key(
-    coro: cabc.Coroutine[object, object, object],
+    reporter: _TaskValidationReporter,
     task_name: str,
 ) -> object:
-    """Create a task with an unsupported metadata key."""
+    """Validate metadata with an unsupported key."""
     metadata = typ.cast("TaskMetadata", {"unsupported_key": "nope"})
-    return create_task(coro, name=task_name, metadata=metadata)
+    return _validated_with(reporter, task_name, metadata=metadata)
 
 
 def create_with_mixed_type_metadata_keys(
-    coro: cabc.Coroutine[object, object, object],
+    reporter: _TaskValidationReporter,
     task_name: str,
 ) -> object:
-    """Create a task with unsupported metadata keys of mixed types."""
+    """Validate metadata with unsupported keys of mixed types."""
     mixed_keys = typ.cast(
         "dict[str, object]",
         {1: "nope", "unsupported_key": "secondary"},
     )
     metadata = typ.cast("TaskMetadata", mixed_keys)
-    return create_task(coro, name=task_name, metadata=metadata)
+    return _validated_with(reporter, task_name, metadata=metadata)
 
 
 def create_with_non_string_operation_name(
-    coro: cabc.Coroutine[object, object, object],
+    reporter: _TaskValidationReporter,
     task_name: str,
 ) -> object:
-    """Create a task whose operation name has the wrong type."""
+    """Validate an operation name with the wrong type."""
     metadata = typ.cast("TaskMetadata", {"operation_name": 123})
-    return create_task(coro, name=task_name, metadata=metadata)
+    return _validated_with(reporter, task_name, metadata=metadata)
 
 
 def create_with_empty_operation_name(
-    coro: cabc.Coroutine[object, object, object],
+    reporter: _TaskValidationReporter,
     task_name: str,
 ) -> object:
-    """Create a task whose operation name is empty."""
-    return create_task(coro, name=task_name, metadata={"operation_name": ""})
+    """Validate an empty operation name."""
+    return _validated_with(reporter, task_name, metadata={"operation_name": ""})
 
 
 def create_with_non_integer_priority_hint(
-    coro: cabc.Coroutine[object, object, object],
+    reporter: _TaskValidationReporter,
     task_name: str,
 ) -> object:
-    """Create a task whose priority hint has the wrong type."""
+    """Validate a priority hint with the wrong type."""
     metadata = typ.cast("TaskMetadata", {"priority_hint": "high"})
-    return create_task(coro, name=task_name, metadata=metadata)
+    return _validated_with(reporter, task_name, metadata=metadata)
 
 
 def create_with_non_string_correlation_id(
-    coro: cabc.Coroutine[object, object, object],
+    reporter: _TaskValidationReporter,
     task_name: str,
 ) -> object:
-    """Create a task whose correlation identifier has the wrong type."""
+    """Validate a correlation identifier with the wrong type."""
     metadata = typ.cast("TaskMetadata", {"correlation_id": 123})
-    return create_task(coro, name=task_name, metadata=metadata)
+    return _validated_with(reporter, task_name, metadata=metadata)
 
 
 def create_with_empty_correlation_id(
-    coro: cabc.Coroutine[object, object, object],
+    reporter: _TaskValidationReporter,
     task_name: str,
 ) -> object:
-    """Create a task whose correlation identifier is empty."""
-    return create_task(coro, name=task_name, metadata={"correlation_id": ""})
+    """Validate an empty correlation identifier."""
+    return _validated_with(reporter, task_name, metadata={"correlation_id": ""})
 
 
 def create_with_boolean_priority_hint(
-    coro: cabc.Coroutine[object, object, object],
+    reporter: _TaskValidationReporter,
     task_name: str,
 ) -> object:
-    """Create a task whose priority hint is a boolean."""
+    """Validate a Boolean priority hint."""
     metadata = typ.cast("TaskMetadata", {"priority_hint": True})
-    return create_task(coro, name=task_name, metadata=metadata)
+    return _validated_with(reporter, task_name, metadata=metadata)
 
 
 class ValidationCase(typ.NamedTuple):
     """Describe one validation failure and its expected diagnostics."""
 
-    make_call: cabc.Callable[[cabc.Coroutine[object, object, object], str], object]
+    make_call: cabc.Callable[[_TaskValidationReporter, str], object]
     expected_error: type[Exception]
     exception_pattern: str
     exception_message: str
