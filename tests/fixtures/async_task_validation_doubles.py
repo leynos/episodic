@@ -64,23 +64,6 @@ class FakeTaskValidationMetrics(NoopMetrics):
         self.counters.append((name, dict(labels)))
 
 
-@dc.dataclass(frozen=True, slots=True)
-class FailingTaskValidationMetrics(NoopMetrics):
-    """Metrics sink that fails every counter increment."""
-
-    error_type: type[Exception] = OSError
-
-    def increment_counter(
-        self,
-        name: str,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Raise the configured sink failure."""
-        msg = f"metrics sink unavailable for {name} ({dict(labels)!r})"
-        raise self.error_type(msg)
-
-
 class ProcessControlError(BaseException):
     """Stand-in for a process-control exception that must propagate."""
 
@@ -134,18 +117,3 @@ class RaisingMetrics:
     ) -> None:
         """Ignore latency observations."""
         del name, value, labels
-
-
-class ProcessControlMetrics(NoopMetrics):
-    """Metrics sink that raises a process-control exception."""
-
-    def increment_counter(
-        self,
-        name: str,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Raise the process-control failure."""
-        del name, labels
-        msg = "interrupted while counting"
-        raise ProcessControlError(msg)

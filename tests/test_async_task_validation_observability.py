@@ -26,7 +26,6 @@ from tests.fixtures.async_task_factory_observability import (
 from tests.fixtures.async_task_validation_doubles import (
     FakeTaskValidationMetrics,
     ProcessControlError,
-    ProcessControlMetrics,
     RaisingLogger,
     RaisingMetrics,
     SpyLogger,
@@ -273,7 +272,7 @@ def test_metrics_sink_process_control_errors_propagate() -> None:
     logger = SpyLogger()
     reporter = _TaskValidationReporter(
         logger=LoggerHandle(logger),
-        metrics=ProcessControlMetrics(),
+        metrics=RaisingMetrics(ProcessControlError),
     )
 
     with pytest.raises(ProcessControlError):
