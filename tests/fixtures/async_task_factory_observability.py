@@ -113,7 +113,10 @@ def create_with_mixed_type_metadata_keys(
     task_name: str,
 ) -> object:
     """Create a task with unsupported metadata keys of mixed types."""
-    mixed_keys = typ.cast("dict[str, object]", {1: "nope", "unsupported_key": "x"})
+    mixed_keys = typ.cast(
+        "dict[str, object]",
+        {1: "nope", "unsupported_key": "secondary"},
+    )
     metadata = typ.cast("TaskMetadata", mixed_keys)
     return create_task(coro, name=task_name, metadata=metadata)
 
@@ -178,6 +181,7 @@ class ValidationCase(typ.NamedTuple):
     exception_pattern: str
     log_fields: dict[str, object]
     metric_labels: dict[str, str]
+    forbidden_log_values: tuple[str, ...] = ()
 
 
 UNSUPPORTED_KWARGS_CASE = ValidationCase(
@@ -192,6 +196,7 @@ UNSUPPORTED_KWARGS_CASE = ValidationCase(
         "error_type": "TypeError",
         "validation_kind": "unsupported_task_kwargs",
     },
+    forbidden_log_values=("value",),
 )
 UNSUPPORTED_METADATA_CASE = ValidationCase(
     make_call=create_with_unsupported_metadata_key,
@@ -205,6 +210,7 @@ UNSUPPORTED_METADATA_CASE = ValidationCase(
         "error_type": "ValueError",
         "validation_kind": "unsupported_metadata_keys",
     },
+    forbidden_log_values=("nope",),
 )
 MIXED_METADATA_CASE = ValidationCase(
     make_call=create_with_mixed_type_metadata_keys,
@@ -218,6 +224,7 @@ MIXED_METADATA_CASE = ValidationCase(
         "error_type": "ValueError",
         "validation_kind": "unsupported_metadata_keys",
     },
+    forbidden_log_values=("nope", "secondary"),
 )
 NON_STRING_FIELD_CASE = ValidationCase(
     make_call=create_with_non_string_operation_name,
@@ -230,6 +237,7 @@ NON_STRING_FIELD_CASE = ValidationCase(
         "actual_type": "int",
     },
     metric_labels={"error_type": "TypeError", "field_name": "operation_name"},
+    forbidden_log_values=("123",),
 )
 EMPTY_FIELD_CASE = ValidationCase(
     make_call=create_with_empty_operation_name,
@@ -254,6 +262,7 @@ NON_INTEGER_PRIORITY_CASE = ValidationCase(
         "actual_type": "str",
     },
     metric_labels={"error_type": "TypeError", "field_name": "priority_hint"},
+    forbidden_log_values=("high",),
 )
 NON_STRING_CORRELATION_CASE = ValidationCase(
     make_call=create_with_non_string_correlation_id,
@@ -266,6 +275,7 @@ NON_STRING_CORRELATION_CASE = ValidationCase(
         "actual_type": "int",
     },
     metric_labels={"error_type": "TypeError", "field_name": "correlation_id"},
+    forbidden_log_values=("123",),
 )
 EMPTY_CORRELATION_CASE = ValidationCase(
     make_call=create_with_empty_correlation_id,
@@ -290,6 +300,7 @@ BOOLEAN_PRIORITY_CASE = ValidationCase(
         "actual_type": "bool",
     },
     metric_labels={"error_type": "TypeError", "field_name": "priority_hint"},
+    forbidden_log_values=("True",),
 )
 VALIDATION_CASES = [
     pytest.param(UNSUPPORTED_KWARGS_CASE, id="unsupported_task_kwargs"),

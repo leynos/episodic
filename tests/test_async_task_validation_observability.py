@@ -1,6 +1,7 @@
 """Tests for task-validation logging and metrics instrumentation."""
 
 import asyncio
+import dataclasses as dc
 import json
 import typing as typ
 
@@ -13,6 +14,7 @@ from episodic.asyncio_tasks import (
     create_task_in_group,
 )
 from episodic.logging import LoggerHandle, LogLevel
+from episodic.observability import NoopMetrics
 from tests.fixtures.async_task_factory_observability import (
     METRIC_NAME,
     TASK_NAME,
@@ -31,9 +33,13 @@ if typ.TYPE_CHECKING:
 
 @pytest.fixture
 def spy_logger(monkeypatch: pytest.MonkeyPatch) -> SpyLogger:
-    """Install a recording backend behind the module logger handle."""
+    """Install a recording backend behind the reporter's logger handle."""
     spy = SpyLogger()
-    monkeypatch.setattr(asyncio_tasks, "logger", LoggerHandle(spy))
+    monkeypatch.setattr(
+        asyncio_tasks,
+        "_reporter",
+        dc.replace(asyncio_tasks._reporter, logger=LoggerHandle(spy)),
+    )
     return spy
 
 
@@ -93,6 +99,10 @@ def test_validation_failure_emits_one_error_record(
         assert payload[field_name] == expected, (
             f"expected log field {field_name!r} == {expected!r}, "
             f"got {payload.get(field_name)!r}"
+        )
+    for value in case.forbidden_log_values:
+        assert value not in message, (
+            f"validation log must not contain metadata value {value!r}: {message}"
         )
 
 
@@ -293,4 +303,40 @@ def test_telemetry_sink_process_control_errors_propagate(
 
     assert validation_metrics.counters == [], (
         "a process-control failure must stop the telemetry path"
+    )
+
+
+class _ProcessControlMetrics(NoopMetrics):
+    """Metrics sink that raises a process-control exception."""
+
+    def increment_counter(
+        self,
+        name: str,
+        *,
+        labels: cabc.Mapping[str, str],
+    ) -> None:
+        """Raise the process-control failure."""
+        del name, labels
+        msg = "interrupted while counting"
+        raise _ProcessControlError(msg)
+
+
+def test_metrics_sink_process_control_errors_propagate(
+    spy_logger: SpyLogger,
+) -> None:
+    """Process-control failures from a metrics sink are never swallowed."""
+    configure_task_validation_metrics(_ProcessControlMetrics())
+    try:
+        coro = asyncio.sleep(0)
+        try:
+            with pytest.raises(_ProcessControlError):
+                create_task(coro, name=TASK_NAME, **UNSUPPORTED_TASK_KWARGS)
+        finally:
+            coro.close()
+    finally:
+        configure_task_validation_metrics(None)
+
+    payload = _single_log_payload(spy_logger)
+    assert payload["task_name"] == TASK_NAME, (
+        "the ERROR record must precede the metrics emission"
     )

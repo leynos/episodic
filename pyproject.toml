@@ -500,6 +500,14 @@ strict = true
 
 
 [[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic.asyncio_tasks._TaskValidationContext.log_fields",
+    "episodic.asyncio_tasks._TaskValidationContext.metric_labels",
+]
+reason = "_TaskValidationReporter.report calls both methods on the validation error's context; Skylos does not follow calls through the union-typed context attribute."
+
+[[tool.skylos.dead_code.entrypoints]]
 type = "function"
 full_name = ["episodic.generation.launcher._load_source_document"]
 reason = "Referenced through _LauncherSourceLoadRuntime.load_document, which preserves the module patch point; Skylos does not follow property-returned callables."
