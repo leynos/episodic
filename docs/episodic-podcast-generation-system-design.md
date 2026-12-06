@@ -2357,7 +2357,12 @@ concurrent ingestion flows. Rejected task-creation kwargs are reported through
 one structured ERROR record and one increment of the bounded
 `episodic.task_validation.failures` counter, so deployments can distinguish
 unsupported kwargs, unsupported metadata keys, and invalid metadata field types
-without reproducing the request.
+without reproducing the request. The counter reaches a real sink only when the
+ingestion host supplies a metrics-enabled task creator through
+`build_task_creator(metrics)`; the default creator uses a no-op sink. Log-level
+filtering can suppress the ERROR record, and a creator built from
+`configure_structured_observability` records the counter only at levels that
+admit INFO telemetry.
 
 The public HTTP boundary still needs a dedicated request-correlation workstream
 before the source-to-script API can satisfy its end-to-end observability
