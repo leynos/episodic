@@ -2655,9 +2655,20 @@ barrier-released submissions are proven to wait together before one wins. A
 normal PGlite run skips the file; the broader concurrency tier remains roadmap
 item `2.6.7`.
 
-There is no automatic scheduler for a pending run whose process died before
-launch: follow the existing documented manual recovery procedure. A failed
-replay-response write never justifies creating a second run identifier.
+A pending run is not covered by the lease-recovery procedure: that procedure
+only accepts a `running` run with an expired lease. A pending run was never
+claimed, so there is no lease to expire. If its launcher task ended without
+claiming it, the task-completion callback releases the process-local offer and
+a same-key retry can offer the run again. If the process died, a restart clears
+the process-local registry.
+
+While the HTTP idempotency record for the original request is still completed,
+a same-key replay returns the stored response and does not re-offer the run.
+After the 24-hour replay window expires, resubmit the identical request with
+the same key; durable reuse returns the waiting pending run and offers it
+again. A cancelled request fails its idempotency record immediately, so the
+same-key retry can acquire it without waiting. A failed replay-response write
+never justifies creating a second run identifier.
 
 #### Review-checkpoint observability
 

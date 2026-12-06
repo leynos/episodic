@@ -63,11 +63,16 @@ async def test_cancelled_failure_recording_releases_the_offer(
             instrumentation=RegenerationInstrumentation(offers=offers),
         ) as client:
             request = asyncio.create_task(post_episode_run(client, seeded.episode_id))
-            await asyncio.wait_for(entered.wait(), 5)
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+            except BaseException:
+                request.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await request
+                raise
             request.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await request
-    await expire_episode_record(session_factory, key="episode-key")
 
     retry_launcher = RecordingLauncher()
     async with regeneration_client(

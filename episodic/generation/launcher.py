@@ -199,6 +199,9 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         to this module's ``_load_source_document``, whose own body calls
         ``source_from_document`` at request time, so the pre-split patch point
         survives while the dependency itself is injected.
+    on_run_task_done : cabc.Callable[[uuid.UUID], None] | None
+        Notification invoked as each scheduled task ends, so the composition
+        root can release an offer that must not outlive the task.
     """
 
     uow_factory: cabc.Callable[[], CanonicalUnitOfWork]
@@ -224,6 +227,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     tracer: TracerPort = dc.field(default_factory=NoopTracer)
     monotonic_clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
     source_document_loader: SourceDocumentLoader = _load_source_document
+    on_run_task_done: cabc.Callable[[uuid.UUID], None] | None = None
     #: Claim, success and failure components, composed once in __post_init__.
     _components: tuple[
         GenerationRunClaimer,
@@ -251,6 +255,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             execute_run=self._execute_run,
             record_cancellation=self._record_cancellation,
             runtime=_LauncherSchedulerRuntime(self),
+            on_task_done=self.on_run_task_done,
         )
 
     async def launch(self, run_id: uuid.UUID) -> None:

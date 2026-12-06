@@ -230,8 +230,13 @@ two existing routes are unchanged:
   `after_seq` cursor. Run and event wire shapes and the cursor contract are the
   same in 0.2.0.
 
-All six require the bearer token the service already accepts. No deployment
-action is required beyond applying the existing 0.2.0 database migration.
+All six require the bearer token the service already accepts. Apply the
+existing 0.2.0 database migration, and deploy the API with no overlap between
+API processes: generation-run launch offers are deduplicated in process memory,
+so the Helm chart uses a `Recreate` rollout. Do not switch it back to a rolling
+update with `maxSurge` above zero, and do not scale the API above one replica,
+while generation-run scheduling is in use. An overlapping rollout can lose
+duplicate-offer protection for an admitted run that has not yet been claimed.
 Episode ownership is derived from run history, so a missing and a foreign
 episode are indistinguishable and return `404`. Creation requires an
 `Idempotency-Key`; an identical request replays for 24 hours, and a durable

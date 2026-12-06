@@ -323,3 +323,30 @@ def test_exact_limit_request_fits_the_stored_response_budget(
 
     assert request_bytes == _MAX_REQUEST_BYTES, request_bytes
     assert outcome_bytes <= _MAX_OUTCOME_BYTES, outcome_bytes
+
+
+@pytest.mark.asyncio
+async def test_non_finite_numbers_are_rejected_before_creation(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A non-finite JSON number cannot be canonically encoded."""
+    seeded = await seed_regenerable_episode(session_factory)
+    body = (
+        '{"quality_mode": "draft_without_qa",'
+        ' "skip_qa_rationale": "Non-finite.",'
+        ' "budget_hints": {"max_tokens": 1e400}}'
+    )
+    async with regeneration_client(
+        session_factory, launcher=RecordingLauncher()
+    ) as client:
+        response = await client.post(
+            f"/v1/episodes/{seeded.episode_id}/generation-runs",
+            headers={
+                "Content-Type": "application/json",
+                "Idempotency-Key": "episode-key",
+            },
+            content=body,
+        )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["details"]["field"] == "body", response.text

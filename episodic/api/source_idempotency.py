@@ -127,7 +127,9 @@ async def _idempotent_response(
         case Acquired(record_id=record_id):
             try:
                 response = await work()
-            except Exception:
+            except BaseException:
+                # Cancellation must release the key as well: otherwise the
+                # acquired record blocks every same-key retry until it expires.
                 async with uow_factory() as uow:
                     await uow.idempotency.fail(record_id=record_id)
                     await uow.commit()

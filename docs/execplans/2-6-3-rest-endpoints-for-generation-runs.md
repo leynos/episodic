@@ -4,9 +4,11 @@ This ExecPlan is a living document. Keep Constraints, Tolerances, Risks,
 Progress, Surprises & discoveries, Decision log, Outcomes & retrospective,
 Conformance basis, and Verification plan current throughout delivery.
 
-Status: COMPLETE (2026-11-29); revalidated after merging main's QA-gated mode
-on 2026-12-05. Delivered through EP-M1 to EP-M4; see Outcomes & retrospective
-for the evidence ledger.
+Status: IMPLEMENTATION COMPLETE (2026-11-29); revalidated after merging main's
+QA-gated mode on 2026-12-05 and the completeness-assessment repairs on
+2026-12-06. Final plan completion is pending reviewer acceptance of the revised
+size tolerances proposed in the Decision log. Delivered through EP-M1 to EP-M4;
+see Outcomes & retrospective for the evidence ledger.
 
 ## Purpose / big picture
 
@@ -65,6 +67,18 @@ Mechanical naming and test-file splits within these limits need no approval. If
 the chosen contract cannot be implemented, set Status to BLOCKED, record
 options and upstream/downstream impacts in Decision log, and obtain acceptance
 of the deviation. Do not loosen assertions or suppress diagnostics to proceed.
+
+Revised limits proposed on 2026-12-06, awaiting reviewer acceptance: the whole
+implementation is bounded at 10,500 net added lines and 100 files, and each
+milestone at 2,500 net added lines. The measured delivery and the reasons for
+the increases are in the Decision log; final completion remains pending until a
+reviewer accepts these limits.
+
+The three code milestones measured 962 (EP-M1), 2,284 (EP-M2), and 1,803
+(EP-M3) net added lines respectively, each within the proposed 2,500-line
+per-milestone ceiling; EP-M4 is documentation-only. The merge reconciliation
+and assessment repairs are whole-implementation changes covered by the revised
+whole-implementation ceiling.
 
 ## Risks
 
@@ -293,8 +307,8 @@ architectural decision.
 
 2026-12-05, merge-reconciliation tolerance escalation: the 9,300-line proposal
 above is superseded. Against the live target `5d3f84c9`, excluding this
-ExecPlan, the final diff adds 9,968 net lines across 93 files (10,874
-insertions, 906 deletions). The increase over the pre-merge 9,166 is main's
+ExecPlan, the final diff adds 10,071 net lines across 98 files (10,982
+insertions, 911 deletions). The increase over the pre-merge 9,166 is main's
 QA-gated generation-run mode: the merge adopts its claim tokens, terminal-claim
 checks, expected-status conditional updates, QA-status transitions, two-phase
 body parsing, and its tests, and reconciles them with this plan's durable reuse
@@ -305,7 +319,7 @@ the 400-line ceiling after the merge. The assessment-round repairs add the
 pre-replay authorization read, the configuration type checks, the full status
 property coverage, the bounded offer registry with its regressions, and the
 `Recreate` rollout contract. Proposed change: raise the whole-implementation
-ceiling from 9,300 to 10,500 net added lines and the file cap from 85 to 95,
+ceiling from 9,300 to 10,500 net added lines and the file cap from 85 to 100,
 retaining the 2,500-line per-milestone ceiling.
 
 These proposed decisions are recorded in
@@ -362,6 +376,20 @@ entries, with a registry regression. An admitted launcher task that dies before
 claiming while its failure persistence also fails leaves its entry until the
 API process restarts; that launcher-lifecycle gap is documented rather than
 claimed as guarded.
+
+2026-12-06, formal review repairs: the formal review raised seven major and
+four minor findings. Repaired: a capacity sweep that fails or is cancelled now
+releases the new offer; scheduled-task completion notifies the launcher owner,
+which releases the process-local offer so a task that ends without claiming
+cannot suppress later offers; cancellation fails the acquired HTTP idempotency
+record before re-raising; the duplicate `_CreateGenerationRun` field
+declarations are removed; non-finite or unencodable JSON is rejected with `400`
+before idempotency; the cancellation regression cleans up its request task and
+no longer deletes the record manually; the chart's `Recreate` rollout and the
+single-process requirement are recorded in the migration guide; pending-run
+recovery, including replay expiry and the required retry, is documented; and
+the revised tolerances record per-milestone compliance (962, 2,284, and 1,803
+net lines) while final completion awaits reviewer acceptance.
 
 ## Outcomes & retrospective
 
