@@ -341,30 +341,22 @@ async def _remove_episode_ownership(
         await session.commit()
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(None, id="stored-replay"),
+        pytest.param(
+            episode_payload(skip_qa_rationale="Different meaning."),
+            id="changed-body-conflict",
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_stored_replay_requires_current_episode_access(
+async def test_authorization_precedes_replay_and_key_conflicts(
     session_factory: async_sessionmaker[AsyncSession],
+    payload: dict[str, object] | None,
 ) -> None:
-    """A stored response cannot replay after the actor loses ownership."""
-    seeded = await seed_regenerable_episode(session_factory)
-    async with regeneration_client(
-        session_factory, launcher=RecordingLauncher()
-    ) as client:
-        accepted = await post_episode_run(client, seeded.episode_id)
-    assert accepted.status_code == 202, accepted.text
-    await _remove_episode_ownership(session_factory, seeded.episode_id)
-
-    async with regeneration_client(session_factory, launcher=None) as client:
-        replay = await post_episode_run(client, seeded.episode_id)
-
-    assert replay.status_code == 404, replay.text
-
-
-@pytest.mark.asyncio
-async def test_inaccessible_target_reports_404_before_a_key_conflict(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """Authorization outranks a reused-key body conflict."""
+    """Losing ownership yields 404 before a replay or a key conflict."""
     seeded = await seed_regenerable_episode(session_factory)
     async with regeneration_client(
         session_factory, launcher=RecordingLauncher()
@@ -377,7 +369,7 @@ async def test_inaccessible_target_reports_404_before_a_key_conflict(
         response = await post_episode_run(
             client,
             seeded.episode_id,
-            payload=episode_payload(skip_qa_rationale="Different meaning."),
+            payload=payload,
         )
 
     assert response.status_code == 404, response.text
