@@ -1,6 +1,5 @@
 """Tests for production metrics wiring in the runtime composition root."""
 
-import asyncio
 import contextlib
 import typing as typ
 from unittest import mock
@@ -17,7 +16,6 @@ if typ.TYPE_CHECKING:
     from httpx._transports.asgi import _ASGIApp
 
     from episodic.api.dependencies import ApiDependencies
-    from episodic.asyncio_tasks import TaskCreateKwargs
     from episodic.canonical.storage import UnitOfWorkRuntime
     from episodic.llm.openai_adapter import OpenAICompatibleLLMRuntime
 
@@ -199,7 +197,6 @@ async def test_create_app_from_env_shares_production_observability(
     tmp_path: Path,
 ) -> None:
     """Composition-root adapters should share production observability ports."""
-    from episodic.asyncio_tasks import TaskCreator
     from episodic.generation import InProcessGenerationRunLauncher
     from episodic.observability import StructuredLogMetrics, StructuredLogTracer
 
@@ -215,9 +212,6 @@ async def test_create_app_from_env_shares_production_observability(
     )
     assert isinstance(dependencies.tracer, StructuredLogTracer), (
         "the composition root must install structured-log tracing"
-    )
-    assert isinstance(dependencies.task_creator, TaskCreator), (
-        "the composition root must build a task creator"
     )
     assert dependencies.launcher.metrics is dependencies.metrics, (
         "the launcher must share the composition root's metrics sink"
@@ -293,71 +287,3 @@ async def test_generation_route_metrics_use_injected_monotonic_clock() -> None:
     assert metrics.latencies == [
         ("generation_api_request_latency_ms", 250.0, expected_labels)
     ], metrics.latencies
-
-
-@pytest.mark.asyncio
-async def test_composition_root_delivers_task_validation_counter(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """A real validation failure reaches the sink the runtime installs."""
-    _configure_runtime_environment(monkeypatch, tmp_path, log_level="INFO")
-
-    from episodic.api import runtime as runtime_module
-    from episodic.llm.openai_adapter import OpenAICompatibleLLMAdapter
-    from episodic.observability import NoopTracer
-
-    metrics = _RecordingMetrics()
-    captured_dependencies: ApiDependencies | None = None
-
-    def capture_dependencies(dependencies: ApiDependencies) -> object:
-        """Store the dependencies and return a placeholder app object."""
-        nonlocal captured_dependencies
-        captured_dependencies = dependencies
-        return object()
-
-    try:
-        with (
-            mock.patch.object(
-                runtime_module,
-                "configure_structured_observability",
-                return_value=(metrics, NoopTracer()),
-            ),
-            mock.patch.object(
-                runtime_module,
-                "create_app",
-                side_effect=capture_dependencies,
-            ),
-            mock.patch.object(
-                runtime_module,
-                "OpenAICompatibleLLMAdapter",
-                wraps=OpenAICompatibleLLMAdapter,
-            ),
-            mock.patch.object(
-                runtime_module,
-                "SqlAlchemyUnitOfWork",
-                autospec=True,
-            ),
-        ):
-            runtime_module.create_app_from_env()
-
-        assert captured_dependencies is not None, "expected captured dependencies"
-        coro = asyncio.sleep(0)
-        try:
-            with pytest.raises(TypeError, match="unsupported_kwarg"):
-                captured_dependencies.task_creator.create_task(
-                    coro,
-                    name="runtime-wiring-task",
-                    **typ.cast("TaskCreateKwargs", {"unsupported_kwarg": "value"}),
-                )
-        finally:
-            coro.close()
-    finally:
-        if captured_dependencies is not None:
-            await captured_dependencies.shutdown_hooks[0]()
-
-    expected = (
-        "episodic.task_validation.failures",
-        {"error_type": "TypeError", "validation_kind": "unsupported_task_kwargs"},
-    )
-    assert expected in metrics.counters, metrics.counters

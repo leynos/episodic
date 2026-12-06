@@ -9,7 +9,6 @@ import collections.abc as cabc
 import dataclasses as dc
 import typing as typ
 
-from episodic.asyncio_tasks import build_task_creator
 from episodic.canonical.generation_quality import QualityMode
 from episodic.canonical.validation import (
     validate_async_callable,
@@ -20,7 +19,6 @@ from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
 from .authorization import AuthorizationPort, PermitAll
 
 if typ.TYPE_CHECKING:
-    from episodic.asyncio_tasks import TaskCreator
     from episodic.canonical.health import HealthObserver
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.generation import GenerationRunLauncher, GenerationSourceLimits
@@ -149,7 +147,6 @@ class ApiDependencies:
     launcher: GenerationRunLauncher | None = None
     generation_source_limits: GenerationSourceLimits | None = None
     metrics: MetricsPort = dc.field(default_factory=NoopMetrics)
-    task_creator: TaskCreator = dc.field(default_factory=build_task_creator)
     monotonic_clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
     tracer: TracerPort = dc.field(default_factory=NoopTracer)
     authorization: AuthorizationPort = dc.field(default_factory=PermitAll)

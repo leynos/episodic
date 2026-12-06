@@ -188,34 +188,30 @@ def _validated_task_kwargs_reported(
         raise public_type(str(error)) from error
 
 
+def _create_validated_task[T](
+    coro: cabc.Coroutine[object, object, T],
+    task_kwargs: TaskCreateKwargs,
+    *,
+    task_group: asyncio.TaskGroup | None = None,
+) -> asyncio.Task[T]:
+    """Create a task from already validated task kwargs."""
+    loop = asyncio.get_running_loop()
+    task_creator = (
+        task_group.create_task if task_group is not None else loop.create_task
+    )
+    return _create_with_optional_metadata(
+        loop=loop,
+        task_creator=typ.cast("cabc.Callable[..., asyncio.Task[T]]", task_creator),
+        coro=coro,
+        task_kwargs=task_kwargs,
+    )
+
+
 @dc.dataclass(frozen=True, slots=True)
 class TaskCreator:
     """Create tasks and report validation failures through explicit ports."""
 
     reporter: _TaskValidationReporter
-
-    def _create[T](
-        self,
-        coro: cabc.Coroutine[object, object, T],
-        kwargs: cabc.Mapping[str, object],
-        *,
-        task_group: asyncio.TaskGroup | None = None,
-    ) -> asyncio.Task[T]:
-        """Validate kwargs and create a task, optionally inside a group."""
-        task_kwargs = _validated_task_kwargs_reported(self.reporter, kwargs)
-        loop = asyncio.get_running_loop()
-        task_creator = (
-            task_group.create_task if task_group is not None else loop.create_task
-        )
-        return _create_with_optional_metadata(
-            loop=loop,
-            task_creator=typ.cast(
-                "cabc.Callable[..., asyncio.Task[T]]",
-                task_creator,
-            ),
-            coro=coro,
-            task_kwargs=task_kwargs,
-        )
 
     def create_task[T](
         self,
@@ -224,10 +220,11 @@ class TaskCreator:
         **kwargs: typ.Unpack[TaskCreateKwargs],
     ) -> asyncio.Task[T]:
         """Create an asyncio task with optional task-factory metadata."""
+        task_kwargs = _validated_task_kwargs_reported(self.reporter, kwargs)
         if not asyncio.iscoroutine(coro):
             msg = "coro must be a coroutine object."
             raise TypeError(msg)
-        return self._create(coro, kwargs)
+        return _create_validated_task(coro, task_kwargs)
 
     def create_task_in_group[T](
         self,
@@ -237,10 +234,11 @@ class TaskCreator:
         **kwargs: typ.Unpack[TaskCreateKwargs],
     ) -> asyncio.Task[T]:
         """Create a task in `task_group` with optional task-factory metadata."""
+        task_kwargs = _validated_task_kwargs_reported(self.reporter, kwargs)
         if not isinstance(task_group, asyncio.TaskGroup):
             msg = "task_group must be an asyncio.TaskGroup."
             raise TypeError(msg)
-        return self._create(coro, kwargs, task_group=task_group)
+        return _create_validated_task(coro, task_kwargs, task_group=task_group)
 
 
 def build_task_creator(
@@ -306,23 +304,19 @@ def _create_with_optional_metadata[T](
 def create_task[T](
     coro: cabc.Coroutine[object, object, T],
     /,
-    *,
-    _creator: TaskCreator | None = None,
     **kwargs: typ.Unpack[TaskCreateKwargs],
 ) -> asyncio.Task[T]:
     """Create an asyncio task with optional task-factory metadata."""
-    creator = build_task_creator() if _creator is None else _creator
-    return creator.create_task(coro, **kwargs)
+    task_creator = build_task_creator()
+    return task_creator.create_task(coro, **kwargs)
 
 
 def create_task_in_group[T](
     task_group: asyncio.TaskGroup,
     coro: cabc.Coroutine[object, object, T],
     /,
-    *,
-    _creator: TaskCreator | None = None,
     **kwargs: typ.Unpack[TaskCreateKwargs],
 ) -> asyncio.Task[T]:
     """Create a task in `task_group` with optional task-factory metadata."""
-    creator = build_task_creator() if _creator is None else _creator
-    return creator.create_task_in_group(task_group, coro, **kwargs)
+    task_creator = build_task_creator()
+    return task_creator.create_task_in_group(task_group, coro, **kwargs)

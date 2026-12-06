@@ -8,6 +8,7 @@ import pytest
 
 from episodic.asyncio_task_validation import _TaskValidationReporter
 from episodic.asyncio_tasks import (
+    TaskMetadata,
     _validated_task_kwargs_reported,
     create_task,
     create_task_in_group,
@@ -30,6 +31,9 @@ from tests.fixtures.async_task_validation_doubles import (
     RaisingMetrics,
     SpyLogger,
 )
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 _UNSUPPORTED_KWARGS: typ.Final = typ.cast(
     "dict[str, object]",
@@ -128,16 +132,15 @@ def test_validation_record_names_unnamed_tasks(harness: Harness) -> None:
     )
 
 
-def test_public_create_task_reports_through_injected_creator(
+def test_task_creator_reports_validation_failure(
     harness: Harness,
 ) -> None:
-    """The public helper reports through the creator it is given."""
+    """The explicit creator reports through its configured ports."""
     coro = asyncio.sleep(0)
     try:
         with pytest.raises(TypeError, match="unsupported_kwarg") as excinfo:
-            create_task(
+            harness.creator.create_task(
                 coro,
-                _creator=harness.creator,
                 name=TASK_NAME,
                 **UNSUPPORTED_TASK_KWARGS,
             )
@@ -169,10 +172,9 @@ def test_task_group_creation_records_validation_failure(
     coro = asyncio.sleep(0)
     try:
         with pytest.raises(TypeError, match="unsupported_kwarg") as excinfo:
-            create_task_in_group(
+            harness.creator.create_task_in_group(
                 asyncio.TaskGroup(),
                 coro,
-                _creator=harness.creator,
                 name=TASK_NAME,
                 **UNSUPPORTED_TASK_KWARGS,
             )
@@ -185,6 +187,85 @@ def test_task_group_creation_records_validation_failure(
     assert payload["task_name"] == TASK_NAME, (
         f"expected task_name {TASK_NAME!r}, got {payload['task_name']!r}"
     )
+
+
+@pytest.mark.parametrize(
+    "make_call",
+    [
+        lambda coro: create_task(coro, _creator=None),
+        lambda coro: create_task_in_group(asyncio.TaskGroup(), coro, _creator=None),
+    ],
+    ids=["create_task", "create_task_in_group"],
+)
+def test_legacy_helpers_reject_creator_kwarg(
+    make_call: cabc.Callable[[cabc.Coroutine[object, object, object]], object],
+) -> None:
+    """`_creator` remains an unsupported task kwarg at the legacy boundary."""
+    coro = asyncio.sleep(0)
+    try:
+        with pytest.raises(
+            TypeError,
+            match="Unsupported task creation kwargs: _creator",
+        ) as excinfo:
+            make_call(coro)
+    finally:
+        coro.close()
+    assert type(excinfo.value) is TypeError, (
+        f"expected the built-in TypeError, got {type(excinfo.value).__name__}"
+    )
+    assert str(excinfo.value) == "Unsupported task creation kwargs: _creator", (
+        f"expected the unsupported-kwarg message, got {str(excinfo.value)!r}"
+    )
+
+
+def test_creation_validates_kwargs_before_coroutine(harness: Harness) -> None:
+    """Valid metadata failures win over an invalid positional coroutine."""
+    not_a_coro = typ.cast("cabc.Coroutine[object, object, object]", object())
+
+    with pytest.raises(ValueError, match="non-empty string") as excinfo:
+        harness.creator.create_task(
+            not_a_coro,
+            metadata=typ.cast("TaskMetadata", {"operation_name": ""}),
+        )
+
+    assert type(excinfo.value) is ValueError, (
+        f"expected the built-in ValueError, got {type(excinfo.value).__name__}"
+    )
+    payload = _single_log_payload(harness.logger)
+    assert payload["field_name"] == "operation_name", (
+        f"expected operation_name diagnostics, got {payload!r}"
+    )
+    assert harness.metrics.counters == [
+        (
+            METRIC_NAME,
+            {"error_type": "ValueError", "field_name": "operation_name"},
+        )
+    ], f"expected one counter increment, got {harness.metrics.counters!r}"
+
+
+def test_group_creation_validates_kwargs_before_group(harness: Harness) -> None:
+    """Valid metadata failures win over an invalid task group."""
+    not_a_group = typ.cast("asyncio.TaskGroup", object())
+    coro = asyncio.sleep(0)
+    try:
+        with pytest.raises(TypeError, match="priority_hint") as excinfo:
+            harness.creator.create_task_in_group(
+                not_a_group,
+                coro,
+                metadata=typ.cast("TaskMetadata", {"priority_hint": True}),
+            )
+    finally:
+        coro.close()
+
+    assert type(excinfo.value) is TypeError, (
+        f"expected the built-in TypeError, got {type(excinfo.value).__name__}"
+    )
+    assert harness.metrics.counters == [
+        (
+            METRIC_NAME,
+            {"error_type": "TypeError", "field_name": "priority_hint"},
+        )
+    ], f"expected one counter increment, got {harness.metrics.counters!r}"
 
 
 def test_successful_validation_is_not_reported(harness: Harness) -> None:

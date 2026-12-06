@@ -239,17 +239,19 @@ logged.
 
 Each failure also increments the `episodic.task_validation.failures` counter
 with bounded labels: `error_type` plus either `validation_kind` or the metadata
-`field_name`. The API runtime records the counter only when its
-`EPISODIC_LOG_LEVEL` admits INFO telemetry; at `WARNING` or `ERROR` it installs
-no-op adapters, so the ERROR record is still emitted but the counter is not
-incremented, and `CRITICAL` also filters the ERROR record. A host that builds
-its own creator with `build_task_creator(metrics)` is not governed by that
-selection. See [the users' guide counter description][task-validation-counter].
+`field_name`. When an ingestion host builds its creator from the API runtime's
+structured observability, the counter is recorded only at levels that admit
+INFO telemetry; at `WARNING` or `ERROR` that runtime installs no-op adapters,
+so the ERROR record is still emitted but the counter is not incremented, and
+`CRITICAL` also filters the ERROR record. A host that builds its own creator
+with `build_task_creator(metrics)` is not governed by that selection. See
+[the users' guide counter description][task-validation-counter].
 
 The exception types raised to callers are unchanged: task creation still raises
 the built-in `TypeError` or `ValueError` with the same message. Python hosts
 that compose their own runtime can build a creator with
-`build_task_creator(metrics)` to share their metrics sink, or use
+`build_task_creator(metrics)` and pass it to
+`IngestionPipeline(task_creator=...)` to share their metrics sink, or use
 `build_task_creator()` for the no-op sink.
 
 [task-validation-counter]: users-guide.md#http-service-health-and-runtime
