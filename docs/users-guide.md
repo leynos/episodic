@@ -522,16 +522,19 @@ identifier derived from the exception type; it does not log the type name or
 exception message. Metrics continue to use only the bounded category label.
 
 Rejected asyncio task-creation requests increment the
-`episodic.task_validation.failures` counter through the same metrics sink. The
-counter carries `error_type` plus either `validation_kind`
+`episodic.task_validation.failures` counter through the task creator the
+ingestion host supplies. The API runtime builds that creator from its
+structured metrics sink and its composed ingestion pipeline carries it; the
+standalone `create_task` and `create_task_in_group` helpers use an inert no-op
+sink. The counter carries `error_type` plus either `validation_kind`
 (`unsupported_task_kwargs` or `unsupported_metadata_keys`) or `field_name`
 (`operation_name`, `correlation_id`, or `priority_hint`). Task names appear in
 the accompanying ERROR log record, never in metric labels, so cardinality stays
-bounded. The runtime records the counter only while `EPISODIC_LOG_LEVEL` admits
-INFO telemetry: at `WARNING` or `ERROR` it installs its no-op metrics sink, so
-a rejected request is still logged but not counted; `CRITICAL` also filters the
-ERROR record. A host that builds its own creator with
-`build_task_creator(metrics)` is not governed by that selection.
+bounded. The API runtime records the counter only while `EPISODIC_LOG_LEVEL`
+admits INFO telemetry: at `WARNING` or `ERROR` it installs no-op adapters, so a
+rejected request is still logged but not counted; `CRITICAL` also filters the
+ERROR record. A host that supplies its own creator is not governed by that
+selection.
 
 ### Migration note for the next minor release
 

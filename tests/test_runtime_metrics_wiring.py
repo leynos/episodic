@@ -17,6 +17,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.api.dependencies import ApiDependencies
     from episodic.canonical.storage import UnitOfWorkRuntime
+    from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.llm.openai_adapter import OpenAICompatibleLLMRuntime
 
 
@@ -287,3 +288,90 @@ async def test_generation_route_metrics_use_injected_monotonic_clock() -> None:
     assert metrics.latencies == [
         ("generation_api_request_latency_ms", 250.0, expected_labels)
     ], metrics.latencies
+
+
+@pytest.mark.asyncio
+async def test_composition_root_ingestion_reports_validation_counter(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The composed ingestion pipeline reports through the runtime sink."""
+    _configure_runtime_environment(monkeypatch, tmp_path, log_level="INFO")
+
+    from episodic.api import runtime as runtime_module
+    from episodic.canonical.ingestion import MultiSourceRequest, RawSourceInput
+    from episodic.canonical.ingestion_service import ingest_multi_source
+    from episodic.llm.openai_adapter import OpenAICompatibleLLMAdapter
+    from episodic.observability import NoopTracer
+    from tests.fixtures.async_task_factory import make_profile
+
+    metrics = _RecordingMetrics()
+    captured_dependencies: ApiDependencies | None = None
+
+    def capture_dependencies(dependencies: ApiDependencies) -> object:
+        """Store the dependencies and return a placeholder app object."""
+        nonlocal captured_dependencies
+        captured_dependencies = dependencies
+        return object()
+
+    try:
+        with (
+            mock.patch.object(
+                runtime_module,
+                "configure_structured_observability",
+                return_value=(metrics, NoopTracer()),
+            ),
+            mock.patch.object(
+                runtime_module,
+                "create_app",
+                side_effect=capture_dependencies,
+            ),
+            mock.patch.object(
+                runtime_module,
+                "OpenAICompatibleLLMAdapter",
+                wraps=OpenAICompatibleLLMAdapter,
+            ),
+            mock.patch.object(
+                runtime_module,
+                "SqlAlchemyUnitOfWork",
+                autospec=True,
+            ),
+        ):
+            runtime_module.create_app_from_env()
+
+        assert captured_dependencies is not None, "expected captured dependencies"
+        pipeline = captured_dependencies.ingestion_pipeline
+        assert pipeline is not None, (
+            "the composition root must build an ingestion pipeline"
+        )
+        profile = make_profile(slug="")
+        request = MultiSourceRequest(
+            raw_sources=[
+                RawSourceInput(
+                    source_type="transcript",
+                    source_uri="s3://bucket/source.txt",
+                    content="Source",
+                    content_hash="hash",
+                    metadata={},
+                )
+            ],
+            series_slug="",
+            requested_by=None,
+        )
+
+        with pytest.raises(ValueError, match="correlation_id"):
+            await ingest_multi_source(
+                typ.cast("CanonicalUnitOfWork", object()),
+                profile,
+                request,
+                pipeline,
+            )
+    finally:
+        if captured_dependencies is not None:
+            await captured_dependencies.shutdown_hooks[0]()
+
+    expected = (
+        "episodic.task_validation.failures",
+        {"error_type": "ValueError", "field_name": "correlation_id"},
+    )
+    assert expected in metrics.counters, metrics.counters

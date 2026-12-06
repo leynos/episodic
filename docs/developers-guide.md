@@ -3760,12 +3760,13 @@ expects. Process-control `BaseException` failures still propagate.
 `TaskValidationMetricsPort` narrows the canonical
 `episodic.observability.MetricsPort` without adding methods, so a composition
 root can share one sink across features. Build a creator with
-`build_task_creator(metrics)` at the composition root and pass it to the task
-helpers through their private `_creator` keyword, or expose it on the
-dependency object. The API composition root builds one in `create_app_from_env`
-and stores it on `ApiDependencies.task_creator`. Public callers that pass no
-creator build an inert reporter with the no-op sink, which keeps library
-embedding quiet.
+`build_task_creator(metrics)` and pass it to
+`IngestionPipeline(task_creator=...)`, which is the production task-creation
+path. The API composition root builds the pipeline with its structured
+observability sink and stores it on `ApiDependencies.ingestion_pipeline`. The
+legacy `create_task` and `create_task_in_group` helpers build an inert creator
+with the no-op sink per call, so library embedding stays quiet unless a caller
+uses a configured creator.
 
 ## YAML lint
 

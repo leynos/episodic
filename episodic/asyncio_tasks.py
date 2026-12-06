@@ -7,8 +7,9 @@ typed errors carrying structured diagnostics, and a reporter at the public
 boundary logs and counts each failure before re-raising the original error.
 
 Callers that need production telemetry build a :class:`TaskCreator` with
-:func:`build_task_creator`, or inject one through the private ``_creator``
-keyword. Callers that do not keep the inert default reporter.
+:func:`build_task_creator` and use its methods directly, as
+``IngestionPipeline`` does. The legacy ``create_task`` and
+``create_task_in_group`` helpers build an inert creator per call.
 """
 
 import asyncio

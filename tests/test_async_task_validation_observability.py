@@ -231,6 +231,9 @@ def test_creation_validates_kwargs_before_coroutine(harness: Harness) -> None:
     assert type(excinfo.value) is ValueError, (
         f"expected the built-in ValueError, got {type(excinfo.value).__name__}"
     )
+    assert str(excinfo.value) == (
+        "Task metadata 'operation_name' must be a non-empty string."
+    ), f"expected the metadata message, got {str(excinfo.value)!r}"
     payload = _single_log_payload(harness.logger)
     assert payload["field_name"] == "operation_name", (
         f"expected operation_name diagnostics, got {payload!r}"
@@ -259,6 +262,13 @@ def test_group_creation_validates_kwargs_before_group(harness: Harness) -> None:
 
     assert type(excinfo.value) is TypeError, (
         f"expected the built-in TypeError, got {type(excinfo.value).__name__}"
+    )
+    assert str(excinfo.value) == "Task metadata 'priority_hint' must be an integer.", (
+        f"expected the metadata message, got {str(excinfo.value)!r}"
+    )
+    payload = _single_log_payload(harness.logger)
+    assert payload["field_name"] == "priority_hint", (
+        f"expected priority_hint diagnostics, got {payload!r}"
     )
     assert harness.metrics.counters == [
         (
