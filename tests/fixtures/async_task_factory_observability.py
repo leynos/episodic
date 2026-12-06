@@ -108,6 +108,16 @@ def create_with_unsupported_metadata_key(
     return create_task(coro, name=task_name, metadata=metadata)
 
 
+def create_with_mixed_type_metadata_keys(
+    coro: cabc.Coroutine[object, object, object],
+    task_name: str,
+) -> object:
+    """Create a task with unsupported metadata keys of mixed types."""
+    mixed_keys = typ.cast("dict[str, object]", {1: "nope", "unsupported_key": "x"})
+    metadata = typ.cast("TaskMetadata", mixed_keys)
+    return create_task(coro, name=task_name, metadata=metadata)
+
+
 def create_with_non_string_operation_name(
     coro: cabc.Coroutine[object, object, object],
     task_name: str,
@@ -196,6 +206,19 @@ UNSUPPORTED_METADATA_CASE = ValidationCase(
         "validation_kind": "unsupported_metadata_keys",
     },
 )
+MIXED_METADATA_CASE = ValidationCase(
+    make_call=create_with_mixed_type_metadata_keys,
+    expected_error=ValueError,
+    exception_pattern="unsupported_key",
+    log_fields={
+        "validation_kind": "unsupported_metadata_keys",
+        "unexpected_keys": "'unsupported_key', 1",
+    },
+    metric_labels={
+        "error_type": "ValueError",
+        "validation_kind": "unsupported_metadata_keys",
+    },
+)
 NON_STRING_FIELD_CASE = ValidationCase(
     make_call=create_with_non_string_operation_name,
     expected_error=TypeError,
@@ -271,6 +294,7 @@ BOOLEAN_PRIORITY_CASE = ValidationCase(
 VALIDATION_CASES = [
     pytest.param(UNSUPPORTED_KWARGS_CASE, id="unsupported_task_kwargs"),
     pytest.param(UNSUPPORTED_METADATA_CASE, id="unsupported_metadata_keys"),
+    pytest.param(MIXED_METADATA_CASE, id="mixed_type_metadata_keys"),
     pytest.param(NON_STRING_FIELD_CASE, id="non_string_metadata_field"),
     pytest.param(EMPTY_FIELD_CASE, id="empty_metadata_field"),
     pytest.param(NON_INTEGER_PRIORITY_CASE, id="non_integer_priority_hint"),
