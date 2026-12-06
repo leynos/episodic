@@ -134,6 +134,32 @@ def create_with_non_integer_priority_hint(
     return create_task(coro, name=task_name, metadata=metadata)
 
 
+def create_with_non_string_correlation_id(
+    coro: cabc.Coroutine[object, object, object],
+    task_name: str,
+) -> object:
+    """Create a task whose correlation identifier has the wrong type."""
+    metadata = typ.cast("TaskMetadata", {"correlation_id": 123})
+    return create_task(coro, name=task_name, metadata=metadata)
+
+
+def create_with_empty_correlation_id(
+    coro: cabc.Coroutine[object, object, object],
+    task_name: str,
+) -> object:
+    """Create a task whose correlation identifier is empty."""
+    return create_task(coro, name=task_name, metadata={"correlation_id": ""})
+
+
+def create_with_boolean_priority_hint(
+    coro: cabc.Coroutine[object, object, object],
+    task_name: str,
+) -> object:
+    """Create a task whose priority hint is a boolean."""
+    metadata = typ.cast("TaskMetadata", {"priority_hint": True})
+    return create_task(coro, name=task_name, metadata=metadata)
+
+
 class ValidationCase(typ.NamedTuple):
     """Describe one validation failure and its expected diagnostics."""
 
@@ -206,10 +232,49 @@ NON_INTEGER_PRIORITY_CASE = ValidationCase(
     },
     metric_labels={"error_type": "TypeError", "field_name": "priority_hint"},
 )
+NON_STRING_CORRELATION_CASE = ValidationCase(
+    make_call=create_with_non_string_correlation_id,
+    expected_error=TypeError,
+    exception_pattern="correlation_id",
+    log_fields={
+        "validation_kind": "metadata_field_type",
+        "field_name": "correlation_id",
+        "expected_type": "str",
+        "actual_type": "int",
+    },
+    metric_labels={"error_type": "TypeError", "field_name": "correlation_id"},
+)
+EMPTY_CORRELATION_CASE = ValidationCase(
+    make_call=create_with_empty_correlation_id,
+    expected_error=ValueError,
+    exception_pattern="non-empty string",
+    log_fields={
+        "validation_kind": "metadata_field_empty",
+        "field_name": "correlation_id",
+        "expected_type": "non-empty str",
+        "actual_type": "empty str",
+    },
+    metric_labels={"error_type": "ValueError", "field_name": "correlation_id"},
+)
+BOOLEAN_PRIORITY_CASE = ValidationCase(
+    make_call=create_with_boolean_priority_hint,
+    expected_error=TypeError,
+    exception_pattern="priority_hint",
+    log_fields={
+        "validation_kind": "metadata_field_type",
+        "field_name": "priority_hint",
+        "expected_type": "int",
+        "actual_type": "bool",
+    },
+    metric_labels={"error_type": "TypeError", "field_name": "priority_hint"},
+)
 VALIDATION_CASES = [
     pytest.param(UNSUPPORTED_KWARGS_CASE, id="unsupported_task_kwargs"),
     pytest.param(UNSUPPORTED_METADATA_CASE, id="unsupported_metadata_keys"),
     pytest.param(NON_STRING_FIELD_CASE, id="non_string_metadata_field"),
     pytest.param(EMPTY_FIELD_CASE, id="empty_metadata_field"),
     pytest.param(NON_INTEGER_PRIORITY_CASE, id="non_integer_priority_hint"),
+    pytest.param(NON_STRING_CORRELATION_CASE, id="non_string_correlation_id"),
+    pytest.param(EMPTY_CORRELATION_CASE, id="empty_correlation_id"),
+    pytest.param(BOOLEAN_PRIORITY_CASE, id="boolean_priority_hint"),
 ]
