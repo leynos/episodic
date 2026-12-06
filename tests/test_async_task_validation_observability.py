@@ -28,6 +28,8 @@ from tests.fixtures.async_task_validation_assertions import single_error_log_pay
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from episodic.asyncio_tasks import TaskCreator
+
 _UNSUPPORTED_KWARGS: typ.Final = typ.cast(
     "dict[str, object]",
     UNSUPPORTED_TASK_KWARGS,
@@ -115,18 +117,34 @@ def test_validation_record_names_unnamed_tasks(harness: Harness) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "make_call",
+    [
+        lambda creator, coro: creator.create_task(
+            coro,
+            name=TASK_NAME,
+            **UNSUPPORTED_TASK_KWARGS,
+        ),
+        lambda creator, coro: creator.create_task_in_group(
+            asyncio.TaskGroup(),
+            coro,
+            name=TASK_NAME,
+            **UNSUPPORTED_TASK_KWARGS,
+        ),
+    ],
+    ids=["create_task", "create_task_in_group"],
+)
 def test_task_creator_reports_validation_failure(
     harness: Harness,
+    make_call: cabc.Callable[
+        [TaskCreator, cabc.Coroutine[object, object, object]], object
+    ],
 ) -> None:
-    """The explicit creator reports through its configured ports."""
+    """Every creator method reports through its configured ports."""
     coro = asyncio.sleep(0)
     try:
         with pytest.raises(TypeError, match="unsupported_kwarg") as excinfo:
-            harness.creator.create_task(
-                coro,
-                name=TASK_NAME,
-                **UNSUPPORTED_TASK_KWARGS,
-            )
+            make_call(harness.creator, coro)
     finally:
         coro.close()
     assert type(excinfo.value) is TypeError, (
@@ -135,36 +153,6 @@ def test_task_creator_reports_validation_failure(
     assert str(excinfo.value) == UNSUPPORTED_KWARGS_CASE.exception_message, (
         f"expected message {UNSUPPORTED_KWARGS_CASE.exception_message!r}, "
         f"got {str(excinfo.value)!r}"
-    )
-    payload = single_error_log_payload(harness.logger)
-    assert payload["task_name"] == TASK_NAME, (
-        f"expected task_name {TASK_NAME!r}, got {payload['task_name']!r}"
-    )
-    assert harness.metrics.counters == [
-        (
-            METRIC_NAME,
-            {"error_type": "TypeError", "validation_kind": "unsupported_task_kwargs"},
-        )
-    ], f"expected one counter increment, got {harness.metrics.counters!r}"
-
-
-def test_task_group_creation_records_validation_failure(
-    harness: Harness,
-) -> None:
-    """`create_task_in_group` reports failures through the same path."""
-    coro = asyncio.sleep(0)
-    try:
-        with pytest.raises(TypeError, match="unsupported_kwarg") as excinfo:
-            harness.creator.create_task_in_group(
-                asyncio.TaskGroup(),
-                coro,
-                name=TASK_NAME,
-                **UNSUPPORTED_TASK_KWARGS,
-            )
-    finally:
-        coro.close()
-    assert type(excinfo.value) is TypeError, (
-        f"expected the built-in TypeError, got {type(excinfo.value).__name__}"
     )
     payload = single_error_log_payload(harness.logger)
     assert payload["task_name"] == TASK_NAME, (
