@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import pathlib
 import shutil
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - py-pglite shells out to npm for its module install.
 import tempfile
 import typing as typ
 import uuid
@@ -80,6 +81,7 @@ async def _reset_public_schema(engine: AsyncEngine) -> None:
 @contextlib.asynccontextmanager
 async def _pglite_sqlalchemy_manager(
     work_dir: Path,
+    node_modules: Path,
 ) -> cabc.AsyncIterator[SQLAlchemyAsyncPGliteManager]:
     """Start a helper-backed py-pglite manager for SQLAlchemy tests."""
     if not PGLITE_AVAILABLE:  # pragma: no cover - defensive guard
@@ -91,7 +93,10 @@ async def _pglite_sqlalchemy_manager(
 
     last_error: Exception | None = None
     for attempt in range(1, 4):
-        attempt_work_dir = work_dir.with_name(f"{work_dir.name}-attempt-{attempt}")
+        attempt_work_dir = prepare_pglite_work_dir(
+            node_modules,
+            work_dir.with_name(f"{work_dir.name}-attempt-{attempt}"),
+        )
         config = PGliteConfig(
             work_dir=attempt_work_dir,
             timeout=90,
@@ -101,7 +106,12 @@ async def _pglite_sqlalchemy_manager(
             manager.start()
             engine = typ.cast("AsyncEngine", manager.get_engine(poolclass=NullPool))
             await wait_for_engine_ready(engine)
-        except (RuntimeError, sa_exc.OperationalError) as exc:
+        except (
+            RuntimeError,
+            OSError,
+            subprocess.SubprocessError,
+            sa_exc.OperationalError,
+        ) as exc:
             last_error = exc
             await manager.stop()
             continue
@@ -142,6 +152,7 @@ def temporary_drift_table() -> cabc.Iterator[sa.Table]:
 @pytest_asyncio.fixture(scope="session")
 async def pglite_sqlalchemy_manager(
     pglite_node_environment: Path,
+    pglite_node_modules: Path,
 ) -> cabc.AsyncIterator[SQLAlchemyAsyncPGliteManager]:
     """Yield the session-scoped py-pglite SQLAlchemy manager.
 
@@ -158,7 +169,7 @@ async def pglite_sqlalchemy_manager(
         pytest.skip("EPISODIC_TEST_DB=sqlite disables py-pglite-backed fixtures.")
 
     work_dir = pglite_node_environment / "server"
-    async with _pglite_sqlalchemy_manager(work_dir) as manager:
+    async with _pglite_sqlalchemy_manager(work_dir, pglite_node_modules) as manager:
         yield manager
 
 

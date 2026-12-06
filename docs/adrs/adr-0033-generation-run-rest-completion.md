@@ -181,13 +181,18 @@ contracts:
   the launcher's execution claim prevents duplicate execution and the
   conditional failure write protects a claimed `RUNNING` run, but neither
   covers an admitted run still `PENDING` in another process. The supported
-  topology is one API process, matching the chart's default `replicaCount: 1`;
-  multi-replica generation-run scheduling is unsupported. An offer is released
-  when admission does not complete, including cancellation during failure
-  recording, so a retry may re-offer an admitted run by identifier while the
-  launcher keeps execution single. Entries are released once the run leaves
-  `PENDING` and pruned only when the run is claimed or gone, never while it is
-  still pending.
+  topology is one API process at a time, and the chart's Deployment uses a
+  `Recreate` rollout so a deploy never overlaps the old and new pods;
+  multi-replica generation-run scheduling and rolling updates with `maxSurge`
+  above zero are unsupported. An offer is released when admission does not
+  complete, including cancellation during failure recording and a capacity
+  sweep that fails before launch, so a retry may re-offer an admitted run by
+  identifier while the launcher keeps execution single. Entries are released
+  once the run leaves `PENDING` and pruned only when the run is claimed or
+  gone, never while it is still pending; each sweep resumes after the previous
+  sweep's last examined entry. An admitted task that dies before claiming while
+  its failure persistence also fails leaves its entry until the API process
+  restarts, which clears the process-local registry.
 
 ## References
 

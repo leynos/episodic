@@ -8,8 +8,9 @@ Launch-offer deduplication is process-local: instances that share an injected
 API process has no visibility into that registry. The launcher's execution
 claim prevents duplicate execution and the conditional failure write protects a
 claimed run, but neither covers an admitted run that is still ``PENDING`` when
-another process retries it. The supported topology is therefore a single API
-process, matching the chart's default replica count.
+another process retries it. The supported topology is therefore one API process
+at a time, and the chart enforces it with a ``Recreate`` rollout so a deploy
+never overlaps two.
 """
 
 import asyncio
@@ -66,17 +67,20 @@ class RunOfferRegistry:
     single API process, matching the chart's default replica count.
 
     Entries are insertion-ordered. The owning command service releases an entry
-    once the durable run is observed outside ``PENDING``, and prunes the oldest
-    entries whose runs are already claimed or gone when the registry grows past
-    its cap. An entry for a still-pending run is never evicted, because its
-    admitted task may yet claim the run.
+    once the durable run is observed outside ``PENDING``, and prunes entries
+    whose runs are already claimed or gone when the registry grows past its
+    cap. Each sweep resumes after the previous one's last examined entry, so a
+    run of pending entries cannot stop later claimed entries being examined. An
+    entry for a still-pending run is never evicted, because its admitted task
+    may yet claim the run.
     """
 
     def __init__(self, *, max_entries: int = _MAX_OFFER_ENTRIES) -> None:
-        """Initialize the offer lock, bounded map, and capacity."""
+        """Initialize the offer lock, bounded map, capacity, and sweep cursor."""
         self._lock = asyncio.Lock()
         self._offered: dict[uuid.UUID, None] = {}
         self._max_entries = max_entries
+        self._sweep_cursor = 0
 
     async def claim(self, run_id: uuid.UUID) -> bool:
         """Return whether this registry has not already offered the run."""
@@ -94,9 +98,26 @@ class RunOfferRegistry:
         """Return whether the registry has outgrown its configured cap."""
         return len(self._offered) > self._max_entries
 
-    def oldest(self, count: int) -> tuple[uuid.UUID, ...]:
-        """Return up to ``count`` of the earliest recorded offers."""
-        return tuple(self._offered)[:count]
+    def next_sweep(self, count: int) -> tuple[uuid.UUID, ...]:
+        """Return up to ``count`` offers after the previous sweep's end.
+
+        The cursor advances by the number of entries examined and wraps at the
+        end, so repeated sweeps cover the whole registry even while a prefix of
+        entries stays pending.
+
+        Returns
+        -------
+        tuple[uuid.UUID, ...]
+            Up to ``count`` offers beginning at the current sweep cursor.
+        """
+        entries = tuple(self._offered)
+        if not entries:
+            self._sweep_cursor = 0
+            return ()
+        start = self._sweep_cursor % len(entries)
+        batch = (entries + entries)[start : start + count]
+        self._sweep_cursor = start + len(batch)
+        return batch
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -192,13 +213,20 @@ class EpisodeRunCommandService:
             )
             return run
         if self._offers.over_capacity():
-            await self._prune_offers()
+            try:
+                await self._prune_offers()
+            except BaseException:
+                # Without a completed sweep this run must not stay registered:
+                # nothing was admitted for it, and a retained entry would
+                # suppress the next retry's offer.
+                self._offers.release(run.id)
+                raise
         await self._launch(run, launcher)
         return run
 
     async def _prune_offers(self) -> None:
-        """Release the oldest offers whose runs can no longer be claimed."""
-        candidates = self._offers.oldest(_OFFER_SWEEP_BATCH)
+        """Release the next sweep's offers whose runs can no longer be claimed."""
+        candidates = self._offers.next_sweep(_OFFER_SWEEP_BATCH)
         if not candidates:
             return
         async with self._uow_factory() as uow:

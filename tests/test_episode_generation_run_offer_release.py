@@ -6,6 +6,7 @@ released run must be claimable again.
 """
 
 import asyncio
+import contextlib
 import datetime as dt
 import typing as typ
 import uuid
@@ -15,7 +16,10 @@ import pytest
 from episodic.canonical.generation_claim import ExecutionClaim
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.generation import run_scheduling
-from episodic.generation.episode_run_commands import RunOfferRegistry
+from episodic.generation.episode_run_commands import (
+    EpisodeRunCommandService,
+    RunOfferRegistry,
+)
 from episodic.generation.launcher import GenerationRunAdmissionError
 from tests.fixtures.episode_regeneration import seed_regenerable_episode
 from tests.fixtures.episode_regeneration_api import (
@@ -23,6 +27,7 @@ from tests.fixtures.episode_regeneration_api import (
     expire_episode_record,
     post_episode_run,
     regeneration_client,
+    run_records,
 )
 from tests.fixtures.generation_run_api import RecordingLauncher
 
@@ -237,8 +242,8 @@ async def _claim_run(
 
 
 @pytest.mark.asyncio
-async def test_registry_reports_capacity_and_oldest_offer() -> None:
-    """A bounded registry exposes its cap and insertion order."""
+async def test_registry_reports_capacity_and_sweep_order() -> None:
+    """A bounded registry exposes its cap and forward sweep order."""
     registry = RunOfferRegistry(max_entries=1)
     first, second = uuid.uuid4(), uuid.uuid4()
 
@@ -246,7 +251,7 @@ async def test_registry_reports_capacity_and_oldest_offer() -> None:
     assert not registry.over_capacity(), "one entry is within the cap"
     assert await registry.claim(second), "a distinct run must be claimable"
     assert registry.over_capacity(), "two entries must exceed a cap of one"
-    assert registry.oldest(1) == (first,), "the oldest entry must come first"
+    assert registry.next_sweep(1) == (first,), "the sweep must start at the front"
 
     registry.release(first)
     assert not registry.over_capacity(), "a release must return within the cap"
@@ -312,3 +317,57 @@ async def test_registry_prunes_claimed_offers_when_over_capacity(
 
     assert second.status_code == 202, second.text
     assert await offers.claim(first_id), "the claimed run's offer must be pruned"
+
+
+@pytest.mark.asyncio
+async def test_registry_sweeps_forward_past_pending_entries() -> None:
+    """Repeated sweeps advance through the registry instead of rechecking a prefix."""
+    registry = RunOfferRegistry(max_entries=1)
+    first, second, third = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    for run_id in (first, second, third):
+        assert await registry.claim(run_id), f"claim {run_id} must succeed"
+
+    assert registry.next_sweep(2) == (first, second), "first sweep starts at the front"
+    assert registry.next_sweep(2) == (third, first), (
+        "the next sweep must resume after the previous batch"
+    )
+
+
+@pytest.mark.parametrize(
+    "sweep_error",
+    [
+        pytest.param(RuntimeError("sweep unavailable"), id="failure"),
+        pytest.param(asyncio.CancelledError(), id="cancellation"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_failed_prune_releases_the_new_offer(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    sweep_error: BaseException,
+) -> None:
+    """A sweep that fails before launch must not retain the new offer."""
+    seeded = await seed_regenerable_episode(session_factory)
+    offers = RunOfferRegistry(max_entries=0)
+
+    async def failing_prune(  # ruff: ignore[unused-async] - replaces an awaited method.
+        _service: EpisodeRunCommandService,
+    ) -> None:
+        """Fail the capacity sweep without launching the run."""
+        raise sweep_error
+
+    monkeypatch.setattr(EpisodeRunCommandService, "_prune_offers", failing_prune)
+    async with regeneration_client(
+        session_factory,
+        launcher=RecordingLauncher(),
+        instrumentation=RegenerationInstrumentation(offers=offers),
+    ) as client:
+        response = None
+        with contextlib.suppress(asyncio.CancelledError):
+            response = await post_episode_run(client, seeded.episode_id)
+
+    if response is not None:
+        assert response.status_code >= 500, response.text
+    records = await run_records(session_factory)
+    run_id = records[-1].id
+    assert await offers.claim(run_id), "the failed sweep must release the new offer"

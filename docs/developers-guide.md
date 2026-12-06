@@ -2571,19 +2571,25 @@ Framework-free policy lives under `episodic/generation/`:
   prevents duplicate execution, and the conditional failure write protects a
   claimed `RUNNING` run; neither covers an admitted run that is still `PENDING`
   when another process retries it. The supported topology is therefore one API
-  process, matching the chart's default `replicaCount: 1`; scaling the API
-  above one replica is unsupported for generation-run scheduling. The API
-  factory creates one registry in `ApiDependencies` and passes it through the
-  resource config. An offer is released whenever launch admission does not
-  complete, including cancellation while a failure is being recorded, so a
-  retry may offer the run again. A cancellation after the launcher admitted the
-  run may therefore re-offer it by identifier; the launcher's claim keeps
-  execution single. A run observed outside `PENDING` releases its entry, and
-  once the registry passes 4,096 entries the oldest entries whose runs are
-  claimed or gone are pruned; an entry for a still-pending run is never
-  evicted. Launch failures increment `generation_launch_failure_total` with the
-  fixed `launcher.overloaded` or `launcher.scheduling` category and log the run
-  and category.
+  process at a time. The chart's Deployment uses a `Recreate` rollout so a
+  deploy never overlaps the old and new pods; scaling the API above one
+  replica, or switching back to a rolling update with `maxSurge` above zero, is
+  unsupported for generation-run scheduling. The API factory creates one
+  registry in `ApiDependencies` and passes it through the resource config. An
+  offer is released whenever launch admission does not complete, including
+  cancellation while a failure is being recorded, and when a capacity sweep
+  fails before launch, so a retry may offer the run again. A cancellation after
+  the launcher admitted the run may therefore re-offer it by identifier; the
+  launcher's claim keeps execution single. A run observed outside `PENDING`
+  releases its entry, and once the registry passes 4,096 entries it prunes
+  entries whose runs are claimed or gone. Each sweep resumes after the previous
+  sweep's last examined entry, so a prefix of pending entries cannot hide later
+  claimed entries; an entry for a still-pending run is never evicted. If an
+  admitted launcher task dies before claiming and its failure persistence also
+  fails, the entry stays until the API process restarts; restarting the pod
+  clears the process-local registry. Launch failures increment
+  `generation_launch_failure_total` with the fixed `launcher.overloaded` or
+  `launcher.scheduling` category and log the run and category.
 - `launch_policy.py` declares `SchedulingPolicy` and its launcher-backed
   `LauncherSchedulingPolicy`; `EpisodeRunCreationService` takes an optional
   `scheduling` policy and refuses to persist fresh work when it cannot schedule.

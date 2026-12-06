@@ -294,3 +294,16 @@ def test_helm_local_ingress_publishes_the_preview_host(
     assert service["port"] == {"name": "http"}, (
         f"the Ingress must target the named http port; got {service}"
     )
+
+
+def test_helm_local_deployment_never_overlaps_two_api_processes(
+    local_chart_manifest: str,
+) -> None:
+    """A rollout must not run two API processes that both schedule runs."""
+    deployment = _local_resources(local_chart_manifest)["Deployment"]
+
+    assert deployment["spec"]["strategy"] == {"type": "Recreate"}, (
+        "generation-run launch offers are process-local, so the Deployment must "
+        "recreate rather than overlap two API processes during a rollout; got "
+        f"{deployment['spec']['strategy']}"
+    )

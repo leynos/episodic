@@ -293,8 +293,8 @@ architectural decision.
 
 2026-12-05, merge-reconciliation tolerance escalation: the 9,300-line proposal
 above is superseded. Against the live target `5d3f84c9`, excluding this
-ExecPlan, the final diff adds 9,856 net lines across 90 files (10,757
-insertions, 901 deletions). The increase over the pre-merge 9,166 is main's
+ExecPlan, the final diff adds 9,968 net lines across 93 files (10,874
+insertions, 906 deletions). The increase over the pre-merge 9,166 is main's
 QA-gated generation-run mode: the merge adopts its claim tokens, terminal-claim
 checks, expected-status conditional updates, QA-status transitions, two-phase
 body parsing, and its tests, and reconciles them with this plan's durable reuse
@@ -303,10 +303,10 @@ event-log modules and the split offer-release test module raise the file count
 by three without adding responsibilities; they exist to keep every module under
 the 400-line ceiling after the merge. The assessment-round repairs add the
 pre-replay authorization read, the configuration type checks, the full status
-property coverage, and the bounded offer registry with its regressions.
-Proposed change: raise the whole-implementation ceiling from 9,300 to 10,400
-net added lines and the file cap from 85 to 90, retaining the 2,500-line
-per-milestone ceiling.
+property coverage, the bounded offer registry with its regressions, and the
+`Recreate` rollout contract. Proposed change: raise the whole-implementation
+ceiling from 9,300 to 10,500 net added lines and the file cap from 85 to 95,
+retaining the 2,500-line per-milestone ceiling.
 
 These proposed decisions are recorded in
 [ADR-033](../adrs/adr-0033-generation-run-rest-completion.md) and signposted
@@ -321,15 +321,18 @@ is being recorded, so a retry may re-offer the run by identifier. A second API
 process has no visibility into the registry. The launcher's execution claim
 prevents duplicate execution and the `expected_status` conditional failure
 write protects a claimed run, but neither closes the admitted-but-unclaimed
-window across processes, so the supported topology is a single API process,
-matching the chart's default `replicaCount: 1`; multi-replica generation-run
-scheduling is unsupported. The registry releases an entry once the durable run
-is observed outside `PENDING`, and prunes its oldest entries only when their
-runs are claimed or gone. Launch failures emit the bounded
-`generation_launch_failure_total` metric and logs with the fixed category. The
-HTTP resource performs a current-ownership read before idempotency acquisition
-or replay, so a stored response cannot bypass authorization; creation policy
-still enforces ownership in the application layer for the work path.
+window across processes, so the supported topology is one API process at a time
+and the chart's Deployment uses a `Recreate` rollout so a deploy never overlaps
+the old and new pods; multi-replica generation-run scheduling and rolling
+updates with `maxSurge` above zero are unsupported. The registry releases an
+entry once the durable run is observed outside `PENDING`, releases it when a
+capacity sweep fails before launch, and prunes entries only when their runs are
+claimed or gone, sweeping forward from the previous sweep's last entry. Launch
+failures emit the bounded `generation_launch_failure_total` metric and logs
+with the fixed category. The HTTP resource performs a current-ownership read
+before idempotency acquisition or replay, so a stored response cannot bypass
+authorization; creation policy still enforces ownership in the application
+layer for the work path.
 
 2026-12-06, assessment repairs: the hosted completeness assessment raised five
 items, all actioned. The episode creation resource now performs the
@@ -347,6 +350,18 @@ entries only when their runs are claimed or gone once it passes 4,096 entries.
 be objects whenever the key is present, including an explicit `null`; the
 validation table covers the integer-UUID, null, and list cases. The collection
 property oracle now generates all six lifecycle statuses.
+
+2026-12-06, assessment follow-up: the verdict still blocked on launch safety.
+The chart Deployment now uses a `Recreate` rollout, and its contract test
+asserts it, so a deploy cannot overlap two API processes; a rolling update with
+`maxSurge` above zero is documented as unsupported. A capacity sweep that fails
+or is cancelled before launch releases the newly claimed offer, with failure
+and cancellation regressions. Each sweep now resumes after the previous sweep's
+last examined entry, so a prefix of pending entries cannot hide later claimed
+entries, with a registry regression. An admitted launcher task that dies before
+claiming while its failure persistence also fails leaves its entry until the
+API process restarts; that launcher-lifecycle gap is documented rather than
+claimed as guarded.
 
 ## Outcomes & retrospective
 

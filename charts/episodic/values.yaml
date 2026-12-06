@@ -1,10 +1,12 @@
 replicaCount: 1
 
+# Generation-run launch offers are deduplicated in process memory, and the
+# launcher's execution claim does not cover a run that another API process has
+# admitted but not yet claimed. Recreate guarantees no two API processes serve
+# requests at once during a rollout; a rolling update with maxSurge above zero
+# would briefly run two. See ADR-033 before changing this.
 updateStrategy:
-  type: RollingUpdate
-  rollingUpdate:
-    maxUnavailable: 0
-    maxSurge: 1
+  type: Recreate
 
 image:
   repository: ghcr.io/leynos/episodic
