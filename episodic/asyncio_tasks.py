@@ -188,6 +188,24 @@ def _validated_task_kwargs_reported(
         raise public_type(str(error)) from error
 
 
+def _require_coroutine[T](
+    coro: cabc.Coroutine[object, object, T],
+) -> cabc.Coroutine[object, object, T]:
+    """Return the coroutine, rejecting other positional values."""
+    if not asyncio.iscoroutine(coro):
+        msg = "coro must be a coroutine object."
+        raise TypeError(msg)
+    return coro
+
+
+def _require_task_group(task_group: asyncio.TaskGroup) -> asyncio.TaskGroup:
+    """Return the task group, rejecting other positional values."""
+    if not isinstance(task_group, asyncio.TaskGroup):
+        msg = "task_group must be an asyncio.TaskGroup."
+        raise TypeError(msg)
+    return task_group
+
+
 def _create_validated_task[T](
     coro: cabc.Coroutine[object, object, T],
     task_kwargs: TaskCreateKwargs,
@@ -221,10 +239,7 @@ class TaskCreator:
     ) -> asyncio.Task[T]:
         """Create an asyncio task with optional task-factory metadata."""
         task_kwargs = _validated_task_kwargs_reported(self.reporter, kwargs)
-        if not asyncio.iscoroutine(coro):
-            msg = "coro must be a coroutine object."
-            raise TypeError(msg)
-        return _create_validated_task(coro, task_kwargs)
+        return _create_validated_task(_require_coroutine(coro), task_kwargs)
 
     def create_task_in_group[T](
         self,
@@ -234,11 +249,11 @@ class TaskCreator:
         **kwargs: typ.Unpack[TaskCreateKwargs],
     ) -> asyncio.Task[T]:
         """Create a task in `task_group` with optional task-factory metadata."""
-        task_kwargs = _validated_task_kwargs_reported(self.reporter, kwargs)
-        if not isinstance(task_group, asyncio.TaskGroup):
-            msg = "task_group must be an asyncio.TaskGroup."
-            raise TypeError(msg)
-        return _create_validated_task(coro, task_kwargs, task_group=task_group)
+        return _create_validated_task(
+            coro,
+            _validated_task_kwargs_reported(self.reporter, kwargs),
+            task_group=_require_task_group(task_group),
+        )
 
 
 def build_task_creator(
