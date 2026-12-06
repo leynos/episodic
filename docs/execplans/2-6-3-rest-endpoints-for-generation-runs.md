@@ -202,7 +202,7 @@ emitted only after commit and must not imply those counters are commit counts.
 repeatedly exhausted the session-scoped py-pglite WebAssembly server after
 about ten minutes (2,861-2,862 passed, then `psycopg.errors.OutOfMemory` at
 91-94%, with 65-66 DB-fixture setup errors cascading from the shutdown). The
-same 2,900 collected tests pass as three disjoint fresh-process chunks (2,889
+same 2,900 collected tests pass as three disjoint fresh-process chunks (2,898
 passed, 11 skipped, 0 failed, 0 errors), and the 66 tests errored by the
 exhausted server pass on their own in 27 seconds. One launcher-ownership
 concurrency case failed during a 36-minute run at host load average above 20
@@ -293,17 +293,20 @@ architectural decision.
 
 2026-12-05, merge-reconciliation tolerance escalation: the 9,300-line proposal
 above is superseded. Against the live target `5d3f84c9`, excluding this
-ExecPlan, the merged diff adds 10,379 net lines across 88 files (11,254
-insertions, 875 deletions). The increase over the pre-merge 9,166 is main's
+ExecPlan, the final diff adds 9,856 net lines across 90 files (10,757
+insertions, 901 deletions). The increase over the pre-merge 9,166 is main's
 QA-gated generation-run mode: the merge adopts its claim tokens, terminal-claim
 checks, expected-status conditional updates, QA-status transitions, two-phase
 body parsing, and its tests, and reconciles them with this plan's durable reuse
 and scheduling paths in the same resources and adapters. The three extracted
 event-log modules and the split offer-release test module raise the file count
 by three without adding responsibilities; they exist to keep every module under
-the 400-line ceiling after the merge. Proposed change: raise the
-whole-implementation ceiling from 9,300 to 10,400 net added lines and the file
-cap from 85 to 90, retaining the 2,500-line per-milestone ceiling.
+the 400-line ceiling after the merge. The assessment-round repairs add the
+pre-replay authorization read, the configuration type checks, the full status
+property coverage, and the bounded offer registry with its regressions.
+Proposed change: raise the whole-implementation ceiling from 9,300 to 10,400
+net added lines and the file cap from 85 to 90, retaining the 2,500-line
+per-milestone ceiling.
 
 These proposed decisions are recorded in
 [ADR-033](../adrs/adr-0033-generation-run-rest-completion.md) and signposted
@@ -315,12 +318,35 @@ uses a process-local `RunOfferRegistry` injected through `ApiDependencies` and
 shared by command-service instances in one API process. An offer is released
 when launch admission does not complete, including cancellation while a failure
 is being recorded, so a retry may re-offer the run by identifier. A second API
-process has no visibility into the registry; the launcher's execution claim and
-the `expected_status` conditional failure write remain the cross-process guard.
-Launch failures emit the bounded `generation_launch_failure_total` metric and
-logs with the fixed category. The HTTP resource no longer performs a separate
-authorization unit-of-work read; creation policy enforces ownership in the
-application layer.
+process has no visibility into the registry. The launcher's execution claim
+prevents duplicate execution and the `expected_status` conditional failure
+write protects a claimed run, but neither closes the admitted-but-unclaimed
+window across processes, so the supported topology is a single API process,
+matching the chart's default `replicaCount: 1`; multi-replica generation-run
+scheduling is unsupported. The registry releases an entry once the durable run
+is observed outside `PENDING`, and prunes its oldest entries only when their
+runs are claimed or gone. Launch failures emit the bounded
+`generation_launch_failure_total` metric and logs with the fixed category. The
+HTTP resource performs a current-ownership read before idempotency acquisition
+or replay, so a stored response cannot bypass authorization; creation policy
+still enforces ownership in the application layer for the work path.
+
+2026-12-06, assessment repairs: the hosted completeness assessment raised five
+items, all actioned. The episode creation resource now performs the
+current-ownership read before acquisition or replay, so a stored `202` cannot
+bypass authorization, an inaccessible target reports `404` before any key
+conflict, and the check needs no launcher or fresh-source eligibility; two
+regressions cover a stored replay and a changed-body conflict after ownership
+is removed. The launch-offer boundary is documented as single-process: the
+supported topology is one API process (the chart default), because neither the
+launcher's execution claim nor the conditional failure write covers an admitted
+run that is still `PENDING` in another process. `RunOfferRegistry` releases an
+entry once the durable run is observed outside `PENDING` and prunes its oldest
+entries only when their runs are claimed or gone once it passes 4,096 entries.
+`template_id` must be a JSON string and `prompt_overrides`/`budget_hints` must
+be objects whenever the key is present, including an explicit `null`; the
+validation table covers the integer-UUID, null, and list cases. The collection
+property oracle now generates all six lifecycle statuses.
 
 ## Outcomes & retrospective
 
@@ -388,8 +414,10 @@ through the scrutineer role, with logs under `/tmp`:
   `make check-fmt`, `make lint` (all eleven stages, including duplication with
   181 reasoned exceptions, Pylint 10.00/10, df12-pylint, C9112, and ambrleaks),
   `make typecheck`, `make markdownlint`, `make nixie`, and `make spelling` pass.
-  `make test` passes as three fresh-process chunks: 2,889 passed, 11 skipped,
-  0 failed, 0 errors.
+  `make test` passes as three fresh-process chunks: 2,898 passed, 11 skipped,
+  0 failed, 0 errors. The one host-load-sensitive streaming acceptance test
+  failed once at load average 129; it passed alone and in the repeated chunk at
+  lower load, and hosted CI runs the same suite in one process successfully.
 
 ### Retrospective
 

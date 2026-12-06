@@ -5,8 +5,11 @@ It keeps the launcher dependency out of the HTTP resource and converts launcher
 failures into application errors that carry the persisted run identifier.
 Launch-offer deduplication is process-local: instances that share an injected
 ``RunOfferRegistry`` suppress duplicate offers for the same run, while a second
-API process has no visibility into that registry and relies on the launcher's
-execution claim and the conditional failure write.
+API process has no visibility into that registry. The launcher's execution
+claim prevents duplicate execution and the conditional failure write protects a
+claimed run, but neither covers an admitted run that is still ``PENDING`` when
+another process retries it. The supported topology is therefore a single API
+process, matching the chart's default replica count.
 """
 
 import asyncio
@@ -49,6 +52,8 @@ type UnitOfWorkFactory = cabc.Callable[[], CanonicalUnitOfWork]
 logger = get_logger(__name__)
 
 _LAUNCH_FAILURE_METRIC = "generation_launch_failure_total"
+_MAX_OFFER_ENTRIES = 4096
+_OFFER_SWEEP_BATCH = 64
 
 
 class RunOfferRegistry:
@@ -57,26 +62,41 @@ class RunOfferRegistry:
     A registry deduplicates only the command-service instances that receive the
     same object. Construct one per API process and inject it into every service
     that should share the guarantee; a separately started process has its own
-    registry and no visibility into this one.
+    registry and no visibility into this one. The supported deployment is a
+    single API process, matching the chart's default replica count.
+
+    Entries are insertion-ordered. The owning command service releases an entry
+    once the durable run is observed outside ``PENDING``, and prunes the oldest
+    entries whose runs are already claimed or gone when the registry grows past
+    its cap. An entry for a still-pending run is never evicted, because its
+    admitted task may yet claim the run.
     """
 
-    def __init__(self) -> None:
-        """Initialize the offer lock and set."""
+    def __init__(self, *, max_entries: int = _MAX_OFFER_ENTRIES) -> None:
+        """Initialize the offer lock, bounded map, and capacity."""
         self._lock = asyncio.Lock()
-        self._offered: set[uuid.UUID] = set()
+        self._offered: dict[uuid.UUID, None] = {}
+        self._max_entries = max_entries
 
     async def claim(self, run_id: uuid.UUID) -> bool:
         """Return whether this registry has not already offered the run."""
         async with self._lock:
             if run_id in self._offered:
                 return False
-            self._offered.add(run_id)
+            self._offered[run_id] = None
             return True
 
     def release(self, run_id: uuid.UUID) -> None:
         """Forget an offer whose launch did not complete successfully."""
-        if run_id in self._offered:
-            self._offered.remove(run_id)
+        self._offered.pop(run_id, None)
+
+    def over_capacity(self) -> bool:
+        """Return whether the registry has outgrown its configured cap."""
+        return len(self._offered) > self._max_entries
+
+    def oldest(self, count: int) -> tuple[uuid.UUID, ...]:
+        """Return up to ``count`` of the earliest recorded offers."""
+        return tuple(self._offered)[:count]
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -159,6 +179,7 @@ class EpisodeRunCommandService:
         """
         run = await self._creation.create_or_reuse(command)
         if run.status is not GenerationRunStatus.PENDING:
+            self._offers.release(run.id)
             return run
         launcher = self._launcher
         if launcher is None:
@@ -170,8 +191,21 @@ class EpisodeRunCommandService:
                 run.id,
             )
             return run
+        if self._offers.over_capacity():
+            await self._prune_offers()
         await self._launch(run, launcher)
         return run
+
+    async def _prune_offers(self) -> None:
+        """Release the oldest offers whose runs can no longer be claimed."""
+        candidates = self._offers.oldest(_OFFER_SWEEP_BATCH)
+        if not candidates:
+            return
+        async with self._uow_factory() as uow:
+            for run_id in candidates:
+                run = await uow.generation_runs.get_run(run_id)
+                if run is None or run.status is not GenerationRunStatus.PENDING:
+                    self._offers.release(run_id)
 
     async def _launch(
         self,

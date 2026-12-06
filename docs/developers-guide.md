@@ -2567,16 +2567,23 @@ Framework-free policy lives under `episodic/generation/`:
 - `episode_run_commands.py` owns creation-plus-scheduling orchestration.
   `RunOfferRegistry` is process-local: every command-service instance that
   receives the same registry suppresses a duplicate offer for a run, while a
-  second API process has no visibility into it and relies on the launcher's
-  execution claim and the conditional failure write. The API factory creates
-  one registry in `ApiDependencies` and passes it through the resource config.
-  An offer is released whenever launch admission does not complete, including
-  cancellation while a failure is being recorded, so a retry may offer the run
-  again. A cancellation after the launcher admitted the run may therefore
-  re-offer it by identifier; the launcher's claim keeps execution single.
-  Launch failures increment `generation_launch_failure_total` with the fixed
-  `launcher.overloaded` or `launcher.scheduling` category and log the run and
-  category.
+  second API process has no visibility into it. The launcher's execution claim
+  prevents duplicate execution, and the conditional failure write protects a
+  claimed `RUNNING` run; neither covers an admitted run that is still `PENDING`
+  when another process retries it. The supported topology is therefore one API
+  process, matching the chart's default `replicaCount: 1`; scaling the API
+  above one replica is unsupported for generation-run scheduling. The API
+  factory creates one registry in `ApiDependencies` and passes it through the
+  resource config. An offer is released whenever launch admission does not
+  complete, including cancellation while a failure is being recorded, so a
+  retry may offer the run again. A cancellation after the launcher admitted the
+  run may therefore re-offer it by identifier; the launcher's claim keeps
+  execution single. A run observed outside `PENDING` releases its entry, and
+  once the registry passes 4,096 entries the oldest entries whose runs are
+  claimed or gone are pruned; an entry for a still-pending run is never
+  evicted. Launch failures increment `generation_launch_failure_total` with the
+  fixed `launcher.overloaded` or `launcher.scheduling` category and log the run
+  and category.
 - `launch_policy.py` declares `SchedulingPolicy` and its launcher-backed
   `LauncherSchedulingPolicy`; `EpisodeRunCreationService` takes an optional
   `scheduling` policy and refuses to persist fresh work when it cannot schedule.

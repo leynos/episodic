@@ -46,6 +46,7 @@ from episodic.api.source_idempotency import (
 )
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
 from episodic.canonical.generation_quality import QualityMode
+from episodic.generation.episode_run_access import require_episode_run_access
 from episodic.generation.episode_run_commands import (
     EpisodeRunCommandService,
     RunCommandDependencies,
@@ -243,6 +244,7 @@ class EpisodeGenerationRunsResource:
             actor = principal_id(req)
             if actor is None:
                 raise _episode_runs_not_found(parsed_episode_id)
+            await self._require_access(span, parsed_episode_id, actor)
             command = _build_command(parsed_episode_id, actor, req, request)
             result = await run_idempotent(
                 self._uow_factory,
@@ -255,6 +257,21 @@ class EpisodeGenerationRunsResource:
             )
             span.set_attribute("outcome", "accepted")
         apply_response(resp, result)
+
+    async def _require_access(
+        self,
+        span: SpanHandle,
+        episode_id: uuid.UUID,
+        actor: str,
+    ) -> None:
+        """Require current ownership before idempotency acquisition or replay."""
+        try:
+            async with self._uow_factory() as uow:
+                await require_episode_run_access(uow, episode_id, actor)
+        except EpisodeNotOwnedError as exc:
+            span.set_attribute("outcome", "not_found")
+            span.set_attribute("failure_category", "episode.not_found")
+            raise _episode_runs_not_found(episode_id) from exc
 
     async def _work(
         self,

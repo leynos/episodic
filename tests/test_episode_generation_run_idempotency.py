@@ -10,6 +10,7 @@ import typing as typ
 import uuid
 
 import pytest
+import sqlalchemy as sa
 
 from episodic.api.resources.generation_runs_create_support import (
     _parse_create_request,
@@ -323,3 +324,60 @@ async def test_episode_create_span_records_acceptance_and_rejection(
     assert spans[1].attributes["failure_category"] == "invalid_input", spans[
         1
     ].attributes
+
+
+async def _remove_episode_ownership(
+    session_factory: async_sessionmaker[AsyncSession],
+    episode_id: uuid.UUID,
+) -> None:
+    """Reassign the episode's runs so the original principal owns none."""
+    async with session_factory() as session:
+        await session.execute(
+            sa
+            .update(GenerationRunRecord)
+            .where(GenerationRunRecord.episode_id == episode_id)
+            .values(actor="principal-b")
+        )
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_stored_replay_requires_current_episode_access(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A stored response cannot replay after the actor loses ownership."""
+    seeded = await seed_regenerable_episode(session_factory)
+    async with regeneration_client(
+        session_factory, launcher=RecordingLauncher()
+    ) as client:
+        accepted = await post_episode_run(client, seeded.episode_id)
+    assert accepted.status_code == 202, accepted.text
+    await _remove_episode_ownership(session_factory, seeded.episode_id)
+
+    async with regeneration_client(session_factory, launcher=None) as client:
+        replay = await post_episode_run(client, seeded.episode_id)
+
+    assert replay.status_code == 404, replay.text
+
+
+@pytest.mark.asyncio
+async def test_inaccessible_target_reports_404_before_a_key_conflict(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Authorization outranks a reused-key body conflict."""
+    seeded = await seed_regenerable_episode(session_factory)
+    async with regeneration_client(
+        session_factory, launcher=RecordingLauncher()
+    ) as client:
+        accepted = await post_episode_run(client, seeded.episode_id)
+    assert accepted.status_code == 202, accepted.text
+    await _remove_episode_ownership(session_factory, seeded.episode_id)
+
+    async with regeneration_client(session_factory, launcher=None) as client:
+        response = await post_episode_run(
+            client,
+            seeded.episode_id,
+            payload=episode_payload(skip_qa_rationale="Different meaning."),
+        )
+
+    assert response.status_code == 404, response.text

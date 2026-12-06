@@ -14,6 +14,7 @@ import falcon
 
 from episodic.api.errors import http_error, validation_error
 from episodic.api.helpers_query import parse_uuid
+from episodic.api.resources.request_fields import FieldRule, present_field
 from episodic.api.source_intake_support import json_body_hash, require_str
 from episodic.canonical.generation_quality import QualityMode, is_blank_text
 from episodic.canonical.idempotency_service import canonical_json_bytes
@@ -244,22 +245,27 @@ def episode_create_body_hash(
     })
 
 
+_TEMPLATE_ID_RULE = FieldRule(str, "template_id must be a UUID string.", "uuid")
+_PROMPT_OVERRIDES_RULE = FieldRule(
+    dict,
+    "prompt_overrides must be a JSON object.",
+    "object",
+)
+
+
 def _configuration(payload: JsonPayload) -> JsonPayload:
     """Return the validated configuration subset of a create payload."""
     configuration: JsonPayload = {}
-    template_id = payload.get("template_id")
+    template_id = present_field(payload, "template_id", _TEMPLATE_ID_RULE)
     if template_id is not None:
-        configuration["template_id"] = str(parse_uuid(str(template_id), "template_id"))
-    prompt_overrides = payload.get("prompt_overrides")
+        configuration["template_id"] = str(parse_uuid(template_id, "template_id"))
+    prompt_overrides = present_field(
+        payload,
+        "prompt_overrides",
+        _PROMPT_OVERRIDES_RULE,
+    )
     if prompt_overrides is not None:
-        if not isinstance(prompt_overrides, dict):
-            message = "prompt_overrides must be a JSON object."
-            raise validation_error(
-                message,
-                field="prompt_overrides",
-                constraint="object",
-            )
-        configuration["prompt_overrides"] = prompt_overrides
+        configuration["prompt_overrides"] = typ.cast("JsonPayload", prompt_overrides)
     return configuration
 
 

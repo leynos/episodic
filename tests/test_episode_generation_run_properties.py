@@ -36,8 +36,11 @@ NOW = dt.datetime(2026, 7, 2, 10, 0, tzinfo=dt.UTC)
 _ACTORS = ("principal-a", "principal-b")
 _STATUSES = (
     GenerationRunStatus.PENDING,
-    GenerationRunStatus.FAILED,
+    GenerationRunStatus.RUNNING,
+    GenerationRunStatus.PAUSED,
     GenerationRunStatus.SUCCEEDED,
+    GenerationRunStatus.FAILED,
+    GenerationRunStatus.CANCELLED,
 )
 _OFFSETS = (0, 1, 2, 3)
 

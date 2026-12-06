@@ -6,11 +6,14 @@ released run must be claimable again.
 """
 
 import asyncio
+import datetime as dt
 import typing as typ
 import uuid
 
 import pytest
 
+from episodic.canonical.generation_claim import ExecutionClaim
+from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.generation import run_scheduling
 from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.generation.launcher import GenerationRunAdmissionError
@@ -211,3 +214,101 @@ async def test_run_offer_registry_claims_and_releases_a_run() -> None:
     registry.release(run_id)
 
     assert await registry.claim(run_id), "a released run must be claimable again"
+
+
+NOW = dt.datetime(2026, 8, 2, 9, 0, tzinfo=dt.UTC)
+
+
+async def _claim_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> None:
+    """Claim a run for execution so it leaves the pending state."""
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        await uow.generation_runs.claim_run_for_execution(
+            run_id,
+            ExecutionClaim(
+                current_node="draft",
+                started_at=NOW,
+                lease_expires_at=NOW + dt.timedelta(minutes=5),
+            ),
+        )
+        await uow.commit()
+
+
+@pytest.mark.asyncio
+async def test_registry_reports_capacity_and_oldest_offer() -> None:
+    """A bounded registry exposes its cap and insertion order."""
+    registry = RunOfferRegistry(max_entries=1)
+    first, second = uuid.uuid4(), uuid.uuid4()
+
+    assert await registry.claim(first), "the first claim must succeed"
+    assert not registry.over_capacity(), "one entry is within the cap"
+    assert await registry.claim(second), "a distinct run must be claimable"
+    assert registry.over_capacity(), "two entries must exceed a cap of one"
+    assert registry.oldest(1) == (first,), "the oldest entry must come first"
+
+    registry.release(first)
+    assert not registry.over_capacity(), "a release must return within the cap"
+    assert await registry.claim(first), "a released run must be claimable again"
+
+
+@pytest.mark.asyncio
+async def test_reused_running_run_releases_its_offer(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A reused run observed outside pending releases its registry entry."""
+    seeded = await seed_regenerable_episode(session_factory)
+    offers = RunOfferRegistry()
+    async with regeneration_client(
+        session_factory,
+        launcher=RecordingLauncher(),
+        instrumentation=RegenerationInstrumentation(offers=offers),
+    ) as client:
+        accepted = await post_episode_run(client, seeded.episode_id)
+    run_id = uuid.UUID(accepted.json()["id"])
+    await _claim_run(session_factory, run_id)
+    await expire_episode_record(session_factory, key="episode-key")
+
+    async with regeneration_client(
+        session_factory,
+        launcher=None,
+        instrumentation=RegenerationInstrumentation(offers=offers),
+    ) as client:
+        retry = await post_episode_run(client, seeded.episode_id)
+
+    assert retry.status_code == 202, retry.text
+    assert retry.json()["status"] == "running", retry.json()
+    assert await offers.claim(run_id), "the running run's offer must be released"
+
+
+@pytest.mark.asyncio
+async def test_registry_prunes_claimed_offers_when_over_capacity(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Capacity pruning releases only offers whose runs have left pending."""
+    seeded = await seed_regenerable_episode(session_factory)
+    offers = RunOfferRegistry(max_entries=1)
+    launcher = RecordingLauncher()
+    async with regeneration_client(
+        session_factory,
+        launcher=launcher,
+        instrumentation=RegenerationInstrumentation(offers=offers),
+    ) as client:
+        first = await post_episode_run(client, seeded.episode_id)
+    first_id = uuid.UUID(first.json()["id"])
+    await _claim_run(session_factory, first_id)
+
+    async with regeneration_client(
+        session_factory,
+        launcher=launcher,
+        instrumentation=RegenerationInstrumentation(offers=offers),
+    ) as client:
+        second = await post_episode_run(
+            client,
+            seeded.episode_id,
+            key="episode-key-2",
+        )
+
+    assert second.status_code == 202, second.text
+    assert await offers.claim(first_id), "the claimed run's offer must be pruned"

@@ -112,8 +112,12 @@ async def test_unknown_fields_are_rejected(
     ("field_name", "value"),
     [
         ("template_id", "not-a-uuid"),
+        ("template_id", 12345678901234567890123456789012),
+        ("template_id", None),
         ("prompt_overrides", ["tone"]),
+        ("prompt_overrides", None),
         ("budget_hints", ["tokens"]),
+        ("budget_hints", None),
     ],
 )
 @pytest.mark.asyncio

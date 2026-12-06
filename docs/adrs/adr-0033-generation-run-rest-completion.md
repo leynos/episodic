@@ -177,11 +177,17 @@ contracts:
 - Write bodies are read through `episodic.api.request_body.read_bounded_json`
   before parsing, and span outcome labels are recorded at the resource boundary.
 - Launch offers are deduplicated by a process-local `RunOfferRegistry` injected
-  through `ApiDependencies`; a second API process has no visibility into it and
-  relies on the launcher's execution claim plus the conditional failure write.
-  An offer is released when admission does not complete, including cancellation
-  during failure recording, so a retry may re-offer an admitted run by
-  identifier while the launcher keeps execution single.
+  through `ApiDependencies`. A second API process has no visibility into it;
+  the launcher's execution claim prevents duplicate execution and the
+  conditional failure write protects a claimed `RUNNING` run, but neither
+  covers an admitted run still `PENDING` in another process. The supported
+  topology is one API process, matching the chart's default `replicaCount: 1`;
+  multi-replica generation-run scheduling is unsupported. An offer is released
+  when admission does not complete, including cancellation during failure
+  recording, so a retry may re-offer an admitted run by identifier while the
+  launcher keeps execution single. Entries are released once the run leaves
+  `PENDING` and pruned only when the run is claimed or gone, never while it is
+  still pending.
 
 ## References
 
