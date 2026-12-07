@@ -190,7 +190,7 @@ class EpisodeRunCommandService:
             If the launcher rejects or fails to schedule the run.
         asyncio.CancelledError
             If the caller is cancelled while the run is being offered.
-        """
+        """  # ruff: ignore[docstring-extraneous-exception]  # The failure mapper returns the scheduling error.
         admitted = False
         try:
             await launch_pending_run(
@@ -203,28 +203,27 @@ class EpisodeRunCommandService:
         except asyncio.CancelledError:
             self._observer.cancelled(run.id)
             raise
-        except LaunchFailureRecordingError as exc:
-            self._observer.launch_failed(run.id, exc.category)
-            self._observer.recording_failed(run.id, exc.category)
-            raise RunSchedulingError(
-                run.id,
-                category="launcher.scheduling",
-                message=str(exc),
-            ) from exc
-        except GenerationRunAdmissionError as exc:
-            self._observer.launch_failed(run.id, "launcher.overloaded")
-            raise RunSchedulingError(
-                run.id,
-                category="launcher.overloaded",
-                message=str(exc),
-            ) from exc
         except Exception as exc:
-            self._observer.launch_failed(run.id, "launcher.scheduling")
-            raise RunSchedulingError(
-                run.id,
-                category="launcher.scheduling",
-                message=str(exc),
-            ) from exc
+            raise self._map_launch_failure(run, exc) from exc
         finally:
             if not admitted:
                 self._offers.release(run.id)
+
+    def _map_launch_failure(
+        self,
+        run: GenerationRun,
+        exc: Exception,
+    ) -> RunSchedulingError:
+        """Record one launch failure and map it to the scheduling error."""
+        match exc:
+            case LaunchFailureRecordingError():
+                self._observer.launch_failed(run.id, exc.category)
+                self._observer.recording_failed(run.id, exc.category)
+                category = "launcher.scheduling"
+            case GenerationRunAdmissionError():
+                self._observer.launch_failed(run.id, "launcher.overloaded")
+                category = "launcher.overloaded"
+            case _:
+                self._observer.launch_failed(run.id, "launcher.scheduling")
+                category = "launcher.scheduling"
+        return RunSchedulingError(run.id, category=category, message=str(exc))

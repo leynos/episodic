@@ -61,33 +61,25 @@ class LauncherUnavailableError(EpisodeRunCreationError):
         self.episode_id = episode_id
 
 
-class RunSchedulingError(EpisodeRunCreationError):
+class _RunCategorisedError(EpisodeRunCreationError):
+    """Base for errors carrying a run identifier and a bounded category."""
+
+    def __init__(
+        self,
+        run_id: uuid.UUID,
+        *,
+        category: str,
+        message: str,
+    ) -> None:
+        """Record the run, its bounded category, and the detail message."""
+        super().__init__(message)
+        self.run_id = run_id
+        self.category = category
+
+
+class RunSchedulingError(_RunCategorisedError):
     """Raised when a persisted run cannot be offered to the launcher."""
 
-    def __init__(
-        self,
-        run_id: uuid.UUID,
-        *,
-        category: str,
-        message: str,
-    ) -> None:
-        """Record the run, its bounded failure category, and the launcher detail."""
-        super().__init__(message)
-        self.run_id = run_id
-        self.category = category
 
-
-class LaunchFailureRecordingError(EpisodeRunCreationError):
+class LaunchFailureRecordingError(_RunCategorisedError):
     """Raised when a launch failure could not be recorded; the run stays pending."""
-
-    def __init__(
-        self,
-        run_id: uuid.UUID,
-        *,
-        category: str,
-        message: str,
-    ) -> None:
-        """Record the run, the original launch category, and the recording detail."""
-        super().__init__(message)
-        self.run_id = run_id
-        self.category = category
