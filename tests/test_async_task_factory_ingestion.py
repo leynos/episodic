@@ -4,7 +4,7 @@ import typing as typ
 
 import pytest
 
-from episodic.asyncio_tasks import TASK_METADATA_KWARG
+from episodic.asyncio_tasks import TASK_METADATA_KWARG, build_task_creator
 from episodic.canonical.ingestion import MultiSourceRequest, RawSourceInput
 from episodic.canonical.ingestion_service import IngestionPipeline, ingest_multi_source
 from tests.fixtures.async_task_factory import (
@@ -15,6 +15,7 @@ from tests.fixtures.async_task_factory import (
     make_profile,
     recording_task_factory,
 )
+from tests.fixtures.async_task_validation_doubles import FakeTaskValidationMetrics
 
 if typ.TYPE_CHECKING:
     from episodic.canonical.domain import SourceDocumentInput
@@ -106,3 +107,32 @@ async def test_ingest_multi_source_emits_metadata_aware_normalisation_tasks(
         assert metadata["priority_hint"] == index, (
             f"expected priority_hint {index}, got {metadata['priority_hint']!r}"
         )
+
+
+@pytest.mark.asyncio
+async def test_ingestion_reports_validation_failure_to_configured_creator() -> None:
+    """The pipeline's configured creator receives validation failures."""
+    profile = make_profile(slug="")
+    metrics = FakeTaskValidationMetrics()
+    pipeline = IngestionPipeline(
+        normalizer=TestNormalizer(),
+        weighting=TestWeighting(),
+        resolver=TestResolver(),
+        task_creator=build_task_creator(metrics),
+    )
+    request = _make_multi_source_request("")
+
+    with pytest.raises(ValueError, match="correlation_id"):
+        await ingest_multi_source(
+            typ.cast("CanonicalUnitOfWork", object()),
+            profile,
+            request,
+            pipeline,
+        )
+
+    assert metrics.counters == [
+        (
+            "episodic.task_validation.failures",
+            {"error_type": "ValueError", "field_name": "correlation_id"},
+        )
+    ], f"expected one counter increment, got {metrics.counters!r}"

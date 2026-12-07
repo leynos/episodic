@@ -227,6 +227,41 @@ The new `log_debug` helper falls back to a logger's generic `log` method when a
 legacy adapter lacks a compatible `debug` method. See
 [Logging in the users' guide](users-guide.md#logging).
 
+## Task-validation diagnostics
+
+Task-creation kwarg and metadata validation failures now emit an ERROR record
+named `task_validation_failed` through the central logging port. It covers
+unsupported task-creation kwargs, unsupported metadata keys, metadata field
+type and empty-value failures, and invalid `priority_hint` values. The record
+names the task (`<unnamed>` when absent), the exception type, the rejected
+field or keys, and the expected and actual types. Metadata values are not
+logged. Positional-argument guard failures, such as a non-coroutine `coro`, are
+not reported or counted.
+
+Each reported failure also increments the `episodic.task_validation.failures`
+counter with bounded labels: `error_type` plus either `validation_kind` or the
+metadata `field_name`. The counter reaches a real sink only when a host
+supplies one via `build_task_creator(metrics)`. When the host builds that
+creator from `configure_structured_observability`, the counter is recorded only
+at levels that admit INFO telemetry; at `WARNING`, `ERROR`, or `CRITICAL` that
+configuration installs no-op adapters, so the ERROR record is still emitted but
+the counter is not incremented. An independently supplied sink is not governed
+by that selection. See
+[the users' guide counter description][task-validation-counter].
+
+The exception types raised to callers are unchanged: task creation still raises
+the built-in `TypeError` or `ValueError` with the same message. The
+multi-source ingestion service is a library: the host that owns ingestion
+builds a creator with `build_task_creator(metrics)` and passes it to
+`IngestionPipeline(task_creator=...)` before calling `ingest_multi_source`. The
+API runtime wires its structured observability sink to its HTTP and generation
+metrics, but its intake routes persist uploads, jobs, and attachments without
+running normalization, so this repository constructs no ingestion pipeline at
+runtime. A host that omits the creator, or uses the legacy helpers, gets the
+no-op sink.
+
+[task-validation-counter]: users-guide.md#http-service-health-and-runtime
+
 ## QA retrieval from the CLI
 
 The `episodic` command is a REST client for the running API:

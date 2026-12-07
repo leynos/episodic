@@ -521,6 +521,25 @@ details. A warning with `unknown_error` also includes a 12-character diagnostic
 identifier derived from the exception type; it does not log the type name or
 exception message. Metrics continue to use only the bounded category label.
 
+Task-creation kwarg and metadata validation failures reported at the
+task-creation boundary increment the `episodic.task_validation.failures`
+counter when the host that runs multi-source ingestion supplies a metrics sink
+through `build_task_creator(metrics)` and passes the resulting creator to
+`IngestionPipeline`. Positional-argument guard failures, such as a non-coroutine
+`coro`, are not counted. The counter carries `error_type` plus either
+`validation_kind` (`unsupported_task_kwargs` or `unsupported_metadata_keys`) or
+`field_name` (`operation_name`, `correlation_id`, or `priority_hint`). Task
+names appear in the accompanying ERROR log record, never in metric labels, so
+cardinality stays bounded. When the host builds the creator from
+`configure_structured_observability`, the counter is recorded only while
+`EPISODIC_LOG_LEVEL` admits INFO telemetry: at `WARNING`, `ERROR`, or
+`CRITICAL` that configuration installs no-op adapters, so a rejected request is
+still logged but not counted. An independently supplied sink is not governed by
+that selection. The standalone `create_task` and `create_task_in_group`
+helpers, and a pipeline built without a configured creator, use an inert no-op
+metrics sink, so counting is disabled by default; validation errors are still
+logged subject to the host's logging configuration.
+
 ### Migration note for the next minor release
 
 See [Migrating to Episodic 0.2.0](migration-0.2.0.md) for the release upgrade

@@ -1,5 +1,6 @@
 """Tests for production metrics wiring in the runtime composition root."""
 
+import contextlib
 import typing as typ
 from unittest import mock
 
@@ -17,15 +18,17 @@ if typ.TYPE_CHECKING:
     from episodic.api.dependencies import ApiDependencies
     from episodic.canonical.storage import UnitOfWorkRuntime
     from episodic.llm.openai_adapter import OpenAICompatibleLLMRuntime
+    from episodic.observability import MetricsPort, TracerPort
 
 
 class _RecordingMetrics:
     """Capture bounded route observations for assertion."""
 
     def __init__(self) -> None:
-        """Initialize empty counter and latency observation lists."""
+        """Initialize empty counter, latency, and value observation lists."""
         self.counters: list[tuple[str, dict[str, str]]] = []
         self.latencies: list[tuple[str, float, dict[str, str]]] = []
+        self.values: list[tuple[str, float, dict[str, str]]] = []
 
     def increment_counter(
         self,
@@ -45,6 +48,16 @@ class _RecordingMetrics:
     ) -> None:
         """Record one bounded latency observation."""
         self.latencies.append((name, value, dict(labels)))
+
+    def observe_value(
+        self,
+        name: str,
+        value: float,
+        *,
+        labels: cabc.Mapping[str, str],
+    ) -> None:
+        """Record one bounded scalar observation."""
+        self.values.append((name, value, dict(labels)))
 
 
 class _SteppingMonotonicClock:
@@ -75,15 +88,22 @@ def _configure_runtime_environment(
     monkeypatch.setenv("EPISODIC_LOG_LEVEL", log_level)
 
 
-def _compose_runtime_observability_dependencies(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    *,
-    log_level: str = "INFO",
-) -> tuple[ApiDependencies, dict[str, object], dict[str, object]]:
-    """Capture runtime adapter arguments while composing the production app."""
-    _configure_runtime_environment(monkeypatch, tmp_path, log_level=log_level)
+class _CompositionMocks(typ.NamedTuple):
+    """Tracking mocks for the patched runtime composition seams."""
 
+    observability_configurer: mock.Mock
+    adapter_factory: mock.Mock
+    unit_of_work_constructor: mock.Mock
+
+
+@contextlib.contextmanager
+def _patched_runtime_composition(
+    *,
+    log_level: str,
+    capture_dependencies: cabc.Callable[[ApiDependencies], object],
+    sinks: tuple[MetricsPort, TracerPort] | None = None,
+) -> cabc.Iterator[_CompositionMocks]:
+    """Patch the runtime composition seams and yield their tracking mocks."""
     from episodic.api import runtime as runtime_module
     from episodic.llm.openai_adapter import OpenAICompatibleLLMAdapter
     from episodic.observability import (
@@ -93,25 +113,13 @@ def _compose_runtime_observability_dependencies(
         StructuredLogTracer,
     )
 
-    captured_dependencies: ApiDependencies | None = None
-
-    def capture_dependencies(dependencies: ApiDependencies) -> object:
-        """Store the dependencies and return a placeholder app object.
-
-        Returns
-        -------
-        object
-            A new plain object standing in for the composed application.
-        """
-        nonlocal captured_dependencies
-        captured_dependencies = dependencies
-        return object()
-
     with (
         mock.patch.object(
             runtime_module,
             "configure_structured_observability",
-            return_value=(
+            return_value=sinks
+            if sinks is not None
+            else (
                 (NoopValueMetrics(), NoopTracer())
                 if log_level == "WARNING"
                 else (StructuredLogMetrics(), StructuredLogTracer())
@@ -133,15 +141,51 @@ def _compose_runtime_observability_dependencies(
             autospec=True,
         ) as unit_of_work_constructor,
     ):
+        yield _CompositionMocks(
+            observability_configurer,
+            adapter_factory,
+            unit_of_work_constructor,
+        )
+
+
+def _compose_runtime_observability_dependencies(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    log_level: str = "INFO",
+) -> tuple[ApiDependencies, dict[str, object], dict[str, object]]:
+    """Capture runtime adapter arguments while composing the production app."""
+    _configure_runtime_environment(monkeypatch, tmp_path, log_level=log_level)
+
+    from episodic.api import runtime as runtime_module
+
+    captured_dependencies: ApiDependencies | None = None
+
+    def capture_dependencies(dependencies: ApiDependencies) -> object:
+        """Store the dependencies and return a placeholder app object.
+
+        Returns
+        -------
+        object
+            A new plain object standing in for the composed application.
+        """
+        nonlocal captured_dependencies
+        captured_dependencies = dependencies
+        return object()
+
+    with _patched_runtime_composition(
+        log_level=log_level,
+        capture_dependencies=capture_dependencies,
+    ) as seams:
         runtime_module.create_app_from_env()
-        observability_configurer.assert_called_once_with(log_level)
+        seams.observability_configurer.assert_called_once_with(log_level)
         assert captured_dependencies is not None, (
             "expected captured dependencies, got None"
         )
         captured_dependencies.uow_factory()
 
-        adapter_call = adapter_factory.call_args
-        unit_of_work_call = unit_of_work_constructor.call_args
+        adapter_call = seams.adapter_factory.call_args
+        unit_of_work_call = seams.unit_of_work_constructor.call_args
         assert adapter_call is not None, "expected an adapter constructor call"
         assert unit_of_work_call is not None, "expected a unit-of-work constructor call"
         adapter_kwargs = typ.cast("dict[str, object]", adapter_call.kwargs)
