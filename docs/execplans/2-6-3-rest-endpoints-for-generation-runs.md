@@ -69,7 +69,7 @@ options and upstream/downstream impacts in Decision log, and obtain acceptance
 of the deviation. Do not loosen assertions or suppress diagnostics to proceed.
 
 Revised limits proposed on 2026-12-06, awaiting reviewer acceptance: the whole
-implementation is bounded at 10,500 net added lines and 100 files, and each
+implementation is bounded at 10,700 net added lines and 105 files, and each
 milestone at 2,500 net added lines. The measured delivery and the reasons for
 the increases are in the Decision log; final completion remains pending until a
 reviewer accepts these limits.
@@ -307,8 +307,8 @@ architectural decision.
 
 2026-12-05, merge-reconciliation tolerance escalation: the 9,300-line proposal
 above is superseded. Against the live target `5d3f84c9`, excluding this
-ExecPlan, the final diff adds 10,071 net lines across 98 files (10,982
-insertions, 911 deletions). The increase over the pre-merge 9,166 is main's
+ExecPlan, the final diff adds 10,525 net lines across 101 files (11,446
+insertions, 921 deletions). The increase over the pre-merge 9,166 is main's
 QA-gated generation-run mode: the merge adopts its claim tokens, terminal-claim
 checks, expected-status conditional updates, QA-status transitions, two-phase
 body parsing, and its tests, and reconciles them with this plan's durable reuse
@@ -319,7 +319,7 @@ the 400-line ceiling after the merge. The assessment-round repairs add the
 pre-replay authorization read, the configuration type checks, the full status
 property coverage, the bounded offer registry with its regressions, and the
 `Recreate` rollout contract. Proposed change: raise the whole-implementation
-ceiling from 9,300 to 10,500 net added lines and the file cap from 85 to 100,
+ceiling from 9,300 to 10,700 net added lines and the file cap from 85 to 105,
 retaining the 2,500-line per-milestone ceiling.
 
 These proposed decisions are recorded in
@@ -372,10 +372,9 @@ asserts it, so a deploy cannot overlap two API processes; a rolling update with
 or is cancelled before launch releases the newly claimed offer, with failure
 and cancellation regressions. Each sweep now resumes after the previous sweep's
 last examined entry, so a prefix of pending entries cannot hide later claimed
-entries, with a registry regression. An admitted launcher task that dies before
-claiming while its failure persistence also fails leaves its entry until the
-API process restarts; that launcher-lifecycle gap is documented rather than
-claimed as guarded.
+entries, with a registry regression. A scheduled task reports its completion to
+the launcher owner, which releases that run's offer, so an entry cannot outlive
+the task that admitted it.
 
 2026-12-06, formal review repairs: the formal review raised seven major and
 four minor findings. Repaired: a capacity sweep that fails or is cancelled now
@@ -389,7 +388,11 @@ no longer deletes the record manually; the chart's `Recreate` rollout and the
 single-process requirement are recorded in the migration guide; pending-run
 recovery, including replay expiry and the required retry, is documented; and
 the revised tolerances record per-milestone compliance (962, 2,284, and 1,803
-net lines) while final completion awaits reviewer acceptance.
+net lines) while final completion awaits reviewer acceptance. The offer
+registry, its capacity sweeper, and the launch-outcome observer now live in
+`episodic/generation/run_offers.py`; the sweeper records registry size, pending
+depth, and fixed prune reasons, and a failed failure-recording write has its
+own counter and log event.
 
 ## Outcomes & retrospective
 

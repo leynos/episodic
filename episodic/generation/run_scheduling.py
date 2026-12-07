@@ -22,6 +22,7 @@ from episodic.generation.launcher import (
     GenerationRunAdmissionError,
     GenerationRunLauncher,
 )
+from episodic.generation.run_creation_errors import LaunchFailureRecordingError
 from episodic.logging import get_logger, log_info, log_warning
 from episodic.runtime_providers import Clock, utc_now
 
@@ -154,7 +155,7 @@ async def launch_pending_run(
     try:
         await launcher.launch(run.id)
     except GenerationRunAdmissionError as exc:
-        await record_launch_failure(
+        await _record_failure_or_raise(
             uow_factory,
             run.id,
             LaunchFailure(message=str(exc), category="launcher.overloaded"),
@@ -162,10 +163,28 @@ async def launch_pending_run(
         )
         raise
     except Exception as exc:
-        await record_launch_failure(
+        await _record_failure_or_raise(
             uow_factory,
             run.id,
             LaunchFailure(message=str(exc), category="launcher.scheduling"),
             clock=clock,
         )
         raise
+
+
+async def _record_failure_or_raise(
+    uow_factory: UnitOfWorkFactory,
+    run_id: uuid.UUID,
+    failure: LaunchFailure,
+    *,
+    clock: Clock,
+) -> None:
+    """Record a launch failure, preserving its category if recording fails."""
+    try:
+        await record_launch_failure(uow_factory, run_id, failure, clock=clock)
+    except Exception as exc:
+        raise LaunchFailureRecordingError(
+            run_id,
+            category=failure.category,
+            message=str(exc),
+        ) from exc

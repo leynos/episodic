@@ -1276,6 +1276,16 @@ Key expectations:
   Use `pglite_engine` only for lower-level engine assertions, and use
   `pglite_sqlalchemy_manager` only when a test genuinely needs direct manager
   access.
+- `pglite_server_recycler` is session-scoped and restarts the shared py-pglite
+  server every `EPISODIC_PGLITE_RECYCLE_INTERVAL` fixture setups (default 400).
+  A non-integer or non-positive value raises `RuntimeError`. The recycler
+  bounds WebAssembly heap growth from repeated schema resets.
+- `pglite_engine` obtains its engine through
+  `tests.fixtures.pglite_recycling.serving_engine`, which restarts a stopped or
+  unresponsive server before waiting for readiness, so one crashed test cannot
+  cascade into setup errors. The manager work directory links the session's
+  seeded `node_modules`, so the shared server performs no `npm install`; the
+  seed install retries `subprocess.SubprocessError`.
 - Keep direct driver tests narrowly scoped. Do not introduce a parallel
   `asyncpg` fixture stack or bespoke connection bootstrap unless py-pglite's
   async-driver compatibility has been verified for the current dependency set.
@@ -2483,6 +2493,11 @@ The port surface is intentionally split:
   UUID providers, with production defaults and deterministic injection
   available to tests. `CanonicalUnitOfWork.generation_runs` no longer exposes
   this port — see `GenerationRunPort` below.
+- The event-log methods live in `InMemoryGenerationRunEventLogMixin`
+  (`episodic/canonical/adapters/generation_run_event_log.py`) and
+  `SqlAlchemyGenerationRunEventLogMixin`
+  (`episodic/canonical/storage/generation_run_event_log.py`); the in-memory and
+  SQL stores inherit them rather than declaring the methods themselves.
 - `GenerationCheckpointPort`, declared in
   `episodic.canonical.generation_checkpoint_ports`, creates checkpoints, reads
   them back, and records reviewer responses through the
@@ -2511,6 +2526,11 @@ The port surface is intentionally split:
   server-owned creation marker has a typed `GenerationScope` view in
   `episodic.generation.run_scope`; its configuration encoding is private, and
   it carries the accepted-input fingerprint used for durable reuse.
+- `episodic.api.resources.request_fields` holds the shared optional-field
+  checks. `FieldRule` names the expected type, message, and constraint for one
+  field; `present_field` returns `None` for an absent key and raises the
+  field's validation error when a present value has the wrong type. A present
+  `null` is not treated as absent. Parsers declare only the rules they need.
 - `GenerationRunPort` composes the four sub-ports for callers that need the
   complete surface. `CanonicalUnitOfWork.generation_runs` exposes this port, and
   `SqlAlchemyUnitOfWork` binds a `SqlAlchemyGenerationRunPortAdapter` to its
@@ -2565,31 +2585,43 @@ Framework-free policy lives under `episodic/generation/`:
   bounded reason; a successful failure write is logged with the run and
   category.
 - `episode_run_commands.py` owns creation-plus-scheduling orchestration.
-  `RunOfferRegistry` is process-local: every command-service instance that
-  receives the same registry suppresses a duplicate offer for a run, while a
-  second API process has no visibility into it. The launcher's execution claim
-  prevents duplicate execution, and the conditional failure write protects a
-  claimed `RUNNING` run; neither covers an admitted run that is still `PENDING`
-  when another process retries it. The supported topology is therefore one API
-  process at a time. The chart's Deployment uses a `Recreate` rollout so a
-  deploy never overlaps the old and new pods; scaling the API above one
-  replica, or switching back to a rolling update with `maxSurge` above zero, is
-  unsupported for generation-run scheduling. The API factory creates one
-  registry in `ApiDependencies` and passes it through the resource config. An
-  offer is released whenever launch admission does not complete, including
-  cancellation while a failure is being recorded, and when a capacity sweep
-  fails before launch, so a retry may offer the run again. A cancellation after
-  the launcher admitted the run may therefore re-offer it by identifier; the
-  launcher's claim keeps execution single. A run observed outside `PENDING`
+  `run_offers.py` holds `RunOfferRegistry`, `RunOfferSweeper`, and
+  `LaunchOutcomeObserver`. The registry is process-local: every command-service
+  instance that receives the same registry suppresses a duplicate offer for a
+  run, while a second API process has no visibility into it. The launcher's
+  execution claim prevents duplicate execution, and the conditional failure
+  write protects a claimed `RUNNING` run; neither covers an admitted run that
+  is still `PENDING` when another process retries it. The supported topology is
+  therefore one API process at a time. The chart's Deployment uses a `Recreate`
+  rollout so a deploy never overlaps the old and new pods; scaling the API
+  above one replica, or switching back to a rolling update with `maxSurge`
+  above zero, is unsupported for generation-run scheduling. The API factory
+  creates one registry in `ApiDependencies` and passes it through the resource
+  config. An offer is released whenever launch admission does not complete,
+  including cancellation while a failure is being recorded, and when a capacity
+  sweep fails before launch, so a retry may offer the run again. A cancellation
+  after the launcher admitted the run may therefore re-offer it by identifier;
+  the launcher's claim keeps execution single. A run observed outside `PENDING`
   releases its entry, and once the registry passes 4,096 entries it prunes
   entries whose runs are claimed or gone. Each sweep resumes after the previous
   sweep's last examined entry, so a prefix of pending entries cannot hide later
-  claimed entries; an entry for a still-pending run is never evicted. If an
-  admitted launcher task dies before claiming and its failure persistence also
-  fails, the entry stays until the API process restarts; restarting the pod
-  clears the process-local registry. Launch failures increment
-  `generation_launch_failure_total` with the fixed `launcher.overloaded` or
-  `launcher.scheduling` category and log the run and category.
+  claimed entries; an entry for a still-pending run is never evicted. A
+  scheduled task reports its completion to the launcher owner, which releases
+  that run's offer, so an entry cannot outlive the task that admitted it.
+  Launch failures increment `generation_launch_failure_total` with the fixed
+  `launcher.overloaded` or `launcher.scheduling` category and log the run and
+  category.
+- Offer-capacity telemetry: `generation_run_offer_registry_size` and
+  `generation_run_offer_sweep_pending` are scalar observations, and
+  `generation_run_offer_pruned_total` counts releases under the fixed `reason`
+  labels `run_missing` and `run_not_pending`.
+  `generation_run.offer_registry_over_capacity`,
+  `generation_run.offer_registry_recovered`, and
+  `generation_run.offer_sweep_failed` are structured log events. When a launch
+  failure cannot be persisted, `generation_run_launch_failure_record_total`
+  increments with the original category and
+  `generation_run.failure_record_failed` logs that the run remains pending; the
+  launch-failure metric keeps the original category.
 - `launch_policy.py` declares `SchedulingPolicy` and its launcher-backed
   `LauncherSchedulingPolicy`; `EpisodeRunCreationService` takes an optional
   `scheduling` policy and refuses to persist fresh work when it cannot schedule.

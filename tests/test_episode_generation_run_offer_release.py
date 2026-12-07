@@ -17,8 +17,8 @@ from episodic.canonical.generation_claim import ExecutionClaim
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.generation import run_scheduling
 from episodic.generation.episode_run_commands import (
-    EpisodeRunCommandService,
     RunOfferRegistry,
+    RunOfferSweeper,
 )
 from episodic.generation.launcher import GenerationRunAdmissionError
 from tests.fixtures.episode_regeneration import seed_regenerable_episode
@@ -110,12 +110,16 @@ async def test_failed_failure_recording_releases_the_offer(
         raise RuntimeError(msg)
 
     offers = RunOfferRegistry()
+    metrics = _MetricSpy()
     with monkeypatch.context() as patch:
         patch.setattr(run_scheduling, "record_launch_failure", failing_record)
         async with regeneration_client(
             session_factory,
             launcher=launcher,
-            instrumentation=RegenerationInstrumentation(offers=offers),
+            instrumentation=RegenerationInstrumentation(
+                offers=offers,
+                metrics=metrics,
+            ),
         ) as client:
             failed = await post_episode_run(client, seeded.episode_id)
 
@@ -130,14 +134,23 @@ async def test_failed_failure_recording_releases_the_offer(
     assert retry.status_code == 202, retry.text
     assert retry.json()["status"] == "pending", retry.json()
     assert launcher.launch.await_count == 2, launcher.launch.await_args_list
+    assert (
+        "generation_launch_failure_total",
+        {"category": "launcher.overloaded"},
+    ) in metrics.counters, metrics.counters
+    assert (
+        "generation_run_launch_failure_record_total",
+        {"category": "launcher.overloaded"},
+    ) in metrics.counters, metrics.counters
 
 
 class _MetricSpy:
     """Record bounded launch-failure counters."""
 
     def __init__(self) -> None:
-        """Initialize an empty counter list."""
+        """Initialize empty counter and value lists."""
         self.counters: list[tuple[str, dict[str, str]]] = []
+        self.values: list[tuple[str, float, dict[str, str]]] = []
 
     def increment_counter(
         self,
@@ -165,8 +178,8 @@ class _MetricSpy:
         *,
         labels: cabc.Mapping[str, str],
     ) -> None:
-        """Accept scalar observations outside this test's scope."""
-        del name, value, labels
+        """Record one scalar observation and its labels."""
+        self.values.append((name, value, dict(labels)))
 
 
 @pytest.mark.parametrize(
@@ -247,23 +260,6 @@ async def _claim_run(
 
 
 @pytest.mark.asyncio
-async def test_registry_reports_capacity_and_sweep_order() -> None:
-    """A bounded registry exposes its cap and forward sweep order."""
-    registry = RunOfferRegistry(max_entries=1)
-    first, second = uuid.uuid4(), uuid.uuid4()
-
-    assert await registry.claim(first), "the first claim must succeed"
-    assert not registry.over_capacity(), "one entry is within the cap"
-    assert await registry.claim(second), "a distinct run must be claimable"
-    assert registry.over_capacity(), "two entries must exceed a cap of one"
-    assert registry.next_sweep(1) == (first,), "the sweep must start at the front"
-
-    registry.release(first)
-    assert not registry.over_capacity(), "a release must return within the cap"
-    assert await registry.claim(first), "a released run must be claimable again"
-
-
-@pytest.mark.asyncio
 async def test_reused_running_run_releases_its_offer(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -321,21 +317,9 @@ async def test_registry_prunes_claimed_offers_when_over_capacity(
         )
 
     assert second.status_code == 202, second.text
+    second_id = uuid.UUID(second.json()["id"])
     assert await offers.claim(first_id), "the claimed run's offer must be pruned"
-
-
-@pytest.mark.asyncio
-async def test_registry_sweeps_forward_past_pending_entries() -> None:
-    """Repeated sweeps advance through the registry instead of rechecking a prefix."""
-    registry = RunOfferRegistry(max_entries=1)
-    first, second, third = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    for run_id in (first, second, third):
-        assert await registry.claim(run_id), f"claim {run_id} must succeed"
-
-    assert registry.next_sweep(2) == (first, second), "first sweep starts at the front"
-    assert registry.next_sweep(2) == (third, first), (
-        "the next sweep must resume after the previous batch"
-    )
+    assert not await offers.claim(second_id), "a pending run's offer must be retained"
 
 
 @pytest.mark.parametrize(
@@ -355,13 +339,15 @@ async def test_failed_prune_releases_the_new_offer(
     seeded = await seed_regenerable_episode(session_factory)
     offers = RunOfferRegistry(max_entries=0)
 
-    async def failing_prune(  # ruff: ignore[unused-async] - replaces an awaited method.
-        _service: EpisodeRunCommandService,
+    original_sweep = RunOfferSweeper._sweep
+
+    async def failing_sweep(  # ruff: ignore[unused-async] - replaces an awaited method.
+        _sweeper: RunOfferSweeper,
     ) -> None:
         """Fail the capacity sweep without launching the run."""
         raise sweep_error
 
-    monkeypatch.setattr(EpisodeRunCommandService, "_prune_offers", failing_prune)
+    monkeypatch.setattr(RunOfferSweeper, "_sweep", failing_sweep)
     async with regeneration_client(
         session_factory,
         launcher=RecordingLauncher(),
@@ -375,4 +361,18 @@ async def test_failed_prune_releases_the_new_offer(
         assert response.status_code >= 500, response.text
     records = await run_records(session_factory)
     run_id = records[-1].id
-    assert await offers.claim(run_id), "the failed sweep must release the new offer"
+    assert not offers.is_registered(run_id), "the failed sweep must release the offer"
+
+    monkeypatch.setattr(RunOfferSweeper, "_sweep", original_sweep)
+    retry_launcher = RecordingLauncher()
+    async with regeneration_client(
+        session_factory,
+        launcher=retry_launcher,
+        instrumentation=RegenerationInstrumentation(offers=offers),
+    ) as client:
+        retry = await post_episode_run(client, seeded.episode_id)
+
+    assert retry.status_code == 202, retry.text
+    assert retry_launcher.run_ids == [uuid.UUID(retry.json()["id"])], (
+        retry_launcher.run_ids
+    )

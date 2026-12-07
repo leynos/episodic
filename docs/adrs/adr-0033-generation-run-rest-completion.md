@@ -190,9 +190,15 @@ contracts:
   identifier while the launcher keeps execution single. Entries are released
   once the run leaves `PENDING` and pruned only when the run is claimed or
   gone, never while it is still pending; each sweep resumes after the previous
-  sweep's last examined entry. An admitted task that dies before claiming while
-  its failure persistence also fails leaves its entry until the API process
-  restarts, which clears the process-local registry.
+  sweep's last examined entry. A scheduled task reports its completion to the
+  launcher owner, which releases that run's offer, so an offer cannot outlive
+  the task that admitted it. Offer-capacity telemetry is bounded:
+  `generation_run_offer_registry_size` and `generation_run_offer_sweep_pending`
+  are scalar observations, `generation_run_offer_pruned_total` counts releases
+  by the fixed `run_missing` or `run_not_pending` reason, and a launch failure
+  that cannot be persisted increments
+  `generation_run_launch_failure_record_total` with the original category while
+  the run remains pending.
 
 ## References
 

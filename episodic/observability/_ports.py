@@ -114,12 +114,7 @@ class NoopMetrics:
     ) -> None:
         """Ignore latency observations."""
 
-
-@dc.dataclass(frozen=True, slots=True)
-class NoopValueMetrics(NoopMetrics):
-    """Default scalar-metrics sink used when no backend is wired."""
-
-    def observe_value(  # ruff: ignore[no-self-use]  # No-op metrics intentionally retain no state.
+    def observe_value(
         self,
         name: str,
         value: float,
@@ -127,7 +122,11 @@ class NoopValueMetrics(NoopMetrics):
         labels: cabc.Mapping[str, str],
     ) -> None:
         """Ignore scalar observations."""
-        del name, value, labels
+
+
+@dc.dataclass(frozen=True, slots=True)
+class NoopValueMetrics(NoopMetrics):
+    """Default scalar-metrics sink used when no backend is wired."""
 
 
 @dc.dataclass(frozen=True, slots=True)

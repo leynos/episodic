@@ -15,7 +15,6 @@ never overlaps two.
 
 import asyncio
 import dataclasses as dc
-import typing as typ
 
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
 from episodic.generation.launch_policy import LauncherSchedulingPolicy
@@ -29,95 +28,30 @@ from episodic.generation.run_creation import (
 )
 from episodic.generation.run_creation_errors import (
     LauncherUnavailableError,
+    LaunchFailureRecordingError,
     RunSchedulingError,
 )
+from episodic.generation.run_offers import (
+    LaunchOutcomeObserver,
+    RunOfferRegistry,
+    RunOfferSweeper,
+    UnitOfWorkFactory,
+)
 from episodic.generation.run_scheduling import launch_pending_run
-from episodic.logging import get_logger, log_info, log_warning
+from episodic.logging import get_logger, log_info
 from episodic.observability import MetricsPort, NoopMetrics
 from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-    import uuid
-
-    from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
-
 __all__ = [
     "EpisodeRunCommandService",
+    "LaunchOutcomeObserver",
     "RunCommandDependencies",
     "RunOfferRegistry",
+    "RunOfferSweeper",
+    "UnitOfWorkFactory",
 ]
 
-type UnitOfWorkFactory = cabc.Callable[[], CanonicalUnitOfWork]
-
 logger = get_logger(__name__)
-
-_LAUNCH_FAILURE_METRIC = "generation_launch_failure_total"
-_MAX_OFFER_ENTRIES = 4096
-_OFFER_SWEEP_BATCH = 64
-
-
-class RunOfferRegistry:
-    """Process-local set of runs already offered to the launcher.
-
-    A registry deduplicates only the command-service instances that receive the
-    same object. Construct one per API process and inject it into every service
-    that should share the guarantee; a separately started process has its own
-    registry and no visibility into this one. The supported deployment is a
-    single API process, matching the chart's default replica count.
-
-    Entries are insertion-ordered. The owning command service releases an entry
-    once the durable run is observed outside ``PENDING``, and prunes entries
-    whose runs are already claimed or gone when the registry grows past its
-    cap. Each sweep resumes after the previous one's last examined entry, so a
-    run of pending entries cannot stop later claimed entries being examined. An
-    entry for a still-pending run is never evicted, because its admitted task
-    may yet claim the run.
-    """
-
-    def __init__(self, *, max_entries: int = _MAX_OFFER_ENTRIES) -> None:
-        """Initialize the offer lock, bounded map, capacity, and sweep cursor."""
-        self._lock = asyncio.Lock()
-        self._offered: dict[uuid.UUID, None] = {}
-        self._max_entries = max_entries
-        self._sweep_cursor = 0
-
-    async def claim(self, run_id: uuid.UUID) -> bool:
-        """Return whether this registry has not already offered the run."""
-        async with self._lock:
-            if run_id in self._offered:
-                return False
-            self._offered[run_id] = None
-            return True
-
-    def release(self, run_id: uuid.UUID) -> None:
-        """Forget an offer whose launch did not complete successfully."""
-        self._offered.pop(run_id, None)
-
-    def over_capacity(self) -> bool:
-        """Return whether the registry has outgrown its configured cap."""
-        return len(self._offered) > self._max_entries
-
-    def next_sweep(self, count: int) -> tuple[uuid.UUID, ...]:
-        """Return up to ``count`` offers after the previous sweep's end.
-
-        The cursor advances by the number of entries examined and wraps at the
-        end, so repeated sweeps cover the whole registry even while a prefix of
-        entries stays pending.
-
-        Returns
-        -------
-        tuple[uuid.UUID, ...]
-            Up to ``count`` offers beginning at the current sweep cursor.
-        """
-        entries = tuple(self._offered)
-        if not entries:
-            self._sweep_cursor = 0
-            return ()
-        start = self._sweep_cursor % len(entries)
-        batch = (entries + entries)[start : start + count]
-        self._sweep_cursor = start + len(batch)
-        return batch
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -137,6 +71,12 @@ class RunCommandDependencies:
         created when omitted, so only explicitly shared instances deduplicate.
     metrics
         Bounded metrics sink for launch-failure categories.
+    sweeper
+        Offer-capacity sweeper. One is built from the unit-of-work factory,
+        registry, and metrics when omitted.
+    observer
+        Launch-outcome observer. One is built from the metrics sink when
+        omitted.
     """
 
     launcher: GenerationRunLauncher | None
@@ -144,6 +84,8 @@ class RunCommandDependencies:
     uuid_factory: UuidFactory = uuid7
     offers: RunOfferRegistry | None = None
     metrics: MetricsPort | None = None
+    sweeper: RunOfferSweeper | None = None
+    observer: LaunchOutcomeObserver | None = None
 
 
 class EpisodeRunCommandService:
@@ -173,6 +115,12 @@ class EpisodeRunCommandService:
         self._metrics = (
             NoopMetrics() if dependencies.metrics is None else dependencies.metrics
         )
+        self._sweeper = dependencies.sweeper or RunOfferSweeper(
+            uow_factory,
+            self._offers,
+            self._metrics,
+        )
+        self._observer = dependencies.observer or LaunchOutcomeObserver(self._metrics)
         self._creation = EpisodeRunCreationService(
             uow_factory,
             clock=dependencies.clock,
@@ -212,28 +160,16 @@ class EpisodeRunCommandService:
                 run.id,
             )
             return run
-        if self._offers.over_capacity():
-            try:
-                await self._prune_offers()
-            except BaseException:
-                # Without a completed sweep this run must not stay registered:
-                # nothing was admitted for it, and a retained entry would
-                # suppress the next retry's offer.
-                self._offers.release(run.id)
-                raise
+        try:
+            await self._sweeper.prune_if_due()
+        except BaseException:
+            # Without a completed sweep this run must not stay registered:
+            # nothing was admitted for it, and a retained entry would suppress
+            # the next retry's offer.
+            self._offers.release(run.id)
+            raise
         await self._launch(run, launcher)
         return run
-
-    async def _prune_offers(self) -> None:
-        """Release the next sweep's offers whose runs can no longer be claimed."""
-        candidates = self._offers.next_sweep(_OFFER_SWEEP_BATCH)
-        if not candidates:
-            return
-        async with self._uow_factory() as uow:
-            for run_id in candidates:
-                run = await uow.generation_runs.get_run(run_id)
-                if run is None or run.status is not GenerationRunStatus.PENDING:
-                    self._offers.release(run_id)
 
     async def _launch(
         self,
@@ -265,21 +201,25 @@ class EpisodeRunCommandService:
             )
             admitted = True
         except asyncio.CancelledError:
-            log_warning(
-                logger,
-                "generation_run.launch_cancelled run_id=%s",
-                run.id,
-            )
+            self._observer.cancelled(run.id)
             raise
+        except LaunchFailureRecordingError as exc:
+            self._observer.launch_failed(run.id, exc.category)
+            self._observer.recording_failed(run.id, exc.category)
+            raise RunSchedulingError(
+                run.id,
+                category="launcher.scheduling",
+                message=str(exc),
+            ) from exc
         except GenerationRunAdmissionError as exc:
-            self._record_failure(run, "launcher.overloaded")
+            self._observer.launch_failed(run.id, "launcher.overloaded")
             raise RunSchedulingError(
                 run.id,
                 category="launcher.overloaded",
                 message=str(exc),
             ) from exc
         except Exception as exc:
-            self._record_failure(run, "launcher.scheduling")
+            self._observer.launch_failed(run.id, "launcher.scheduling")
             raise RunSchedulingError(
                 run.id,
                 category="launcher.scheduling",
@@ -288,16 +228,3 @@ class EpisodeRunCommandService:
         finally:
             if not admitted:
                 self._offers.release(run.id)
-
-    def _record_failure(self, run: GenerationRun, category: str) -> None:
-        """Emit the bounded failure metric and log for one launch failure."""
-        self._metrics.increment_counter(
-            _LAUNCH_FAILURE_METRIC,
-            labels={"category": category},
-        )
-        log_warning(
-            logger,
-            "generation_run.launch_failed run_id=%s category=%s",
-            run.id,
-            category,
-        )

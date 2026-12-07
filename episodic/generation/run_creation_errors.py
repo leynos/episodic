@@ -75,3 +75,19 @@ class RunSchedulingError(EpisodeRunCreationError):
         super().__init__(message)
         self.run_id = run_id
         self.category = category
+
+
+class LaunchFailureRecordingError(EpisodeRunCreationError):
+    """Raised when a launch failure could not be recorded; the run stays pending."""
+
+    def __init__(
+        self,
+        run_id: uuid.UUID,
+        *,
+        category: str,
+        message: str,
+    ) -> None:
+        """Record the run, the original launch category, and the recording detail."""
+        super().__init__(message)
+        self.run_id = run_id
+        self.category = category
