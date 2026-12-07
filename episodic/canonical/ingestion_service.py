@@ -59,7 +59,8 @@ class IngestionPipeline:
     task_creator : TaskCreator
         Creator for metadata-aware normalisation tasks. Pass
         ``build_task_creator(metrics)`` to report validation failures to a
-        metrics sink; the default is inert.
+        metrics sink; the default metrics sink is inert, while validation
+        logging remains active.
     """
 
     normalizer: SourceNormalizer

@@ -3751,10 +3751,11 @@ to learn why validation failed:
   `build_task_creator(metrics)`; the API runtime does not run ingestion and
   builds no task-validation creator. A host that builds the creator from
   `configure_structured_observability` records the counter only when
-  `EPISODIC_LOG_LEVEL` admits INFO telemetry. At `WARNING` or `ERROR` that
-  configuration installs no-op adapters, so the ERROR record is still emitted
-  but no increment is recorded; `CRITICAL` also filters the ERROR record. An
-  independently supplied sink is not governed by that selection.
+  `EPISODIC_LOG_LEVEL` admits INFO telemetry. At `WARNING`, `ERROR`, or
+  `CRITICAL` that configuration installs no-op adapters, so the ERROR record is
+  still emitted but no increment is recorded; only explicit handler or logger
+  filters suppress the record. An independently supplied sink is not governed
+  by that selection.
 
 Telemetry is best-effort: each emission is isolated, so a failing logging or
 metrics sink can never replace the `TypeError` or `ValueError` the caller
@@ -3769,8 +3770,9 @@ a library: a host that owns ingestion composes
 ingestion jobs, and source attachments; they do not run normalization, so no
 in-process API path constructs the pipeline. The legacy `create_task` and
 `create_task_in_group` helpers, and an `IngestionPipeline` built without an
-explicit creator, use the no-op sink, so library embedding stays quiet unless a
-host supplies metrics.
+explicit creator, use the no-op metrics sink, so counters are discarded unless
+a host supplies metrics; validation logging still follows the host's logging
+configuration.
 
 ## YAML lint
 

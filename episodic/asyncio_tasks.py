@@ -9,7 +9,8 @@ boundary logs and counts each failure before re-raising the original error.
 Callers that need production telemetry build a :class:`TaskCreator` with
 :func:`build_task_creator` and use its methods directly, as
 ``IngestionPipeline`` does. The legacy ``create_task`` and
-``create_task_in_group`` helpers build an inert creator per call.
+``create_task_in_group`` helpers build a creator with an inert metrics sink per
+call.
 """
 
 import asyncio
@@ -275,7 +276,7 @@ def build_task_creator(
 
     Examples
     --------
-    Build an inert creator for embedding:
+    Build a creator with the no-op metrics sink for embedding:
 
     >>> build_task_creator()  # doctest: +SKIP
     """
