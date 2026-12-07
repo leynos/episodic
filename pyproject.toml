@@ -500,6 +500,46 @@ strict = true
 
 
 [[tool.skylos.dead_code.entrypoints]]
+type = "class"
+full_name = ["episodic.orchestration.prometheus._Sample"]
+reason = "Constructed by PrometheusOrchestrationMetrics.__init__ for every registered label tuple. The tested scrape endpoint reads these counters and summaries."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic.orchestration.prometheus.PrometheusOrchestrationMetrics.increment_counter",
+    "episodic.orchestration.prometheus.PrometheusOrchestrationMetrics.observe_latency_ms",
+    "episodic.orchestration.prometheus.PrometheusOrchestrationMetrics.observe_value",
+]
+reason = "The orchestrator calls these callbacks through ValueMetricsPort, verified by running structured planning with the recorder and scraping its counters and durations."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic.orchestration.prometheus.PrometheusOrchestrationMetrics._observe",
+    "episodic.orchestration.prometheus.PrometheusOrchestrationMetrics.render",
+    "episodic.orchestration.prometheus.PrometheusOrchestrationMetrics._render_lines",
+]
+reason = "The ValueMetricsPort callbacks call _observe; the ASGI scrape adapter calls render, which calls _render_lines. Skylos misses calls from these dynamic entry points."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = ["episodic.orchestration.prometheus_asgi.create_scrape_app"]
+reason = "Host composition roots and the ASGI scrape tests call create_scrape_app to build the /metrics application."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "class"
+full_name = ["episodic.orchestration.prometheus_asgi.PrometheusScrapeResource"]
+reason = "Constructed by create_scrape_app for the /metrics route; Falcon dispatches its on_get handler dynamically."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic.orchestration.prometheus_asgi.PrometheusScrapeResource.on_get",
+]
+reason = "Falcon dispatches on_get dynamically for GET /metrics; Skylos does not follow framework routing."
+
+[[tool.skylos.dead_code.entrypoints]]
 type = "function"
 full_name = ["episodic.generation.launcher._load_source_document"]
 reason = "Referenced through _LauncherSourceLoadRuntime.load_document, which preserves the module patch point; Skylos does not follow property-returned callables."
@@ -958,6 +998,8 @@ names = []
 "StaleEventSequence" = "Reserved generation-run port error required by the accepted lifecycle contract."
 "UploadInitRequest" = "Reserved source-intake request DTO required by the accepted upload contract."
 
+PrometheusOrchestrationMetrics = "ADR 005 and issue #76 deliver the tested standalone Prometheus scrape app. Roadmap item 6.3.2 will wire this collector into deployment. Remove this entry when that runtime constructs the collector."
+
 # Detector settings for the blocking duplication gate, the installed
 # `df12-duplication` command from df12-python-lints. `version` is the only
 # nose pin: the command downloads that release and verifies it against the
@@ -1358,11 +1400,20 @@ reason = "Each branch must own its generate node so the topology states branch o
 members = ["episodic/canonical/generation_quality.py", "episodic/canonical/generation_routing.py"]
 reason = "A one-line docstring terminator coincidence in two pure policy modules; their contents are unrelated."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/unit_of_work_protocols.py", "episodic/api/serializers.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/storage/generation_runs.py", "episodic/orchestration/_planning_orchestrator.py", "episodic/generation/launcher_claim.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/upload_protocols.py", "episodic/api/handlers.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/operation_observation.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/profile_templates/types.py", "episodic/cost/storage/metering.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_session.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/api/resources/episode_tei.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/uow.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_protocols.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/orchestration/langgraph_costs.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/profile_templates/helpers.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py"]
+members = ["episodic/canonical/unit_of_work_protocols.py", "episodic/api/serializers.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/storage/generation_runs.py", "episodic/orchestration/_planning_orchestrator.py", "episodic/generation/launcher_claim.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/upload_protocols.py", "episodic/api/handlers.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/operation_observation.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/profile_templates/types.py", "episodic/cost/storage/metering.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_session.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/api/resources/episode_tei.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/uow.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_metrics.py", "episodic/orchestration/_protocols.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/orchestration/langgraph_costs.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/profile_templates/helpers.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py"]
 reason = "Annotation-only TYPE_CHECKING import blocks: each module imports the domain, port and observability names its own signatures use. An import list cannot be factored into a helper, and a re-export facade would add a hop every reader must follow."
 [[tool.duplication_gate.allow]]
 members = ["episodic/orchestration/_planning_orchestrator.py", "episodic/canonical/ingestion_service.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/generation/launcher_claim.py", "episodic/api/dependencies.py", "episodic/api/resources/qa_artefacts.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_session.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/storage/history_repositories.py"]
 reason = "Shared if TYPE_CHECKING import surface across these modules; each module names its own type-only imports, so the repeated block is an import list, not logic, and cannot be factored into a runtime helper."
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/resources/qa_artefacts.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_session.py", "episodic/orchestration/_graph_builder.py"]
+reason = "The matching annotation imports declare distinct dependencies in each module. Sharing the list would couple unrelated code."
+[[tool.duplication_gate.allow]]
+members = ["episodic/orchestration/_checkpoint_resume.py", "episodic/orchestration/_graph_nodes.py"]
+reason = "The graph node and checkpoint files import shared orchestration types. Their runtime protocol modules differ, and factoring import lists would obscure circular-import boundaries."
+[[tool.duplication_gate.allow]]
+members = ["episodic/orchestration/prometheus.py::__init__", "episodic/orchestration/prometheus.py::_observe", "episodic/orchestration/prometheus.py::_render_lines"]
+reason = "Registration, measurement and exposition each traverse the bounded metric family and sample maps for a distinct operation."
 [tool.hecate]
 root_packages = ["episodic"]
 default_rule_id = "ARCH001"
@@ -1516,6 +1567,7 @@ prefixes = [
     "episodic.orchestration._graph_nodes",
     "episodic.orchestration._graph_protocols",
     "episodic.orchestration._graph_state",
+    "episodic.orchestration._metrics",
     "episodic.orchestration._usage",
 ]
 allowed = [

@@ -2,6 +2,7 @@
 
 from episodic.orchestration._checkpoint_resume import resume_generation_orchestration
 from episodic.orchestration._graph_state import GenerationGraphState
+from episodic.orchestration._metrics import StageMetrics
 from episodic.orchestration.checkpoints import InMemoryCheckpointStore
 from episodic.orchestration.content_generation import (
     LangGraphContentGenerationGraph,
@@ -63,6 +64,7 @@ __all__ = [
     "RoutingToolExecutor",
     "ShowNotesFormatError",
     "ShowNotesToolExecutor",
+    "StageMetrics",
     "StructuredGenerationPlanner",
     "StructuredPlanningOrchestrator",
     "SuspendedWorkflowResult",
