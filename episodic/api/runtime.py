@@ -8,6 +8,7 @@ import psycopg
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
 from episodic.canonical.storage import (
     FilesystemObjectStore,
     SqlAlchemyUnitOfWork,
@@ -31,8 +32,10 @@ from episodic.llm.openai_adapter import (
 from episodic.observability import (
     NoopMetrics,
     NoopTracer,
+    PerfCounterClock,
     configure_structured_observability,
 )
+from episodic.orchestration import LangGraphContentGenerationGraph
 
 from . import create_app
 from .authorization import StaticBearerTokenAuthorization
@@ -54,25 +57,6 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.generation_graph_ports import (
         ContentGenerationGraphPort,
     )
-    from episodic.canonical.object_store import ObjectStorePort
-    from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
-    from episodic.llm import LLMPort
-    from episodic.observability import MetricsPort, TracerPort, ValueMetricsPort
-
-    from .types import UowFactory
-
-
-from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
-from episodic.observability import PerfCounterClock
-from episodic.orchestration import LangGraphContentGenerationGraph
-
-"""Granian runtime composition root for the Falcon ASGI service."""
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-    import uuid
-
-    from falcon import asgi
-
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.llm import LLMPort

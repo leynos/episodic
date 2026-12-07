@@ -20,7 +20,7 @@ import asyncio
 import dataclasses as dc
 import typing as typ
 
-from episodic.asyncio_tasks import TaskMetadata, create_task
+from episodic.asyncio_tasks import TaskCreator, TaskMetadata, build_task_creator
 from episodic.logging import get_logger, log_info
 
 from .domain import IngestionRequest
@@ -56,11 +56,17 @@ class IngestionPipeline:
         Adapter for computing source weights.
     resolver : ConflictResolver
         Adapter for resolving conflicts between weighted sources.
+    task_creator : TaskCreator
+        Creator for metadata-aware normalisation tasks. Pass
+        ``build_task_creator(metrics)`` to report validation failures to a
+        metrics sink; the default metrics sink is inert, while validation
+        logging remains active.
     """
 
     normalizer: SourceNormalizer
     weighting: WeightingStrategy
     resolver: ConflictResolver
+    task_creator: TaskCreator = dc.field(default_factory=build_task_creator)
 
 
 def _build_conflict_metadata(
@@ -147,7 +153,7 @@ def _create_normalisation_tasks(
 ) -> list[asyncio.Task[NormalizedSource]]:
     """Create normalization tasks with metadata-aware task kwargs."""
     return [
-        create_task(
+        pipeline.task_creator.create_task(
             pipeline.normalizer.normalize(raw_source),
             name=f"canonical.ingestion.normalise:{source_index}",
             eager_start=True,

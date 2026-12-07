@@ -3923,6 +3923,51 @@ Accepted keys are those defined in `TaskCreateKwargs`: `name`, `context`,
 `eager_start`, and `metadata` (see `TaskMetadata` for the metadata field
 schema). Passing an unrecognized key raises `TypeError`.
 
+### Task-validation diagnostics
+
+Validation helpers in `episodic.asyncio_tasks` are pure: they raise a typed
+validation error carrying the validation kind, field name, expected and actual
+types, or unexpected keys. `TaskCreator` owns a `TaskValidationReporter` with
+explicit logging and metrics ports. It emits one ERROR record with the
+`task_validation_failed` event and increments
+`episodic.task_validation.failures`, then the original `TypeError` or
+`ValueError` is re-raised, so a deployment does not need to reproduce the call
+to learn why validation failed:
+
+- The record names the caller's task (`<unnamed>` when the `name` kwarg is
+  absent), the exception type, the rejected field or unexpected keys, and the
+  expected and actual types. Metadata values are not logged; only type names
+  and key names appear.
+- Counter labels stay bounded: `error_type` plus either `validation_kind`
+  (`unsupported_task_kwargs` or `unsupported_metadata_keys`) or `field_name`
+  (`operation_name`, `correlation_id`, or `priority_hint`).
+- The counter reaches a sink only when the host supplies one to
+  `build_task_creator(metrics)`; the API runtime does not run ingestion and
+  builds no task-validation creator. A host that builds the creator from
+  `configure_structured_observability` records the counter only when
+  `EPISODIC_LOG_LEVEL` admits INFO telemetry. At `WARNING`, `ERROR`, or
+  `CRITICAL` that configuration installs no-op adapters, so the ERROR record is
+  still emitted but no increment is recorded; only explicit handler or logger
+  filters suppress the record. An independently supplied sink is not governed
+  by that selection.
+
+Telemetry is best-effort: each emission is isolated, so a failing logging or
+metrics sink can never replace the `TypeError` or `ValueError` the caller
+expects. Process-control `BaseException` failures still propagate.
+
+`TaskValidationMetricsPort` narrows the canonical
+`episodic.observability.MetricsPort` without adding methods, so a composition
+root can share one sink across features. The multi-source ingestion service is
+a library: a host that owns ingestion composes
+`IngestionPipeline(task_creator=build_task_creator(metrics))` and calls
+`ingest_multi_source`. This repository's API intake routes persist uploads,
+ingestion jobs, and source attachments; they do not run normalization, so no
+in-process API path constructs the pipeline. The legacy `create_task` and
+`create_task_in_group` helpers, and an `IngestionPipeline` built without an
+explicit creator, use the no-op metrics sink, so counters are discarded unless
+a host supplies metrics; validation logging still follows the host's logging
+configuration.
+
 ## YAML lint
 
 `make lint` runs `make yamllint` and `make actionlint` as prerequisites.
