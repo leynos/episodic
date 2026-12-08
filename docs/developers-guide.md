@@ -2665,9 +2665,10 @@ Framework-free policy lives under `episodic/generation/`:
 - `run_creation.py` derives the durable key, validates durable reuse against
   every accepted input, checks fresh eligibility, and persists the pending run.
   Durable reuse is resolved before eligibility, so a retry keeps its pinned
-  source after the episode pointer moves. The server-owned creation-scope
-  marker in the run's configuration is stripped by
-  `episodic/api/generation_serializers.py` before serialization.
+  source after the episode pointer moves. The server-owned creation scope is a
+  typed `GenerationScope` field on the run; the SQL mapper owns its encoding
+  into the configuration column, and `episodic/api/generation_serializers.py`
+  emits the domain configuration directly.
 - `run_scheduling.py` owns the shared launch policy through
   `launch_pending_run` and `record_launch_failure`: a pending run is offered to
   the launcher, an admission rejection is recorded as `launcher.overloaded`,

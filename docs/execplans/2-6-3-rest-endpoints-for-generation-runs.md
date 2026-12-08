@@ -400,12 +400,25 @@ own counter and log event.
 record only for generation-run creation, whose writes deduplicate on their
 durable key; source-intake routes keep their in-flight record. Offer claim,
 release, and sweep now pass through `RunOfferAdmission`, the registry is a
-required dependency, and the episode creation path reuses its pre-idempotency
-ownership check through `EpisodeRunCommand.preauthorized`. The developers'
-guide names the query, error, metrics and scheduling helpers and the
-task-completion callback chain; the system design records the single-process
-topology; ADR-033 records the creation-scope marker decision and its boundary
-risk.
+required dependency, and episode ownership is checked inside the creation
+service's own unit of work, with the resource's early read retained only for
+the pre-idempotency 404 mapping. The developers' guide names the query, error,
+metrics and scheduling helpers and the task-completion callback chain; the
+system design records the single-process topology; ADR-033 records the typed
+creation-scope decision.
+
+2026-12-08, fourth review round and gate repair: the cancellation tests derive
+their record expiry from the current UTC time, so the retention and release
+tests keep exercising cancellation rather than expiry. `persist_ingestion_run`
+validates the stored typed creation scope and accepted-input fingerprint,
+including the no-QA rationale and quality mode, so a reused key with changed
+inputs returns `409` instead of replaying the original run. The scope is a
+domain value encoded only by the SQL mapper, so ingestion reuse compares
+request meaning without parsing a configuration marker. The generation-run repr
+snapshot now includes `creation_scope=None`. To restore the 400-line ceiling,
+the SQL scope and conflict tests and the typed-scope port contract moved into
+their own test modules, and the ingestion-creation resource was compacted
+without behaviour change.
 
 ## Outcomes & retrospective
 
@@ -736,18 +749,19 @@ the returned winner again if another creator won between lookup and insert.
 
 For durable run storage, derive a bounded key using a versioned prefix and
 SHA-256 of a canonical tuple `(operation, episode_id, raw_key)`; keep the
-principal in the existing separate uniqueness column. Persist a server-owned
-creation-scope/target marker in configuration and reject attempts to supply it
-through HTTP. Verify that marker, episode, actor, quality mode, rationale,
-configuration inputs, and initial budget inputs when a stored run is returned.
-Keep the server-owned marker out of HTTP configuration serialization and
-provider prompt inputs; test both boundaries explicitly. A collision or
-semantic mismatch must return 409 without exposing or launching the other run.
-Internal metadata must not be mistaken for user overrides. Also guard the
-existing ingestion creation path: if raw-key reuse returns a server-marked
-episode run, reject it before scheduling or responding. This handles both
-arrival orders of a deliberate cross-scope key collision. Normal ingestion
-replay remains unchanged; test this narrow correction independently.
+principal in the existing separate uniqueness column. Persist a typed
+server-owned `GenerationScope` on the run and have the SQL mapper encode it
+into the configuration column; reject attempts to supply it through HTTP.
+Verify the scope, episode, actor, quality mode, rationale, configuration
+inputs, and initial budget inputs when a stored run is returned. Keep the
+server-owned scope out of HTTP configuration serialization and provider prompt
+inputs; test both boundaries explicitly. A collision or semantic mismatch must
+return 409 without exposing or launching the other run. Internal metadata must
+not be mistaken for user overrides. Also guard the existing ingestion creation
+path: if raw-key reuse returns a server-marked episode run, reject it before
+scheduling or responding. This handles both arrival orders of a deliberate
+cross-scope key collision. Normal ingestion replay remains unchanged; test this
+narrow correction independently.
 
 During the existing 24-hour response lifetime, replay the original status,
 body, and headers without another launch. After HTTP expiry, durable reuse

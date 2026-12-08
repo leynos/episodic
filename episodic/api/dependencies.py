@@ -14,7 +14,6 @@ from episodic.canonical.validation import (
     validate_async_callable,
     validate_sync_callable,
 )
-from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
 
 from .authorization import AuthorizationPort, PermitAll
@@ -23,6 +22,7 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.health import HealthObserver
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.generation import GenerationRunLauncher, GenerationSourceLimits
+    from episodic.generation.episode_run_commands import RunOfferRegistry
     from episodic.llm import LLMPort
     from episodic.observability import MetricsPort, MonotonicClockPort, TracerPort
 
@@ -132,6 +132,7 @@ class ApiDependencies:
     """
 
     uow_factory: UowFactory
+    offers: RunOfferRegistry
     object_store: ObjectStorePort | None = None
     upload_max_bytes: int = 50 * 1024 * 1024
     upload_content_types: tuple[str, ...] = (
@@ -155,7 +156,6 @@ class ApiDependencies:
         QualityMode.DRAFT_WITHOUT_QA
     })
     unmapped_error_emitter: UnmappedErrorEmitter | None = None
-    offers: RunOfferRegistry = dc.field(default_factory=RunOfferRegistry)
 
     def __post_init__(self) -> None:
         """Validate the dependency contract."""

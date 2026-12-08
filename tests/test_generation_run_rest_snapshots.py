@@ -20,7 +20,7 @@ from episodic.api.generation_serializers import (
 from episodic.api.resources.generation_runs_errors import (
     _generation_prerequisite_conflict,
 )
-from episodic.canonical.domain import Checkpoint, CheckpointStatus
+from episodic.canonical.domain import Checkpoint, CheckpointStatus, GenerationScope
 from episodic.canonical.domain_enums import CheckpointAction, GenerationRunStatus
 from episodic.canonical.domain_generation import GenerationRun
 from episodic.canonical.generation_quality import QaStatus, QualityMode
@@ -40,6 +40,7 @@ def _run(
     status: GenerationRunStatus,
     configuration: dict[str, object],
     run_id: uuid.UUID = RUN_ID,
+    creation_scope: GenerationScope | None = None,
 ) -> GenerationRun:
     """Build one deterministic run for the snapshot fixtures."""
     terminal = status.is_terminal()
@@ -60,6 +61,7 @@ def _run(
         quality_mode=QualityMode.DRAFT_WITHOUT_QA,
         qa_status=QaStatus.SKIPPED,
         skip_qa_rationale="Snapshot rationale.",
+        creation_scope=creation_scope,
     )
 
 
@@ -74,13 +76,8 @@ def test_pending_run_representation_snapshot(snapshot: SnapshotAssertion) -> Non
     """Snapshot a pending run as the REST representation returns it."""
     run = _run(
         status=GenerationRunStatus.PENDING,
-        configuration={
-            "prompt_overrides": {"tone": "warm"},
-            "_episodic_generation_scope": {
-                "creation": "episode_regeneration",
-                "episode_id": str(EPISODE_ID),
-            },
-        },
+        configuration={"prompt_overrides": {"tone": "warm"}},
+        creation_scope=GenerationScope(episode_id=EPISODE_ID),
     )
     rendered = serialize_generation_run(run)
 

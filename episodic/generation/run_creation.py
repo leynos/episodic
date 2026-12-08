@@ -27,11 +27,9 @@ from episodic.generation.run_creation_errors import (
     RunRequestConflictError,
 )
 from episodic.generation.run_scope import (
-    _with_scope_marker,
-    client_configuration,
+    GenerationScope,
+    GenerationScopeKind,
     request_fingerprint,
-    scope_from_configuration,
-    stored_fingerprint,
 )
 from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
@@ -72,10 +70,6 @@ class EpisodeRunCommand:
         server-owned marker.
     budget_snapshot
         Accepted ``budget_hints`` value retained as the run's budget snapshot.
-    preauthorized
-        Whether the caller has already checked the actor's ownership for this
-        request, so the creation path can reuse that decision instead of
-        repeating the ownership read.
     """
 
     episode_id: uuid.UUID
@@ -84,7 +78,6 @@ class EpisodeRunCommand:
     skip_qa_rationale: str
     configuration: JsonMapping
     budget_snapshot: JsonMapping
-    preauthorized: bool = False
 
 
 def durable_idempotency_key(episode_id: uuid.UUID, raw_key: str) -> str:
@@ -107,6 +100,49 @@ def durable_idempotency_key(episode_id: uuid.UUID, raw_key: str) -> str:
     material = "\x1f".join((EPISODE_CREATE_OPERATION, str(episode_id), raw_key))
     digest = hashlib.sha256(material.encode("utf-8")).hexdigest()
     return f"{_DURABLE_KEY_PREFIX}{digest}"
+
+
+@dc.dataclass(frozen=True, slots=True)
+class PendingRunSpec:
+    """Inputs for one newly created pending generation run."""
+
+    run_id: uuid.UUID
+    episode_id: uuid.UUID
+    source_bundle_id: uuid.UUID
+    actor: str
+    quality_mode: QualityMode
+    skip_qa_rationale: str | None
+    configuration: JsonMapping
+    budget_snapshot: JsonMapping
+    creation_scope: GenerationScope | None
+
+
+def build_pending_run(spec: PendingRunSpec, *, clock: Clock) -> GenerationRun:
+    """Build a pending run with the shared QA-status policy."""
+    now = clock()
+    return GenerationRun(
+        id=spec.run_id,
+        episode_id=spec.episode_id,
+        source_bundle_id=spec.source_bundle_id,
+        actor=spec.actor,
+        status=GenerationRunStatus.PENDING,
+        current_node=None,
+        budget_snapshot=dict(spec.budget_snapshot),
+        configuration=dict(spec.configuration),
+        creation_scope=spec.creation_scope,
+        created_at=now,
+        updated_at=now,
+        started_at=None,
+        ended_at=None,
+        error_message=None,
+        quality_mode=spec.quality_mode,
+        qa_status=(
+            QaStatus.PENDING
+            if spec.quality_mode is QualityMode.QA_GATED
+            else QaStatus.SKIPPED
+        ),
+        skip_qa_rationale=spec.skip_qa_rationale,
+    )
 
 
 def _source_association_matches(
@@ -241,31 +277,26 @@ class EpisodeRunCreationService:
         source_bundle_id: uuid.UUID,
     ) -> GenerationRun:
         """Build a pending run for the accepted request."""
-        now = self._clock()
-        return GenerationRun(
-            id=self._uuid_factory(),
-            episode_id=command.episode_id,
-            source_bundle_id=source_bundle_id,
-            actor=command.actor,
-            status=GenerationRunStatus.PENDING,
-            current_node=None,
-            budget_snapshot=dict(command.budget_snapshot),
-            configuration=_with_scope_marker(
-                command.configuration,
-                command.episode_id,
-                fingerprint=request_fingerprint(
-                    command.configuration,
-                    command.budget_snapshot,
+        return build_pending_run(
+            PendingRunSpec(
+                run_id=self._uuid_factory(),
+                episode_id=command.episode_id,
+                source_bundle_id=source_bundle_id,
+                actor=command.actor,
+                quality_mode=QualityMode.DRAFT_WITHOUT_QA,
+                skip_qa_rationale=command.skip_qa_rationale,
+                configuration=command.configuration,
+                budget_snapshot=command.budget_snapshot,
+                creation_scope=GenerationScope(
+                    episode_id=command.episode_id,
+                    fingerprint=request_fingerprint(
+                        command.configuration,
+                        command.budget_snapshot,
+                    ),
+                    kind=GenerationScopeKind.EPISODE_REGENERATION,
                 ),
             ),
-            created_at=now,
-            updated_at=now,
-            started_at=None,
-            ended_at=None,
-            error_message=None,
-            quality_mode=QualityMode.DRAFT_WITHOUT_QA,
-            qa_status=QaStatus.SKIPPED,
-            skip_qa_rationale=command.skip_qa_rationale,
+            clock=self._clock,
         )
 
     @staticmethod
@@ -275,7 +306,7 @@ class EpisodeRunCreationService:
     ) -> None:
         """Reject a stored run whose meaning differs from the request."""
         matches = (
-            _marker_matches(run.configuration, command.episode_id),
+            _scope_matches(run, command.episode_id),
             run.episode_id == command.episode_id and run.actor == command.actor,
             _accepted_inputs_match(run, command),
         )
@@ -287,12 +318,7 @@ async def _require_owned_episode(
     uow: CanonicalUnitOfWork,
     command: EpisodeRunCommand,
 ) -> CanonicalEpisode:
-    """Return the episode, reusing a caller's completed ownership check."""
-    if command.preauthorized:
-        episode = await uow.episodes.get(command.episode_id)
-        if episode is None:
-            raise EpisodeNotOwnedError(command.episode_id)
-        return episode
+    """Return the episode when the actor owns at least one of its runs."""
     return await require_episode_run_access(uow, command.episode_id, command.actor)
 
 
@@ -310,10 +336,14 @@ async def _require_successful_predecessor(
     return predecessor
 
 
-def _marker_matches(configuration: JsonMapping, episode_id: uuid.UUID) -> bool:
-    """Return whether the stored scope marker names the same episode."""
-    scope = scope_from_configuration(configuration)
-    return scope is not None and scope.episode_id == episode_id
+def _scope_matches(run: GenerationRun, episode_id: uuid.UUID) -> bool:
+    """Return whether the run's typed scope names the same episode."""
+    scope = run.creation_scope
+    return (
+        scope is not None
+        and scope.kind is GenerationScopeKind.EPISODE_REGENERATION
+        and scope.episode_id == episode_id
+    )
 
 
 def _accepted_inputs_match(run: GenerationRun, command: EpisodeRunCommand) -> bool:
@@ -329,7 +359,8 @@ def _accepted_inputs_match(run: GenerationRun, command: EpisodeRunCommand) -> bo
         True only when every accepted input still has the same canonical JSON
         meaning.
     """
-    fingerprint = stored_fingerprint(run.configuration)
+    scope = run.creation_scope
+    fingerprint = None if scope is None else scope.fingerprint
     if fingerprint is not None:
         return (
             run.quality_mode is QualityMode.DRAFT_WITHOUT_QA
@@ -345,7 +376,7 @@ def _accepted_inputs_match(run: GenerationRun, command: EpisodeRunCommand) -> bo
     return (
         run.quality_mode is QualityMode.DRAFT_WITHOUT_QA
         and run.skip_qa_rationale == command.skip_qa_rationale
-        and canonical_json_bytes(client_configuration(run.configuration))
+        and canonical_json_bytes(run.configuration)
         == canonical_json_bytes(command.configuration)
         and canonical_json_bytes(run.budget_snapshot)
         == canonical_json_bytes(command.budget_snapshot)

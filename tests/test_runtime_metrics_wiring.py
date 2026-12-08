@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 import tests.test_http_service_scaffold_support as scaffold_support
+from episodic.generation.episode_run_commands import RunOfferRegistry
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -311,6 +312,7 @@ async def test_every_instrumented_route_records_metrics(
     metrics = _RecordingMetrics()
     clock = _SteppingMonotonicClock(iter((10.0, 10.25)))
     dependencies = ApiDependencies(
+        offers=RunOfferRegistry(),
         uow_factory=scaffold_support.unexpected_uow_factory,
         metrics=metrics,
         monotonic_clock=clock,

@@ -13,9 +13,14 @@ import uuid
 
 import pytest
 
-from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.domain import (
+    GenerationRunStatus,
+)
+from episodic.canonical.generation_claim import ExecutionClaim
 from episodic.canonical.generation_quality import QaStatus, QualityMode
-from episodic.canonical.generation_run_errors import RunAlreadyTerminal
+from episodic.canonical.generation_run_errors import (
+    RunAlreadyTerminal,
+)
 from episodic.canonical.generation_run_ports import (
     GenerationEventLog,
     GenerationRunRepository,
@@ -37,17 +42,6 @@ from tests.canonical_storage._generation_run_support import (
     persist_generation_run_prerequisites,
 )
 
-if typ.TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-
-from episodic.canonical.generation_claim import ExecutionClaim
-
-"""Generation-run SQLAlchemy adapter contract tests.
-These tests exercise durable generation-run and event-log persistence through
-`SqlAlchemyUnitOfWork.generation_runs` and the concrete
-event sequence allocation, terminal immutability, and transaction rollback.
-"""
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 

@@ -13,7 +13,10 @@ from episodic.canonical.storage import SqlAlchemyUnitOfWork
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-NOW = dt.datetime(2026, 12, 8, 9, 0, tzinfo=dt.UTC)
+
+def _expiry() -> dt.datetime:
+    """Return an expiry safely in the future of the real clock."""
+    return dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
 
 
 async def _acquire(
@@ -28,7 +31,7 @@ async def _acquire(
                 operation="upload.create",
                 idempotency_key=key,
                 body_hash="hash",
-                expires_at=NOW + dt.timedelta(hours=1),
+                expires_at=_expiry(),
             )
         )
         await uow.commit()
@@ -48,7 +51,7 @@ async def _retry(
                 operation="upload.create",
                 idempotency_key=key,
                 body_hash="hash",
-                expires_at=NOW + dt.timedelta(hours=1),
+                expires_at=_expiry(),
             )
         )
         await uow.commit()

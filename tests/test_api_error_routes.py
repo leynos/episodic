@@ -17,6 +17,7 @@ from episodic.api.source_intake_support import ParsedUpload
 from episodic.canonical.profile_templates.types import ProfileTemplateError
 from episodic.canonical.reference_documents.types import ReferenceDocumentError
 from episodic.canonical.source_intake_errors import SourceIntakeError
+from episodic.generation.episode_run_commands import RunOfferRegistry
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -119,6 +120,7 @@ def _source_intake_dependencies(
         else PermitAll()
     )
     return ApiDependencies(
+        offers=RunOfferRegistry(),
         uow_factory=empty_uow_factory,
         authorization=authorization,
         object_store=mock.Mock() if case.has_object_store else None,
@@ -190,6 +192,7 @@ def test_unmapped_errors_return_generic_http_500_envelopes(
     client = testing.TestClient(
         create_app(
             ApiDependencies(
+                offers=RunOfferRegistry(),
                 uow_factory=empty_uow_factory,
                 unmapped_error_emitter=spy_logger,
             )
@@ -242,7 +245,9 @@ def test_create_app_binds_default_unmapped_error_emitter(
     monkeypatch.setattr(api_app, "log_error", emit_error)
     monkeypatch.setattr(series_profiles, "get_entity_with_revision", fail_service)
     client = testing.TestClient(
-        create_app(ApiDependencies(uow_factory=empty_uow_factory))
+        create_app(
+            ApiDependencies(offers=RunOfferRegistry(), uow_factory=empty_uow_factory)
+        )
     )
     response = client.simulate_get(f"/v1/series-profiles/{_ENTITY_ID}")
 

@@ -8,8 +8,11 @@ belongs here rather than in the Falcon resource that translates the request.
 
 import typing as typ
 
-from episodic.generation.run_creation_errors import RunScopeConflictError
-from episodic.generation.run_scope import is_episode_regeneration_run
+from episodic.generation.run_creation_errors import (
+    RunRequestConflictError,
+    RunScopeConflictError,
+)
+from episodic.generation.run_scope import GenerationScopeKind
 
 if typ.TYPE_CHECKING:
     from episodic.canonical.domain import GenerationRun
@@ -42,6 +45,8 @@ async def persist_ingestion_run(
 
     Raises
     ------
+    RunRequestConflictError
+        If the key resolved to a run with different accepted inputs.
     RunScopeConflictError
         If the key resolved to a run created by the regeneration scope.
     """
@@ -50,6 +55,12 @@ async def persist_ingestion_run(
         idempotency_key=idempotency_key,
         idempotency_principal_id=run.actor,
     )
-    if is_episode_regeneration_run(stored):
+    scope = stored.creation_scope
+    proposed = run.creation_scope
+    if scope is None or scope.kind is not GenerationScopeKind.INGESTION:
         raise RunScopeConflictError(run.episode_id)
+    same_episode = scope.episode_id == run.episode_id
+    same_inputs = proposed is not None and scope.fingerprint == proposed.fingerprint
+    if not (same_episode and same_inputs):
+        raise RunRequestConflictError(run.episode_id)
     return stored

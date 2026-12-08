@@ -152,7 +152,12 @@ async def _service_and_command(
     *,
     predecessor_status: GenerationRunStatus = GenerationRunStatus.SUCCEEDED,
     job_owner: str = _ACTOR,
-) -> tuple[EpisodeRunCreationService, EpisodeRunCommand, uuid.UUID]:
+) -> tuple[
+    EpisodeRunCreationService,
+    EpisodeRunCommand,
+    uuid.UUID,
+    InMemoryGenerationRunStore,
+]:
     """Build a service over faithful fakes and the command under test."""
     episode_id = uuid.uuid7()
     run_id = uuid.uuid7()
@@ -188,13 +193,13 @@ async def _service_and_command(
         configuration={"prompt_overrides": {"tone": "dry"}},
         budget_snapshot={"max_tokens": 500},
     )
-    return service, command, job_id
+    return service, command, job_id, store
 
 
 @pytest.mark.asyncio
 async def test_service_creates_a_marked_pending_run_on_the_pinned_source() -> None:
     """The application service owns eligibility, the marker, and the source."""
-    service, command, job_id = await _service_and_command()
+    service, command, job_id, _ = await _service_and_command()
 
     run = await service.create_or_reuse(command)
 
@@ -210,7 +215,7 @@ async def test_service_creates_a_marked_pending_run_on_the_pinned_source() -> No
 @pytest.mark.asyncio
 async def test_service_reuses_the_stored_run_for_identical_meaning() -> None:
     """A durable retry returns the first run without creating another."""
-    service, command, _ = await _service_and_command()
+    service, command, _, _ = await _service_and_command()
 
     first = await service.create_or_reuse(command)
     second = await service.create_or_reuse(command)
@@ -221,7 +226,7 @@ async def test_service_reuses_the_stored_run_for_identical_meaning() -> None:
 @pytest.mark.asyncio
 async def test_service_rejects_reuse_with_different_meaning() -> None:
     """A durable key reused with another rationale is a conflict."""
-    service, command, _ = await _service_and_command()
+    service, command, _, _ = await _service_and_command()
     await service.create_or_reuse(command)
 
     changed = dc.replace(command, skip_qa_rationale="Changed rationale.")
@@ -232,17 +237,22 @@ async def test_service_rejects_reuse_with_different_meaning() -> None:
 @pytest.mark.asyncio
 async def test_service_conceals_an_episode_with_no_owned_runs() -> None:
     """Ownership is required before a missing predecessor is considered."""
-    service, command, _ = await _service_and_command()
+    service, command, _, store = await _service_and_command()
+    before = await store.list_runs(command.episode_id)
     foreign = dc.replace(command, actor="principal-b", idempotency_key="other")
 
     with pytest.raises(EpisodeNotOwnedError):
         await service.create_or_reuse(foreign)
 
+    assert await store.list_runs(command.episode_id) == before, (
+        "a refused command must not persist a run"
+    )
+
 
 @pytest.mark.asyncio
 async def test_service_requires_a_successful_predecessor() -> None:
     """A pending-only predecessor is a prerequisite conflict."""
-    service, command, _ = await _service_and_command(
+    service, command, _, _ = await _service_and_command(
         predecessor_status=GenerationRunStatus.PENDING,
     )
 

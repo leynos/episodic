@@ -8,8 +8,6 @@ run's review provenance.
 
 import typing as typ
 
-from episodic.generation.run_scope import client_configuration
-
 if typ.TYPE_CHECKING:
     import datetime as dt
 
@@ -42,7 +40,7 @@ def serialize_generation_run(run: GenerationRun) -> dict[str, typ.Any]:
         "status": run.status.value,
         "current_node": run.current_node,
         "budget_snapshot": run.budget_snapshot,
-        "configuration": client_configuration(run.configuration),
+        "configuration": run.configuration,
         "quality_mode": run.quality_mode.value,
         "qa_status": None if run.qa_status is None else run.qa_status.value,
         "skip_qa_rationale": run.skip_qa_rationale,

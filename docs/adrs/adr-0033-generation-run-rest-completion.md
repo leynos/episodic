@@ -52,19 +52,19 @@ fingerprint includes the target episode identifier and every accepted semantic
 request field. Scope the durable idempotency key with a bounded digest of the
 operation, episode identifier, and raw key; keep the principal as the separate
 uniqueness component. This leaves the existing initial-creation key scope
-unchanged. Persist a server-owned creation-scope and target marker in run
-configuration. On durable-key reuse, compare that marker, target episode,
-principal, and every accepted semantic input before reusing the run; a digest
-that happens to equal a key supplied on the initial-creation route must not
-replay the wrong resource.
+unchanged. Persist a typed server-owned creation scope on the run; the SQL
+mapper encodes it into the configuration column. On durable-key reuse, compare
+that scope, target episode, principal, and every accepted semantic input before
+reusing the run; a digest that happens to equal a key supplied on the
+initial-creation route must not replay the wrong resource.
 
-Initial creation must also reject a run carrying the episode-creation marker
+Initial creation must also reject a run carrying the episode-regeneration scope
 while preserving existing initial-route replay. Resolve durable-key reuse
 before checking whether the episode still has a successful source run, so a
 retry retains its original pinned source. The repository's unique constraint
-remains the race arbiter for simultaneous creation attempts. The marker is
-server-owned metadata: exclude it from HTTP configuration serialization and
-provider prompt inputs.
+remains the race arbiter for simultaneous creation attempts. The scope is
+server-owned metadata: the mapper keeps it out of the domain configuration, so
+HTTP serialization and provider prompt inputs never see it.
 
 Reject canonical request bodies larger than 16 KiB before any side effect. For
 24 hours, identical requests replay the stored HTTP response and a changed

@@ -102,10 +102,10 @@ class EpisodeGenerationRunsResourceConfig:
     """
 
     launcher: GenerationRunLauncher | None
+    offers: RunOfferRegistry
     clock: Clock = utc_now
     uuid_factory: UuidFactory = uuid7
     tracer: TracerPort | None = None
-    offers: RunOfferRegistry = dc.field(default_factory=RunOfferRegistry)
     metrics: MetricsPort | None = None
 
 
@@ -370,7 +370,6 @@ def _build_command(
         skip_qa_rationale=typ.cast("str", request.skip_qa_rationale),
         configuration=request.configuration,
         budget_snapshot=request.budget_snapshot,
-        preauthorized=True,
     )
 
 

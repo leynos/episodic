@@ -22,6 +22,7 @@ from episodic.api.resources.generation_runs_create_support import (
 from episodic.api.resources.generation_runs_errors import (
     _RETRY_AFTER,
     _generation_input_error,
+    _generation_run_request_conflict,
     _generation_run_scope_conflict,
     _ingestion_job_not_found,
     _owns_ingestion_job,
@@ -43,16 +44,24 @@ from episodic.api.source_idempotency import (
     run_idempotent,
 )
 from episodic.api.source_intake_support import json_body_hash
-from episodic.canonical.domain import GenerationRun, GenerationRunStatus
 from episodic.canonical.generation_persistence import (
     DraftScriptPersistenceError,
     EpisodeMaterialisationRequest,
     materialise_episode_from_ingestion,
 )
-from episodic.canonical.generation_quality import QaStatus, QualityMode
+from episodic.canonical.generation_quality import QualityMode
 from episodic.canonical.source_intake_service import SourceIntakeError
 from episodic.generation.ingestion_run_creation import persist_ingestion_run
-from episodic.generation.run_creation_errors import RunScopeConflictError
+from episodic.generation.run_creation import PendingRunSpec, build_pending_run
+from episodic.generation.run_creation_errors import (
+    RunRequestConflictError,
+    RunScopeConflictError,
+)
+from episodic.generation.run_scope import (
+    GenerationScope,
+    GenerationScopeKind,
+    ingestion_request_fingerprint,
+)
 from episodic.observability import NoopTracer
 from episodic.runtime_providers import Clock, UuidFactory, utc_now, uuid7
 
@@ -60,6 +69,7 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.api.types import UowFactory
+    from episodic.canonical.domain import GenerationRun
     from episodic.canonical.domain_episodes import CanonicalEpisode
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.launcher import GenerationRunLauncher
@@ -195,9 +205,8 @@ class GenerationRunsResource:
     async def _submit(self, submission: _Submission) -> IdempotentResponse:
         """Choose the request-rule path and submit the creation work."""
         idempotency_key = submission.req.get_header("Idempotency-Key")
-        if _request_rule_order(submission.request, idempotency_key) is (
-            RequestRuleOrder.BEFORE_IDEMPOTENCY
-        ):
+        order = _request_rule_order(submission.request, idempotency_key)
+        if order is RequestRuleOrder.BEFORE_IDEMPOTENCY:
             return await self._submit_before_idempotency(submission)
         return await self._submit_in_idempotent_work(submission)
 
@@ -279,9 +288,7 @@ class GenerationRunsResource:
         span: SpanHandle,
     ) -> IdempotentResponse:
         """Persist and schedule one prepared request, then build its 202."""
-        launcher = (
-            self._require_launcher() if prepared.launcher is None else prepared.launcher
-        )
+        launcher = prepared.launcher or self._require_launcher()
         run = await create_and_schedule_run(
             self._create_run(
                 submission.source_bundle_id,
@@ -326,6 +333,8 @@ class GenerationRunsResource:
                     self._pending_run(request, episode, source_bundle_id, actor),
                     idempotency_key=idempotency_key,
                 )
+            except RunRequestConflictError as exc:
+                raise _generation_run_request_conflict() from exc
             except RunScopeConflictError as exc:
                 raise _generation_run_scope_conflict() from exc
             await uow.commit()
@@ -365,26 +374,26 @@ class GenerationRunsResource:
         actor: str,
     ) -> GenerationRun:
         """Build the pending run for a materialised ingestion job."""
-        now = self._clock()
-        return GenerationRun(
-            id=self._uuid_factory(),
-            episode_id=episode.id,
-            source_bundle_id=source_bundle_id,
-            actor=actor,
-            status=GenerationRunStatus.PENDING,
-            current_node=None,
-            budget_snapshot=request.budget_snapshot,
-            configuration=request.configuration,
-            created_at=now,
-            updated_at=now,
-            started_at=None,
-            ended_at=None,
-            error_message=None,
-            quality_mode=request.quality_mode,
-            qa_status=(
-                QaStatus.PENDING
-                if request.quality_mode is QualityMode.QA_GATED
-                else QaStatus.SKIPPED
+        return build_pending_run(
+            PendingRunSpec(
+                run_id=self._uuid_factory(),
+                episode_id=episode.id,
+                source_bundle_id=source_bundle_id,
+                actor=actor,
+                quality_mode=request.quality_mode,
+                skip_qa_rationale=request.skip_qa_rationale,
+                configuration=request.configuration,
+                budget_snapshot=request.budget_snapshot,
+                creation_scope=GenerationScope(
+                    episode_id=episode.id,
+                    fingerprint=ingestion_request_fingerprint(
+                        request.configuration,
+                        request.budget_snapshot,
+                        skip_qa_rationale=request.skip_qa_rationale,
+                        quality_mode=request.quality_mode.value,
+                    ),
+                    kind=GenerationScopeKind.INGESTION,
+                ),
             ),
-            skip_qa_rationale=request.skip_qa_rationale,
+            clock=self._clock,
         )

@@ -1216,9 +1216,6 @@ reason = "Five constructors each format a distinct message from their own identi
 unit = "episodic/canonical/profile_templates/services/_generic.py"
 reason = "Two dispatch tables bind different repositories, labels and serializers; the shape is the table."
 [[tool.duplication_gate.allow]]
-unit = "episodic/canonical/storage/generation_run_mappers.py"
-reason = "Field-by-field copies between different domain and record types."
-[[tool.duplication_gate.allow]]
 members = ["episodic/canonical/source_intake_runtime.py", "episodic/canonical/storage/generation_run_storage_runtime.py", "episodic/canonical/storage/qa_artefact_storage_runtime.py", "episodic/canonical/storage/source_intake_repository_runtime.py"]
 reason = "A two-line guard in four factories, each returning its own runtime dataclass."
 [[tool.duplication_gate.allow]]
