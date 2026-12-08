@@ -7,6 +7,7 @@ fingerprint for each creation path and read the typed scope, so no application
 or domain code parses a marker key.
 """
 
+import decimal
 import hashlib
 import typing as typ
 
@@ -35,7 +36,10 @@ def _normalise_json_numbers(value: object) -> object:
         case list():
             return [_normalise_json_numbers(item) for item in value]
         case float() if value.is_integer():
-            return int(value)
+            # repr is the shortest round-trip decimal, so 1e23 normalizes to
+            # the same integer JSONB stores rather than int(1e23)'s float
+            # approximation.
+            return int(decimal.Decimal(repr(value)))
         case _:
             return value
 

@@ -321,18 +321,25 @@ async def test_ingestion_reuse_rejects_a_regeneration_scope(
     )
 
 
+@pytest.mark.parametrize(
+    ("stored_limit", "retry_limit"),
+    [(10**20, 1e20), (10**23, 1e23)],
+    ids=["exact-float", "inexact-float"],
+)
 @pytest.mark.asyncio
 async def test_legacy_inputs_treat_equivalent_json_numbers_as_equal(
     session_factory: async_sessionmaker[AsyncSession],
+    stored_limit: int,
+    retry_limit: float,
 ) -> None:
     """JSONB integer normalization still matches the retried float value."""
     episode_id = uuid.uuid7()
-    legacy = _legacy_run(episode_id, budget_snapshot={"limit_usd": 10**20})
+    legacy = _legacy_run(episode_id, budget_snapshot={"limit_usd": stored_limit})
     stored = await _store_run(session_factory, legacy, "legacy-key")
     retry = dc.replace(
         legacy,
         id=uuid.uuid7(),
-        budget_snapshot={"limit_usd": 1e20},
+        budget_snapshot={"limit_usd": retry_limit},
         creation_scope=_ingestion_scope(episode_id, "proposed-fingerprint"),
     )
 

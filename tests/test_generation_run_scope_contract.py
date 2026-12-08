@@ -40,6 +40,7 @@ async def test_create_run_preserves_the_typed_creation_scope() -> None:
         ({"n": 1}, {"n": True}, False),
         ({"n": 1.0}, {"n": 1}, True),
         ({"n": 1e20}, {"n": 10**20}, True),
+        ({"n": 1e23}, {"n": 10**23}, True),
         ({"n": "1"}, {"n": 1}, False),
         ({"n": [1, {"m": 2.0}]}, {"n": [1, {"m": 2}]}, True),
     ],

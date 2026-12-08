@@ -444,6 +444,14 @@ owns that rule, with unit and SQL regression tests; the tests fail when
 normalization is removed. The users' guide example now defines its unit-of-work
 factory and carries a `tested-example` marker for the future shared loader.
 
+2026-12-08, eighth review round: integral floats normalize through
+`Decimal(repr(value))`, so `1e23` matches the integer JSONB stores rather than
+`int(1e23)`'s float approximation; the number test is parametrized for `1e20`
+and `1e23`, and both cases fail with the old conversion. The users-guide host
+example normalizes a plain PostgreSQL URL to the psycopg async driver and
+installs `StaticBearerTokenAuthorization` for `/v1`; it executes successfully
+from a dedicated scratch directory.
+
 ## Outcomes & retrospective
 
 Delivered on branch `2-6-3-rest-endpoints-for-generation-runs` in three code

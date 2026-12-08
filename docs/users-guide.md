@@ -525,8 +525,10 @@ granian episodic.api.runtime:create_app_from_env --interface asgi --factory
 
 The Granian runtime configures structured logging before it serves requests.
 `EPISODIC_LOG_LEVEL` selects the level and defaults to `INFO`. A Python host
-that builds the Falcon app directly must configure logging before serving it;
-the error-emitter dependency remains optional:
+that builds the Falcon app directly must configure logging before serving it,
+normalize a plain `postgresql://` URL to an async driver, and pass the
+bearer-token authorization adapter that protects `/v1`; the error-emitter
+dependency remains optional:
 
 <!-- tested-example: users-guide-api-dependencies -->
 
@@ -536,21 +538,35 @@ import os
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from episodic.api import ApiDependencies, create_app
+from episodic.api.authorization import StaticBearerTokenAuthorization
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.logging import configure_logging
 
 configure_logging("INFO")
-engine = create_async_engine(os.environ["DATABASE_URL"])
+database_url = os.environ["DATABASE_URL"].replace(
+    "postgresql://", "postgresql+psycopg://", 1
+)
+engine = create_async_engine(database_url)
 session_factory = async_sessionmaker(engine, expire_on_commit=False)
 offers = RunOfferRegistry()
+authorization = StaticBearerTokenAuthorization(
+    token=os.environ["API_AUTHORIZATION_BEARER_TOKEN"],
+    principal_id=os.environ["API_AUTHORIZATION_PRINCIPAL_ID"],
+)
 
 
 def uow_factory() -> SqlAlchemyUnitOfWork:
     return SqlAlchemyUnitOfWork(session_factory)
 
 
-app = create_app(ApiDependencies(uow_factory=uow_factory, offers=offers))
+app = create_app(
+    ApiDependencies(
+        uow_factory=uow_factory,
+        offers=offers,
+        authorization=authorization,
+    )
+)
 ```
 
 At levels above `INFO`, the runtime disables INFO-level metrics and trace
