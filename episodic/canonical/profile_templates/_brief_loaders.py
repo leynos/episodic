@@ -1,20 +1,9 @@
-"""Entity loaders and binding serialisation for structured-brief assembly.
-
-Provides helpers to bulk-load ``ReferenceDocumentRevision`` and
-``ReferenceDocument`` entities from the unit of work, validate that all
-expected IDs were resolved, and serialise a collection of
-``ReferenceBinding`` objects into brief payload mappings after verifying
-document ownership.
-
-Does not perform reference-document resolution or episode-aware logic; those
-responsibilities belong to ``_brief_reference_documents``. Consumed by
-``brief`` and ``_brief_reference_documents``; not part of the public package
-API.
-"""
+"""Load the templates, bindings, and linked entities needed by briefs."""
 
 import typing as typ
 
-from ._brief_serializers import _serialize_reference_document_for_brief
+from episodic.canonical.domain import ReferenceBindingTargetKind
+
 from .services import get_entity_with_revision, list_entities_with_revisions
 from .types import EntityNotFoundError
 
@@ -24,7 +13,6 @@ if typ.TYPE_CHECKING:
 
     from episodic.canonical.domain import (
         EpisodeTemplate,
-        JsonMapping,
         ReferenceBinding,
         ReferenceDocument,
         ReferenceDocumentRevision,
@@ -45,19 +33,6 @@ def _raise_if_missing_ids(
     missing_id = next(iter(missing_ids))
     msg = f"{label}: {missing_id}"
     raise ValueError(msg)
-
-
-def _assert_document_owner(
-    document: ReferenceDocument,
-    owner_series_profile_id: uuid.UUID,
-) -> None:
-    """Raise ValueError when a document is owned by the wrong series profile."""
-    if document.owner_series_profile_id != owner_series_profile_id:
-        msg = (
-            f"Reference document {document.id} does not belong to requested "
-            f"series profile {owner_series_profile_id}."
-        )
-        raise ValueError(msg)
 
 
 async def _load_revisions_by_id(
@@ -94,29 +69,6 @@ async def _load_documents_by_id(
     return documents_by_id
 
 
-def _serialize_bindings_for_owner(
-    *,
-    bindings: list[ReferenceBinding],
-    revisions_by_id: dict[uuid.UUID, ReferenceDocumentRevision],
-    documents_by_id: dict[uuid.UUID, ReferenceDocument],
-    owner_series_profile_id: uuid.UUID,
-) -> list[JsonMapping]:
-    """Serialize bindings after validating owner alignment for each document."""
-    serialized: list[JsonMapping] = []
-    for binding in bindings:
-        revision = revisions_by_id[binding.reference_document_revision_id]
-        document = documents_by_id[revision.reference_document_id]
-        _assert_document_owner(document, owner_series_profile_id)
-        serialized.append(
-            _serialize_reference_document_for_brief(
-                binding=binding,
-                document=document,
-                revision=revision,
-            )
-        )
-    return serialized
-
-
 async def _load_template_items_for_brief(
     uow: CanonicalUnitOfWork,
     *,
@@ -148,3 +100,44 @@ async def _load_template_items_for_brief(
         )
         raise EntityNotFoundError(msg, entity_id=str(template.id))
     return [(template, template_revision)]
+
+
+async def _load_template_bindings_for_brief(
+    uow: CanonicalUnitOfWork,
+    *,
+    template_items: list[tuple[EpisodeTemplate, int]],
+) -> list[ReferenceBinding]:
+    """Load all template-scoped reference bindings in one repository call."""
+    template_positions = {
+        template.id: position for position, (template, _) in enumerate(template_items)
+    }
+    if not template_positions:
+        return []
+
+    bindings = await uow.reference_bindings.list_for_targets(
+        target_kind=ReferenceBindingTargetKind.EPISODE_TEMPLATE,
+        target_ids=template_positions.keys(),
+    )
+    return sorted(
+        bindings,
+        key=lambda binding: (
+            template_positions[typ.cast("uuid.UUID", binding.episode_template_id)],
+            binding.created_at,
+        ),
+    )
+
+
+async def _validate_episode_for_brief(
+    uow: CanonicalUnitOfWork,
+    *,
+    episode_id: uuid.UUID,
+    profile_id: uuid.UUID,
+) -> None:
+    """Verify that the episode exists and belongs to the series profile."""
+    episode = await uow.episodes.get(episode_id)
+    if episode is None or episode.series_profile_id != profile_id:
+        msg = (
+            f"Episode {episode_id} not found or does not belong to "
+            f"series profile {profile_id}."
+        )
+        raise EntityNotFoundError(msg, entity_id=str(episode_id))
