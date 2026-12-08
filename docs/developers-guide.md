@@ -1093,6 +1093,92 @@ When adding new worker tasks:
   `build_cpu_task_executor_from_environment(..., metrics=...)` directly at the
   composition root.
 
+## Structured orchestration metrics
+
+Create one `PrometheusOrchestrationMetrics` instance per process that hosts
+structured planning. Pass it through the shared `ValueMetricsPort` using
+`StructuredPlanningOrchestrator(metrics=metrics, ...)` or
+`GenerationGraphExtensions(orchestration_metrics=metrics, ...)`. When the host
+also calls `resume_generation_orchestration`, pass
+`stage_metrics=StageMetrics(metrics)` on that call.
+
+`StageMetrics` pairs the sink with the monotonic clock that times stage
+attempts. Each entry point takes its clock from a separate seam: the service
+path uses `StructuredPlanningOrchestrator.clock`, the graph path uses
+`GenerationGraphExtensions.stage_clock`, and resume uses the clock carried by
+its `stage_metrics` argument. The execute stage shares its clock with action
+timing, so a deterministic clock controls both the reported stage duration and
+the action-duration log fields. Supply an explicit clock on those seams when a
+host or test needs deterministic timings.
+
+```python
+from episodic.orchestration import StageMetrics
+from episodic.orchestration.prometheus import PrometheusOrchestrationMetrics
+from episodic.orchestration.prometheus_asgi import create_scrape_app
+
+metrics = PrometheusOrchestrationMetrics()
+stage_metrics = StageMetrics(metrics)
+scrape_app = create_scrape_app(metrics)
+```
+
+Serve `scrape_app` using an ASGI server in the same process as the instrumented
+workflow. For example, a host can expose the app on port 9108 on a private
+interface reachable by Prometheus. The scrape listener has no authentication.
+Configure a target for each process that records metrics, including processes
+that handle checkpoint resume. Each process resets its series on restart.
+
+```yaml
+scrape_configs:
+  - job_name: episodic-orchestration
+    metrics_path: /metrics
+    static_configs:
+      - targets: [orchestration-worker:9108]
+```
+
+| Metric                                          | Type                       | Labels and limits                                                                                                                          |
+| ----------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `episodic_orchestration_stage_duration_seconds` | Summary (`_count`, `_sum`) | `stage` is `plan`, `execute`, `finish`, `suspend`, or `resume`.                                                                            |
+| `episodic_orchestration_stage_failures_total`   | Counter                    | Same five stages.                                                                                                                          |
+| `episodic_orchestration_tokens_total`           | Counter                    | `stage` is `plan`, `execute`, or `resume`. `direction` is `input` or `output`.                                                             |
+| `episodic_orchestration_tool_executions_total`  | Counter                    | `action_kind` is a supported `ActionKind` (currently `generate_show_notes` or `generate_guest_bios`). `outcome` is `success` or `failure`. |
+
+The current schema exposes 25 series per process. Labels come from fixed
+vocabularies and exclude identifiers, model names, exception text, and request
+content. Stage metrics count attempts, including retries. Cancellation
+contributes elapsed stage time. The failure counter counts ordinary exceptions.
+Tool outcomes record returns and ordinary exceptions from the local executor.
+Resume measures receipt of the external result and reports its usage. Token
+counters accumulate reported usage as each result arrives, including results
+from attempts that later fail. Missing usage produces no increment.
+
+Add a Prometheus rule file to `rule_files` and choose a threshold for the
+expected workload. For example, to alert when a stage fails more than three
+times within ten minutes for five consecutive minutes:
+
+```yaml
+groups:
+  - name: episodic-orchestration
+    rules:
+      - alert: EpisodicOrchestrationStageFailures
+        expr: >-
+          sum by (stage) (increase(episodic_orchestration_stage_failures_total[10m]))
+          > 3
+        for: 5m
+        annotations:
+          summary: "Repeated failures in orchestration stage {{ $labels.stage }}"
+```
+
+Use `up{job="episodic-orchestration"}` to check scrape health. For average
+stage latency, divide the rate of the duration summary's `_sum` by the rate of
+its `_count`, aggregating each by `stage`. Cluster-wide Prometheus and
+collector deployment are tracked separately in the roadmap.
+
+To smoke-test the target, request `GET /metrics` before running a workflow and
+check that all four families have `HELP`, `TYPE`, and zero-valued samples. Run
+a successful plan with a tool and one that raises from the executor. Scrape
+again and check the stage counts, the reported token totals, the tool success
+and failure counters, and the execute-stage failure counter.
+
 ## Observability port abstractions
 
 Three canonical observability ports live in the `episodic/observability/`
@@ -1441,10 +1527,12 @@ The enforced groups are:
   `episodic.orchestration._graph_protocols`,
   `episodic.orchestration._graph_state`,
   `episodic.orchestration._content_graph_nodes`,
-  `episodic.orchestration._content_graph_state`, and
-  `episodic.orchestration._usage`. This group may depend on the
-  `orchestration_checkpoint` DTO group and `domain_ports`, and must be ordered
-  before the broader `orchestration` group.
+  `episodic.orchestration._content_graph_state`,
+  `episodic.orchestration._usage`, and `episodic.orchestration._metrics`, which
+  defines the bounded stage, token-direction, and tool-outcome label
+  vocabularies shared by both orchestration paths and the Prometheus adapter.
+  This group may depend on the `orchestration_checkpoint` DTO group and
+  `domain_ports`, and must be ordered before the broader `orchestration` group.
 - `orchestration_checkpoint`: `episodic.orchestration._dto`,
   `episodic.orchestration._action_result_dto`,
   `episodic.orchestration._result_dto`,
