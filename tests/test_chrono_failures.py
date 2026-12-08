@@ -140,7 +140,7 @@ def test_chrono_estimator_bounds_input_derived_error_class_names(
     request = ChronoEvaluationRequest(
         script_tei_xml=_tei_document("<sp><p>Hello there.</p></sp>")
     )
-    errors: list[tuple[str, tuple[object, ...]]] = []
+    errors: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
 
     def capture_error(
         logger: object,
@@ -148,9 +148,9 @@ def test_chrono_estimator_bounds_input_derived_error_class_names(
         *args: object,
         **kwargs: object,
     ) -> None:
-        """Record the raw error message and arguments for assertions."""
-        del logger, kwargs
-        errors.append((msg, args))
+        """Record the raw error message, arguments, and keyword arguments."""
+        del logger
+        errors.append((msg, args, kwargs))
 
     dynamic_error = type("HostSecretDialogueFragmentError", (RuntimeError,), {})
 
@@ -181,8 +181,9 @@ def test_chrono_estimator_bounds_input_derived_error_class_names(
         (
             "Chrono estimation failed; input_character_count=%s; error_type=%s",
             (len(request.script_tei_xml), "runtime_error"),
+            {},
         )
-    ], "the estimator log must use the bounded category"
+    ], "the estimator log must use the bounded category without exception context"
     assert "HostSecretDialogueFragmentError" not in repr(errors), (
         "the input-derived class name must not reach the log"
     )
