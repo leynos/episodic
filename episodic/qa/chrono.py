@@ -9,7 +9,7 @@ operational reporting.
 Main entry points:
 
 - ``ChronoEvaluationRequest``: Input contract containing the TEI XML script to
-  evaluate.
+  evaluate, limited to ``MAX_SCRIPT_TEI_XML_CHARS`` characters.
 - ``ChronoRuntimeEstimator``: Primary estimator class. Call
   ``estimator.estimate(request)`` for synchronous domain use or
   ``await estimator.evaluate(request)`` when invoking through orchestration
@@ -37,7 +37,13 @@ import typing as typ
 
 import tei_rapporteur as _tei
 
-from episodic.logging import format_log_event, get_logger, log_debug, log_warning
+from episodic.logging import (
+    format_log_event,
+    get_logger,
+    log_debug,
+    log_error,
+    log_warning,
+)
 from episodic.metrics_ports import BoundedMetricsPort, NoopBoundedMetrics
 from episodic.observability import MonotonicClockPort, PerfCounterClock
 
@@ -49,6 +55,55 @@ _DEFAULT_ESTIMATOR_VERSION = "1"
 _DEFAULT_WORDS_PER_MINUTE = 150
 _METRIC_EVALUATIONS = "chrono.runtime_estimator.evaluations"
 _METRIC_LATENCY_MS = "chrono.runtime_estimator.latency_ms"
+
+# Defence-in-depth ceiling for caller-supplied TEI. The limit is roughly 37
+# hours of speech at the default 150 words per minute and six characters per
+# word, so it accommodates realistic scripts while bounding allocation.
+MAX_SCRIPT_TEI_XML_CHARS = 2_000_000
+
+_VALUE_ERROR_CATEGORY = "value_error"
+_ERROR_CATEGORY_RULES: tuple[tuple[type[BaseException], str], ...] = (
+    (TimeoutError, "timeout_error"),
+    (ValueError, _VALUE_ERROR_CATEGORY),
+    (TypeError, "type_error"),
+    (KeyError, "key_error"),
+    (OSError, "os_error"),
+    (RuntimeError, "runtime_error"),
+)
+_DEFAULT_ERROR_CATEGORY = "unexpected_error"
+
+
+def classify_chrono_error(exc: BaseException) -> str:
+    """Return a bounded failure category for Chrono logging and metrics.
+
+    Exception class names are caller-influenced for injected evaluators, so
+    they must not become unbounded metric labels or log fields. This helper
+    maps the common exception families to a fixed vocabulary and falls back to
+    ``unexpected_error``.
+
+    Parameters
+    ----------
+    exc : BaseException
+        Exception raised at a Chrono boundary.
+
+    Returns
+    -------
+    str
+        One of ``value_error``, ``type_error``, ``timeout_error``,
+        ``key_error``, ``os_error``, ``runtime_error``, or
+        ``unexpected_error``.
+
+    Examples
+    --------
+    >>> classify_chrono_error(ValueError("bad input"))
+    'value_error'
+    >>> classify_chrono_error(RuntimeError("boom"))
+    'runtime_error'
+    """
+    for exc_type, category in _ERROR_CATEGORY_RULES:
+        if isinstance(exc, exc_type):
+            return category
+    return _DEFAULT_ERROR_CATEGORY
 
 
 class ChronoMetricsPort(BoundedMetricsPort, typ.Protocol):
@@ -98,13 +153,30 @@ class ChronoEvaluationRequest:
 
     The estimator delegates TEI parsing and spoken-text extraction to
     tei-rapporteur, then applies Chrono's local word-count heuristic.
+
+    Parameters
+    ----------
+    script_tei_xml : str
+        Complete TEI P5 document. The payload must be non-empty and no longer
+        than :data:`MAX_SCRIPT_TEI_XML_CHARS` characters; the size check runs
+        before parsing so an oversized payload is rejected without reaching the
+        parser.
     """
 
     script_tei_xml: str
 
     def __post_init__(self) -> None:
-        """Reject blank TEI payloads."""
-        _ensure_non_empty_string(self.script_tei_xml, "script_tei_xml")
+        """Reject blank or oversized TEI payloads."""
+        payload = self.script_tei_xml
+        # Check the O(1) size bound before stripping, so a huge payload is
+        # rejected without scanning it.
+        if len(payload) > MAX_SCRIPT_TEI_XML_CHARS:
+            msg = (
+                "script_tei_xml must not exceed "
+                f"{MAX_SCRIPT_TEI_XML_CHARS} characters; got {len(payload)}."
+            )
+            raise ValueError(msg)
+        _ensure_non_empty_string(payload, "script_tei_xml")
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -224,15 +296,21 @@ class ChronoRuntimeEstimator:
         started = self.clock.monotonic_seconds()
         try:
             spoken_text = _extract_spoken_text(request.script_tei_xml)
+            result = _estimate_runtime(
+                script_tei_xml=request.script_tei_xml,
+                spoken_text=spoken_text,
+                config=self.config,
+            )
         except ValueError:
             self._record_validation_error(request, started=started)
             raise
-
-        result = _estimate_runtime(
-            script_tei_xml=request.script_tei_xml,
-            spoken_text=spoken_text,
-            config=self.config,
-        )
+        except Exception as exc:
+            self._record_failure(
+                request,
+                error_category=classify_chrono_error(exc),
+                started=started,
+            )
+            raise
         self._record_success(request, result=result, started=started)
         return result
 
@@ -277,13 +355,40 @@ class ChronoRuntimeEstimator:
         started: float,
     ) -> None:
         """Record validation-error side effects for the estimator boundary."""
-        labels = {"outcome": "error", "error_type": "ValueError"}
+        # Keep the stable error category; parser diagnostics can include markup.
         log_warning(
             _log,
-            "Chrono TEI validation failed; input_character_count=%s",
+            "Chrono TEI validation failed; input_character_count=%s; error_type=%s",
             len(request.script_tei_xml),
-            exc_info=True,
+            _VALUE_ERROR_CATEGORY,
         )
+        self._record_error_metrics(
+            error_category=_VALUE_ERROR_CATEGORY,
+            started=started,
+        )
+
+    def _record_failure(
+        self,
+        request: ChronoEvaluationRequest,
+        *,
+        error_category: str,
+        started: float,
+    ) -> None:
+        """Record bounded metrics for unexpected estimator failures."""
+        log_error(
+            _log,
+            "Chrono estimation failed; input_character_count=%s; error_type=%s",
+            len(request.script_tei_xml),
+            error_category,
+        )
+        self._record_error_metrics(
+            error_category=error_category,
+            started=started,
+        )
+
+    def _record_error_metrics(self, *, error_category: str, started: float) -> None:
+        """Record bounded error counter and latency metrics."""
+        labels = {"outcome": "error", "error_type": error_category}
         self.metrics.increment_counter(_METRIC_EVALUATIONS, labels=labels)
         self.metrics.observe_latency_ms(
             _METRIC_LATENCY_MS,

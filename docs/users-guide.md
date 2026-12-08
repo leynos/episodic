@@ -828,7 +828,18 @@ require a live RabbitMQ broker.
   LLM (Large Language Model) and does not add provider usage charges. Duration
   estimates round up to the next whole second using integer arithmetic, so any
   non-empty spoken script receives at least a one-second estimate even when a
-  custom words-per-minute setting is extremely high.
+  custom words-per-minute setting is extremely high. Chrono rejects TEI
+  payloads longer than 2,000,000 characters when the request is constructed,
+  before parsing, so an oversized script never reaches the parser. Failure logs
+  record the input length and a bounded error category, never the script
+  content or exception text. When a host supplies a `ChronoMetricsPort`, Chrono
+  emits its `chrono.runtime_estimator.evaluations` counter and
+  `chrono.runtime_estimator.latency_ms` observation with `outcome` (`success` or
+  `error`) and, on failure, one of the bounded `error_type` categories:
+  `value_error`, `type_error`, `timeout_error`, `key_error`, `os_error`,
+  `runtime_error`, or `unexpected_error`. Labels never include script content,
+  exception messages, or caller-defined class names. The default no-op sink
+  emits nothing unless a host wires metrics.
 - Retrieving recorded QA results over REST.
   `GET /v1/episodes/{episode_id}/qa-evaluations` lists one episode's
   evaluations, filtered by `evaluator` and `compliance_status` and paginated

@@ -26,11 +26,12 @@ import typing as typ
 
 from langgraph.graph import END, START, StateGraph
 
-from episodic.logging import format_log_event, get_logger, log_error, log_exception
+from episodic.logging import format_log_event, get_logger, log_error
 
-from .chrono import (  # ruff: ignore[typing-only-first-party-import]  # LangGraph evaluates state annotations at runtime.
+from .chrono import (
     ChronoEvaluationRequest,
     ChronoRuntimeEstimate,
+    classify_chrono_error,
 )
 
 _log = get_logger(__name__)
@@ -80,13 +81,15 @@ def build_chrono_graph(
             raise KeyError(msg)
         try:
             result = await evaluator.evaluate(state.chrono_request)
-        except Exception:
-            log_exception(
+        except Exception as exc:
+            # Keep the stable category; exception text may carry input fragments.
+            log_error(
                 _log,
                 "%s",
                 format_log_event(
                     "chrono_graph_evaluation_failed",
                     input_character_count=len(state.chrono_request.script_tei_xml),
+                    error_type=classify_chrono_error(exc),
                 ),
             )
             raise

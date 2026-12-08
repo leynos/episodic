@@ -210,6 +210,11 @@ XML and unsupported TEI body markup.
 - [x] (2026-05-17 00:00Z) Replaced Chrono's floating-point ceiling expression
   with integer-only arithmetic, added an automated `pytest.mark.crosshair`
   subprocess gate, and added `make crosshair` for CI and local verification.
+- [x] (2026-12-07) Completed the issue #85 security and privacy review:
+  documented that `tei-rapporteur`/`quick-xml` replaces `ElementTree`, kept
+  parser and evaluator exception text out of Chrono failure logs, added the
+  `MAX_SCRIPT_TEI_XML_CHARS` request-size guard with boundary and redaction
+  tests, and recorded the residual `quick-xml` RUSTSEC-2026-0194 follow-up.
 
 Follow-on roadmap entry: close ADR-006 by accepting or revising the spoken-text
 semantics, then update documentation if the accepted semantics change Chrono's
@@ -279,6 +284,14 @@ supported inputs.
   with valid TEI fixtures for each form. Impact: using this higher-level API
   better preserves the ADR-required semantics than hand-selecting only the
   event variants currently visible in `iter_parse(...)`.
+
+- Observation: issue #85 describes Chrono as parsing TEI through
+  `xml.etree.ElementTree`, but Stage K had already replaced that path with
+  `tei-rapporteur`. Evidence: `episodic/qa/chrono.py` imports only
+  `tei_rapporteur` and has no `ElementTree` import, and the Stage K progress
+  entries above record the migration. Impact: the review examined the Rust
+  parser's entity and DTD behaviour instead of adding `defusedxml` for a Python
+  parser that no longer exists.
 
 ## Decision Log
 
@@ -357,6 +370,76 @@ supported inputs.
   generated word counts, and the verification command should be reproducible as
   a normal gate rather than only documented as a manual instruction.
   Date/Author: 2026-05-17 / Codex.
+
+- Decision (#85, 2026-12-03): keep TEI parsing in `tei-rapporteur`. The
+  pinned spoken-text reader ignores document type declarations and resolves
+  references through its own entity resolver. Chrono has no Python XML parser
+  to replace with `defusedxml`. Estimator warnings and graph error logs record
+  the input length without attaching parser or evaluator exceptions, which can
+  contain input fragments. Callers continue to receive validation errors. Defer
+  a Chrono-specific size ceiling until a production caller is wired. That
+  caller must bound the accepted TEI size before parsing, based on the script
+  transport and generation limits. Chrono currently exposes an in-process
+  evaluator and a standalone graph seam.
+
+- Decision: keep XML parsing in `tei-rapporteur` and do not add `defusedxml`.
+  Rationale: Stage K removed Python `xml.etree.ElementTree` from Chrono, so no
+  Python XML parser remains to harden. The pinned `tei-rapporteur` reader uses
+  `quick-xml` 0.39.2 and ignores document type declarations; its spoken-text
+  walk resolves only the five predefined XML entities and numeric character
+  references, rejecting every other entity reference. Malicious DTD entity
+  declarations therefore cannot expand, external entities are never fetched,
+  and parse failures surface as `ValueError` with no raw-text fallback. Two
+  `quick-xml` advisories still apply to the pinned 0.39.2 line:
+  RUSTSEC-2026-0194 (quadratic duplicate-attribute checking) and
+  RUSTSEC-2026-0195 (unbounded `NsReader` namespace allocation), both patched in
+  `quick-xml >= 0.41.0`. Chrono reaches only the plain `Reader` path, so 0195
+  does not apply; 0194 does, through attribute iteration inside
+  `tei-rapporteur`. The request-size ceiling bounds the worst case, and the
+  follow-up is to bump `tei-rapporteur` to a `quick-xml >= 0.41.0` revision
+  when upstream publishes one; upstream HEAD still pinned 0.40.0 on 2026-12-04.
+  This review was triggered by issue #85. Date/Author: 2026-12-07 / Claude Code.
+
+- Decision: keep raw TEI payload content out of Chrono logs. Rationale:
+  estimator validation failures remain at WARNING and graph failures remain at
+  ERROR, but both record only scalar metadata (`input_character_count`,
+  `has_chrono_result`, and a bounded `error_type`) and do not attach parser or
+  evaluator exceptions, whose messages can embed input fragments. Callers still
+  receive the original `ValueError`, and Chrono has no plain-text fallback
+  triggered by `ParseError` or any other parser error; malformed input is
+  rejected rather than counted or persisted. Operators can diagnose failures
+  from the log level, event name, bounded error category, and input size
+  without exposing dialogue to log storage. This matches the existing
+  `StructuredLogTracer` allow-list policy documented in
+  `docs/developers-guide.md`. The pinned parser also emits DEBUG `tracing`
+  events carrying error text and element names. Episodic never calls
+  `femtologging.setup_rust_tracing()` or installs a Rust tracing subscriber, so
+  those events are discarded in this process; a deployment that installs a
+  global subscriber must route or redact them. Date/Author: 2026-12-07 / Claude
+  Code.
+
+- Decision: enforce `MAX_SCRIPT_TEI_XML_CHARS` (2,000,000 characters) when
+  constructing `ChronoEvaluationRequest`, superseding the 2026-12-03 deferral
+  of a Chrono-specific size ceiling. Rationale: the ceiling rejects an
+  oversized payload before it reaches the parser, as defence-in-depth against
+  resource exhaustion. Two million characters is roughly 37 hours of speech at
+  the default 150 words per minute and six characters per word, so realistic
+  multi-hour scripts pass. Rejection reports the field name, limit, and
+  observed length without including payload content. Date/Author: 2026-12-07 /
+  Claude Code.
+
+- Decision: record bounded metrics for unexpected Chrono estimation failures and
+  defer a counter for oversized-payload rejections. Rationale: `estimate()`
+  records `outcome=error` and a bounded error category in `error_type` for
+  non-`ValueError` failures before re-raising, so operators see a failure
+  signal without payload content. `classify_chrono_error` maps exception
+  families to a fixed vocabulary with an `unexpected_error` fallback, so
+  injected evaluators cannot create unbounded labels or leak class names into
+  logs. The request-size guard runs in `ChronoEvaluationRequest.__post_init__`,
+  a pure contract boundary with no metrics sink; adding one would couple the
+  request contract to observability. The rejection raises `ValueError` at the
+  caller, and caller-side metrics can count it. Date/Author: 2026-12-08 /
+  Claude Code.
 
 ## Outcomes & Retrospective
 
@@ -730,7 +813,7 @@ leta show build_pedante_graph -n 20
 Add fail-first tests:
 
 ```bash
-uv run pytest tests/test_chrono.py tests/test_chrono_properties.py
+uv run pytest tests/test_chrono.py tests/test_chrono_failures.py tests/test_chrono_properties.py
 uv run pytest tests/test_chrono_langgraph.py
 uv run pytest-bdd tests/features/chrono.feature
 ```
@@ -744,7 +827,7 @@ ModuleNotFoundError: No module named 'episodic.qa.chrono'
 Implement the feature and rerun focused tests:
 
 ```bash
-uv run pytest tests/test_chrono.py tests/test_chrono_properties.py
+uv run pytest tests/test_chrono.py tests/test_chrono_failures.py tests/test_chrono_properties.py
 uv run pytest tests/test_chrono_langgraph.py
 uv run pytest-bdd tests/features/chrono.feature
 ```
@@ -804,7 +887,7 @@ For the follow-on strict TEI P5 roadmap item, after ADR-006 is accepted,
 enforce the accepted strict contract and run focused validation:
 
 ```bash
-uv run pytest tests/test_chrono.py tests/test_chrono_properties.py
+uv run pytest tests/test_chrono.py tests/test_chrono_failures.py tests/test_chrono_properties.py
 uv run pytest tests/test_chrono_langgraph.py tests/steps/test_chrono_steps.py
 ```
 

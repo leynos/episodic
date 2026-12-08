@@ -1945,10 +1945,17 @@ Pedante and Chrono are implemented in the `episodic/qa/` package.
   clock boundary reuses `MonotonicClockPort` from `episodic/observability/`
   rather than declaring a parallel hierarchy. The module delegates TEI P5
   parsing and spoken-text extraction to `tei-rapporteur`; it must not add a
-  separate XML parser or local TEI traversal path.
+  separate XML parser or local TEI traversal path. `ChronoEvaluationRequest`
+  rejects blank payloads and payloads longer than `MAX_SCRIPT_TEI_XML_CHARS`
+  (2,000,000 characters) at construction, before parsing; see
+  [ADR 006](adrs/adr-0006-chrono-spoken-text-semantics.md).
 - `episodic/qa/chrono_langgraph.py` contains the in-process LangGraph seam for
   running Chrono as a QA graph node without attaching Large Language Model
   (LLM) usage metadata.
+- `tests/test_chrono.py` covers the request-size boundary and payload
+  redaction; `tests/test_chrono_failures.py` covers failure logs and bounded
+  error metrics; `tests/test_chrono_langgraph.py` asserts that failure logs
+  omit evaluator exception text.
 
 ### Pedante maintainer rules
 
@@ -1984,6 +1991,25 @@ Pedante and Chrono are implemented in the `episodic/qa/` package.
   changing the word-count, words-per-minute, or ceiling-rounding policy. Kani
   and Verus are Rust verification tools and are not applicable to this Python
   module.
+- Treat `MAX_SCRIPT_TEI_XML_CHARS` (2,000,000) as the public input-size bound.
+  `ChronoEvaluationRequest.__post_init__` rejects oversized payloads with
+  `ValueError` before parsing; the bound is checked before stripping. Change
+  the bound only through an ADR change, and link
+  [ADR 006](adrs/adr-0006-chrono-spoken-text-semantics.md).
+- Chrono failure logs must record only `input_character_count`, `error_type`,
+  and boolean context. Use `classify_chrono_error` for every failure label; it
+  maps exception families to `value_error`, `type_error`, `timeout_error`,
+  `key_error`, `os_error`, `runtime_error`, or `unexpected_error`. Unexpected
+  estimator failures also record the `chrono.runtime_estimator.evaluations`
+  counter and `chrono.runtime_estimator.latency_ms` observation with the same
+  bounded category; the default no-op sink emits nothing. Validation failures
+  log at WARNING and graph failures at ERROR; neither may attach parser or
+  evaluator exception text or raw TEI fragments.
+- The pinned `tei-rapporteur` parser emits DEBUG Rust `tracing` events carrying
+  input-derived fields. Episodic installs no Rust tracing subscriber; a
+  deployment that adds one must route or redact those events. See
+  [ADR 006](adrs/adr-0006-chrono-spoken-text-semantics.md) and the
+  [Chrono ExecPlan](execplans/2-2-6-chrono-runtime-estimator.md).
 
 ### QA artefact persistence
 
@@ -2074,7 +2100,9 @@ Maintainer rules:
   `response_template` paths are resolved relative to the template root. For
   example, use `pedante/response.json.j2`, not
   `templates/pedante/response.json.j2`.
-- Chrono unit tests live in `tests/test_chrono.py`. Its property tests live in
+- Chrono unit tests live in `tests/test_chrono.py`; failure-path and
+  observability tests live in `tests/test_chrono_failures.py` with shared fakes
+  in `tests/chrono_test_support.py`. Its property tests live in
   `tests/test_chrono_properties.py`, its graph seam tests live in
   `tests/test_chrono_langgraph.py`, and its behavioural scenario lives in
   `tests/features/chrono.feature` with steps in

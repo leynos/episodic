@@ -15,6 +15,7 @@ from .chrono import (
     ChronoMetricsPort,
     ChronoRuntimeEstimate,
     ChronoRuntimeEstimator,
+    classify_chrono_error,
 )
 from .pedante import (
     ClaimKind,
@@ -47,4 +48,5 @@ __all__: list[str] = [
     "PedanteResponseFormatError",
     "PedanteSourcePacket",
     "SupportLevel",
+    "classify_chrono_error",
 ]
