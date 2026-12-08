@@ -176,7 +176,7 @@ async def test_chrono_node_logs_evaluation_failure(
         {
             "event": "chrono_graph_evaluation_failed",
             "input_character_count": len(request.script_tei_xml),
-            "error_type": "ValueError",
+            "error_type": "value_error",
         },
         sort_keys=True,
     )
@@ -190,6 +190,38 @@ async def test_chrono_node_logs_evaluation_failure(
     assert errors == expected_errors, "Log the failure without evaluator exception text"
     assert "bad TEI" not in repr(errors), (
         "the graph failure log must not include evaluator exception text"
+    )
+
+
+@pytest.mark.asyncio
+async def test_chrono_node_bounds_input_derived_error_class_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use a bounded category when an evaluator class name is input-derived."""
+    dynamic_error = type("HostSecretDialogueFragmentError", (RuntimeError,), {})
+    graph = build_chrono_graph(_FailingChronoEvaluator(dynamic_error("boom")))
+    request = _request()
+    errors = _capture_log_calls(monkeypatch)
+    with pytest.raises(dynamic_error):
+        await graph.ainvoke(ChronoGraphState(chrono_request=request))
+
+    expected_error_event = json.dumps(
+        {
+            "event": "chrono_graph_evaluation_failed",
+            "input_character_count": len(request.script_tei_xml),
+            "error_type": "runtime_error",
+        },
+        sort_keys=True,
+    )
+    assert errors == [
+        (
+            "%s",
+            (expected_error_event,),
+            {},
+        )
+    ], "the graph log must use the bounded error category"
+    assert "HostSecretDialogueFragmentError" not in repr(errors), (
+        "the input-derived class name must not reach the log"
     )
 
 

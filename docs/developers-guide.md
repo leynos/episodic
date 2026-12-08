@@ -1996,9 +1996,11 @@ Pedante and Chrono are implemented in the `episodic/qa/` package.
   the bound only through an ADR change, and link
   [ADR 006](adrs/adr-0006-chrono-spoken-text-semantics.md).
 - Chrono failure logs must record only `input_character_count`, `error_type`,
-  and boolean context. Validation failures log at WARNING and graph failures at
-  ERROR; neither may attach parser or evaluator exception text or raw TEI
-  fragments.
+  and boolean context. Use `classify_chrono_error` for every failure label; it
+  maps exception families to `value_error`, `type_error`, `timeout_error`,
+  `key_error`, `os_error`, `runtime_error`, or `unexpected_error`. Validation
+  failures log at WARNING and graph failures at ERROR; neither may attach
+  parser or evaluator exception text or raw TEI fragments.
 - The pinned `tei-rapporteur` parser emits DEBUG Rust `tracing` events carrying
   input-derived fields. Episodic installs no Rust tracing subscriber; a
   deployment that adds one must route or redact those events. See

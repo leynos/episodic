@@ -61,6 +61,50 @@ _METRIC_LATENCY_MS = "chrono.runtime_estimator.latency_ms"
 # word, so it accommodates realistic scripts while bounding allocation.
 MAX_SCRIPT_TEI_XML_CHARS = 2_000_000
 
+_VALUE_ERROR_CATEGORY = "value_error"
+_ERROR_CATEGORY_RULES: tuple[tuple[type[BaseException], str], ...] = (
+    (TimeoutError, "timeout_error"),
+    (ValueError, _VALUE_ERROR_CATEGORY),
+    (TypeError, "type_error"),
+    (KeyError, "key_error"),
+    (OSError, "os_error"),
+    (RuntimeError, "runtime_error"),
+)
+_DEFAULT_ERROR_CATEGORY = "unexpected_error"
+
+
+def classify_chrono_error(exc: BaseException) -> str:
+    """Return a bounded failure category for Chrono logging and metrics.
+
+    Exception class names are caller-influenced for injected evaluators, so
+    they must not become unbounded metric labels or log fields. This helper
+    maps the common exception families to a fixed vocabulary and falls back to
+    ``unexpected_error``.
+
+    Parameters
+    ----------
+    exc : BaseException
+        Exception raised at a Chrono boundary.
+
+    Returns
+    -------
+    str
+        One of ``value_error``, ``type_error``, ``timeout_error``,
+        ``key_error``, ``os_error``, ``runtime_error``, or
+        ``unexpected_error``.
+
+    Examples
+    --------
+    >>> classify_chrono_error(ValueError("bad input"))
+    'value_error'
+    >>> classify_chrono_error(RuntimeError("boom"))
+    'runtime_error'
+    """
+    for exc_type, category in _ERROR_CATEGORY_RULES:
+        if isinstance(exc, exc_type):
+            return category
+    return _DEFAULT_ERROR_CATEGORY
+
 
 class ChronoMetricsPort(BoundedMetricsPort, typ.Protocol):
     """Bounded-cardinality metrics sink for Chrono runtime estimation.
@@ -263,7 +307,7 @@ class ChronoRuntimeEstimator:
         except Exception as exc:
             self._record_failure(
                 request,
-                error_type=type(exc).__name__,
+                error_category=classify_chrono_error(exc),
                 started=started,
             )
             raise
@@ -316,15 +360,18 @@ class ChronoRuntimeEstimator:
             _log,
             "Chrono TEI validation failed; input_character_count=%s; error_type=%s",
             len(request.script_tei_xml),
-            "ValueError",
+            _VALUE_ERROR_CATEGORY,
         )
-        self._record_error_metrics(error_type="ValueError", started=started)
+        self._record_error_metrics(
+            error_category=_VALUE_ERROR_CATEGORY,
+            started=started,
+        )
 
     def _record_failure(
         self,
         request: ChronoEvaluationRequest,
         *,
-        error_type: str,
+        error_category: str,
         started: float,
     ) -> None:
         """Record bounded metrics for unexpected estimator failures."""
@@ -332,13 +379,16 @@ class ChronoRuntimeEstimator:
             _log,
             "Chrono estimation failed; input_character_count=%s; error_type=%s",
             len(request.script_tei_xml),
-            error_type,
+            error_category,
         )
-        self._record_error_metrics(error_type=error_type, started=started)
+        self._record_error_metrics(
+            error_category=error_category,
+            started=started,
+        )
 
-    def _record_error_metrics(self, *, error_type: str, started: float) -> None:
+    def _record_error_metrics(self, *, error_category: str, started: float) -> None:
         """Record bounded error counter and latency metrics."""
-        labels = {"outcome": "error", "error_type": error_type}
+        labels = {"outcome": "error", "error_type": error_category}
         self.metrics.increment_counter(_METRIC_EVALUATIONS, labels=labels)
         self.metrics.observe_latency_ms(
             _METRIC_LATENCY_MS,

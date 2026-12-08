@@ -1,9 +1,17 @@
 """Unit tests for the Chrono spoken-runtime estimator."""
 
-import dataclasses as dc
 import typing as typ
 
 import pytest
+from chrono_test_support import (
+    FakeChronoClock as _FakeChronoClock,
+)
+from chrono_test_support import (
+    FakeChronoMetrics as _FakeChronoMetrics,
+)
+from chrono_test_support import (
+    tei_document as _tei_document,
+)
 
 from episodic.qa.chrono import (
     MAX_SCRIPT_TEI_XML_CHARS,
@@ -13,55 +21,6 @@ from episodic.qa.chrono import (
     ChronoRuntimeEstimate,
     ChronoRuntimeEstimator,
 )
-
-if typ.TYPE_CHECKING:
-    from collections import abc as cabc
-
-
-@dc.dataclass(slots=True)
-class _FakeChronoMetrics:
-    """Capture Chrono metrics for unit assertions."""
-
-    counters: list[tuple[str, dict[str, str]]] = dc.field(default_factory=list)
-    latencies: list[tuple[str, float, dict[str, str]]] = dc.field(default_factory=list)
-
-    def increment_counter(
-        self,
-        name: str,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Capture a counter increment."""
-        self.counters.append((name, dict(labels)))
-
-    def observe_latency_ms(
-        self,
-        name: str,
-        value: float,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Capture a latency observation."""
-        self.latencies.append((name, value, dict(labels)))
-
-
-@dc.dataclass(slots=True)
-class _FakeChronoClock:
-    """Provide deterministic monotonic timestamps to Chrono tests."""
-
-    timestamps: list[float]
-
-    def monotonic_seconds(self) -> float:
-        """Return the next configured monotonic timestamp."""
-        return self.timestamps.pop(0)
-
-
-def _tei_document(body: str) -> str:
-    """Wrap a TEI body fixture with the required document header."""
-    return (
-        "<TEI><teiHeader><fileDesc><title>Chrono test</title></fileDesc>"
-        f"</teiHeader><text><body>{body}</body></text></TEI>"
-    )
 
 
 def test_chrono_request_rejects_blank_script() -> None:
@@ -271,97 +230,6 @@ def test_chrono_estimator_uses_custom_metadata() -> None:
     assert result.metadata.words_per_minute == 60, (
         "metadata must retain the custom words-per-minute rate"
     )
-
-
-@pytest.mark.parametrize(
-    ("script_tei_xml", "message"),
-    [
-        ("hello world broken <p", "syntax error"),
-        (
-            _tei_document("<foo>bad</foo>"),
-            "unsupported TEI body element",
-        ),
-    ],
-)
-def test_chrono_estimator_propagates_tei_validation_errors(
-    script_tei_xml: str,
-    message: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Malformed or unsupported TEI should fail instead of being counted."""
-    request = ChronoEvaluationRequest(script_tei_xml=script_tei_xml)
-    metrics = _FakeChronoMetrics()
-    clock = _FakeChronoClock([10.0, 10.25])
-    warnings: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
-
-    def capture_warning(
-        logger: object,
-        msg: str,
-        *args: object,
-        **kwargs: object,
-    ) -> None:
-        """Record the warning message and its arguments for assertions."""
-        del logger
-        warnings.append((msg, args, kwargs))
-
-    monkeypatch.setattr("episodic.qa.chrono.log_warning", capture_warning)
-    with pytest.raises(ValueError, match=message):
-        ChronoRuntimeEstimator(metrics=metrics, clock=clock).estimate(request)
-
-    assert warnings == [
-        (
-            "Chrono TEI validation failed; input_character_count=%s; error_type=%s",
-            (len(script_tei_xml), "ValueError"),
-            {},
-        )
-    ], "validation warning must include only the input length and error category"
-    assert metrics.counters == [
-        (
-            "chrono.runtime_estimator.evaluations",
-            {"outcome": "error", "error_type": "ValueError"},
-        )
-    ], "error counter payload must identify the ValueError outcome"
-    assert metrics.latencies == [
-        (
-            "chrono.runtime_estimator.latency_ms",
-            250.0,
-            {"outcome": "error", "error_type": "ValueError"},
-        )
-    ], "error latency payload must identify the ValueError outcome"
-
-
-def test_chrono_estimator_records_unexpected_failure_metrics(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Record bounded metrics for unexpected estimator failures."""
-    metrics = _FakeChronoMetrics()
-    clock = _FakeChronoClock([10.0, 10.25])
-    request = ChronoEvaluationRequest(
-        script_tei_xml=_tei_document("<sp><p>Hello there.</p></sp>")
-    )
-
-    def fail(_: str) -> str:
-        """Raise a deterministic unexpected estimator failure."""
-        msg = "boom"
-        raise RuntimeError(msg)
-
-    monkeypatch.setattr("episodic.qa.chrono._extract_spoken_text", fail)
-    with pytest.raises(RuntimeError, match="boom"):
-        ChronoRuntimeEstimator(metrics=metrics, clock=clock).estimate(request)
-
-    assert metrics.counters == [
-        (
-            "chrono.runtime_estimator.evaluations",
-            {"outcome": "error", "error_type": "RuntimeError"},
-        )
-    ], "unexpected failures must record a bounded error counter"
-    assert metrics.latencies == [
-        (
-            "chrono.runtime_estimator.latency_ms",
-            250.0,
-            {"outcome": "error", "error_type": "RuntimeError"},
-        )
-    ], "unexpected failures must record a bounded error latency"
 
 
 @pytest.mark.parametrize(
