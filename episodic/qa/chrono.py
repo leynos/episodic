@@ -300,11 +300,12 @@ class ChronoRuntimeEstimator:
     ) -> None:
         """Record validation-error side effects for the estimator boundary."""
         labels = {"outcome": "error", "error_type": "ValueError"}
-        # Parser diagnostics can include caller-supplied markup.
+        # Keep the stable error category; parser diagnostics can include markup.
         log_warning(
             _log,
-            "Chrono TEI validation failed; input_character_count=%s",
+            "Chrono TEI validation failed; input_character_count=%s; error_type=%s",
             len(request.script_tei_xml),
+            "ValueError",
         )
         self.metrics.increment_counter(_METRIC_EVALUATIONS, labels=labels)
         self.metrics.observe_latency_ms(

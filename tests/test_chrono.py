@@ -310,11 +310,11 @@ def test_chrono_estimator_propagates_tei_validation_errors(
 
     assert warnings == [
         (
-            "Chrono TEI validation failed; input_character_count=%s",
-            (len(script_tei_xml),),
+            "Chrono TEI validation failed; input_character_count=%s; error_type=%s",
+            (len(script_tei_xml), "ValueError"),
             {},
         )
-    ], "validation warning must include only the input length"
+    ], "validation warning must include only the input length and error category"
     assert metrics.counters == [
         (
             "chrono.runtime_estimator.evaluations",

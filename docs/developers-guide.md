@@ -1984,6 +1984,20 @@ Pedante and Chrono are implemented in the `episodic/qa/` package.
   changing the word-count, words-per-minute, or ceiling-rounding policy. Kani
   and Verus are Rust verification tools and are not applicable to this Python
   module.
+- Treat `MAX_SCRIPT_TEI_XML_CHARS` (2,000,000) as the public input-size bound.
+  `ChronoEvaluationRequest.__post_init__` rejects oversized payloads with
+  `ValueError` before parsing; the bound is checked before stripping. Change
+  the bound only through an ADR change, and link
+  [ADR 006](adrs/adr-0006-chrono-spoken-text-semantics.md).
+- Chrono failure logs must record only `input_character_count`, `error_type`,
+  and boolean context. Validation failures log at WARNING and graph failures at
+  ERROR; neither may attach parser or evaluator exception text or raw TEI
+  fragments.
+- The pinned `tei-rapporteur` parser emits DEBUG Rust `tracing` events carrying
+  input-derived fields. Episodic installs no Rust tracing subscriber; a
+  deployment that adds one must route or redact those events. See
+  [ADR 006](adrs/adr-0006-chrono-spoken-text-semantics.md) and the
+  [Chrono ExecPlan](execplans/2-2-6-chrono-runtime-estimator.md).
 
 ### QA artefact persistence
 

@@ -80,14 +80,15 @@ def build_chrono_graph(
             raise KeyError(msg)
         try:
             result = await evaluator.evaluate(state.chrono_request)
-        except Exception:
-            # Evaluator exceptions may carry input fragments.
+        except Exception as exc:
+            # Keep the stable category; exception text may carry input fragments.
             log_error(
                 _log,
                 "%s",
                 format_log_event(
                     "chrono_graph_evaluation_failed",
                     input_character_count=len(state.chrono_request.script_tei_xml),
+                    error_type=type(exc).__name__,
                 ),
             )
             raise

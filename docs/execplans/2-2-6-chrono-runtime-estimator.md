@@ -402,14 +402,15 @@ supported inputs.
 
 - Decision: keep raw TEI payload content out of Chrono logs. Rationale:
   estimator validation failures remain at WARNING and graph failures remain at
-  ERROR, but both record only scalar metadata (`input_character_count` and
-  `has_chrono_result`) and do not attach parser or evaluator exceptions, whose
-  messages can embed input fragments. Callers still receive the original
-  `ValueError`, and Chrono has no plain-text fallback triggered by `ParseError`
-  or any other parser error; malformed input is rejected rather than counted or
-  persisted. Operators can diagnose failures from the log level, event name,
-  and input size without exposing dialogue to log storage. This matches the
-  existing `StructuredLogTracer` allow-list policy documented in
+  ERROR, but both record only scalar metadata (`input_character_count`,
+  `has_chrono_result`, and a bounded `error_type`) and do not attach parser or
+  evaluator exceptions, whose messages can embed input fragments. Callers still
+  receive the original `ValueError`, and Chrono has no plain-text fallback
+  triggered by `ParseError` or any other parser error; malformed input is
+  rejected rather than counted or persisted. Operators can diagnose failures
+  from the log level, event name, bounded error category, and input size
+  without exposing dialogue to log storage. This matches the existing
+  `StructuredLogTracer` allow-list policy documented in
   `docs/developers-guide.md`. The pinned parser also emits DEBUG `tracing`
   events carrying error text and element names. Episodic never calls
   `femtologging.setup_rust_tracing()` or installs a Rust tracing subscriber, so

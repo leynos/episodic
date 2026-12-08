@@ -176,6 +176,7 @@ async def test_chrono_node_logs_evaluation_failure(
         {
             "event": "chrono_graph_evaluation_failed",
             "input_character_count": len(request.script_tei_xml),
+            "error_type": "ValueError",
         },
         sort_keys=True,
     )
@@ -187,6 +188,9 @@ async def test_chrono_node_logs_evaluation_failure(
         )
     ]
     assert errors == expected_errors, "Log the failure without evaluator exception text"
+    assert "bad TEI" not in repr(errors), (
+        "the graph failure log must not include evaluator exception text"
+    )
 
 
 @pytest.mark.asyncio

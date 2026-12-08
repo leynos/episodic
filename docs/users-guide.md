@@ -830,7 +830,9 @@ require a live RabbitMQ broker.
   non-empty spoken script receives at least a one-second estimate even when a
   custom words-per-minute setting is extremely high. Chrono rejects TEI
   payloads longer than 2,000,000 characters when the request is constructed,
-  before parsing, so an oversized script never reaches the parser.
+  before parsing, so an oversized script never reaches the parser. Failure logs
+  record the input length and a bounded error category, never the script
+  content or exception text.
 - Retrieving recorded QA results over REST.
   `GET /v1/episodes/{episode_id}/qa-evaluations` lists one episode's
   evaluations, filtered by `evaluator` and `compliance_status` and paginated
