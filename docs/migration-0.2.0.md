@@ -14,12 +14,12 @@ episode TEI.
 
 ## Impact at a glance
 
-| Priority           | Area               | What to do                                                                               |
-| ------------------ | ------------------ | ---------------------------------------------------------------------------------------- |
-| Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                    |
-| Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule. |
-| Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories.                                     |
-| Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                          |
+| Priority           | Area               | What to do                                                                                                                 |
+| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                                                      |
+| Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                   |
+| Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. |
+| Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                            |
 
 *Table 1: Obligations when moving to 0.2.0.*
 
