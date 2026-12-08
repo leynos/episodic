@@ -33,6 +33,7 @@ from episodic.generation.run_creation_errors import (
 )
 from episodic.generation.run_offers import (
     LaunchOutcomeObserver,
+    RunOfferAdmission,
     RunOfferRegistry,
     RunOfferSweeper,
     UnitOfWorkFactory,
@@ -46,6 +47,7 @@ __all__ = [
     "EpisodeRunCommandService",
     "LaunchOutcomeObserver",
     "RunCommandDependencies",
+    "RunOfferAdmission",
     "RunOfferRegistry",
     "RunOfferSweeper",
     "UnitOfWorkFactory",
@@ -67,10 +69,13 @@ class RunCommandDependencies:
     uuid_factory
         Identifier seam for a fresh run.
     offers
-        Offer registry shared by services in this process. A fresh registry is
-        created when omitted, so only explicitly shared instances deduplicate.
+        Offer registry shared by services in this process. Callers must supply
+        one so two services cannot silently use different registries.
     metrics
         Bounded metrics sink for launch-failure categories.
+    admission
+        Offer claim, release, and sweep collaborator. One is built from the
+        registry, unit-of-work factory, and metrics when omitted.
     sweeper
         Offer-capacity sweeper. One is built from the unit-of-work factory,
         registry, and metrics when omitted.
@@ -80,10 +85,11 @@ class RunCommandDependencies:
     """
 
     launcher: GenerationRunLauncher | None
+    offers: RunOfferRegistry
     clock: Clock = utc_now
     uuid_factory: UuidFactory = uuid7
-    offers: RunOfferRegistry | None = None
     metrics: MetricsPort | None = None
+    admission: RunOfferAdmission | None = None
     sweeper: RunOfferSweeper | None = None
     observer: LaunchOutcomeObserver | None = None
 
@@ -109,16 +115,17 @@ class EpisodeRunCommandService:
         self._uow_factory = uow_factory
         self._launcher = dependencies.launcher
         self._clock = dependencies.clock
-        self._offers = (
-            RunOfferRegistry() if dependencies.offers is None else dependencies.offers
-        )
         self._metrics = (
             NoopMetrics() if dependencies.metrics is None else dependencies.metrics
         )
         self._sweeper = dependencies.sweeper or RunOfferSweeper(
             uow_factory,
-            self._offers,
+            dependencies.offers,
             self._metrics,
+        )
+        self._admission = dependencies.admission or RunOfferAdmission(
+            dependencies.offers,
+            self._sweeper,
         )
         self._observer = dependencies.observer or LaunchOutcomeObserver(self._metrics)
         self._creation = EpisodeRunCreationService(
@@ -148,12 +155,12 @@ class EpisodeRunCommandService:
         """
         run = await self._creation.create_or_reuse(command)
         if run.status is not GenerationRunStatus.PENDING:
-            self._offers.release(run.id)
+            self._admission.registry.release(run.id)
             return run
         launcher = self._launcher
         if launcher is None:
             raise LauncherUnavailableError(run.episode_id)
-        if not await self._offers.claim(run.id):
+        if not await self._admission.claim(run.id):
             log_info(
                 logger,
                 "generation_run.launch_offer_duplicate run_id=%s",
@@ -161,12 +168,12 @@ class EpisodeRunCommandService:
             )
             return run
         try:
-            await self._sweeper.prune_if_due()
+            await self._admission.prune_if_due()
         except BaseException:
             # Without a completed sweep this run must not stay registered:
             # nothing was admitted for it, and a retained entry would suppress
             # the next retry's offer.
-            self._offers.release(run.id)
+            self._admission.registry.release(run.id)
             raise
         await self._launch(run, launcher)
         return run
@@ -207,7 +214,7 @@ class EpisodeRunCommandService:
             raise self._map_launch_failure(run, exc) from exc
         finally:
             if not admitted:
-                self._offers.release(run.id)
+                self._admission.registry.release(run.id)
 
     def _map_launch_failure(
         self,

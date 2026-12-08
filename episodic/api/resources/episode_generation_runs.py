@@ -105,7 +105,7 @@ class EpisodeGenerationRunsResourceConfig:
     clock: Clock = utc_now
     uuid_factory: UuidFactory = uuid7
     tracer: TracerPort | None = None
-    offers: RunOfferRegistry | None = None
+    offers: RunOfferRegistry = dc.field(default_factory=RunOfferRegistry)
     metrics: MetricsPort | None = None
 
 
@@ -252,6 +252,7 @@ class EpisodeGenerationRunsResource:
                     req=req,
                     operation=EPISODE_CREATE_OPERATION,
                     body_hash=episode_create_body_hash(parsed_episode_id, request),
+                    fail_on_cancellation=True,
                 ),
                 work=lambda: self._work(span, command),
             )
@@ -369,6 +370,7 @@ def _build_command(
         skip_qa_rationale=typ.cast("str", request.skip_qa_rationale),
         configuration=request.configuration,
         budget_snapshot=request.budget_snapshot,
+        preauthorized=True,
     )
 
 

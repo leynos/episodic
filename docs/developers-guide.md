@@ -1251,10 +1251,13 @@ Key expectations:
   runtime.
 - Tests run against Postgres semantics, not SQLite.
 - The shared fixture stack is fully asynchronous:
-  - `_pglite_sqlalchemy_manager(work_dir)` starts
-    `SQLAlchemyAsyncPGliteManager`, waits for the helper-managed engine to
-    accept connections, and shuts the manager down after the test session.
-  - `pglite_sqlalchemy_manager` is the public session-scoped manager fixture.
+  - `_pglite_sqlalchemy_manager(work_dir, node_modules)` starts
+    `SQLAlchemyAsyncPGliteManager` with the session-seeded module tree linked
+    in, waits for the helper-managed engine to accept connections, and shuts
+    the manager down after the test session.
+  - `pglite_sqlalchemy_manager` is the public session-scoped manager fixture;
+    `pglite_server_recycler` restarts it at interval boundaries and
+    `serving_engine` obtains a serving engine from it.
   - `pglite_engine` yields the helper-managed `AsyncEngine`.
   - `migrated_engine` resets the shared py-pglite database's `public` schema
     and applies Alembic migrations to that engine for each database-backed
@@ -2577,38 +2580,43 @@ Framework-free policy lives under `episodic/generation/`:
   source after the episode pointer moves. The server-owned creation-scope
   marker in the run's configuration is stripped by
   `episodic/api/generation_serializers.py` before serialization.
-- `run_scheduling.py` owns the shared launch policy: a pending run is offered
-  to the launcher, an admission rejection is recorded as `launcher.overloaded`,
+- `run_scheduling.py` owns the shared launch policy through
+  `launch_pending_run` and `record_launch_failure`: a pending run is offered to
+  the launcher, an admission rejection is recorded as `launcher.overloaded`,
   and any other scheduling fault as `launcher.scheduling`. Ingestion creation
-  and regeneration call the same helper. The conditional failure write skips a
-  terminal, missing, or no-longer-pending run and logs the skip with its
+  and regeneration call the same functions. The conditional failure write skips
+  a terminal, missing, or no-longer-pending run and logs the skip with its
   bounded reason; a successful failure write is logged with the run and
   category.
-- `episode_run_commands.py` owns creation-plus-scheduling orchestration.
-  `run_offers.py` holds `RunOfferRegistry`, `RunOfferSweeper`, and
-  `LaunchOutcomeObserver`. The registry is process-local: every command-service
-  instance that receives the same registry suppresses a duplicate offer for a
-  run, while a second API process has no visibility into it. The launcher's
-  execution claim prevents duplicate execution, and the conditional failure
-  write protects a claimed `RUNNING` run; neither covers an admitted run that
-  is still `PENDING` when another process retries it. The supported topology is
-  therefore one API process at a time. The chart's Deployment uses a `Recreate`
-  rollout so a deploy never overlaps the old and new pods; scaling the API
-  above one replica, or switching back to a rolling update with `maxSurge`
-  above zero, is unsupported for generation-run scheduling. The API factory
-  creates one registry in `ApiDependencies` and passes it through the resource
-  config. An offer is released whenever launch admission does not complete,
-  including cancellation while a failure is being recorded, and when a capacity
-  sweep fails before launch, so a retry may offer the run again. A cancellation
-  after the launcher admitted the run may therefore re-offer it by identifier;
-  the launcher's claim keeps execution single. A run observed outside `PENDING`
-  releases its entry, and once the registry passes 4,096 entries it prunes
-  entries whose runs are claimed or gone. Each sweep resumes after the previous
-  sweep's last examined entry, so a prefix of pending entries cannot hide later
-  claimed entries; an entry for a still-pending run is never evicted. A
-  scheduled task reports its completion to the launcher owner, which releases
-  that run's offer, so an entry cannot outlive the task that admitted it.
-  Launch failures increment `generation_launch_failure_total` with the fixed
+- `episode_run_commands.py` owns creation-plus-scheduling orchestration and is
+  the only place that maps launcher failures to `RunSchedulingError`.
+  `run_offers.py` holds `RunOfferRegistry`, `RunOfferSweeper`,
+  `RunOfferAdmission`, and `LaunchOutcomeObserver`. `RunOfferAdmission` owns
+  the claim, release, and sweep calls the command service uses. The registry is
+  process-local: every command-service instance that receives the same registry
+  suppresses a duplicate offer for a run, while a second API process has no
+  visibility into it. The launcher's execution claim prevents duplicate
+  execution, and the conditional failure write protects a claimed `RUNNING`
+  run; neither covers an admitted run that is still `PENDING` when another
+  process retries it. The supported topology is therefore one API process at a
+  time. The chart's Deployment uses a `Recreate` rollout so a deploy never
+  overlaps the old and new pods; scaling the API above one replica, or
+  switching back to a rolling update with `maxSurge` above zero, is unsupported
+  for generation-run scheduling. The API factory creates one registry in
+  `ApiDependencies` and passes it through the resource config. An offer is
+  released whenever launch admission does not complete, including cancellation
+  while a failure is being recorded, and when a capacity sweep fails before
+  launch, so a retry may offer the run again. A cancellation after the launcher
+  admitted the run may therefore re-offer it by identifier; the launcher's
+  claim keeps execution single. A run observed outside `PENDING` releases its
+  entry, and once the registry passes 4,096 entries it prunes entries whose
+  runs are claimed or gone. Each sweep resumes after the previous sweep's last
+  examined entry, so a prefix of pending entries cannot hide later claimed
+  entries; an entry for a still-pending run is never evicted. A scheduled task
+  reports its completion through `GenerationRunScheduler.on_task_done`, which
+  `InProcessGenerationRunLauncher.on_run_task_done` forwards to
+  `RunOfferRegistry.release`, so an entry cannot outlive the task that admitted
+  it. Launch failures increment `generation_launch_failure_total` with the fixed
   `launcher.overloaded` or `launcher.scheduling` category and log the run and
   category.
 - Offer-capacity telemetry: `generation_run_offer_registry_size` and
@@ -2633,10 +2641,17 @@ Framework-free policy lives under `episodic/generation/`:
   the checkpoint's compare-and-set transition, and commits once. It is the only
   place that ties a review decision to its event.
 
+`episodic/canonical/storage/generation_run_queries.py` owns the SQL predicates
+and queries: `run_predicates` builds the shared actor/status filter,
+`filtered_run_query` builds the paged and counted listings, and
+`run_by_idempotency_key_query` resolves a principal-scoped durable key.
+`episodic/api/resources/generation_runs_errors.py` holds the shared error
+builders used by the generation-run resources.
+
 `episodic/api/generation_metrics.py` keeps the route instrumentation out of
-`app.py`. Operation labels are constants; request identifiers, payloads,
-reviewer notes, patches, and raw idempotency keys must never become labels or
-log fields.
+`app.py`, including `_GenerationRouteMetricsMiddleware`. Operation labels are
+constants; request identifiers, payloads, reviewer notes, patches, and raw
+idempotency keys must never become labels or log fields.
 
 The locking run read in `SqlAlchemyGenerationRunStore._require_mutable_run` sets
 `populate_existing=True`. Without it, a request that already loaded the run

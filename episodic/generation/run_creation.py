@@ -72,6 +72,10 @@ class EpisodeRunCommand:
         server-owned marker.
     budget_snapshot
         Accepted ``budget_hints`` value retained as the run's budget snapshot.
+    preauthorized
+        Whether the caller has already checked the actor's ownership for this
+        request, so the creation path can reuse that decision instead of
+        repeating the ownership read.
     """
 
     episode_id: uuid.UUID
@@ -80,6 +84,7 @@ class EpisodeRunCommand:
     skip_qa_rationale: str
     configuration: JsonMapping
     budget_snapshot: JsonMapping
+    preauthorized: bool = False
 
 
 def durable_idempotency_key(episode_id: uuid.UUID, raw_key: str) -> str:
@@ -282,7 +287,12 @@ async def _require_owned_episode(
     uow: CanonicalUnitOfWork,
     command: EpisodeRunCommand,
 ) -> CanonicalEpisode:
-    """Return the episode when the actor owns at least one of its runs."""
+    """Return the episode, reusing a caller's completed ownership check."""
+    if command.preauthorized:
+        episode = await uow.episodes.get(command.episode_id)
+        if episode is None:
+            raise EpisodeNotOwnedError(command.episode_id)
+        return episode
     return await require_episode_run_access(uow, command.episode_id, command.actor)
 
 

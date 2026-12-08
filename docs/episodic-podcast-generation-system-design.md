@@ -1138,7 +1138,10 @@ single-pass draft generator, and writes validated TEI through an optimistic
 episode revision update. Run status and append-only events are durable even
 though scheduling is currently in-process. Lease timestamps, conditional
 claims, and stuck-run metrics support manual recovery until Celery assumes the
-launcher port.
+launcher port. Launch offers are deduplicated by a process-local
+`RunOfferRegistry`; the supported topology is one API process at a time, and
+the chart uses a `Recreate` rollout so a deploy never overlaps two scheduling
+processes. See [ADR-033](adrs/adr-0033-generation-run-rest-completion.md).
 
 TEI retrieval remains attached to the episode resource rather than to export
 jobs. `GET /v1/episodes/{episode_id}/tei` returns a JSON envelope by default,

@@ -171,7 +171,13 @@ contracts:
   `episodic/generation/ingestion_run_creation.py` and runs before commit.
 - Creation scope is a typed `GenerationScope`; its private configuration
   encoding carries the accepted-input fingerprint, so JSONB number
-  normalization cannot turn a retry into a conflict.
+  normalization cannot turn a retry into a conflict. The marker key
+  `_episodic_generation_scope` lives in `GenerationRun.configuration`, and
+  `episodic/generation/run_scope.py` owns its encoding, filtering, and
+  fingerprint reads; domain and storage code never parse the key directly.
+  Accepted boundary risk: storage metadata rides in a configuration-shaped JSON
+  field rather than a typed column. This avoids a schema migration in this
+  release; a future model change should move it to a typed field.
 - `GenerationRunStatusUpdate.expected_status` makes launch-failure recording
   conditional on the run still being pending.
 - Write bodies are read through `episodic.api.request_body.read_bounded_json`

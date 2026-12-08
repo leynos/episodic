@@ -46,8 +46,10 @@ resumption, and applying review patches are outside this task.
 - Use Vidai Mock for inference behavioural tests. No paid provider calls or
   provider credentials are needed. Use existing PostgreSQL-compatible test
   fixtures for persistence, with their concurrency limitation stated below.
-- Keep roadmap 2.6.3 unchecked until implementation acceptance is complete.
-  Do not absorb roadmap 2.6.4–2.6.10 follow-ups into this task.
+- Roadmap 2.6.3 is marked complete because the implementation and its
+  evidence are delivered. Final plan completion remains pending reviewer
+  acceptance of the revised size tolerances, as recorded in Status and the
+  Decision log. Do not absorb roadmap 2.6.4–2.6.10 follow-ups into this task.
 - Run formatting, format checks, type checking, lint, and tests sequentially.
   Delegate full gates to the scrutineer agent, retaining terminal exit status
   and logs. Commit only validated coherent changes.

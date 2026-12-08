@@ -2,8 +2,11 @@
 
 The registry deduplicates offers within one API process, the sweeper bounds its
 memory by pruning entries whose runs are claimed or gone, and the observer
-records launch outcomes with fixed categories. The deployment model is one API
-process at a time; see :mod:`episodic.generation.episode_run_commands`.
+records launch outcomes with fixed categories. They stay in one module because
+they share one lifecycle: every claim, release and sweep changes the registry's
+invariants, and splitting them would scatter those invariants across modules.
+The deployment model is one API process at a time; see
+:mod:`episodic.generation.episode_run_commands`.
 """
 
 import asyncio
@@ -102,6 +105,22 @@ class RunOfferRegistry:
         batch = (entries + entries)[start : start + min(count, len(entries))]
         self._sweep_cursor = start + len(batch)
         return batch
+
+
+@dc.dataclass(slots=True)
+class RunOfferAdmission:
+    """Claim, release, and sweep the process-local launch offers."""
+
+    registry: RunOfferRegistry
+    sweeper: RunOfferSweeper
+
+    async def claim(self, run_id: uuid.UUID) -> bool:
+        """Claim one run, returning False when it is already offered."""
+        return await self.registry.claim(run_id)
+
+    async def prune_if_due(self) -> None:
+        """Sweep the registry when capacity pressure requires it."""
+        await self.sweeper.prune_if_due()
 
 
 def _observe_value(metrics: MetricsPort, name: str, value: float) -> None:
@@ -233,6 +252,7 @@ class LaunchOutcomeObserver:
 
 __all__ = [
     "LaunchOutcomeObserver",
+    "RunOfferAdmission",
     "RunOfferRegistry",
     "RunOfferSweeper",
     "UnitOfWorkFactory",

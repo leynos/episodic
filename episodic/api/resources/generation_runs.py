@@ -122,6 +122,7 @@ def _idempotency_context(submission: _Submission) -> IdempotencyContext:
         req=submission.req,
         operation=_GENERATION_RUN_OPERATION,
         body_hash=json_body_hash(submission.payload),
+        fail_on_cancellation=True,
     )
 
 
