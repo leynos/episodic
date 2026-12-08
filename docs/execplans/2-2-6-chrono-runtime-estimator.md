@@ -410,7 +410,12 @@ supported inputs.
   persisted. Operators can diagnose failures from the log level, event name,
   and input size without exposing dialogue to log storage. This matches the
   existing `StructuredLogTracer` allow-list policy documented in
-  `docs/developers-guide.md`. Date/Author: 2026-12-07 / Claude Code.
+  `docs/developers-guide.md`. The pinned parser also emits DEBUG `tracing`
+  events carrying error text and element names. Episodic never calls
+  `femtologging.setup_rust_tracing()` or installs a Rust tracing subscriber, so
+  those events are discarded in this process; a deployment that installs a
+  global subscriber must route or redact them. Date/Author: 2026-12-07 / Claude
+  Code.
 
 - Decision: enforce `MAX_SCRIPT_TEI_XML_CHARS` (2,000,000 characters) when
   constructing `ChronoEvaluationRequest`, superseding the 2026-12-03 deferral

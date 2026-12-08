@@ -246,6 +246,10 @@ enforce the same input preconditions at Chrono's runtime boundaries.
 - The pinned `quick-xml` dependency is subject to RUSTSEC-2026-0194, so a
   crafted attribute-heavy document can still consume quadratic CPU within the
   request-size ceiling until `tei-rapporteur` upgrades to `quick-xml >= 0.41.0`.
+- The pinned `tei-rapporteur` parser emits DEBUG `tracing` events carrying
+  error text and element names. Episodic installs no Rust tracing subscriber,
+  so these events are discarded in-process; a deployment that installs a global
+  subscriber must route or redact them.
 
 ### Neutral
 
