@@ -21,6 +21,18 @@ if typ.TYPE_CHECKING:
 __all__ = ["persist_ingestion_run"]
 
 
+def _legacy_inputs_match(stored: GenerationRun, proposed: GenerationRun) -> bool:
+    """Return whether a stored run written before typed scopes matches."""
+    return (
+        stored.episode_id == proposed.episode_id
+        and stored.source_bundle_id == proposed.source_bundle_id
+        and stored.quality_mode is proposed.quality_mode
+        and stored.skip_qa_rationale == proposed.skip_qa_rationale
+        and stored.configuration == proposed.configuration
+        and stored.budget_snapshot == proposed.budget_snapshot
+    )
+
+
 async def persist_ingestion_run(
     uow: CanonicalUnitOfWork,
     run: GenerationRun,
@@ -57,7 +69,13 @@ async def persist_ingestion_run(
     )
     scope = stored.creation_scope
     proposed = run.creation_scope
-    if scope is None or scope.kind is not GenerationScopeKind.INGESTION:
+    if scope is None:
+        # Rows written before typed scopes carry no fingerprint, so compare
+        # their accepted inputs directly to keep durable reuse working.
+        if _legacy_inputs_match(stored, run):
+            return stored
+        raise RunRequestConflictError(run.episode_id)
+    if scope.kind is not GenerationScopeKind.INGESTION:
         raise RunScopeConflictError(run.episode_id)
     same_episode = scope.episode_id == run.episode_id
     same_inputs = proposed is not None and scope.fingerprint == proposed.fingerprint

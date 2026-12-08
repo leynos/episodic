@@ -8,7 +8,12 @@ ready-to-serve app object.
 Example
 -------
 from episodic.api import ApiDependencies, create_app
-dependencies = ApiDependencies(uow_factory=uow_factory)
+from episodic.generation.episode_run_commands import RunOfferRegistry
+
+dependencies = ApiDependencies(
+    uow_factory=uow_factory,
+    offers=RunOfferRegistry(),
+)
 app = create_app(dependencies)  # Returns a Falcon ASGI app with API routes.
 """
 

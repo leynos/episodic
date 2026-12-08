@@ -420,6 +420,16 @@ the SQL scope and conflict tests and the typed-scope port contract moved into
 their own test modules, and the ingestion-creation resource was compacted
 without behaviour change.
 
+2026-12-08, fifth review round: a key reused after the HTTP replay record
+expires can resolve to a run written before typed scopes, which carries no
+fingerprint. `persist_ingestion_run` now compares the recorded episode, source,
+quality mode, rationale, configuration, and budget of such a legacy row,
+returning it for an identical retry and raising `RunRequestConflictError` for
+changed inputs; regeneration-scope collisions still raise
+`RunScopeConflictError`. SQL regression tests cover all three outcomes. The
+`ApiDependencies` construction examples now pass the required shared
+`RunOfferRegistry`.
+
 ## Outcomes & retrospective
 
 Delivered on branch `2-6-3-rest-endpoints-for-generation-runs` in three code

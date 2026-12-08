@@ -2669,6 +2669,10 @@ Framework-free policy lives under `episodic/generation/`:
   typed `GenerationScope` field on the run; the SQL mapper owns its encoding
   into the configuration column, and `episodic/api/generation_serializers.py`
   emits the domain configuration directly.
+- `ingestion_run_creation.py` persists runs created from an ingestion job and
+  rejects a key that resolves to a regeneration-scope run. A stored run written
+  before typed scopes has no fingerprint, so an identical retry is recognized
+  by comparing its recorded inputs, while a changed retry still conflicts.
 - `run_scheduling.py` owns the shared launch policy through
   `launch_pending_run` and `record_launch_failure`: a pending run is offered to
   the launcher, an admission rejection is recorded as `launcher.overloaded`,
