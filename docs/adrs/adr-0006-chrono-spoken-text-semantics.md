@@ -159,12 +159,12 @@ Chrono also enforces a maximum TEI payload size at request construction.
 `ChronoEvaluationRequest` rejects payloads longer than
 `MAX_SCRIPT_TEI_XML_CHARS` (2,000,000 characters) before parsing begins. The
 ceiling is a defence-in-depth guard against resource exhaustion from
-caller-supplied XML: `tei-rapporteur` streams parser events rather than
-building a document object model (DOM), but an unbounded `str` still commits
-memory before the parser can reject it. The rejection names the field, the
-limit, and the observed length and never includes payload content. A caller
-that needs to handle larger scripts must change this contract deliberately
-rather than inherit an implicit limit.
+caller-supplied XML: it rejects oversized payloads before `tei-rapporteur`
+streams any parser events, so an oversized `str` cannot drive unbounded parser
+work or allocation. The rejection names the field, the limit, and the observed
+length and never includes payload content. A caller that needs to handle larger
+scripts must change this contract deliberately rather than inherit an implicit
+limit.
 
 ### Required `tei-rapporteur` extraction contract
 

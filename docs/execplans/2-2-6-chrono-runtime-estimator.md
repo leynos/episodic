@@ -414,13 +414,13 @@ supported inputs.
 
 - Decision: enforce `MAX_SCRIPT_TEI_XML_CHARS` (2,000,000 characters) when
   constructing `ChronoEvaluationRequest`, superseding the 2026-12-03 deferral
-  of a Chrono-specific size ceiling. Rationale: the ceiling bounds
-  caller-supplied TEI before any parser or allocator processes it, as
-  defence-in-depth against resource exhaustion. Two million characters is
-  roughly 37 hours of speech at the default 150 words per minute and six
-  characters per word, so realistic multi-hour scripts pass. Rejection reports
-  the field name, limit, and observed length without including payload content.
-  Date/Author: 2026-12-07 / Claude Code.
+  of a Chrono-specific size ceiling. Rationale: the ceiling rejects an
+  oversized payload before it reaches the parser, as defence-in-depth against
+  resource exhaustion. Two million characters is roughly 37 hours of speech at
+  the default 150 words per minute and six characters per word, so realistic
+  multi-hour scripts pass. Rejection reports the field name, limit, and
+  observed length without including payload content. Date/Author: 2026-12-07 /
+  Claude Code.
 
 ## Outcomes & Retrospective
 

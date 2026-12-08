@@ -109,7 +109,8 @@ class ChronoEvaluationRequest:
     script_tei_xml : str
         Complete TEI P5 document. The payload must be non-empty and no longer
         than :data:`MAX_SCRIPT_TEI_XML_CHARS` characters; the size check runs
-        before parsing so untrusted callers cannot force unbounded allocation.
+        before parsing so an oversized payload is rejected without reaching the
+        parser.
     """
 
     script_tei_xml: str
