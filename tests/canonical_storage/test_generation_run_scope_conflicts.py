@@ -39,29 +39,71 @@ from tests.canonical_storage._generation_run_support import (
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from episodic.canonical.domain_enums import JsonMapping
 
-async def _store_legacy_run(
-    session_factory: async_sessionmaker[AsyncSession],
-    *,
+
+def _ingestion_scope(episode_id: uuid.UUID, fingerprint: str) -> GenerationScope:
+    """Return an ingestion creation scope for one test episode."""
+    return GenerationScope(
+        episode_id=episode_id,
+        fingerprint=fingerprint,
+        kind=GenerationScopeKind.INGESTION,
+    )
+
+
+def _legacy_run(
     episode_id: uuid.UUID,
-    source_bundle_id: uuid.UUID,
-    key: str,
-) -> tuple[GenerationRun, GenerationRun]:
-    """Store an unmarked pre-scope run under a durable key."""
-    legacy = dc.replace(
+    *,
+    budget_snapshot: JsonMapping | None = None,
+) -> GenerationRun:
+    """Return an unmarked run written before typed scopes."""
+    run = dc.replace(
         make_generation_run(),
         episode_id=episode_id,
-        source_bundle_id=source_bundle_id,
+        source_bundle_id=uuid.uuid7(),
     )
-    await persist_generation_run_prerequisites(session_factory, legacy)
+    if budget_snapshot is None:
+        return run
+    return dc.replace(run, budget_snapshot=budget_snapshot)
+
+
+async def _store_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    run: GenerationRun,
+    key: str,
+) -> GenerationRun:
+    """Persist a run's prerequisites and store it under a durable key."""
+    await persist_generation_run_prerequisites(session_factory, run)
     async with SqlAlchemyUnitOfWork(session_factory) as uow:
         stored = await uow.generation_runs.create_run(
-            legacy,
+            run,
             idempotency_key=key,
-            idempotency_principal_id=legacy.actor,
+            idempotency_principal_id=run.actor,
         )
         await uow.commit()
-    return legacy, stored
+    return stored
+
+
+async def _reuse(
+    session_factory: async_sessionmaker[AsyncSession],
+    run: GenerationRun,
+    key: str,
+) -> GenerationRun:
+    """Persist an ingestion run through the scope guard."""
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        return await persist_ingestion_run(uow, run, idempotency_key=key)
+
+
+async def _require_conflict(
+    session_factory: async_sessionmaker[AsyncSession],
+    run: GenerationRun,
+    key: str,
+    error: type[Exception],
+) -> None:
+    """Assert that the scope guard rejects a run with the given error."""
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        with pytest.raises(error):
+            await persist_ingestion_run(uow, run, idempotency_key=key)
 
 
 @pytest.mark.asyncio
@@ -177,11 +219,7 @@ async def test_ingestion_reuse_rejects_changed_inputs(
     base = dc.replace(
         make_generation_run(),
         episode_id=episode_id,
-        creation_scope=GenerationScope(
-            episode_id=episode_id,
-            fingerprint="first-fingerprint",
-            kind=GenerationScopeKind.INGESTION,
-        ),
+        creation_scope=_ingestion_scope(episode_id, "first-fingerprint"),
     )
     await persist_generation_run_prerequisites(session_factory, base)
     async with SqlAlchemyUnitOfWork(session_factory) as uow:
@@ -195,27 +233,14 @@ async def test_ingestion_reuse_rejects_changed_inputs(
     changed = dc.replace(
         base,
         id=uuid.uuid7(),
-        creation_scope=GenerationScope(
-            episode_id=episode_id,
-            fingerprint="changed-fingerprint",
-            kind=GenerationScopeKind.INGESTION,
-        ),
+        creation_scope=_ingestion_scope(episode_id, "changed-fingerprint"),
     )
-    async with SqlAlchemyUnitOfWork(session_factory) as uow:
-        with pytest.raises(RunRequestConflictError):
-            await persist_ingestion_run(
-                uow,
-                changed,
-                idempotency_key="intake-key",
-            )
+    await _require_conflict(
+        session_factory, changed, "intake-key", RunRequestConflictError
+    )
 
     matching = dc.replace(base, id=uuid.uuid7())
-    async with SqlAlchemyUnitOfWork(session_factory) as uow:
-        again = await persist_ingestion_run(
-            uow,
-            matching,
-            idempotency_key="intake-key",
-        )
+    again = await _reuse(session_factory, matching, "intake-key")
     assert again.id == stored.id, again.id
 
 
@@ -225,59 +250,48 @@ async def test_legacy_unmarked_ingestion_run_is_reused(
 ) -> None:
     """An identical retry recovers a pre-scope ingestion run."""
     episode_id = uuid.uuid7()
-    legacy, stored = await _store_legacy_run(
-        session_factory,
-        episode_id=episode_id,
-        source_bundle_id=uuid.uuid7(),
-        key="legacy-key",
-    )
+    legacy = _legacy_run(episode_id)
+    stored = await _store_run(session_factory, legacy, "legacy-key")
     assert legacy.creation_scope is None, legacy.creation_scope
     proposal = dc.replace(
         legacy,
         id=uuid.uuid7(),
-        creation_scope=GenerationScope(
-            episode_id=episode_id,
-            fingerprint="proposed-fingerprint",
-            kind=GenerationScopeKind.INGESTION,
-        ),
+        creation_scope=_ingestion_scope(episode_id, "proposed-fingerprint"),
     )
 
-    async with SqlAlchemyUnitOfWork(session_factory) as uow:
-        reused = await persist_ingestion_run(
-            uow,
-            proposal,
-            idempotency_key="legacy-key",
-        )
+    reused = await _reuse(session_factory, proposal, "legacy-key")
 
     assert reused.id == stored.id, reused.id
 
 
+@pytest.mark.parametrize(
+    ("budget_snapshot", "change"),
+    [
+        (None, {"skip_qa_rationale": "Changed rationale."}),
+        ({"limit_usd": 1}, {"budget_snapshot": {"limit_usd": True}}),
+    ],
+    ids=["rationale", "boolean-budget"],
+)
 @pytest.mark.asyncio
 async def test_legacy_unmarked_ingestion_run_rejects_changed_inputs(
     session_factory: async_sessionmaker[AsyncSession],
+    budget_snapshot: JsonMapping | None,
+    change: dict[str, object],
 ) -> None:
     """A changed retry of a pre-scope ingestion run is still a conflict."""
     episode_id = uuid.uuid7()
-    legacy, _ = await _store_legacy_run(
-        session_factory,
-        episode_id=episode_id,
-        source_bundle_id=uuid.uuid7(),
-        key="legacy-key",
-    )
+    legacy = _legacy_run(episode_id, budget_snapshot=budget_snapshot)
+    await _store_run(session_factory, legacy, "legacy-key")
     changed = dc.replace(
         legacy,
         id=uuid.uuid7(),
-        skip_qa_rationale="Changed rationale.",
-        creation_scope=GenerationScope(
-            episode_id=episode_id,
-            fingerprint="changed-fingerprint",
-            kind=GenerationScopeKind.INGESTION,
-        ),
+        creation_scope=_ingestion_scope(episode_id, "changed-fingerprint"),
+        **change,
     )
 
-    async with SqlAlchemyUnitOfWork(session_factory) as uow:
-        with pytest.raises(RunRequestConflictError):
-            await persist_ingestion_run(uow, changed, idempotency_key="legacy-key")
+    await _require_conflict(
+        session_factory, changed, "legacy-key", RunRequestConflictError
+    )
 
 
 @pytest.mark.asyncio
@@ -295,63 +309,16 @@ async def test_ingestion_reuse_rejects_a_regeneration_scope(
             kind=GenerationScopeKind.EPISODE_REGENERATION,
         ),
     )
-    await persist_generation_run_prerequisites(session_factory, regeneration)
-    async with SqlAlchemyUnitOfWork(session_factory) as uow:
-        await uow.generation_runs.create_run(
-            regeneration,
-            idempotency_key="cross-key",
-            idempotency_principal_id=regeneration.actor,
-        )
-        await uow.commit()
+    await _store_run(session_factory, regeneration, "cross-key")
 
     proposal = dc.replace(
         regeneration,
         id=uuid.uuid7(),
-        creation_scope=GenerationScope(
-            episode_id=episode_id,
-            fingerprint="ingestion-fingerprint",
-            kind=GenerationScopeKind.INGESTION,
-        ),
+        creation_scope=_ingestion_scope(episode_id, "ingestion-fingerprint"),
     )
-    async with SqlAlchemyUnitOfWork(session_factory) as uow:
-        with pytest.raises(RunScopeConflictError):
-            await persist_ingestion_run(uow, proposal, idempotency_key="cross-key")
-
-
-@pytest.mark.asyncio
-async def test_legacy_inputs_distinguish_json_true_from_one(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """Canonical encoding treats a boolean budget value as changed input."""
-    episode_id = uuid.uuid7()
-    legacy = dc.replace(
-        make_generation_run(),
-        episode_id=episode_id,
-        source_bundle_id=uuid.uuid7(),
-        budget_snapshot={"limit_usd": 1},
+    await _require_conflict(
+        session_factory, proposal, "cross-key", RunScopeConflictError
     )
-    await persist_generation_run_prerequisites(session_factory, legacy)
-    async with SqlAlchemyUnitOfWork(session_factory) as uow:
-        await uow.generation_runs.create_run(
-            legacy,
-            idempotency_key="legacy-key",
-            idempotency_principal_id=legacy.actor,
-        )
-        await uow.commit()
-    changed = dc.replace(
-        legacy,
-        id=uuid.uuid7(),
-        budget_snapshot={"limit_usd": True},
-        creation_scope=GenerationScope(
-            episode_id=episode_id,
-            fingerprint="changed-fingerprint",
-            kind=GenerationScopeKind.INGESTION,
-        ),
-    )
-
-    async with SqlAlchemyUnitOfWork(session_factory) as uow:
-        with pytest.raises(RunRequestConflictError):
-            await persist_ingestion_run(uow, changed, idempotency_key="legacy-key")
 
 
 @pytest.mark.asyncio
@@ -360,32 +327,15 @@ async def test_legacy_inputs_treat_equivalent_json_numbers_as_equal(
 ) -> None:
     """JSONB integer normalization still matches the retried float value."""
     episode_id = uuid.uuid7()
-    legacy = dc.replace(
-        make_generation_run(),
-        episode_id=episode_id,
-        source_bundle_id=uuid.uuid7(),
-        budget_snapshot={"limit_usd": 10**20},
-    )
-    await persist_generation_run_prerequisites(session_factory, legacy)
-    async with SqlAlchemyUnitOfWork(session_factory) as uow:
-        stored = await uow.generation_runs.create_run(
-            legacy,
-            idempotency_key="legacy-key",
-            idempotency_principal_id=legacy.actor,
-        )
-        await uow.commit()
+    legacy = _legacy_run(episode_id, budget_snapshot={"limit_usd": 10**20})
+    stored = await _store_run(session_factory, legacy, "legacy-key")
     retry = dc.replace(
         legacy,
         id=uuid.uuid7(),
         budget_snapshot={"limit_usd": 1e20},
-        creation_scope=GenerationScope(
-            episode_id=episode_id,
-            fingerprint="proposed-fingerprint",
-            kind=GenerationScopeKind.INGESTION,
-        ),
+        creation_scope=_ingestion_scope(episode_id, "proposed-fingerprint"),
     )
 
-    async with SqlAlchemyUnitOfWork(session_factory) as uow:
-        reused = await persist_ingestion_run(uow, retry, idempotency_key="legacy-key")
+    reused = await _reuse(session_factory, retry, "legacy-key")
 
     assert reused.id == stored.id, reused.id
