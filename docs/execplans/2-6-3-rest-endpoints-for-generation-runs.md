@@ -396,6 +396,17 @@ registry, its capacity sweeper, and the launch-outcome observer now live in
 depth, and fixed prune reasons, and a failed failure-recording write has its
 own counter and log event.
 
+2026-12-08, third review round: cancellation releases the HTTP idempotency
+record only for generation-run creation, whose writes deduplicate on their
+durable key; source-intake routes keep their in-flight record. Offer claim,
+release, and sweep now pass through `RunOfferAdmission`, the registry is a
+required dependency, and the episode creation path reuses its pre-idempotency
+ownership check through `EpisodeRunCommand.preauthorized`. The developers'
+guide names the query, error, metrics and scheduling helpers and the
+task-completion callback chain; the system design records the single-process
+topology; ADR-033 records the creation-scope marker decision and its boundary
+risk.
+
 ## Outcomes & retrospective
 
 Delivered on branch `2-6-3-rest-endpoints-for-generation-runs` in three code
