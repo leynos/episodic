@@ -15,7 +15,7 @@ from episodic.generation.run_creation_errors import (
 from episodic.generation.run_scope import GenerationScopeKind
 
 if typ.TYPE_CHECKING:
-    from episodic.canonical.domain import GenerationRun
+    from episodic.canonical.domain import GenerationRun, GenerationScope
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
 
 __all__ = ["persist_ingestion_run"]
@@ -31,6 +31,19 @@ def _legacy_inputs_match(stored: GenerationRun, proposed: GenerationRun) -> bool
         and stored.configuration == proposed.configuration
         and stored.budget_snapshot == proposed.budget_snapshot
     )
+
+
+def _require_same_ingestion_inputs(
+    scope: GenerationScope,
+    proposed: GenerationRun,
+) -> None:
+    """Reject a typed ingestion run whose recorded inputs differ."""
+    proposed_scope = proposed.creation_scope
+    same_inputs = (
+        proposed_scope is not None and scope.fingerprint == proposed_scope.fingerprint
+    )
+    if scope.episode_id != proposed.episode_id or not same_inputs:
+        raise RunRequestConflictError(proposed.episode_id)
 
 
 async def persist_ingestion_run(
@@ -68,17 +81,13 @@ async def persist_ingestion_run(
         idempotency_principal_id=run.actor,
     )
     scope = stored.creation_scope
-    proposed = run.creation_scope
     if scope is None:
         # Rows written before typed scopes carry no fingerprint, so compare
         # their accepted inputs directly to keep durable reuse working.
-        if _legacy_inputs_match(stored, run):
-            return stored
-        raise RunRequestConflictError(run.episode_id)
+        if not _legacy_inputs_match(stored, run):
+            raise RunRequestConflictError(run.episode_id)
+        return stored
     if scope.kind is not GenerationScopeKind.INGESTION:
         raise RunScopeConflictError(run.episode_id)
-    same_episode = scope.episode_id == run.episode_id
-    same_inputs = proposed is not None and scope.fingerprint == proposed.fingerprint
-    if not (same_episode and same_inputs):
-        raise RunRequestConflictError(run.episode_id)
+    _require_same_ingestion_inputs(scope, run)
     return stored
