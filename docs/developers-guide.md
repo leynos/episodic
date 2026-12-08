@@ -1953,8 +1953,9 @@ Pedante and Chrono are implemented in the `episodic/qa/` package.
   running Chrono as a QA graph node without attaching Large Language Model
   (LLM) usage metadata.
 - `tests/test_chrono.py` covers the request-size boundary and payload
-  redaction; `tests/test_chrono_langgraph.py` asserts that failure logs omit
-  evaluator exception text.
+  redaction; `tests/test_chrono_failures.py` covers failure logs and bounded
+  error metrics; `tests/test_chrono_langgraph.py` asserts that failure logs
+  omit evaluator exception text.
 
 ### Pedante maintainer rules
 

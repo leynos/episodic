@@ -813,7 +813,7 @@ leta show build_pedante_graph -n 20
 Add fail-first tests:
 
 ```bash
-uv run pytest tests/test_chrono.py tests/test_chrono_properties.py
+uv run pytest tests/test_chrono.py tests/test_chrono_failures.py tests/test_chrono_properties.py
 uv run pytest tests/test_chrono_langgraph.py
 uv run pytest-bdd tests/features/chrono.feature
 ```
@@ -827,7 +827,7 @@ ModuleNotFoundError: No module named 'episodic.qa.chrono'
 Implement the feature and rerun focused tests:
 
 ```bash
-uv run pytest tests/test_chrono.py tests/test_chrono_properties.py
+uv run pytest tests/test_chrono.py tests/test_chrono_failures.py tests/test_chrono_properties.py
 uv run pytest tests/test_chrono_langgraph.py
 uv run pytest-bdd tests/features/chrono.feature
 ```
@@ -887,7 +887,7 @@ For the follow-on strict TEI P5 roadmap item, after ADR-006 is accepted,
 enforce the accepted strict contract and run focused validation:
 
 ```bash
-uv run pytest tests/test_chrono.py tests/test_chrono_properties.py
+uv run pytest tests/test_chrono.py tests/test_chrono_failures.py tests/test_chrono_properties.py
 uv run pytest tests/test_chrono_langgraph.py tests/steps/test_chrono_steps.py
 ```
 
