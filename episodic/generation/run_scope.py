@@ -22,8 +22,43 @@ __all__ = [
     "GenerationScopeKind",
     "ingestion_request_fingerprint",
     "is_episode_regeneration_run",
+    "json_values_equal",
     "request_fingerprint",
 ]
+
+
+def _normalise_json_numbers(value: object) -> object:
+    """Return JSON values with integral floats represented as integers."""
+    match value:
+        case dict():
+            return {key: _normalise_json_numbers(item) for key, item in value.items()}
+        case list():
+            return [_normalise_json_numbers(item) for item in value]
+        case float() if value.is_integer():
+            return int(value)
+        case _:
+            return value
+
+
+def json_values_equal(left: JsonMapping, right: JsonMapping) -> bool:
+    """Return whether two JSON mappings have the same canonical meaning.
+
+    Integral floats are normalized to integers before encoding, so a JSONB
+    round trip that stores ``1e20`` as an integer still matches the float in
+    the retried request. Booleans are left untouched, so ``true`` never
+    equals ``1``.
+
+    Returns
+    -------
+    bool
+        Whether both mappings encode to the same canonical JSON bytes after
+        number normalization.
+    """
+    normalised_left = typ.cast("JsonMapping", _normalise_json_numbers(left))
+    normalised_right = typ.cast("JsonMapping", _normalise_json_numbers(right))
+    return canonical_json_bytes(normalised_left) == canonical_json_bytes(
+        normalised_right
+    )
 
 
 def is_episode_regeneration_run(run: GenerationRun) -> bool:

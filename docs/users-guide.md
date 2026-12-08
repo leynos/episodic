@@ -528,13 +528,28 @@ The Granian runtime configures structured logging before it serves requests.
 that builds the Falcon app directly must configure logging before serving it;
 the error-emitter dependency remains optional:
 
+<!-- tested-example: users-guide-api-dependencies -->
+
 ```python
+import os
+
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
 from episodic.api import ApiDependencies, create_app
+from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.logging import configure_logging
 
 configure_logging("INFO")
+engine = create_async_engine(os.environ["DATABASE_URL"])
+session_factory = async_sessionmaker(engine, expire_on_commit=False)
 offers = RunOfferRegistry()
+
+
+def uow_factory() -> SqlAlchemyUnitOfWork:
+    return SqlAlchemyUnitOfWork(session_factory)
+
+
 app = create_app(ApiDependencies(uow_factory=uow_factory, offers=offers))
 ```
 

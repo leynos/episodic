@@ -2672,8 +2672,9 @@ Framework-free policy lives under `episodic/generation/`:
 - `ingestion_run_creation.py` persists runs created from an ingestion job and
   rejects a key that resolves to a regeneration-scope run. A stored run written
   before typed scopes has no fingerprint, so an identical retry is recognized
-  by comparing the canonical JSON encodings of its recorded inputs, while a
-  changed retry still conflicts.
+  by comparing the canonical JSON encodings of its recorded inputs, with
+  integral floats normalized to integers so a JSONB round trip still matches,
+  while a changed retry still conflicts.
 - `run_scheduling.py` owns the shared launch policy through
   `launch_pending_run` and `record_launch_failure`: a pending run is offered to
   the launcher, an admission rejection is recorded as `launcher.overloaded`,

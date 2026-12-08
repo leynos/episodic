@@ -436,6 +436,14 @@ canonical JSON encodings of configuration and budget, so values such as `1` and
 equality is substituted. The users' guide and migration guide construction
 examples pass the shared `RunOfferRegistry`.
 
+2026-12-08, seventh review round: legacy-input comparison normalizes integral
+floats to integers before canonical encoding, so a JSONB round trip that stores
+an exponent-form number as an integer still matches an identical retry, while
+booleans remain distinct from numbers. `json_values_equal` in `run_scope.py`
+owns that rule, with unit and SQL regression tests; the tests fail when
+normalization is removed. The users' guide example now defines its unit-of-work
+factory and carries a `tested-example` marker for the future shared loader.
+
 ## Outcomes & retrospective
 
 Delivered on branch `2-6-3-rest-endpoints-for-generation-runs` in three code

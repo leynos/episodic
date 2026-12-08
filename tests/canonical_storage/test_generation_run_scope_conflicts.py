@@ -352,3 +352,40 @@ async def test_legacy_inputs_distinguish_json_true_from_one(
     async with SqlAlchemyUnitOfWork(session_factory) as uow:
         with pytest.raises(RunRequestConflictError):
             await persist_ingestion_run(uow, changed, idempotency_key="legacy-key")
+
+
+@pytest.mark.asyncio
+async def test_legacy_inputs_treat_equivalent_json_numbers_as_equal(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """JSONB integer normalization still matches the retried float value."""
+    episode_id = uuid.uuid7()
+    legacy = dc.replace(
+        make_generation_run(),
+        episode_id=episode_id,
+        source_bundle_id=uuid.uuid7(),
+        budget_snapshot={"limit_usd": 10**20},
+    )
+    await persist_generation_run_prerequisites(session_factory, legacy)
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        stored = await uow.generation_runs.create_run(
+            legacy,
+            idempotency_key="legacy-key",
+            idempotency_principal_id=legacy.actor,
+        )
+        await uow.commit()
+    retry = dc.replace(
+        legacy,
+        id=uuid.uuid7(),
+        budget_snapshot={"limit_usd": 1e20},
+        creation_scope=GenerationScope(
+            episode_id=episode_id,
+            fingerprint="proposed-fingerprint",
+            kind=GenerationScopeKind.INGESTION,
+        ),
+    )
+
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        reused = await persist_ingestion_run(uow, retry, idempotency_key="legacy-key")
+
+    assert reused.id == stored.id, reused.id

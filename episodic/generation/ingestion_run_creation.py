@@ -8,12 +8,11 @@ belongs here rather than in the Falcon resource that translates the request.
 
 import typing as typ
 
-from episodic.canonical.idempotency_service import canonical_json_bytes
 from episodic.generation.run_creation_errors import (
     RunRequestConflictError,
     RunScopeConflictError,
 )
-from episodic.generation.run_scope import GenerationScopeKind
+from episodic.generation.run_scope import GenerationScopeKind, json_values_equal
 
 if typ.TYPE_CHECKING:
     from episodic.canonical.domain import GenerationRun, GenerationScope
@@ -29,10 +28,8 @@ def _legacy_inputs_match(stored: GenerationRun, proposed: GenerationRun) -> bool
         and stored.source_bundle_id == proposed.source_bundle_id
         and stored.quality_mode is proposed.quality_mode
         and stored.skip_qa_rationale == proposed.skip_qa_rationale
-        and canonical_json_bytes(stored.configuration)
-        == canonical_json_bytes(proposed.configuration)
-        and canonical_json_bytes(stored.budget_snapshot)
-        == canonical_json_bytes(proposed.budget_snapshot)
+        and json_values_equal(stored.configuration, proposed.configuration)
+        and json_values_equal(stored.budget_snapshot, proposed.budget_snapshot)
     )
 
 
