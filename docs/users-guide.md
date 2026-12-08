@@ -828,7 +828,9 @@ require a live RabbitMQ broker.
   LLM (Large Language Model) and does not add provider usage charges. Duration
   estimates round up to the next whole second using integer arithmetic, so any
   non-empty spoken script receives at least a one-second estimate even when a
-  custom words-per-minute setting is extremely high.
+  custom words-per-minute setting is extremely high. Chrono rejects TEI
+  payloads longer than 2,000,000 characters when the request is constructed,
+  before parsing, so an oversized script cannot consume unbounded memory.
 - Retrieving recorded QA results over REST.
   `GET /v1/episodes/{episode_id}/qa-evaluations` lists one episode's
   evaluations, filtered by `evaluator` and `compliance_status` and paginated

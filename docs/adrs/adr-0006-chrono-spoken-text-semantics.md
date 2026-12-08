@@ -155,6 +155,17 @@ unstable implementation strings. The error should distinguish malformed XML
 from structurally invalid TEI P5 where practical, but both cases block runtime
 estimation.
 
+Chrono also enforces a maximum TEI payload size at request construction.
+`ChronoEvaluationRequest` rejects payloads longer than
+`MAX_SCRIPT_TEI_XML_CHARS` (2,000,000 characters) before parsing begins. The
+ceiling is a defence-in-depth guard against resource exhaustion from
+caller-supplied XML: `tei-rapporteur` streams parser events rather than
+building a document object model (DOM), but an unbounded `str` still commits
+memory before the parser can reject it. The rejection names the field, the
+limit, and the observed length and never includes payload content. A caller
+that needs to handle larger scripts must change this contract deliberately
+rather than inherit an implicit limit.
+
 ### Required `tei-rapporteur` extraction contract
 
 `tei-rapporteur` must expose a Python-callable application programming
@@ -232,6 +243,9 @@ enforce the same input preconditions at Chrono's runtime boundaries.
 - CrossHair covers the pure numeric helper only. It does not replace the
   behavioural, property, or TEI-validation tests that exercise Chrono's parser
   boundary and orchestration side effects.
+- The pinned `quick-xml` dependency is subject to RUSTSEC-2026-0194, so a
+  crafted attribute-heavy document can still consume quadratic CPU within the
+  request-size ceiling until `tei-rapporteur` upgrades to `quick-xml >= 0.41.0`.
 
 ### Neutral
 
@@ -244,6 +258,10 @@ enforce the same input preconditions at Chrono's runtime boundaries.
 
 ## Deferred work
 
+- Upgrade `tei-rapporteur` to a `quick-xml >= 0.41.0` revision to clear
+  RUSTSEC-2026-0194 and RUSTSEC-2026-0195. Chrono's request-size ceiling
+  reduces, but does not remove, the quadratic-attribute denial-of-service path
+  reachable through `BytesStart::attributes()`.
 - Implement the `tei-rapporteur` spoken-text extraction API.
 - Replace Chrono's local XML traversal and malformed-XML fallback with the
   `tei-rapporteur` API.
@@ -261,3 +279,7 @@ enforce the same input preconditions at Chrono's runtime boundaries.
   `docs/adrs/adr-0004-show-notes-tei-representation.md`
 - TEI parser guide — `docs/tei-rapporteur-users-guide.md`
 - Chrono implementation — `episodic/qa/chrono.py`
+- RUSTSEC-2026-0194 —
+  <https://rustsec.org/advisories/RUSTSEC-2026-0194>
+- RUSTSEC-2026-0195 —
+  <https://rustsec.org/advisories/RUSTSEC-2026-0195>

@@ -6,6 +6,7 @@ import typing as typ
 import pytest
 
 from episodic.qa.chrono import (
+    MAX_SCRIPT_TEI_XML_CHARS,
     ChronoEstimatorConfig,
     ChronoEstimatorMetadata,
     ChronoEvaluationRequest,
@@ -67,6 +68,30 @@ def test_chrono_request_rejects_blank_script() -> None:
     """Reject blank TEI payloads at the contract boundary."""
     with pytest.raises(ValueError, match="script_tei_xml"):
         ChronoEvaluationRequest(script_tei_xml="   ")
+
+
+def test_chrono_request_rejects_oversized_script() -> None:
+    """Reject oversized payloads without echoing their content."""
+    sentinel = "SENSITIVE-DIALOGUE"
+    oversized = sentinel + ("x" * MAX_SCRIPT_TEI_XML_CHARS)
+
+    with pytest.raises(ValueError, match="script_tei_xml must not exceed") as excinfo:
+        ChronoEvaluationRequest(script_tei_xml=oversized)
+
+    assert sentinel not in str(excinfo.value), (
+        "the size error must not echo payload content"
+    )
+
+
+def test_chrono_request_accepts_script_at_size_limit() -> None:
+    """Accept a TEI payload exactly at the character-count ceiling."""
+    at_limit = "x" * MAX_SCRIPT_TEI_XML_CHARS
+
+    request = ChronoEvaluationRequest(script_tei_xml=at_limit)
+
+    assert len(request.script_tei_xml) == MAX_SCRIPT_TEI_XML_CHARS, (
+        "the boundary payload must be retained without truncation"
+    )
 
 
 @pytest.mark.parametrize(

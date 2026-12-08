@@ -9,7 +9,7 @@ operational reporting.
 Main entry points:
 
 - ``ChronoEvaluationRequest``: Input contract containing the TEI XML script to
-  evaluate.
+  evaluate, limited to ``MAX_SCRIPT_TEI_XML_CHARS`` characters.
 - ``ChronoRuntimeEstimator``: Primary estimator class. Call
   ``estimator.estimate(request)`` for synchronous domain use or
   ``await estimator.evaluate(request)`` when invoking through orchestration
@@ -49,6 +49,11 @@ _DEFAULT_ESTIMATOR_VERSION = "1"
 _DEFAULT_WORDS_PER_MINUTE = 150
 _METRIC_EVALUATIONS = "chrono.runtime_estimator.evaluations"
 _METRIC_LATENCY_MS = "chrono.runtime_estimator.latency_ms"
+
+# Defence-in-depth ceiling for caller-supplied TEI. The limit is roughly 37
+# hours of speech at the default 150 words per minute and six characters per
+# word, so it accommodates realistic scripts while bounding allocation.
+MAX_SCRIPT_TEI_XML_CHARS = 2_000_000
 
 
 class ChronoMetricsPort(BoundedMetricsPort, typ.Protocol):
@@ -98,13 +103,29 @@ class ChronoEvaluationRequest:
 
     The estimator delegates TEI parsing and spoken-text extraction to
     tei-rapporteur, then applies Chrono's local word-count heuristic.
+
+    Parameters
+    ----------
+    script_tei_xml : str
+        Complete TEI P5 document. The payload must be non-empty and no longer
+        than :data:`MAX_SCRIPT_TEI_XML_CHARS` characters; the size check runs
+        before parsing so untrusted callers cannot force unbounded allocation.
     """
 
     script_tei_xml: str
 
     def __post_init__(self) -> None:
-        """Reject blank TEI payloads."""
-        _ensure_non_empty_string(self.script_tei_xml, "script_tei_xml")
+        """Reject blank or oversized TEI payloads."""
+        payload = self.script_tei_xml
+        # Check the O(1) size bound before stripping, so a huge payload is
+        # rejected without scanning it.
+        if len(payload) > MAX_SCRIPT_TEI_XML_CHARS:
+            msg = (
+                "script_tei_xml must not exceed "
+                f"{MAX_SCRIPT_TEI_XML_CHARS} characters; got {len(payload)}."
+            )
+            raise ValueError(msg)
+        _ensure_non_empty_string(payload, "script_tei_xml")
 
 
 @dc.dataclass(frozen=True, slots=True)
