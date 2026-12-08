@@ -430,6 +430,12 @@ changed inputs; regeneration-scope collisions still raise
 `ApiDependencies` construction examples now pass the required shared
 `RunOfferRegistry`.
 
+2026-12-08, sixth review round: the legacy-input comparison now compares the
+canonical JSON encodings of configuration and budget, so values such as `1` and
+`true` are treated as different requests; the regression test fails when Python
+equality is substituted. The users' guide and migration guide construction
+examples pass the shared `RunOfferRegistry`.
+
 ## Outcomes & retrospective
 
 Delivered on branch `2-6-3-rest-endpoints-for-generation-runs` in three code

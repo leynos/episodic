@@ -316,3 +316,39 @@ async def test_ingestion_reuse_rejects_a_regeneration_scope(
     async with SqlAlchemyUnitOfWork(session_factory) as uow:
         with pytest.raises(RunScopeConflictError):
             await persist_ingestion_run(uow, proposal, idempotency_key="cross-key")
+
+
+@pytest.mark.asyncio
+async def test_legacy_inputs_distinguish_json_true_from_one(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Canonical encoding treats a boolean budget value as changed input."""
+    episode_id = uuid.uuid7()
+    legacy = dc.replace(
+        make_generation_run(),
+        episode_id=episode_id,
+        source_bundle_id=uuid.uuid7(),
+        budget_snapshot={"limit_usd": 1},
+    )
+    await persist_generation_run_prerequisites(session_factory, legacy)
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        await uow.generation_runs.create_run(
+            legacy,
+            idempotency_key="legacy-key",
+            idempotency_principal_id=legacy.actor,
+        )
+        await uow.commit()
+    changed = dc.replace(
+        legacy,
+        id=uuid.uuid7(),
+        budget_snapshot={"limit_usd": True},
+        creation_scope=GenerationScope(
+            episode_id=episode_id,
+            fingerprint="changed-fingerprint",
+            kind=GenerationScopeKind.INGESTION,
+        ),
+    )
+
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        with pytest.raises(RunRequestConflictError):
+            await persist_ingestion_run(uow, changed, idempotency_key="legacy-key")

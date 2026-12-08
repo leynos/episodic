@@ -338,10 +338,12 @@ metrics and trace events while keeping redacted API error diagnostics enabled.
 
 ```python
 from episodic.api import ApiDependencies, create_app
+from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.logging import configure_logging
 
 configure_logging("INFO")
-app = create_app(ApiDependencies(uow_factory=uow_factory))
+offers = RunOfferRegistry()
+app = create_app(ApiDependencies(uow_factory=uow_factory, offers=offers))
 ```
 
 ## Evaluator graph builders moved out of the package barrel

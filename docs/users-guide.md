@@ -530,10 +530,12 @@ the error-emitter dependency remains optional:
 
 ```python
 from episodic.api import ApiDependencies, create_app
+from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.logging import configure_logging
 
 configure_logging("INFO")
-app = create_app(ApiDependencies(uow_factory=uow_factory))
+offers = RunOfferRegistry()
+app = create_app(ApiDependencies(uow_factory=uow_factory, offers=offers))
 ```
 
 At levels above `INFO`, the runtime disables INFO-level metrics and trace
