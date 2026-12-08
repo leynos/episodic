@@ -330,6 +330,40 @@ def test_chrono_estimator_propagates_tei_validation_errors(
     ], "error latency payload must identify the ValueError outcome"
 
 
+def test_chrono_estimator_records_unexpected_failure_metrics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Record bounded metrics for unexpected estimator failures."""
+    metrics = _FakeChronoMetrics()
+    clock = _FakeChronoClock([10.0, 10.25])
+    request = ChronoEvaluationRequest(
+        script_tei_xml=_tei_document("<sp><p>Hello there.</p></sp>")
+    )
+
+    def fail(_: str) -> str:
+        """Raise a deterministic unexpected estimator failure."""
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr("episodic.qa.chrono._extract_spoken_text", fail)
+    with pytest.raises(RuntimeError, match="boom"):
+        ChronoRuntimeEstimator(metrics=metrics, clock=clock).estimate(request)
+
+    assert metrics.counters == [
+        (
+            "chrono.runtime_estimator.evaluations",
+            {"outcome": "error", "error_type": "RuntimeError"},
+        )
+    ], "unexpected failures must record a bounded error counter"
+    assert metrics.latencies == [
+        (
+            "chrono.runtime_estimator.latency_ms",
+            250.0,
+            {"outcome": "error", "error_type": "RuntimeError"},
+        )
+    ], "unexpected failures must record a bounded error latency"
+
+
 @pytest.mark.parametrize(
     ("tag", "content", "expected_words", "expected_seconds"),
     [

@@ -428,6 +428,16 @@ supported inputs.
   observed length without including payload content. Date/Author: 2026-12-07 /
   Claude Code.
 
+- Decision: record bounded metrics for unexpected Chrono estimation failures and
+  defer a counter for oversized-payload rejections. Rationale: `estimate()`
+  records `outcome=error` and the exception class name in `error_type` for
+  non-`ValueError` failures before re-raising, so operators see a failure
+  signal without payload content. The request-size guard runs in
+  `ChronoEvaluationRequest.__post_init__`, a pure contract boundary with no
+  metrics sink; adding one would couple the request contract to observability.
+  The rejection raises `ValueError` at the caller, and caller-side metrics can
+  count it. Date/Author: 2026-12-08 / Claude Code.
+
 ## Outcomes & Retrospective
 
 Chrono now exposes a deterministic typed spoken-runtime estimate for TEI

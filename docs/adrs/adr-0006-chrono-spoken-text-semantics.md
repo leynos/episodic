@@ -266,6 +266,9 @@ enforce the same input preconditions at Chrono's runtime boundaries.
   RUSTSEC-2026-0194 and RUSTSEC-2026-0195. Chrono's request-size ceiling
   reduces, but does not remove, the quadratic-attribute denial-of-service path
   reachable through `BytesStart::attributes()`.
+- Decide whether oversized request rejections need a dedicated counter. The
+  pure request contract has no metrics sink; callers observe the `ValueError`.
+  This review leaves the rejection uncounted deliberately.
 - Implement the `tei-rapporteur` spoken-text extraction API.
 - Replace Chrono's local XML traversal and malformed-XML fallback with the
   `tei-rapporteur` API.

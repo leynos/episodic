@@ -1945,10 +1945,16 @@ Pedante and Chrono are implemented in the `episodic/qa/` package.
   clock boundary reuses `MonotonicClockPort` from `episodic/observability/`
   rather than declaring a parallel hierarchy. The module delegates TEI P5
   parsing and spoken-text extraction to `tei-rapporteur`; it must not add a
-  separate XML parser or local TEI traversal path.
+  separate XML parser or local TEI traversal path. `ChronoEvaluationRequest`
+  rejects blank payloads and payloads longer than `MAX_SCRIPT_TEI_XML_CHARS`
+  (2,000,000 characters) at construction, before parsing; see
+  [ADR 006](adrs/adr-0006-chrono-spoken-text-semantics.md).
 - `episodic/qa/chrono_langgraph.py` contains the in-process LangGraph seam for
   running Chrono as a QA graph node without attaching Large Language Model
   (LLM) usage metadata.
+- `tests/test_chrono.py` covers the request-size boundary and payload
+  redaction; `tests/test_chrono_langgraph.py` asserts that failure logs omit
+  evaluator exception text.
 
 ### Pedante maintainer rules
 

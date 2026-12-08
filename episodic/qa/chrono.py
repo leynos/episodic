@@ -37,7 +37,13 @@ import typing as typ
 
 import tei_rapporteur as _tei
 
-from episodic.logging import format_log_event, get_logger, log_debug, log_warning
+from episodic.logging import (
+    format_log_event,
+    get_logger,
+    log_debug,
+    log_error,
+    log_warning,
+)
 from episodic.metrics_ports import BoundedMetricsPort, NoopBoundedMetrics
 from episodic.observability import MonotonicClockPort, PerfCounterClock
 
@@ -246,15 +252,21 @@ class ChronoRuntimeEstimator:
         started = self.clock.monotonic_seconds()
         try:
             spoken_text = _extract_spoken_text(request.script_tei_xml)
+            result = _estimate_runtime(
+                script_tei_xml=request.script_tei_xml,
+                spoken_text=spoken_text,
+                config=self.config,
+            )
         except ValueError:
             self._record_validation_error(request, started=started)
             raise
-
-        result = _estimate_runtime(
-            script_tei_xml=request.script_tei_xml,
-            spoken_text=spoken_text,
-            config=self.config,
-        )
+        except Exception as exc:
+            self._record_failure(
+                request,
+                error_type=type(exc).__name__,
+                started=started,
+            )
+            raise
         self._record_success(request, result=result, started=started)
         return result
 
@@ -299,7 +311,6 @@ class ChronoRuntimeEstimator:
         started: float,
     ) -> None:
         """Record validation-error side effects for the estimator boundary."""
-        labels = {"outcome": "error", "error_type": "ValueError"}
         # Keep the stable error category; parser diagnostics can include markup.
         log_warning(
             _log,
@@ -307,6 +318,27 @@ class ChronoRuntimeEstimator:
             len(request.script_tei_xml),
             "ValueError",
         )
+        self._record_error_metrics(error_type="ValueError", started=started)
+
+    def _record_failure(
+        self,
+        request: ChronoEvaluationRequest,
+        *,
+        error_type: str,
+        started: float,
+    ) -> None:
+        """Record bounded metrics for unexpected estimator failures."""
+        log_error(
+            _log,
+            "Chrono estimation failed; input_character_count=%s; error_type=%s",
+            len(request.script_tei_xml),
+            error_type,
+        )
+        self._record_error_metrics(error_type=error_type, started=started)
+
+    def _record_error_metrics(self, *, error_type: str, started: float) -> None:
+        """Record bounded error counter and latency metrics."""
+        labels = {"outcome": "error", "error_type": error_type}
         self.metrics.increment_counter(_METRIC_EVALUATIONS, labels=labels)
         self.metrics.observe_latency_ms(
             _METRIC_LATENCY_MS,
