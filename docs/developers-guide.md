@@ -2100,7 +2100,9 @@ Maintainer rules:
   `response_template` paths are resolved relative to the template root. For
   example, use `pedante/response.json.j2`, not
   `templates/pedante/response.json.j2`.
-- Chrono unit tests live in `tests/test_chrono.py`. Its property tests live in
+- Chrono unit tests live in `tests/test_chrono.py`; failure-path and
+  observability tests live in `tests/test_chrono_failures.py` with shared fakes
+  in `tests/chrono_test_support.py`. Its property tests live in
   `tests/test_chrono_properties.py`, its graph seam tests live in
   `tests/test_chrono_langgraph.py`, and its behavioural scenario lives in
   `tests/features/chrono.feature` with steps in
