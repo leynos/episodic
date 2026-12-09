@@ -202,8 +202,11 @@ class EpisodeRunCreationService:
     ) -> GenerationRun:
         """Return the durable run for a request, creating it when absent.
 
-        Durable reuse is resolved before fresh-source eligibility, so a retry
-        keeps its pinned source even if later runs changed the episode pointer.
+        Ownership is checked first in the same transaction, so a caller who
+        no longer owns the episode never learns whether a durable run or a
+        launcher would otherwise exist. Durable reuse is then resolved before
+        fresh-source eligibility, so a retry keeps its pinned source even if
+        later runs changed the episode pointer.
 
         Parameters
         ----------
@@ -230,6 +233,7 @@ class EpisodeRunCreationService:
             command.episode_id, command.idempotency_key
         )
         async with self._uow_factory() as uow:
+            episode = await _require_owned_episode(uow, command)
             reused = await uow.generation_runs.get_run_by_idempotency_key(
                 command.actor,
                 durable_key,
@@ -239,7 +243,11 @@ class EpisodeRunCreationService:
                 return reused
             if self._scheduling is not None and not self._scheduling.can_schedule():
                 raise LauncherUnavailableError(command.episode_id)
-            source_bundle_id = await self._require_eligible_source(uow, command)
+            source_bundle_id = await self._require_eligible_source(
+                uow,
+                episode,
+                command,
+            )
             proposed = self._pending_run(command, source_bundle_id)
             stored = await uow.generation_runs.create_run(
                 proposed,
@@ -255,10 +263,10 @@ class EpisodeRunCreationService:
     @staticmethod
     async def _require_eligible_source(
         uow: CanonicalUnitOfWork,
+        episode: CanonicalEpisode,
         command: EpisodeRunCommand,
     ) -> uuid.UUID:
-        """Return the pinned source bundle for an eligible episode."""
-        episode = await _require_owned_episode(uow, command)
+        """Return the pinned source bundle for an owned eligible episode."""
         if episode.last_generation_run_id is None:
             raise RunPrerequisiteError(command.episode_id)
         predecessor = await _require_successful_predecessor(

@@ -70,11 +70,15 @@ the chosen contract cannot be implemented, set Status to BLOCKED, record
 options and upstream/downstream impacts in Decision log, and obtain acceptance
 of the deviation. Do not loosen assertions or suppress diagnostics to proceed.
 
-Revised limits proposed on 2026-12-06, awaiting reviewer acceptance: the whole
-implementation is bounded at 10,700 net added lines and 105 files, and each
-milestone at 2,500 net added lines. The measured delivery and the reasons for
-the increases are in the Decision log; final completion remains pending until a
-reviewer accepts these limits.
+Revised limits proposed on 2026-12-06, superseded on 2026-12-08: the whole
+implementation was bounded at 10,700 net added lines and 105 files, with each
+milestone at 2,500 net added lines.
+
+Revised limits proposed on 2026-12-08, awaiting reviewer acceptance: the whole
+implementation is bounded at 11,700 net added lines and 120 files, and each
+milestone stays at 2,500 net added lines. The measured delivery and the reasons
+for the increases are in the Decision log; final completion remains pending
+until a reviewer accepts these limits.
 
 The three code milestones measured 962 (EP-M1), 2,284 (EP-M2), and 1,803
 (EP-M3) net added lines respectively, each within the proposed 2,500-line
@@ -451,6 +455,22 @@ and `1e23`, and both cases fail with the old conversion. The users-guide host
 example normalizes a plain PostgreSQL URL to the psycopg async driver and
 installs `StaticBearerTokenAuthorization` for `/v1`; it executes successfully
 from a dedicated scratch directory.
+
+2026-12-08, ninth review round and size reconciliation: the service resolves
+episode ownership before durable reuse and launcher availability, so a caller
+who no longer owns the episode receives `EpisodeNotOwnedError` rather than a
+request conflict or launcher error; direct-service regressions fail with the
+masking errors when the order is reverted. Against the PR base `18313917`,
+excluding this ExecPlan, the diff adds 12,470 lines and deletes 956 across 117
+files (net 11,514); the documentation portion is 8 files and net 631. The
+increase over the 10,700/105 proposal is the review-driven typed creation
+scope, legacy ingestion compatibility, canonical and decimal JSON comparison,
+ownership-order regressions, executable guide examples, and the test-module
+splits required by the 400-line ceiling. Proposed change: raise the
+whole-implementation ceiling to 11,700 net added lines and the file cap to 120,
+keeping the per-milestone ceiling. The opt-in PostgreSQL 17 concurrency tests
+pass against a disposable 17.11 database on this candidate. Gecko reports
+success on the head; no in-repository control exists to request a fresh scan.
 
 ## Outcomes & retrospective
 

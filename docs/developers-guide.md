@@ -2664,11 +2664,14 @@ Framework-free policy lives under `episodic/generation/`:
 
 - `run_creation.py` derives the durable key, validates durable reuse against
   every accepted input, checks fresh eligibility, and persists the pending run.
-  Durable reuse is resolved before eligibility, so a retry keeps its pinned
-  source after the episode pointer moves. The server-owned creation scope is a
-  typed `GenerationScope` field on the run; the SQL mapper owns its encoding
-  into the configuration column, and `episodic/api/generation_serializers.py`
-  emits the domain configuration directly.
+  Episode ownership is checked first in the same unit of work, before durable
+  reuse or launcher availability, so a caller without access cannot distinguish
+  those states. Durable reuse is then resolved before eligibility, so a retry
+  keeps its pinned source after the episode pointer moves. The server-owned
+  creation scope is a typed `GenerationScope` field on the run; the SQL mapper
+  owns its encoding into the configuration column, and
+  `episodic/api/generation_serializers.py` emits the domain configuration
+  directly.
 - `ingestion_run_creation.py` persists runs created from an ingestion job and
   rejects a key that resolves to a regeneration-scope run. A stored run written
   before typed scopes has no fingerprint, so an identical retry is recognized

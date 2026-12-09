@@ -23,17 +23,21 @@ from episodic.canonical.domain import (
     IntakeState,
 )
 from episodic.canonical.generation_quality import QaStatus, QualityMode
+from episodic.canonical.generation_run_ports import NO_RUN_FILTERS, RunFilters
 from episodic.generation.run_creation import (
     EpisodeNotOwnedError,
     EpisodeRunCommand,
     EpisodeRunCreationService,
     RunPrerequisiteError,
     RunRequestConflictError,
+    durable_idempotency_key,
 )
 from episodic.generation.run_scope import is_episode_regeneration_run
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from episodic.generation.launch_policy import SchedulingPolicy
 
 NOW = dt.datetime(2026, 8, 3, 8, 0, tzinfo=dt.UTC)
 _ACTOR = "principal-a"
@@ -79,6 +83,28 @@ class _FakeUnitOfWork:
 
     async def rollback(self) -> None:
         """Accept a rollback request."""
+
+
+class _UnavailableScheduling:
+    """Refuse fresh work as an unconfigured launcher would."""
+
+    def can_schedule(self) -> bool:
+        """Return False so scheduling is unavailable."""
+        return False
+
+
+class _LostOwnershipStore(InMemoryGenerationRunStore):
+    """Expose a keyed run while reporting no runs owned by the actor."""
+
+    async def count_runs(
+        self,
+        episode_id: uuid.UUID,
+        *,
+        filters: RunFilters = NO_RUN_FILTERS,
+    ) -> int:
+        """Return zero even when the keyed run exists for the episode."""
+        _ = (episode_id, filters)
+        return 0
 
 
 def _episode(episode_id: uuid.UUID, run_id: uuid.UUID | None) -> CanonicalEpisode:
@@ -152,6 +178,7 @@ async def _service_and_command(
     *,
     predecessor_status: GenerationRunStatus = GenerationRunStatus.SUCCEEDED,
     job_owner: str = _ACTOR,
+    scheduling: SchedulingPolicy | None = None,
 ) -> tuple[
     EpisodeRunCreationService,
     EpisodeRunCommand,
@@ -184,6 +211,7 @@ async def _service_and_command(
         lambda: typ.cast("typ.Any", uow),
         clock=lambda: NOW,
         uuid_factory=uuid.uuid7,
+        scheduling=scheduling,
     )
     command = EpisodeRunCommand(
         episode_id=episode_id,
@@ -247,6 +275,56 @@ async def test_service_conceals_an_episode_with_no_owned_runs() -> None:
     assert await store.list_runs(command.episode_id) == before, (
         "a refused command must not persist a run"
     )
+
+
+@pytest.mark.asyncio
+async def test_service_checks_ownership_before_durable_reuse() -> None:
+    """A lost ownership check is not masked by a keyed run or a conflict."""
+    episode_id = uuid.uuid7()
+    job_id = uuid.uuid7()
+    store = _LostOwnershipStore(time_provider=lambda: NOW)
+    keyed = dc.replace(
+        _predecessor(uuid.uuid7(), episode_id, job_id),
+        skip_qa_rationale="Different rationale.",
+    )
+    await store.create_run(
+        keyed,
+        idempotency_key=durable_idempotency_key(episode_id, "policy-key"),
+        idempotency_principal_id=_ACTOR,
+    )
+    uow = _FakeUnitOfWork(
+        generation_runs=store,
+        episodes=_Lookup([_episode(episode_id, None)]),
+        ingestion_jobs=_Lookup([_job(job_id, episode_id)]),
+    )
+    service = EpisodeRunCreationService(
+        lambda: typ.cast("typ.Any", uow),
+        clock=lambda: NOW,
+        uuid_factory=uuid.uuid7,
+    )
+    command = EpisodeRunCommand(
+        episode_id=episode_id,
+        actor=_ACTOR,
+        idempotency_key="policy-key",
+        skip_qa_rationale="Policy rationale.",
+        configuration={"prompt_overrides": {"tone": "dry"}},
+        budget_snapshot={"max_tokens": 500},
+    )
+
+    with pytest.raises(EpisodeNotOwnedError):
+        await service.create_or_reuse(command)
+
+
+@pytest.mark.asyncio
+async def test_service_checks_ownership_before_launcher_availability() -> None:
+    """An ownership failure wins over an unavailable launcher."""
+    service, command, _, _ = await _service_and_command(
+        scheduling=_UnavailableScheduling(),
+    )
+    foreign = dc.replace(command, actor="principal-b", idempotency_key="other")
+
+    with pytest.raises(EpisodeNotOwnedError):
+        await service.create_or_reuse(foreign)
 
 
 @pytest.mark.asyncio
