@@ -7,7 +7,11 @@ the inbound HTTP adapter.
 Examples
 --------
 >>> from episodic.api import ApiDependencies, create_app
->>> app = create_app(ApiDependencies(uow_factory=uow_factory))  # doctest: +SKIP
+>>> from episodic.generation.episode_run_commands import RunOfferRegistry
+>>> dependencies = ApiDependencies(
+...     uow_factory=uow_factory, offers=RunOfferRegistry()
+... )
+>>> app = create_app(dependencies)  # doctest: +SKIP
 """
 
 from .app import create_app

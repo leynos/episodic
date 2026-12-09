@@ -129,7 +129,7 @@ def generation_payload() -> dict[str, object]:
         "quality_mode": "draft_without_qa",
         "skip_qa_rationale": "Initial editorial draft.",
         "actor": "editor@example.com",
-        "template_id": "future-template",
+        "template_id": "018f0c2a-0000-7000-8000-000000000001",
         "prompt_overrides": {"tone": "clear"},
         "budget_hints": {"max_tokens": 1200},
     }

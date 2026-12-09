@@ -22,6 +22,7 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.health import HealthObserver
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.generation import GenerationRunLauncher, GenerationSourceLimits
+    from episodic.generation.episode_run_commands import RunOfferRegistry
     from episodic.llm import LLMPort
     from episodic.observability import MetricsPort, MonotonicClockPort, TracerPort
 
@@ -124,6 +125,10 @@ class ApiDependencies:
     ----------
     uow_factory : UowFactory
         Factory used to create canonical units of work.
+    offers : RunOfferRegistry
+        Process-local registry of in-flight run offers. Every service in one
+        application must share this registry, so a pending run is offered at
+        most once across resources.
     unmapped_error_emitter : UnmappedErrorEmitter | None
         Optional logger callback injected into the Falcon error serializer.
         When omitted, :func:`create_app` binds the production logging port at
@@ -131,6 +136,7 @@ class ApiDependencies:
     """
 
     uow_factory: UowFactory
+    offers: RunOfferRegistry
     object_store: ObjectStorePort | None = None
     upload_max_bytes: int = 50 * 1024 * 1024
     upload_content_types: tuple[str, ...] = (

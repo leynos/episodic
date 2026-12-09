@@ -125,11 +125,15 @@ class GenerationRunScheduler:
         the committed write used, or ``None`` when it did not land.
     runtime : SchedulerRuntimeView
         Live view of the metrics, tracer and admission limits.
+    on_task_done : cabc.Callable[[uuid.UUID], None] | None
+        Notification invoked as each scheduled task ends, so an owner can
+        release admission bookkeeping that must not outlive the task.
     """
 
     execute_run: cabc.Callable[[uuid.UUID, RunClaim], cabc.Awaitable[ExecutionOutcome]]
     record_cancellation: CancellationRecorder
     runtime: SchedulerRuntimeView = dc.field(default_factory=NoopSchedulerRuntimeView)
+    on_task_done: cabc.Callable[[uuid.UUID], None] | None = None
     _tasks: TaskSet = dc.field(default_factory=set, init=False)
     _task_run_ids: dict[asyncio.Task[None], uuid.UUID] = dc.field(
         default_factory=dict,
@@ -266,11 +270,13 @@ class GenerationRunScheduler:
                 await self.record_cancellation_owned(run_id, RunClaim())
 
     def _discard_task(self, task: asyncio.Task[None]) -> None:
-        """Remove finished tasks from the strong-reference registry."""
+        """Remove finished tasks and notify the owner of their run."""
         self._tasks.discard(task)
-        self._task_run_ids.pop(task, None)
+        run_id = self._task_run_ids.pop(task, None)
         self._admitted_run_count -= 1
         self._record_pending_depth()
+        if run_id is not None and self.on_task_done is not None:
+            self.on_task_done(run_id)
 
     def _admit(self) -> None:
         """Reserve bounded capacity before creating a background task."""

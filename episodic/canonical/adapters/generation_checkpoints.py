@@ -19,6 +19,7 @@ from episodic.canonical.generation_run_errors import (
     CheckpointNotFound,
     RunNotFound,
 )
+from episodic.canonical.pagination import validate_page_bounds
 from episodic.logging import log_event as _log_event
 
 if typ.TYPE_CHECKING:
@@ -215,10 +216,8 @@ class InMemoryGenerationCheckpointMixin:
         >>> # await store.list_checkpoints(run_id, status=CheckpointStatus.CREATED)
         >>> # returns the run's unresolved checkpoints
         True
-        """
-        if limit < 0 or offset < 0:
-            msg = "limit and offset must be non-negative."
-            raise ValueError(msg)
+        """  # ruff: ignore[docstring-extraneous-exception]  # The bounds helper raises it.
+        limit, offset = validate_page_bounds(limit, offset)
         async with self._lock:
             if run_id not in self._runs:
                 raise RunNotFound(run_id)

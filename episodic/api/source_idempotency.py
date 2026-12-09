@@ -1,5 +1,6 @@
 """HTTP-adapter idempotency helpers for source-intake routes."""
 
+import asyncio
 import dataclasses
 import datetime as dt
 import json
@@ -44,11 +45,17 @@ class IdempotentResponse:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class IdempotencyContext:
-    """Inputs required to acquire an idempotency record."""
+    """Inputs required to acquire an idempotency record.
+
+    ``fail_on_cancellation`` is set only by routes whose write deduplicates on
+    its own natural key. Releasing the key after a cancellation is otherwise
+    unsafe: a write that already committed could be repeated by a retry.
+    """
 
     req: falcon.Request
     operation: str
     body_hash: str
+    fail_on_cancellation: bool = False
 
 
 async def run_idempotent(
@@ -99,7 +106,12 @@ async def run_idempotent(
         await uow.commit()
     if precondition is not None and isinstance(outcome, Conflict | InFlight):
         precondition()
-    return await _idempotent_response(uow_factory, outcome, work)
+    return await _idempotent_response(
+        uow_factory,
+        outcome,
+        work,
+        fail_on_cancellation=context.fail_on_cancellation,
+    )
 
 
 def apply_response(resp: falcon.Response, response: IdempotentResponse) -> None:
@@ -121,16 +133,44 @@ async def _idempotent_response(
     uow_factory: UowFactory,
     outcome: Acquired | Replay | Conflict | InFlight,
     work: cabc.Callable[[], cabc.Awaitable[IdempotentResponse]],
+    *,
+    fail_on_cancellation: bool = False,
 ) -> IdempotentResponse:
-    """Return the adapter response for an idempotency acquire outcome."""
+    """Return the adapter response for an idempotency acquire outcome.
+
+    Parameters
+    ----------
+    fail_on_cancellation : bool
+        Whether cancellation should fail the acquired record. Only a route
+        whose write deduplicates on its own natural key can safely release the
+        key: otherwise a cancellation after the write commits would let a retry
+        repeat it.
+
+    Returns
+    -------
+    IdempotentResponse
+        The stored replay or the response produced by the work.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        If the work is cancelled; the record is failed first only when
+        ``fail_on_cancellation`` is set.
+    _idempotency_conflict
+        If the key was reused with different request meaning.
+    _idempotency_in_flight
+        If the key is already in flight.
+    """
     match outcome:
         case Acquired(record_id=record_id):
             try:
                 response = await work()
+            except asyncio.CancelledError:
+                if fail_on_cancellation:
+                    await _fail_record(uow_factory, record_id)
+                raise
             except Exception:
-                async with uow_factory() as uow:
-                    await uow.idempotency.fail(record_id=record_id)
-                    await uow.commit()
+                await _fail_record(uow_factory, record_id)
                 raise
             async with uow_factory() as uow:
                 await uow.idempotency.complete(
@@ -146,6 +186,13 @@ async def _idempotent_response(
         case InFlight(record_id=record_id):
             raise _idempotency_in_flight(record_id)
     typ.assert_never(outcome)
+
+
+async def _fail_record(uow_factory: UowFactory, record_id: uuid.UUID) -> None:
+    """Mark an acquired record failed so a later retry can acquire it."""
+    async with uow_factory() as uow:
+        await uow.idempotency.fail(record_id=record_id)
+        await uow.commit()
 
 
 def _build_idempotency_http_conflict(

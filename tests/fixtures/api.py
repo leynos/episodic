@@ -8,6 +8,8 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from episodic.generation.episode_run_commands import RunOfferRegistry
+
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
@@ -65,11 +67,13 @@ def build_api_dependencies(
         kwargs["upload_max_bytes"] = upload_max_bytes
     if authorization is None:
         return ApiDependencies(
+            offers=RunOfferRegistry(),
             uow_factory=lambda: SqlAlchemyUnitOfWork(session_factory),
             object_store=object_store,
             **kwargs,
         )
     return ApiDependencies(
+        offers=RunOfferRegistry(),
         uow_factory=lambda: SqlAlchemyUnitOfWork(session_factory),
         authorization=authorization,
         object_store=object_store,

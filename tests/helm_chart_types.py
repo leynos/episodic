@@ -80,10 +80,17 @@ class PodTemplate(typ.TypedDict):
     spec: PodSpec
 
 
+class Strategy(typ.TypedDict):
+    """Rollout strategy for the Deployment."""
+
+    type: str
+
+
 class DeploymentSpec(typ.TypedDict):
-    """Deployment spec with its replica count and pod template."""
+    """Deployment spec with its replica count, rollout strategy, and template."""
 
     replicas: int
+    strategy: Strategy
     template: PodTemplate
 
 

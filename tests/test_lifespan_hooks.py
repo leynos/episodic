@@ -6,6 +6,7 @@ import typing as typ
 import pytest
 
 import tests.test_http_service_scaffold_support as scaffold_support
+from episodic.generation.episode_run_commands import RunOfferRegistry
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -37,6 +38,7 @@ async def test_create_app_runs_shutdown_hooks_during_asgi_shutdown() -> None:
 
     app = create_app(
         ApiDependencies(
+            offers=RunOfferRegistry(),
             uow_factory=scaffold_support.unexpected_uow_factory,
             shutdown_hooks=(first_shutdown_hook, second_shutdown_hook),
         )

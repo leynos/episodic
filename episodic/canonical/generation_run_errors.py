@@ -34,6 +34,21 @@ class RunClaimMismatch(GenerationRunError):  # ruff: ignore[error-suffix-on-exce
         super().__init__(msg)
 
 
+class RunStatusConflict(GenerationRunError):  # ruff: ignore[error-suffix-on-exception-name] - stable ExecPlan contract.
+    """Raised when a conditional status update finds a different status."""
+
+    def __init__(
+        self,
+        run_id: uuid.UUID,
+        *,
+        expected: object,
+        actual: object,
+    ) -> None:
+        """Initialize an error naming the expected and observed status."""
+        msg = f"generation run {run_id} has status {actual!r}, expected {expected!r}"
+        super().__init__(msg)
+
+
 class StaleEventSequence(GenerationRunError):  # ruff: ignore[error-suffix-on-exception-name] - stable ExecPlan contract.
     """Raised when an event sequence conflicts with the current stream."""
 
@@ -67,3 +82,14 @@ class CheckpointAlreadyExists(  # ruff: ignore[error-suffix-on-exception-name] -
         """Initialize an error for an existing generation checkpoint."""
         msg = f"generation checkpoint already exists: {checkpoint_id}"
         super().__init__(msg)
+
+
+def require_expected_status(
+    run_id: uuid.UUID,
+    *,
+    current: object,
+    expected: object | None,
+) -> None:
+    """Raise ``RunStatusConflict`` when a conditional status does not match."""
+    if expected is not None and current is not expected:
+        raise RunStatusConflict(run_id, expected=expected, actual=current)

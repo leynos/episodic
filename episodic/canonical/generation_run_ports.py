@@ -15,6 +15,7 @@ async def use_runs(port: GenerationRunPort) -> None:
 import dataclasses as dc
 import typing as typ
 
+from .generation_checkpoint_ports import GenerationCheckpointPort
 from .generation_quality import UNCHANGED, Unchanged
 from .generation_run_lease_ports import GenerationRunLeaseReclamationPort
 
@@ -23,9 +24,6 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from .domain import (
-        Checkpoint,
-        CheckpointResponse,
-        CheckpointStatus,
         GenerationEvent,
         GenerationRun,
         GenerationRunStatus,
@@ -53,6 +51,9 @@ class GenerationRunStatusUpdate:
         Failure detail. An omitted value clears the persisted field.
     error_category : str | None
         Stable failure classification; an omitted value clears the field.
+    expected_status : GenerationRunStatus | None
+        When set, the update applies only if the stored run still has this
+        status; otherwise a ``RunStatusConflict`` is raised.
     qa_status : QaStatus | Unchanged
         QA status to record; :data:`UNCHANGED` keeps the persisted value. A
         failure write must not silently erase a QA outcome still being decided.
@@ -68,6 +69,7 @@ class GenerationRunStatusUpdate:
     ended_at: dt.datetime | None
     error_message: str | None = None
     error_category: str | None = None
+    expected_status: GenerationRunStatus | None = None
     qa_status: QaStatus | Unchanged = UNCHANGED
     claim_token: uuid.UUID | None = None
 
@@ -117,6 +119,28 @@ def event_page_minimum_sequence(
     return int(after_seq) if after_seq is not None else 0
 
 
+@dc.dataclass(frozen=True, slots=True)
+class RunFilters:
+    """Ownership and lifecycle filters for one episode's runs.
+
+    Attributes
+    ----------
+    actor
+        When supplied, only runs recorded for this principal are selected.
+        An omitted actor applies no ownership filter and is reserved for
+        internal callers that have already established access.
+    status
+        Optional lifecycle filter.
+    """
+
+    actor: str | None = None
+    status: GenerationRunStatus | None = None
+
+
+#: Shared empty filter set; immutable, so one instance is safe.
+NO_RUN_FILTERS = RunFilters()
+
+
 @typ.runtime_checkable
 class GenerationRunRepository(typ.Protocol):
     """Repository port for generation-run aggregate roots."""
@@ -135,16 +159,66 @@ class GenerationRunRepository(typ.Protocol):
         """Return a run by identifier."""
         raise NotImplementedError
 
+    async def get_run_by_idempotency_key(
+        self,
+        principal_id: str | None,
+        idempotency_key: str,
+    ) -> GenerationRun | None:
+        """Return the first run recorded for a principal-scoped key."""
+        raise NotImplementedError
+
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
     async def list_runs(
         self,
         episode_id: uuid.UUID,
         *,
-        status: GenerationRunStatus | None = None,
+        filters: RunFilters = NO_RUN_FILTERS,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[GenerationRun, ...]:
-        """List runs for an episode, ordered by creation time."""
+        """List runs for an episode, ordered by creation time.
+
+        Parameters
+        ----------
+        episode_id
+            Episode whose runs are listed.
+        filters
+            Ownership and lifecycle filters, applied in storage.
+        limit
+            Maximum number of runs to return.
+        offset
+            Runs to skip after ordering.
+
+        Returns
+        -------
+        tuple of GenerationRun
+            Matching runs ordered by ``(created_at, id)``.
+        """
+        raise NotImplementedError
+
+    async def count_runs(
+        self,
+        episode_id: uuid.UUID,
+        *,
+        filters: RunFilters = NO_RUN_FILTERS,
+    ) -> int:
+        """Count an episode's runs under the same filters as ``list_runs``.
+
+        Filtering happens in storage before counting, so a caller cannot learn
+        how many runs another principal holds by comparing totals.
+
+        Parameters
+        ----------
+        episode_id
+            Episode whose runs are counted.
+        filters
+            Ownership and lifecycle filters, applied in storage.
+
+        Returns
+        -------
+        int
+            Number of matching runs at read time.
+        """
         raise NotImplementedError
 
     async def update_run_status(
@@ -251,129 +325,6 @@ class GenerationRunEventStore(
     typ.Protocol,
 ):
     """Composite port for run persistence plus append-only event logging."""
-
-
-@typ.runtime_checkable
-class GenerationCheckpointPort(typ.Protocol):
-    """Port for user-facing generation-run checkpoints.
-
-    Notes
-    -----
-    The contract below is the part two independent implementers could not
-    otherwise agree on, and is what the shared scenarios in
-    ``tests/generation_run_contract_scenarios.py`` enforce.
-
-    Creation preconditions are *existence*, not lifecycle: `create_checkpoint`
-    requires the parent run to exist and raises `RunNotFound` when it does not,
-    but it does **not** consult the run's status. An implementer that reused a
-    run-level "must be mutable" guard would reject checkpoints on a running run
-    and diverge from every other implementation.
-
-    A duplicate identifier raises `CheckpointAlreadyExists` rather than
-    overwriting. A checkpoint arriving with a status other than `created`
-    raises `CheckpointAlreadyTerminal`. Together these make creation
-    non-destructive under a replayed request.
-
-    Adapters may impose length limits on `node`, `prompt`, `responded_by`, and
-    the option strings; the port states no bound, so callers must not assume
-    one. Option *order* is part of the value and survives a round trip.
-
-    Every transition below raises `CheckpointNotFound` when no checkpoint holds
-    the identifier, and `CheckpointAlreadyTerminal` when the checkpoint is
-    already resolved; a rejected transition leaves the stored row untouched.
-    """
-
-    async def create_checkpoint(self, checkpoint: Checkpoint) -> Checkpoint:
-        """Persist a checkpoint.
-
-        Returns
-        -------
-        Checkpoint
-            The stored checkpoint. It must equal what a later read returns, so
-            a caller observes any adapter normalization at once.
-
-        Raises
-        ------
-        RunNotFound
-            If the parent generation run does not exist. The run's status is
-            deliberately not a precondition.
-        CheckpointAlreadyExists
-            If the identifier is already in use.
-        CheckpointAlreadyTerminal
-            If `checkpoint.status` is not `created`.
-        """
-        raise NotImplementedError
-
-    async def get_checkpoint(
-        self,
-        checkpoint_id: uuid.UUID,
-    ) -> Checkpoint | None:
-        """Return a checkpoint by identifier, or `None` when absent."""
-        raise NotImplementedError
-
-    # pylint: disable-next=too-many-arguments  # Port signature is fixed.
-    async def list_checkpoints(
-        self,
-        run_id: uuid.UUID,
-        *,
-        status: CheckpointStatus | None = None,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> tuple[Checkpoint, ...]:
-        """List a run's checkpoints, oldest-created first.
-
-        Raises
-        ------
-        RunNotFound
-            If `run_id` does not identify a stored generation run.
-        ValueError
-            If `limit` or `offset` is negative.
-        """
-        raise NotImplementedError
-
-    async def respond_to_checkpoint(
-        self,
-        checkpoint_id: uuid.UUID,
-        *,
-        response: CheckpointResponse,
-    ) -> Checkpoint:
-        """Record a reviewer response for a checkpoint.
-
-        Raises
-        ------
-        CheckpointNotFound
-            If no checkpoint holds the identifier.
-        CheckpointAlreadyTerminal
-            If the checkpoint is already `responded`, `timed_out`, or
-            `cancelled`. The stored row is left unchanged.
-        """
-        raise NotImplementedError
-
-    async def time_out_checkpoint(
-        self,
-        checkpoint_id: uuid.UUID,
-        *,
-        at: dt.datetime,
-    ) -> Checkpoint:
-        """Record that a checkpoint timed out.
-
-        The expiry instant is the caller's, so a replayed timeout records when
-        the review window actually closed rather than when the call was made.
-        """
-        raise NotImplementedError
-
-    async def cancel_checkpoint(
-        self,
-        checkpoint_id: uuid.UUID,
-        *,
-        at: dt.datetime,
-    ) -> Checkpoint:
-        """Record that a checkpoint was cancelled.
-
-        Cancellation is an operator's deliberate act, so it is not derived from
-        the expiry instant the caller supplies.
-        """
-        raise NotImplementedError
 
 
 @typ.runtime_checkable

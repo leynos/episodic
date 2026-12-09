@@ -33,6 +33,7 @@ from .domain_generation import (
 from .domain_generation import (
     _validate_terminal_run_lifecycle as _validate_terminal_run_lifecycle,
 )
+from .domain_generation_scope import GenerationScope, GenerationScopeKind
 from .domain_ingestion import (
     IngestionJob,
     IngestionJobListFilters,
@@ -71,6 +72,8 @@ __all__ = [
     "GenerationEvent",
     "GenerationRun",
     "GenerationRunStatus",
+    "GenerationScope",
+    "GenerationScopeKind",
     "IngestionJob",
     "IngestionJobListFilters",
     "IngestionRequest",

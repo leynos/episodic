@@ -58,3 +58,17 @@ Feature: No-QA source-to-script generation slice
     And I poll the generation run until it reaches a terminal state
     Then the run status is "failed"
     And the event log contains a "tei.invalid" event
+
+  Scenario: Regenerate an existing episode once per request
+    Given Vidai Mock returns a valid draft for an owned completed episode
+    When the owner creates an episode generation run with a fresh key
+    And repeats the same request with the same key
+    Then both responses identify the same new run on the existing episode
+    And only one new inference request is made
+    And polling reaches succeeded with a new durable TEI revision
+
+  Scenario: Report inference failure during regeneration
+    Given Vidai Mock returns a deterministic provider failure
+    When the owner regenerates an eligible episode
+    Then polling reaches failed with the existing stable failure category
+    And the previous successful episode revision remains available

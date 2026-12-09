@@ -13,8 +13,11 @@ import typing as typ
 import falcon
 
 from episodic.api.errors import http_error, validation_error
-from episodic.api.source_intake_support import require_str
+from episodic.api.helpers_query import parse_uuid
+from episodic.api.resources.request_fields import FieldRule, present_field
+from episodic.api.source_intake_support import json_body_hash, require_str
 from episodic.canonical.generation_quality import QualityMode, is_blank_text
+from episodic.canonical.idempotency_service import canonical_json_bytes
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -26,6 +29,18 @@ if typ.TYPE_CHECKING:
 _GATED_RATIONALE_MESSAGE = (
     "skip_qa_rationale is not accepted with quality_mode qa_gated."
 )
+
+#: Body fields both creation routes accept; the episode route rejects others.
+_ALLOWED_CREATE_FIELDS = frozenset({
+    "quality_mode",
+    "skip_qa_rationale",
+    "template_id",
+    "prompt_overrides",
+    "budget_hints",
+})
+
+#: Canonical encoded request ceiling for episode regeneration.
+_MAX_EPISODE_CREATE_BYTES = 16 * 1024
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -43,10 +58,20 @@ class _CreateGenerationRun(typ.NamedTuple):
     """Parsed fields of a no-QA generation-run creation request."""
 
     quality_mode: QualityMode
-
     skip_qa_rationale: str | None
     configuration: JsonPayload
     budget_snapshot: JsonPayload
+
+    def accepted_payload(self) -> JsonPayload:
+        """Return the canonical meaning of the accepted request."""
+        payload: JsonPayload = {
+            "quality_mode": self.quality_mode.value,
+            "budget_hints": self.budget_snapshot,
+        }
+        if self.skip_qa_rationale is not None:
+            payload["skip_qa_rationale"] = self.skip_qa_rationale
+        payload.update(self.configuration)
+        return payload
 
 
 def _parse_create_request(payload: JsonPayload) -> _CreateGenerationRun:
@@ -62,15 +87,10 @@ def _parse_create_request(payload: JsonPayload) -> _CreateGenerationRun:
             constraint="enum",
         ) from exc
     typ.assert_type(parsed_mode, QualityMode)
-    configuration = {
-        key: payload[key]
-        for key in ("template_id", "prompt_overrides")
-        if key in payload
-    }
     return _CreateGenerationRun(
         quality_mode=parsed_mode,
         skip_qa_rationale=None,
-        configuration=configuration,
+        configuration=_configuration(payload),
         budget_snapshot={},
     )
 
@@ -164,6 +184,92 @@ def _require_no_gated_rationale(
             },
         ),
     )
+
+
+def reject_unknown_create_fields(payload: JsonPayload) -> None:
+    """Reject body fields outside the accepted creation contract."""
+    unknown = sorted(set(payload) - _ALLOWED_CREATE_FIELDS)
+    if not unknown:
+        return
+    field_name = unknown[0]
+    message = f"Unknown request field: {field_name}"
+    raise validation_error(
+        message,
+        field=field_name,
+        constraint="unknown",
+    )
+
+
+def require_bounded_create_body(payload: JsonPayload) -> None:
+    """Reject a canonical request body above the endpoint's size ceiling.
+
+    Raises
+    ------
+    falcon.HTTPBadRequest
+        If the payload contains a value the canonical encoder cannot encode,
+        such as a non-finite number or an unpaired surrogate.
+    falcon.HTTPContentTooLarge
+        If the canonical JSON encoding exceeds 16 KiB; no idempotency record or
+        run may be written for such a request.
+    """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # This helper raises the concrete Falcon exceptions.
+    try:
+        encoded_size = len(canonical_json_bytes(payload))
+    except (ValueError, UnicodeEncodeError) as exc:
+        message = "Request body must encode as finite JSON with valid Unicode."
+        raise validation_error(message, field="body", constraint="json") from exc
+    if encoded_size <= _MAX_EPISODE_CREATE_BYTES:
+        return
+    raise http_error(
+        falcon.HTTPContentTooLarge(
+            description="Generation-run request body exceeds 16 KiB."
+        ),
+        code="payload_too_large",
+        details={"max_bytes": _MAX_EPISODE_CREATE_BYTES},
+    )
+
+
+def episode_create_body_hash(
+    episode_id: uuid.UUID,
+    request: _CreateGenerationRun,
+) -> str:
+    """Return the HTTP idempotency fingerprint for an episode creation.
+
+    The target episode is part of the fingerprint, so reusing a key against
+    another episode conflicts instead of replaying the first response.
+
+    Returns
+    -------
+    str
+        SHA-256 digest of the canonical target and accepted request payload.
+    """
+    return json_body_hash({
+        "episode_id": str(episode_id),
+        "request": request.accepted_payload(),
+    })
+
+
+_TEMPLATE_ID_RULE = FieldRule(str, "template_id must be a UUID string.", "uuid")
+_PROMPT_OVERRIDES_RULE = FieldRule(
+    dict,
+    "prompt_overrides must be a JSON object.",
+    "object",
+)
+
+
+def _configuration(payload: JsonPayload) -> JsonPayload:
+    """Return the validated configuration subset of a create payload."""
+    configuration: JsonPayload = {}
+    template_id = present_field(payload, "template_id", _TEMPLATE_ID_RULE)
+    if template_id is not None:
+        configuration["template_id"] = str(parse_uuid(template_id, "template_id"))
+    prompt_overrides = present_field(
+        payload,
+        "prompt_overrides",
+        _PROMPT_OVERRIDES_RULE,
+    )
+    if prompt_overrides is not None:
+        configuration["prompt_overrides"] = typ.cast("JsonPayload", prompt_overrides)
+    return configuration
 
 
 def _optional_mapping(payload: JsonPayload, field_name: str) -> JsonPayload:

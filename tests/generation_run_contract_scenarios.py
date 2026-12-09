@@ -44,6 +44,9 @@ from episodic.canonical.domain import (
     GenerationRun,
     GenerationRunStatus,
 )
+from episodic.canonical.generation_checkpoint_ports import (
+    GenerationCheckpointPort,
+)
 from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.canonical.generation_run_errors import (
     CheckpointAlreadyExists,
@@ -52,7 +55,6 @@ from episodic.canonical.generation_run_errors import (
     RunNotFound,
 )
 from episodic.canonical.generation_run_ports import (
-    GenerationCheckpointPort,
     GenerationRunPort,
 )
 

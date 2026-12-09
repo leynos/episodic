@@ -8,6 +8,7 @@ import pytest
 from falcon import asgi
 
 import tests.test_http_service_scaffold_support as scaffold_support
+from episodic.generation.episode_run_commands import RunOfferRegistry
 
 if typ.TYPE_CHECKING:
     from syrupy.assertion import SnapshotAssertion
@@ -40,7 +41,10 @@ async def test_health_endpoints_without_probes_return_ok(
     from episodic.api import ApiDependencies, create_app
 
     app = create_app(
-        ApiDependencies(uow_factory=scaffold_support.unexpected_uow_factory)
+        ApiDependencies(
+            offers=RunOfferRegistry(),
+            uow_factory=scaffold_support.unexpected_uow_factory,
+        )
     )
     transport = httpx.ASGITransport(app=typ.cast("_ASGIApp", app))
     async with httpx.AsyncClient(
@@ -94,6 +98,7 @@ async def test_health_ready_route_reflects_probe_result(
 
     app = create_app(
         ApiDependencies(
+            offers=RunOfferRegistry(),
             uow_factory=scaffold_support.unexpected_uow_factory,
             readiness_probes=(ReadinessProbe(name="database", check=check_database),),
         )
@@ -132,6 +137,7 @@ async def test_health_ready_route_treats_probe_exceptions_as_failures() -> None:
 
     app = create_app(
         ApiDependencies(
+            offers=RunOfferRegistry(),
             uow_factory=scaffold_support.unexpected_uow_factory,
             readiness_probes=(ReadinessProbe(name="database", check=check_database),),
         )

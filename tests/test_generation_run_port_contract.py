@@ -19,15 +19,21 @@ from episodic.canonical.domain import (
     GenerationRun,
     GenerationRunStatus,
 )
+from episodic.canonical.generation_checkpoint_ports import (
+    GenerationCheckpointPort,
+)
 from episodic.canonical.generation_claim import ExecutionClaim
 from episodic.canonical.generation_quality import QaStatus, QualityMode
-from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotFound
+from episodic.canonical.generation_run_errors import (
+    RunAlreadyTerminal,
+    RunNotFound,
+)
 from episodic.canonical.generation_run_ports import (
-    GenerationCheckpointPort,
     GenerationEventLog,
     GenerationRunPort,
     GenerationRunRepository,
     GenerationRunStatusUpdate,
+    RunFilters,
     event_seq,
 )
 from tests.test_generation_run_port_contract_support import NoopGenerationRunPort
@@ -196,7 +202,7 @@ class TestGenerationRunRepository:
         )
         assert await store.list_runs(
             episode_id,
-            status=GenerationRunStatus.RUNNING,
+            filters=RunFilters(status=GenerationRunStatus.RUNNING),
         ) == (running,), (
             "store.list_runs should honour GenerationRunStatus.RUNNING filter"
         )

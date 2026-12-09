@@ -1337,10 +1337,13 @@ Key expectations:
   runtime.
 - Tests run against Postgres semantics, not SQLite.
 - The shared fixture stack is fully asynchronous:
-  - `_pglite_sqlalchemy_manager(work_dir)` starts
-    `SQLAlchemyAsyncPGliteManager`, waits for the helper-managed engine to
-    accept connections, and shuts the manager down after the test session.
-  - `pglite_sqlalchemy_manager` is the public session-scoped manager fixture.
+  - `_pglite_sqlalchemy_manager(work_dir, node_modules)` starts
+    `SQLAlchemyAsyncPGliteManager` with the session-seeded module tree linked
+    in, waits for the helper-managed engine to accept connections, and shuts
+    the manager down after the test session.
+  - `pglite_sqlalchemy_manager` is the public session-scoped manager fixture;
+    `pglite_server_recycler` restarts it at interval boundaries and
+    `serving_engine` obtains a serving engine from it.
   - `pglite_engine` yields the helper-managed `AsyncEngine`.
   - `migrated_engine` resets the shared py-pglite database's `public` schema
     and applies Alembic migrations to that engine for each database-backed
@@ -1362,6 +1365,16 @@ Key expectations:
   Use `pglite_engine` only for lower-level engine assertions, and use
   `pglite_sqlalchemy_manager` only when a test genuinely needs direct manager
   access.
+- `pglite_server_recycler` is session-scoped and restarts the shared py-pglite
+  server every `EPISODIC_PGLITE_RECYCLE_INTERVAL` fixture setups (default 400).
+  A non-integer or non-positive value raises `RuntimeError`. The recycler
+  bounds WebAssembly heap growth from repeated schema resets.
+- `pglite_engine` obtains its engine through
+  `tests.fixtures.pglite_recycling.serving_engine`, which restarts a stopped or
+  unresponsive server before waiting for readiness, so one crashed test cannot
+  cascade into setup errors. The manager work directory links the session's
+  seeded `node_modules`, so the shared server performs no `npm install`; the
+  seed install retries `subprocess.SubprocessError`.
 - Keep direct driver tests narrowly scoped. Do not introduce a parallel
   `asyncpg` fixture stack or bespoke connection bootstrap unless py-pglite's
   async-driver compatibility has been verified for the current dependency set.
@@ -2569,6 +2582,23 @@ live in `episodic.canonical.generation_run_ports`.
 The port surface is intentionally split:
 
 - `GenerationRunRepository` creates, fetches, lists, and updates run state.
+  `list_runs(episode_id, *, filters=NO_RUN_FILTERS, limit=50, offset=0)` and
+  `count_runs(episode_id, *, filters=NO_RUN_FILTERS)` take a frozen
+  `RunFilters` carrying optional `actor` and `status` fields; `NO_RUN_FILTERS`
+  applies neither, while `count_runs` applies the same predicates without
+  pagination. The two reads are not a shared snapshot, so a concurrent status
+  change can make a page and its total disagree at the boundary.
+  `get_run_by_idempotency_key(principal_id, key)` resolves durable reuse before
+  creation policy runs. Filtering happens in storage.
+  `GenerationRunStatusUpdate.expected_status` makes an update conditional: the
+  SQL adapter checks it while holding the row lock, the in-memory adapter
+  checks it under its mutex, and a mismatch raises `RunStatusConflict`.
+  Scheduling uses it to record a launch failure only while the run is still
+  pending.
+- `validate_page_bounds(limit, offset)` in `episodic.canonical.pagination`
+  raises `ValueError` for a negative bound. Paginated storage and checkpoint
+  adapters call it before querying, so the refusal is identical everywhere and
+  callers may match on its message.
 - `GenerationEventLog` appends events and allocates per-run `EventSeq` values
   inside the adapter.
 - `event_page_minimum_sequence` owns the shared cursor, limit, and offset
@@ -2582,14 +2612,20 @@ The port surface is intentionally split:
   UUID providers, with production defaults and deterministic injection
   available to tests. `CanonicalUnitOfWork.generation_runs` no longer exposes
   this port — see `GenerationRunPort` below.
-- `GenerationCheckpointPort` creates checkpoints, reads them back, and records
-  reviewer responses through the `Checkpoint.respond(...)` domain transition.
-  `get_checkpoint` returns `None` for an unknown identifier, whereas
-  `list_checkpoints` raises `RunNotFound` for an unknown run and returns that
-  run's checkpoints in `(created_at, id)` order, oldest first. The listing
-  takes an optional `status` filter plus `limit`/`offset` paging, and rejects a
-  negative bound with `ValueError`. Both reads run inside the adapter's
-  `no_autoflush` boundary described under
+- The event-log methods live in `InMemoryGenerationRunEventLogMixin`
+  (`episodic/canonical/adapters/generation_run_event_log.py`) and
+  `SqlAlchemyGenerationRunEventLogMixin`
+  (`episodic/canonical/storage/generation_run_event_log.py`); the in-memory and
+  SQL stores inherit them rather than declaring the methods themselves.
+- `GenerationCheckpointPort`, declared in
+  `episodic.canonical.generation_checkpoint_ports`, creates checkpoints, reads
+  them back, and records reviewer responses through the
+  `Checkpoint.respond(...)` domain transition. `get_checkpoint` returns `None`
+  for an unknown identifier, whereas `list_checkpoints` raises `RunNotFound`
+  for an unknown run and returns that run's checkpoints in `(created_at, id)`
+  order, oldest first. The listing takes an optional `status` filter plus
+  `limit`/`offset` paging, and rejects a negative bound with `ValueError`. Both
+  reads run inside the adapter's `no_autoflush` boundary described under
   [Read purity and explicit flushing](#read-purity-and-explicit-flushing), so a
   caller may read while holding unflushed work.
 - `GenerationRunLeaseReclamationPort` declares `fail_expired_leases`, which
@@ -2597,6 +2633,23 @@ The port surface is intentionally split:
   the only sub-port that reads two tables: a run is eligible only when no
   checkpoint is still in `created`, so a run suspended awaiting human review is
   never reclaimed out from under its reviewer.
+- Generation-run write resources read bodies through
+  `episodic.api.request_body.read_bounded_json`, which caps buffering at the 16
+  KiB request ceiling before JSON parsing. Episode ownership is one application
+  policy in `episodic.generation.episode_run_access`; the collection page comes
+  from `episode_run_queries.list_episode_runs`, creation and scheduling from
+  `episode_run_commands.EpisodeRunCommandService`, and the ingestion
+  scope-collision check from `ingestion_run_creation.persist_ingestion_run`.
+  These raise application errors that the Falcon resource maps to its shared
+  envelopes, so the resource keeps no ownership or scheduling policy. The
+  server-owned creation marker has a typed `GenerationScope` view in
+  `episodic.generation.run_scope`; its configuration encoding is private, and
+  it carries the accepted-input fingerprint used for durable reuse.
+- `episodic.api.resources.request_fields` holds the shared optional-field
+  checks. `FieldRule` names the expected type, message, and constraint for one
+  field; `present_field` returns `None` for an absent key and raises the
+  field's validation error when a present value has the wrong type. A present
+  `null` is not treated as absent. Parsers declare only the rules they need.
 - `GenerationRunPort` composes the four sub-ports for callers that need the
   complete surface. `CanonicalUnitOfWork.generation_runs` exposes this port, and
   `SqlAlchemyUnitOfWork` binds a `SqlAlchemyGenerationRunPortAdapter` to its
@@ -2623,6 +2676,174 @@ Migrations lead the code. `SqlAlchemyReviewCheckpointStore` writes
 been applied, so a deployment that ships the new code before running
 `alembic upgrade head` fails at its first checkpoint write. Apply migrations
 first; the application does not apply them itself.
+
+#### Generation-run REST composition
+
+The delivered REST surface has three inbound resources:
+
+- `episodic/api/resources/episode_generation_runs.py` owns
+  `GET` and `POST /v1/episodes/{episode_id}/generation-runs`.
+- `episodic/api/resources/generation_runs.py` owns initial creation from a
+  ready ingestion job and re-exports the polling resources.
+- `episodic/api/resources/generation_run_checkpoints.py` owns
+  `POST /v1/generation-runs/{run_id}/checkpoint`.
+
+Framework-free policy lives under `episodic/generation/`:
+
+- `run_creation.py` derives the durable key, validates durable reuse against
+  every accepted input, checks fresh eligibility, and persists the pending run.
+  Episode ownership is checked first in the same unit of work, before durable
+  reuse or launcher availability, so a caller without access cannot distinguish
+  those states. Durable reuse is then resolved before eligibility, so a retry
+  keeps its pinned source after the episode pointer moves. The server-owned
+  creation scope is a typed `GenerationScope` field on the run; the SQL mapper
+  owns its encoding into the configuration column, and
+  `episodic/api/generation_serializers.py` emits the domain configuration
+  directly.
+- `ingestion_run_creation.py` persists runs created from an ingestion job and
+  rejects a key that resolves to a regeneration-scope run. A stored run written
+  before typed scopes has no fingerprint, so an identical retry is recognized
+  by comparing the canonical JSON encodings of its recorded inputs, with
+  integral floats normalized to integers so a JSONB round trip still matches,
+  while a changed retry still conflicts.
+- `run_scheduling.py` owns the shared launch policy through
+  `launch_pending_run` and `record_launch_failure`: a pending run is offered to
+  the launcher, an admission rejection is recorded as `launcher.overloaded`,
+  and any other scheduling fault as `launcher.scheduling`. Ingestion creation
+  and regeneration call the same functions. The conditional failure write skips
+  a terminal, missing, or no-longer-pending run and logs the skip with its
+  bounded reason; a successful failure write is logged with the run and
+  category.
+- `episode_run_commands.py` owns creation-plus-scheduling orchestration and is
+  the only place that maps launcher failures to `RunSchedulingError`.
+  `run_offers.py` holds `RunOfferRegistry`, `RunOfferSweeper`,
+  `RunOfferAdmission`, and `LaunchOutcomeObserver`. `RunOfferAdmission` owns
+  the claim, release, and sweep calls the command service uses. The registry is
+  process-local: every command-service instance that receives the same registry
+  suppresses a duplicate offer for a run, while a second API process has no
+  visibility into it. The launcher's execution claim prevents duplicate
+  execution, and the conditional failure write protects a claimed `RUNNING`
+  run; neither covers an admitted run that is still `PENDING` when another
+  process retries it. The supported topology is therefore one API process at a
+  time. The chart's Deployment uses a `Recreate` rollout so a deploy never
+  overlaps the old and new pods; scaling the API above one replica, or
+  switching back to a rolling update with `maxSurge` above zero, is unsupported
+  for generation-run scheduling. The API factory creates one registry in
+  `ApiDependencies` and passes it through the resource config. An offer is
+  released whenever launch admission does not complete, including cancellation
+  while a failure is being recorded, and when a capacity sweep fails before
+  launch, so a retry may offer the run again. A cancellation after the launcher
+  admitted the run may therefore re-offer it by identifier; the launcher's
+  claim keeps execution single. A run observed outside `PENDING` releases its
+  entry, and once the registry passes 4,096 entries it prunes entries whose
+  runs are claimed or gone. Each sweep resumes after the previous sweep's last
+  examined entry, so a prefix of pending entries cannot hide later claimed
+  entries; an entry for a still-pending run is never evicted. A scheduled task
+  reports its completion through `GenerationRunScheduler.on_task_done`, which
+  `InProcessGenerationRunLauncher.on_run_task_done` forwards to
+  `RunOfferRegistry.release`, so an entry cannot outlive the task that admitted
+  it. Launch failures increment `generation_launch_failure_total` with the fixed
+  `launcher.overloaded` or `launcher.scheduling` category and log the run and
+  category.
+- Offer-capacity telemetry: `generation_run_offer_registry_size` and
+  `generation_run_offer_sweep_pending` are scalar observations, and
+  `generation_run_offer_pruned_total` counts releases under the fixed `reason`
+  labels `run_missing` and `run_not_pending`. A prune call observes the size
+  before and, when it sweeps, after pruning, so capacity recovery is logged in
+  the call that frees space rather than a later one.
+  `generation_run.offer_registry_over_capacity`,
+  `generation_run.offer_registry_recovered`, and
+  `generation_run.offer_sweep_failed` are structured log events. When a launch
+  failure cannot be persisted, `generation_run_launch_failure_record_total`
+  increments with the original category and
+  `generation_run.failure_record_failed` logs that the run remains pending; the
+  launch-failure metric keeps the original category.
+- `launch_policy.py` declares `SchedulingPolicy` and its launcher-backed
+  `LauncherSchedulingPolicy`; `EpisodeRunCreationService` takes an optional
+  `scheduling` policy and refuses to persist fresh work when it cannot schedule.
+- `run_creation_errors.py` holds the creation, ownership, prerequisite,
+  request-conflict, scope-conflict, launcher-unavailable, and scheduling
+  errors. The HTTP resources map each subclass to its documented status and
+  code; no application error carries request payloads or credentials.
+- `checkpoint_submission.py` stages a `checkpoint.responded` event, applies
+  the checkpoint's compare-and-set transition, and commits once. It is the only
+  place that ties a review decision to its event.
+
+`episodic/canonical/storage/generation_run_queries.py` owns the SQL predicates
+and queries: `run_predicates` builds the shared actor/status filter,
+`filtered_run_query` builds the paged and counted listings, and
+`run_by_idempotency_key_query` resolves a principal-scoped durable key.
+`episodic/api/resources/generation_runs_errors.py` holds the shared error
+builders used by the generation-run resources.
+
+`episodic/api/generation_metrics.py` keeps the route instrumentation out of
+`app.py`, including `_GenerationRouteMetricsMiddleware`. Operation labels are
+constants; request identifiers, payloads, reviewer notes, patches, and raw
+idempotency keys must never become labels or log fields.
+
+The locking run read in `SqlAlchemyGenerationRunStore._require_mutable_run` sets
+`populate_existing=True`. Without it, a request that already loaded the run
+could decide terminal status from a stale identity-map copy. The checkpoint
+store's compare-and-set remains the arbiter for the checkpoint row; the run
+lock orders submissions for one parent.
+
+Run the focused suites while iterating:
+
+```shell
+uv run pytest tests/test_episode_generation_run_api.py \
+  tests/test_episode_generation_run_properties.py
+uv run pytest tests/test_episode_generation_run_idempotency.py \
+  tests/test_episode_generation_run_validation.py
+uv run pytest tests/test_episode_generation_run_creation_service.py
+uv run pytest tests/test_generation_run_checkpoint_api.py \
+  tests/canonical_storage/test_checkpoint_submission.py
+uv run pytest tests/steps/test_generation_run_rest_steps.py \
+  tests/steps/test_generation_run_regeneration_steps.py
+```
+
+The regeneration behavioural scenarios need a local Vidai Mock binary on
+`PATH`; the shared harness described under
+[Behavioural inference harness](#behavioural-inference-harness) owns its
+lifecycle, and a missing binary skips locally and fails under `CI`. The replay
+scenario asserts one inference request across two identical creations, so a
+broken replay fails on the provider count rather than only on run identity.
+
+`tests/integration/test_checkpoint_submission_postgres.py` is opt-in and runs
+only when `EPISODIC_TEST_POSTGRES_DSN` names a PostgreSQL database. Its fixture
+creates a unique schema, applies Alembic head inside that schema through
+`search_path`, and drops only that schema afterwards; it never drops or
+migrates the database's `public` schema, so a shared database keeps its
+existing tables. Each fixture invocation derives its own submitter and holder
+`application_name` values from the schema suffix, so the `pg_locks` probe
+attributes waiting sessions to this test alone even when tests share a
+database. Connection establishment is bounded by `connect_timeout` and the
+probe query by a server-side statement timeout. Task settlement uses
+`asyncio.wait` with a deadline, records tasks that ignore cancellation, and
+reports them; a stalled lock probe is observed the same way, and a result read
+after its deadline is rejected. Teardown refuses to drop a schema while a test
+session is connected or a worker task is still pending, so a resistant worker
+cannot race the drop. A coroutine that never settles cannot be reaped
+in-process; the fixture then leaves the schema in place. An `asyncio.Barrier`
+releases the racing pair together. A submission is proven to be waiting on the
+parent-run row lock before the holder commits a terminal status, and two
+barrier-released submissions are proven to wait together before one wins. A
+normal PGlite run skips the file; the broader concurrency tier remains roadmap
+item `2.6.7`.
+
+A pending run is not covered by the lease-recovery procedure: that procedure
+only accepts a `running` run with an expired lease. A pending run was never
+claimed, so there is no lease to expire. If its launcher task ended without
+claiming it, the task-completion callback releases the process-local offer and
+a same-key retry can offer the run again. If the process died, a restart clears
+the process-local registry.
+
+While the HTTP idempotency record for the original request is still completed,
+a same-key replay returns the stored response and does not re-offer the run.
+After the 24-hour replay window expires, resubmit the identical request with
+the same key; durable reuse returns the waiting pending run and offers it
+again. A cancelled request fails its idempotency record immediately, so the
+same-key retry can acquire it without waiting. A failed replay-response write
+never justifies creating a second run identifier.
 
 #### Review-checkpoint observability
 

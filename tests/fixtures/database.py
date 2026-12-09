@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import pathlib
 import shutil
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - py-pglite shells out to npm for its module install.
 import tempfile
 import typing as typ
 import uuid
@@ -20,6 +21,12 @@ import sqlalchemy.exc as sa_exc
 
 from episodic.canonical.storage.alembic_helpers import apply_migrations
 from episodic.canonical.storage.models import Base
+from tests.fixtures.pglite_recycling import (
+    PgliteServerRecycler,
+    configured_recycle_interval,
+    serving_engine,
+    wait_for_engine_ready,
+)
 from tests.fixtures.pglite_runtime import (
     PGLITE_AVAILABLE,
     PGLITE_START_ATTEMPTS,
@@ -64,26 +71,6 @@ __all__ = [
 _schema_reset_lock = asyncio.Lock()
 
 
-async def _wait_for_engine_ready(engine: AsyncEngine) -> None:
-    """Wait for the helper-managed py-pglite engine to accept connections."""
-    max_attempts = 30
-    delay_seconds = 0.1
-    for attempt in range(1, max_attempts + 1):
-        try:
-            async with engine.connect() as connection:
-                await connection.execute(sa.text("SELECT 1"))
-        except sa_exc.OperationalError as exc:
-            if attempt == max_attempts:
-                msg = (
-                    f"py-pglite engine not ready after {max_attempts} "
-                    f"attempts ({delay_seconds}s apart)"
-                )
-                raise RuntimeError(msg) from exc
-            await asyncio.sleep(delay_seconds)
-        else:
-            return
-
-
 async def _reset_public_schema(engine: AsyncEngine) -> None:
     """Reset the shared py-pglite database before applying migrations."""
     async with _schema_reset_lock, engine.begin() as connection:
@@ -94,6 +81,7 @@ async def _reset_public_schema(engine: AsyncEngine) -> None:
 @contextlib.asynccontextmanager
 async def _pglite_sqlalchemy_manager(
     work_dir: Path,
+    node_modules: Path,
 ) -> cabc.AsyncIterator[SQLAlchemyAsyncPGliteManager]:
     """Start a helper-backed py-pglite manager for SQLAlchemy tests."""
     if not PGLITE_AVAILABLE:  # pragma: no cover - defensive guard
@@ -105,7 +93,10 @@ async def _pglite_sqlalchemy_manager(
 
     last_error: Exception | None = None
     for attempt in range(1, 4):
-        attempt_work_dir = work_dir.with_name(f"{work_dir.name}-attempt-{attempt}")
+        attempt_work_dir = prepare_pglite_work_dir(
+            node_modules,
+            work_dir.with_name(f"{work_dir.name}-attempt-{attempt}"),
+        )
         config = PGliteConfig(
             work_dir=attempt_work_dir,
             timeout=90,
@@ -114,8 +105,13 @@ async def _pglite_sqlalchemy_manager(
         try:
             manager.start()
             engine = typ.cast("AsyncEngine", manager.get_engine(poolclass=NullPool))
-            await _wait_for_engine_ready(engine)
-        except (RuntimeError, sa_exc.OperationalError) as exc:
+            await wait_for_engine_ready(engine)
+        except (
+            RuntimeError,
+            OSError,
+            subprocess.SubprocessError,
+            sa_exc.OperationalError,
+        ) as exc:
             last_error = exc
             await manager.stop()
             continue
@@ -156,6 +152,7 @@ def temporary_drift_table() -> cabc.Iterator[sa.Table]:
 @pytest_asyncio.fixture(scope="session")
 async def pglite_sqlalchemy_manager(
     pglite_node_environment: Path,
+    pglite_node_modules: Path,
 ) -> cabc.AsyncIterator[SQLAlchemyAsyncPGliteManager]:
     """Yield the session-scoped py-pglite SQLAlchemy manager.
 
@@ -172,19 +169,25 @@ async def pglite_sqlalchemy_manager(
         pytest.skip("EPISODIC_TEST_DB=sqlite disables py-pglite-backed fixtures.")
 
     work_dir = pglite_node_environment / "server"
-    async with _pglite_sqlalchemy_manager(work_dir) as manager:
+    async with _pglite_sqlalchemy_manager(work_dir, pglite_node_modules) as manager:
         yield manager
+
+
+@pytest.fixture(scope="session")
+def pglite_server_recycler() -> PgliteServerRecycler:
+    """Return the recycler bounding the shared server's WebAssembly heap."""
+    return PgliteServerRecycler(configured_recycle_interval())
 
 
 @pytest_asyncio.fixture
 async def pglite_engine(
     pglite_sqlalchemy_manager: SQLAlchemyAsyncPGliteManager,
+    pglite_server_recycler: PgliteServerRecycler,
 ) -> AsyncEngine:
     """Provide an async SQLAlchemy engine from py-pglite's helper manager."""
-    from sqlalchemy.pool import NullPool
-
-    engine = typ.cast(
-        "AsyncEngine", pglite_sqlalchemy_manager.get_engine(poolclass=NullPool)
+    engine = await serving_engine(
+        pglite_sqlalchemy_manager,
+        pglite_server_recycler,
     )
     await asyncio.sleep(0)
     return engine
@@ -232,7 +235,7 @@ async def _start_migrated_pglite(
         database_url = config.get_connection_string()
         engine = create_async_engine(database_url, pool_pre_ping=True)
         try:
-            await _wait_for_engine_ready(engine)
+            await wait_for_engine_ready(engine)
             await apply_migrations(engine)
         finally:
             await engine.dispose()

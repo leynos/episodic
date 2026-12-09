@@ -12,6 +12,11 @@ transitions have nothing to reuse from the run store's row locking.
 
 import typing as typ
 
+from episodic.canonical.generation_run_ports import (
+    NO_RUN_FILTERS,
+    RunFilters,
+)
+
 if typ.TYPE_CHECKING:
     import datetime as dt
     import uuid
@@ -22,7 +27,6 @@ if typ.TYPE_CHECKING:
         CheckpointStatus,
         GenerationEvent,
         GenerationRun,
-        GenerationRunStatus,
         JsonMapping,
     )
     from episodic.canonical.generation_claim import ExecutionClaim
@@ -65,12 +69,22 @@ class SqlAlchemyGenerationRunPortAdapter:
         """Return a run by identifier."""
         return await self._runs.get_run(run_id)
 
-    # pylint: disable-next=too-many-arguments  # Port signature is fixed.
+    async def get_run_by_idempotency_key(
+        self,
+        principal_id: str | None,
+        idempotency_key: str,
+    ) -> GenerationRun | None:
+        """Return the first run recorded for a principal-scoped key."""
+        return await self._runs.get_run_by_idempotency_key(
+            principal_id,
+            idempotency_key,
+        )
+
     async def list_runs(
         self,
         episode_id: uuid.UUID,
         *,
-        status: GenerationRunStatus | None = None,
+        filters: RunFilters = NO_RUN_FILTERS,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[GenerationRun, ...]:
@@ -80,8 +94,8 @@ class SqlAlchemyGenerationRunPortAdapter:
         ----------
         episode_id : uuid.UUID
             Episode that owns the runs.
-        status : GenerationRunStatus | None, optional
-            When given, only runs in this lifecycle state are returned.
+        filters : RunFilters, optional
+            Ownership and lifecycle filters, applied in storage.
         limit : int, optional
             Maximum number of runs to return. Defaults to 50, matching the
             run store's narrower default.
@@ -95,10 +109,19 @@ class SqlAlchemyGenerationRunPortAdapter:
         """
         return await self._runs.list_runs(
             episode_id,
-            status=status,
+            filters=filters,
             limit=limit,
             offset=offset,
         )
+
+    async def count_runs(
+        self,
+        episode_id: uuid.UUID,
+        *,
+        filters: RunFilters = NO_RUN_FILTERS,
+    ) -> int:
+        """Count an episode's runs under the same filters as ``list_runs``."""
+        return await self._runs.count_runs(episode_id, filters=filters)
 
     async def update_run_status(
         self,

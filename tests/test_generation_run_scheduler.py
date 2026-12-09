@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 
+from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.generation.launcher_scheduling import (
     ExecutionOutcome,
     GenerationRunAdmissionError,
@@ -290,3 +291,37 @@ def test_scheduler_rejects_invalid_limits() -> None:
             _scheduler(_RecordingExecutor(), _RecordingCancellation().record),
             runtime=_SchedulerRuntime(max_pending_runs=-1),
         )
+
+
+@pytest.mark.asyncio
+async def test_task_completion_notifies_the_owner() -> None:
+    """A finished task reports its run so the owner can release its offer."""
+    completed: list[uuid.UUID] = []
+    scheduler = dc.replace(
+        _scheduler(_RecordingExecutor(), _RecordingCancellation().record),
+        on_task_done=completed.append,
+    )
+    run_id = uuid.uuid7()
+
+    await scheduler.launch(run_id)
+    await scheduler.drain()
+
+    assert completed == [run_id], completed
+
+
+@pytest.mark.asyncio
+async def test_task_completion_releases_the_offer_through_the_registry() -> None:
+    """The composition callback releases a run's offer when its task ends."""
+    registry = RunOfferRegistry()
+    run_id = uuid.uuid7()
+    assert await registry.claim(run_id), "the run must start offered"
+    scheduler = dc.replace(
+        _scheduler(_RecordingExecutor(), _RecordingCancellation().record),
+        on_task_done=registry.release,
+    )
+
+    await scheduler.launch(run_id)
+    await scheduler.drain()
+
+    assert not registry.is_registered(run_id), "the offer must be released"
+    assert await registry.claim(run_id), "a retry can claim the released offer"

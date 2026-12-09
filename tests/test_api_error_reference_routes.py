@@ -13,6 +13,7 @@ import episodic.api.errors as api_errors
 from episodic.api import ApiDependencies, create_app
 from episodic.api.resources import reference_bindings, reference_documents
 from episodic.canonical.reference_documents import ReferenceDocumentError
+from episodic.generation.episode_run_commands import RunOfferRegistry
 
 if typ.TYPE_CHECKING:
     import types
@@ -173,6 +174,7 @@ def test_reference_routes_use_the_configured_error_emitter(
     client = testing.TestClient(
         create_app(
             ApiDependencies(
+                offers=RunOfferRegistry(),
                 uow_factory=empty_uow_factory,
                 unmapped_error_emitter=spy_logger,
             )

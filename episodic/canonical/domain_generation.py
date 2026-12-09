@@ -20,6 +20,7 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from .domain_enums import JsonMapping
+    from .domain_generation_scope import GenerationScope
 
 
 def _require_lifecycle_field_types(
@@ -89,6 +90,7 @@ class GenerationRun:
     quality_mode: QualityMode = QualityMode.DRAFT_WITHOUT_QA
     qa_status: QaStatus | None = None
     skip_qa_rationale: str | None = None
+    creation_scope: GenerationScope | None = None
 
     def __post_init__(self) -> None:
         """Validate generation-run invariants."""

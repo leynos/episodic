@@ -207,6 +207,48 @@ episode, the evaluation, or its launcher run is missing or belongs to someone
 else. A row written by a newer release returns
 `422 qa_artefact_schema_unsupported` instead of being misread.
 
+## Generation-run REST surface
+
+The 0.2.0 release documents the generation-run REST surface. Three routes are
+new in this release, one existing route has a tightened request-body limit, and
+two existing routes are unchanged:
+
+- New: `GET /v1/episodes/{episode_id}/generation-runs` lists the authenticated
+  principal's runs for an episode, filtered by optional `status` and paginated
+  with `limit` and `offset`.
+- New: `POST /v1/episodes/{episode_id}/generation-runs` creates an idempotent
+  regeneration run that reuses the episode's pinned source bundle.
+- New: `POST /v1/generation-runs/{run_id}/checkpoint` records a human review
+  decision.
+- Existing with a tightened limit:
+  `POST /v1/ingestion-jobs/{ingestion_job_id}/generation-runs` creates the
+  initial draft run for a ready ingestion job. Its wire shape is unchanged, but
+  raw request bodies above 16 KiB are now rejected with `413 payload_too_large`
+  before parsing.
+- Existing and unchanged: `GET /v1/generation-runs/{run_id}` polls one run, and
+  `GET /v1/generation-runs/{run_id}/events` reads its event log with the
+  `after_seq` cursor. Run and event wire shapes and the cursor contract are the
+  same in 0.2.0.
+
+All six require the bearer token the service already accepts. Apply the
+existing 0.2.0 database migration, and deploy the API with no overlap between
+API processes: generation-run launch offers are deduplicated in process memory,
+so the Helm chart uses a `Recreate` rollout. Do not switch it back to a rolling
+update with `maxSurge` above zero, and do not scale the API above one replica,
+while generation-run scheduling is in use. An overlapping rollout can lose
+duplicate-offer protection for an admitted run that has not yet been claimed.
+Episode ownership is derived from run history, so a missing and a foreign
+episode are indistinguishable and return `404`. Creation requires an
+`Idempotency-Key`; an identical request replays for 24 hours, and a durable
+retry after that window reuses the run only when every accepted input still
+matches. Write bodies are capped at 16 KiB before parsing and return
+`413 payload_too_large`. A checkpoint response and its `checkpoint.responded`
+event commit in one transaction, so a rejected transition leaves neither
+durable. The checkpoint endpoint records a decision only; it does not resume a
+workflow or change the episode TEI. See
+[Generation runs and review checkpoints](users-guide.md#generation-runs-and-review-checkpoints)
+for the full behaviour.
+
 ## Authorization logging and adapter failures
 
 Authorization denials now emit a `WARNING` record for each `401` and `403`
@@ -296,10 +338,12 @@ metrics and trace events while keeping redacted API error diagnostics enabled.
 
 ```python
 from episodic.api import ApiDependencies, create_app
+from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.logging import configure_logging
 
 configure_logging("INFO")
-app = create_app(ApiDependencies(uow_factory=uow_factory))
+offers = RunOfferRegistry()
+app = create_app(ApiDependencies(uow_factory=uow_factory, offers=offers))
 ```
 
 ## Evaluator graph builders moved out of the package barrel

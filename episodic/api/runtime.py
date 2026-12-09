@@ -22,6 +22,7 @@ from episodic.generation import (
     LLMDraftScriptGenerator,
     LLMDraftScriptGeneratorConfig,
 )
+from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.llm import LLMProviderOperation, LLMTokenBudget
 from episodic.llm.openai_adapter import (
     OpenAICompatibleLLMAdapter,
@@ -48,6 +49,9 @@ from .runtime_config import (
 )
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+    import uuid
+
     from falcon import asgi
 
     from episodic.canonical.generation_graph_ports import (
@@ -69,6 +73,7 @@ class _GenerationLauncherRuntime:
     tracer: TracerPort
     content_graph: ContentGenerationGraphPort
     object_store: ObjectStorePort | None = None
+    on_run_task_done: cabc.Callable[[uuid.UUID], None] | None = None
 
 
 _SUPPORTED_POSTGRES_DRIVERS = frozenset({"postgres", "postgresql"})
@@ -207,6 +212,7 @@ def _build_generation_launcher(
         metrics=runtime.metrics,
         tracer=runtime.tracer,
         source_limits=config.generation_source_limits,
+        on_run_task_done=runtime.on_run_task_done,
     )
 
 
@@ -296,6 +302,7 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
         metrics=metrics,
         monotonic_clock=monotonic_clock,
     )
+    offers = RunOfferRegistry()
     if llm_port is None:
         launcher = None
         shutdown_hooks = (shutdown_hook,)
@@ -308,6 +315,7 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
                 tracer=tracer,
                 content_graph=content_graph,
                 object_store=object_store,
+                on_run_task_done=offers.release,
             ),
             config=config,
         )
@@ -328,6 +336,7 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
             shutdown_hooks=shutdown_hooks,
             llm_port=llm_port,
             launcher=launcher,
+            offers=offers,
             generation_source_limits=config.generation_source_limits,
             metrics=metrics,
             tracer=tracer,
