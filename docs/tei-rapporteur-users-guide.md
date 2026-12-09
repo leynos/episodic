@@ -577,19 +577,19 @@ This diagram shows the main `InBody` to `InDiv` flow and the return paths from
 stateDiagram-v2
     [*] --> InBody
 
-    InBody --> InDiv : <div> start
+    InBody --> InDiv : "&lt;div&gt; start"
 
-    InDiv --> InHead : <head> start before children
-    InDiv --> InParagraph : <p> start
-    InDiv --> InUtterance : <u> start
-    InDiv --> InDiv : nested <div> start
-    InDiv --> InBody : </div> yields BodyBlock&#58;&#58;Div (top-level)
-    InDiv --> InDiv : </div> pushes DivContent&#58;&#58;Div (nested)
+    InDiv --> InHead : "&lt;head&gt; start before children"
+    InDiv --> InParagraph : "&lt;p&gt; start"
+    InDiv --> InUtterance : "&lt;u&gt; start"
+    InDiv --> InDiv : "nested &lt;div&gt; start"
+    InDiv --> InBody : "&lt;/div&gt; yields BodyBlock&#58;&#58;Div (top level)"
+    InDiv --> InDiv : "&lt;/div&gt; pushes DivContent&#58;&#58;Div (nested)"
 
-    InHead --> InDiv : </head> stores heading on parent div
+    InHead --> InDiv : "&lt;/head&gt; stores heading on parent div"
 
-    InParagraph --> InDiv : </p> restores parent div
-    InUtterance --> InDiv : </u> restores parent div
+    InParagraph --> InDiv : "&lt;/p&gt; restores parent div"
+    InUtterance --> InDiv : "&lt;/u&gt; restores parent div"
 ```
 
 Full state coverage, including list, item, and label states, is documented in
