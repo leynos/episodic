@@ -2720,7 +2720,9 @@ Framework-free policy lives under `episodic/generation/`:
 - Offer-capacity telemetry: `generation_run_offer_registry_size` and
   `generation_run_offer_sweep_pending` are scalar observations, and
   `generation_run_offer_pruned_total` counts releases under the fixed `reason`
-  labels `run_missing` and `run_not_pending`.
+  labels `run_missing` and `run_not_pending`. A prune call observes the size
+  before and, when it sweeps, after pruning, so capacity recovery is logged in
+  the call that frees space rather than a later one.
   `generation_run.offer_registry_over_capacity`,
   `generation_run.offer_registry_recovered`, and
   `generation_run.offer_sweep_failed` are structured log events. When a launch

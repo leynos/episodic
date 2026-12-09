@@ -456,21 +456,28 @@ example normalizes a plain PostgreSQL URL to the psycopg async driver and
 installs `StaticBearerTokenAuthorization` for `/v1`; it executes successfully
 from a dedicated scratch directory.
 
-2026-12-08, ninth review round and size reconciliation: the service resolves
+2026-12-09, ninth review round and size reconciliation: the service resolves
 episode ownership before durable reuse and launcher availability, so a caller
 who no longer owns the episode receives `EpisodeNotOwnedError` rather than a
 request conflict or launcher error; direct-service regressions fail with the
-masking errors when the order is reverted. Against the PR base `18313917`,
-excluding this ExecPlan, the diff adds 12,470 lines and deletes 956 across 117
-files (net 11,514); the documentation portion is 8 files and net 631. The
-increase over the 10,700/105 proposal is the review-driven typed creation
-scope, legacy ingestion compatibility, canonical and decimal JSON comparison,
-ownership-order regressions, executable guide examples, and the test-module
-splits required by the 400-line ceiling. Proposed change: raise the
-whole-implementation ceiling to 11,700 net added lines and the file cap to 120,
-keeping the per-milestone ceiling. The opt-in PostgreSQL 17 concurrency tests
-pass against a disposable 17.11 database on this candidate. Gecko reports
-success on the head; no in-repository control exists to request a fresh scan.
+masking errors when the order is reverted. The offer sweeper now records
+capacity recovery in the same prune call that frees space, with a regression
+that fails when the second pressure observation is removed. Against the PR base
+`18313917`, excluding this ExecPlan, the diff adds 12,521 lines and deletes 956
+across 117 files (net 11,565). EP-M4's documentation boundary is eight
+non-ExecPlan documentation files (ADR-033, `docs/contents.md`,
+`docs/developers-guide.md`, the system design, the TUI API design,
+`docs/migration-0.2.0.md`, `docs/roadmap.md`, and `docs/users-guide.md`): 665
+insertions and 29 deletions, net 636; the ExecPlan is excluded by the counting
+rule. The increase over the 10,700/105 proposal is the review-driven typed
+creation scope, legacy ingestion compatibility, canonical and decimal JSON
+comparison, ownership-order regressions, recovery telemetry, executable guide
+examples, and the test-module splits required by the 400-line ceiling. Proposed
+change: raise the whole-implementation ceiling to 11,700 net added lines and
+the file cap to 120, keeping the per-milestone ceiling. The opt-in PostgreSQL
+17 concurrency tests pass against a disposable 17.11 database on this
+candidate. Gecko reports success on the head; no in-repository control exists
+to request a fresh scan.
 
 ## Outcomes & retrospective
 

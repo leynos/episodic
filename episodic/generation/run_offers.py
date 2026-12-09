@@ -144,7 +144,16 @@ class RunOfferSweeper:
     _was_over_capacity: bool = dc.field(default=False, init=False)
 
     async def prune_if_due(self) -> None:
-        """Record registry pressure and prune when the cap is exceeded."""
+        """Record registry pressure, prune, and report recovery in one call."""
+        self._observe_pressure()
+        if self.offers.over_capacity():
+            await self._sweep()
+            # The sweep may have freed enough entries; report that recovery
+            # now rather than waiting for another prune call that may not come.
+            self._observe_pressure()
+
+    def _observe_pressure(self) -> None:
+        """Record the current size and any capacity transition."""
         size = self.offers.size()
         _observe_value(self.metrics, _OFFER_REGISTRY_SIZE_METRIC, size)
         over_capacity = self.offers.over_capacity()
@@ -161,8 +170,6 @@ class RunOfferSweeper:
                 size,
             )
         self._was_over_capacity = over_capacity
-        if over_capacity:
-            await self._sweep()
 
     async def _sweep(self) -> None:
         """Release one sweep's eligible offers and record the outcome."""

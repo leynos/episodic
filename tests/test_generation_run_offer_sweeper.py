@@ -211,3 +211,42 @@ async def test_sweep_reports_capacity_and_pruned_reasons(
     assert any(
         "offer_registry_over_capacity" in template for template, _ in warnings
     ), warnings
+
+
+@pytest.mark.asyncio
+async def test_sweep_reports_recovery_in_the_same_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sweep that frees capacity logs recovery immediately."""
+    infos: list[str] = []
+
+    def record_info(
+        _logger: object,
+        template: str,
+        *args: object,
+    ) -> None:
+        """Record one structured info event."""
+        infos.append(template)
+
+    monkeypatch.setattr(
+        "episodic.generation.run_offers.log_info",
+        record_info,
+    )
+    registry = RunOfferRegistry(max_entries=1)
+    claimed, pending = uuid.uuid4(), uuid.uuid4()
+    assert await registry.claim(claimed), "the claimed run must be registered"
+    assert await registry.claim(pending), "the pending run must be registered"
+    statuses = {
+        claimed: GenerationRunStatus.SUCCEEDED,
+        pending: GenerationRunStatus.PENDING,
+    }
+    metrics = _Metrics()
+    sweeper = _sweeper(registry, statuses, metrics)
+
+    await sweeper.prune_if_due()
+
+    assert not registry.over_capacity(), "the sweep must free capacity"
+    assert any("offer_registry_recovered" in template for template in infos), infos
+    assert ("generation_run_offer_registry_size", 1.0, {}) in metrics.values, (
+        metrics.values
+    )
