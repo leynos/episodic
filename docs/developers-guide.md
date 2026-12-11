@@ -1850,7 +1850,10 @@ per-request cancellation and observability policy: `fail_on_cancellation`
 increments `source_intake_idempotency_release_total` and emits
 `source_intake_idempotency_claim_released` with `operation`, `record_id`,
 `reason` (`cancelled` or `failed`) and `transition=in_flight_to_released`;
-neither the idempotency key, body nor principal is logged or labelled.
+neither the idempotency key, body nor principal is logged or labelled. A failed
+release write increments the same counter with `reason="release_failed"` and
+logs `source_intake_idempotency_claim_release_failed` at `ERROR` with
+`outcome=release_failed`, then propagates the original work error.
 
 `require_ingestion_job_owner` in `episodic/api/source_intake_support.py` treats
 a job outside the authenticated principal as not found, so ownership failures
@@ -1891,7 +1894,8 @@ Required metrics are:
 - `source_intake_object_store_operations_total`
 - `source_intake_object_store_operation_duration_seconds`
 - `source_intake_idempotency_outcomes_total`
-- `source_intake_idempotency_release_total` (labels: operation, reason)
+- `source_intake_idempotency_release_total` (labels: operation, reason;
+  reason includes `cancelled`, `failed`, and `release_failed`)
 - `source_intake_orphan_uploads_total`
 - `source_intake_stuck_idempotency_records_total`
 - `source_intake_stream_errors_total`
@@ -1910,8 +1914,9 @@ Use log levels consistently:
   in-flight duplicate requests, hash or size mismatches, and recovery sweeps
   that find orphan uploads or stale idempotency records.
 - `ERROR` for object-store failures, database transaction failures, accepted
-  request stream failures, and idempotency completion failures that may make a
-  committed side effect non-replayable.
+  request stream failures, failed claim releases that can leave a record in
+  flight, and idempotency completion failures that may make a committed side
+  effect non-replayable.
 
 Production alerting must page when upload errors exceed 5 percent of requests
 over 15 minutes after excluding expected client rejections, when object-store

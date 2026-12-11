@@ -4,6 +4,9 @@
 
 Accepted for roadmap item `4.3.1`.
 
+> **Amended 2026-12-11:** cancellation release and at-least-once retry
+> semantics, recorded under [Amendments](#amendments).
+
 ## Context
 
 ADR 009 defines the source-to-script REST vertical slice. The first delivery
@@ -224,7 +227,9 @@ Structured log levels are fixed as follows:
   fixtures belong to later roadmap items. The intake slice has no inference
   call and does not need a mock inference service.
 
-## Addendum: cancellation release (2026-12-11)
+## Amendments
+
+### Cancellation release (2026-12-11)
 
 Roadmap item `4.3.1` originally left an acquired idempotency record in flight
 until its expiry when the request's work raised or was cancelled. The
@@ -236,7 +241,10 @@ source-intake `POST` routes set it; routes whose repeated write would be unsafe
 keep the default. Releasing a claim increments
 `source_intake_idempotency_release_total` and emits an INFO
 `source_intake_idempotency_claim_released` event with operation, record id,
-reason, and the `in_flight_to_released` transition.
+reason, and the `in_flight_to_released` transition. A failed release write
+increments the same counter with `reason="release_failed"`, logs
+`source_intake_idempotency_claim_release_failed` at ERROR with
+`outcome=release_failed`, and still propagates the original work error.
 
 This slice does not add natural-key deduplication to the source-intake
 commands. A cancellation delivered after a command has committed can therefore

@@ -9,6 +9,7 @@ import pytest
 from episodic.api import source_idempotency as source_idempotency_module
 from episodic.api.resources import source_intake as source_intake_resources
 from episodic.logging import get_logger
+from tests.fixtures.recording_metrics import RecordingMetrics
 from tests.fixtures.source_intake_api import (
     TextUploadRequest,
     create_series_profile,
@@ -31,33 +32,6 @@ if typ.TYPE_CHECKING:
     from episodic.api.types import UowFactory
 
 _RELEASE_COUNTER = "source_intake_idempotency_release_total"
-
-
-class _RecordingMetrics:
-    """Record bounded counter increments for assertions."""
-
-    def __init__(self) -> None:
-        """Start with no recorded counters."""
-        self.counters: list[tuple[str, dict[str, str]]] = []
-
-    def increment_counter(
-        self,
-        name: str,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Keep one increment with a copied label mapping."""
-        self.counters.append((name, dict(labels)))
-
-    def observe_latency_ms(
-        self,
-        name: str,
-        value: float,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Accept latency observations without keeping them."""
-        _ = (name, value, labels)
 
 
 def _fail_once(
@@ -150,9 +124,9 @@ async def _post_upload_release_case(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     case: _UploadReleaseCase,
-) -> tuple[httpx.Response | None, httpx.Response, _RecordingMetrics, list[str]]:
+) -> tuple[httpx.Response | None, httpx.Response, RecordingMetrics, list[str]]:
     """Patch the upload service to fail once, then send and retry the request."""
-    metrics = _RecordingMetrics()
+    metrics = RecordingMetrics()
     monkeypatch.setattr(
         source_intake_resources,
         "register_upload",
@@ -225,7 +199,19 @@ async def test_upload_release_paths_retry_after_failure(
         _RELEASE_COUNTER,
         {"operation": "upload.create", "reason": case.reason},
     ) in metrics.counters, metrics.counters
+    other_reason = "failed" if case.reason == "cancelled" else "cancelled"
+    assert (
+        _RELEASE_COUNTER,
+        {"operation": "upload.create", "reason": other_reason},
+    ) not in metrics.counters, metrics.counters
     assert messages, messages
+    assert any(
+        "operation=upload.create" in message
+        and f"reason={case.reason}" in message
+        and "transition=in_flight_to_released" in message
+        and "record_id=" in message
+        for message in messages
+    ), messages
 
 
 @pytest.mark.asyncio
@@ -235,7 +221,7 @@ async def test_cancelled_job_creation_releases_claim_for_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A cancelled ingestion-job creation releases its claim and can retry."""
-    metrics = _RecordingMetrics()
+    metrics = RecordingMetrics()
     monkeypatch.setattr(
         source_intake_resources,
         "create_ingestion_job",
@@ -265,7 +251,7 @@ async def test_cancelled_source_attachment_releases_claim_for_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A cancelled source attachment releases its claim and can retry."""
-    metrics = _RecordingMetrics()
+    metrics = RecordingMetrics()
     monkeypatch.setattr(
         source_intake_resources,
         "attach_source_to_ingestion_job",

@@ -17,7 +17,7 @@ from episodic.canonical.idempotency import (
     Replay,
 )
 from episodic.json_canonicalization import canonical_json_bytes
-from episodic.logging import get_logger, log_info
+from episodic.logging import get_logger, log_error, log_info
 from episodic.observability import MetricsPort, NoopMetrics
 
 if typ.TYPE_CHECKING:
@@ -60,7 +60,9 @@ class IdempotencyPolicy:
     retry.
 
     ``operation`` and ``metrics`` record releases on a bounded counter; every
-    release is also logged at INFO.
+    release is logged at INFO. A failed release write increments the counter
+    with reason ``release_failed`` and logs at ERROR while the work error
+    propagates.
     """
 
     operation: str | None = None
@@ -224,23 +226,51 @@ async def _run_acquired_work(
         return await work()
     except asyncio.CancelledError:
         if policy.fail_on_cancellation:
-            await _fail_record(uow_factory, record_id)
-            _record_claim_release(
-                policy.metrics,
-                policy.operation,
-                record_id=record_id,
+            await _release_claim(
+                uow_factory,
+                policy,
+                record_id,
                 reason="cancelled",
             )
         raise
     except Exception:
-        await _fail_record(uow_factory, record_id)
-        _record_claim_release(
-            policy.metrics,
-            policy.operation,
-            record_id=record_id,
-            reason="failed",
-        )
+        await _release_claim(uow_factory, policy, record_id, reason="failed")
         raise
+
+
+async def _release_claim(
+    uow_factory: UowFactory,
+    policy: IdempotencyPolicy,
+    record_id: uuid.UUID,
+    *,
+    reason: str,
+) -> None:
+    """Fail the acquired record, observing a release failure."""
+    try:
+        await _fail_record(uow_factory, record_id)
+    except Exception:  # ruff: ignore[blind-except] - observe every release failure without masking the work error.
+        policy.metrics.increment_counter(
+            _IDEMPOTENCY_RELEASE_TOTAL,
+            labels={
+                "operation": policy.operation or "unknown",
+                "reason": "release_failed",
+            },
+        )
+        log_error(
+            logger,
+            "source_intake_idempotency_claim_release_failed "
+            "operation=%s record_id=%s reason=%s outcome=release_failed",
+            policy.operation or "unknown",
+            record_id,
+            reason,
+        )
+        return
+    _record_claim_release(
+        policy.metrics,
+        policy.operation,
+        record_id=record_id,
+        reason=reason,
+    )
 
 
 async def _fail_record(uow_factory: UowFactory, record_id: uuid.UUID) -> None:
