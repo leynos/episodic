@@ -860,11 +860,17 @@ Required environment:
 - `EPISODIC_CELERY_BROKER_URL` must point at RabbitMQ using AMQP.
 - `EPISODIC_CELERY_RESULT_BACKEND` is optional for the current scaffold.
 - `EPISODIC_CELERY_IO_POOL` and `EPISODIC_CELERY_CPU_POOL` override the
-  default pool choices (`gevent` for I/O work and `prefork` for CPU work).
+  launch profile pool. Both accept `gevent` or `prefork` and default to
+  `gevent` for I/O work and `prefork` for CPU work.
 - `EPISODIC_CELERY_IO_CONCURRENCY` controls I/O worker concurrency, and
   `EPISODIC_CELERY_CPU_CONCURRENCY` controls CPU worker concurrency. The
   runtime only applies the documented defaults when these variables are unset,
   so set them explicitly when tuning worker counts.
+
+For deployments upgrading from `eventlet`, update the I/O pool override and
+Celery `--pool` flag to `gevent`. For CPU workers, use `prefork` in both
+places. When starting workers directly through the Celery CLI, pass
+`--pool gevent` for the I/O worker so Celery patches I/O at startup.
 
 Optional interpreter-pool flags:
 

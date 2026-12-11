@@ -80,8 +80,10 @@ production environments.
 LangGraph provides the control plane for orchestration state, routing
 decisions, and resumable checkpoints, whilst Celery workers form the data plane
 for blocking or compute-heavy execution. Routing keys map I/O-bound tasks to
-high-concurrency pools (gevent or eventlet) and CPU-bound tasks to prefork
-pools, keeping long-running work from blocking orchestration throughput.
+the high-concurrency `gevent` worker profile and CPU-bound tasks to the
+`prefork` profile, keeping long-running work from blocking orchestration
+throughput. [ADR 003](adrs/adr-0003-celery-worker-scaffold.md) records the
+worker-pool selection.
 
 The Content Generation Orchestrator and Audio Synthesis Pipeline employ
 LangGraph as the agentic orchestration framework. The implemented 4.4.1 slice
