@@ -5,7 +5,7 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (design review pending)
+Status: DRAFT (design review applied; awaiting user approval)
 
 Branch: `2-6-5-lease-reclamation-and-stuck-run-detection`
 
@@ -26,54 +26,56 @@ Today that presumption is never acted upon. If the API process is killed while
 a run is in flight, the run stays `running` for ever and the client polls for
 ever. The primitive that would repair it, `fail_expired_leases` on
 `GenerationRunPort`, has no caller outside tests. Runs that were created but
-never claimed are worse off: they hold no lease, so even that primitive cannot
-see them. An operator finds out only when somebody complains.
+never claimed are worse off: they hold no lease, so that primitive cannot see
+them. An operator finds out only when somebody complains.
 
-Simply putting the primitive on a timer would be wrong. The lease is a fixed
-900 seconds written once at claim time, and nothing renews it. The shipped
-local preview configuration sets a 600-second provider timeout and the provider
-adapter makes up to three attempts, so a perfectly healthy run may take 1,800
-seconds. A timer would fail that run while it was still doing paid work.
+Simply putting the primitive on a timer would be wrong, because the lease does
+not bound the work it covers. It is a fixed 900 seconds written at claim time,
+and nothing stops a healthy run from taking longer. The shipped local preview
+sets a 600-second provider timeout and the provider adapter makes up to three
+attempts. A timer would fail such a run while it was still doing paid work.
 
 After this change:
 
-- A healthy worker renews its lease while it works, and stops itself before its
-  own lease can lapse. An expired lease therefore means that no correctly
-  functioning worker still holds the run.
+- Every run executes under a hard deadline that is shorter than its lease. A
+  healthy worker stops its own run before the lease can lapse, so an expired
+  lease means that no correctly functioning worker still holds the run.
 - A scheduled _recovery sweep_ fails every run whose lease has expired. Each
   such run receives exactly one `run.failed` event and one terminal transition,
   however many sweeps overlap, crash, or repeat.
 - The same sweep reports every run that is stuck but not reclaimable, under one
-  of five named reasons, and never alters those runs.
+  of four named reasons, and never alters those runs.
 - Each deployment that enables the sweep must name the operational owner who
-  receives its failures. The Helm chart refuses to render without one.
+  receives its findings. The Helm chart refuses to render without one.
+- The owner has one audited remedy for the commonest stuck state: a command
+  that fails a single abandoned pending run.
 
 A client polling `GET /v1/generation-runs/{run_id}` for a run whose worker was
 killed now observes `status: failed` with
-`error_category: launcher.lease_expired` within about twelve minutes: five for
-the lease, five for the schedule, and two for a late Job start. An operator can
-run `episodic-run-recovery --observe-only` at any time and read a one-line JSON
-report of what is stuck and why.
+`error_category: launcher.lease_expired`, typically within twenty minutes of
+the claim: fifteen for the lease and up to five for the schedule. An operator
+can run `episodic-run-recovery sweep --observe-only` at any time and read a
+one-line JSON report of what is stuck and why.
 
-Existing behaviour is preserved except where stated. The default lease shortens
-from 900 to 300 seconds because it is now renewed. The stored failure message
+Two limits are deliberate. A reclaimed run is failed, not retried; the client
+starts a new one. A run that was never claimed stays `pending` and is reported,
+not failed, until the owner acts.
+
+Existing behaviour is preserved except where stated. The stored failure message
 changes from "Generation lease expired; failed manually." to a statement that
 is true of an automatic failure. One new failure category,
-`launcher.lease_lost`, appears when a worker stops itself.
+`launcher.execution_timeout`, appears when a worker stops its own run. Start-up
+now rejects a configuration whose provider timeouts cannot fit inside the
+lease.
 
 ## Constraints
 
-- **Prerequisite.** Implementation must not start until pull request
-  [#405](https://github.com/leynos/episodic/pull/405) (roadmap item 4.4.1) has
-  merged to `main`. It adds the `claim_token` column, the rule that a terminal
-  write must name the stored claim, the `_LauncherRunSession` through which
-  every run executes, and the opt-in real-PostgreSQL test harness. This plan
-  builds on all four and must not reimplement any of them.
 - **Dependency rule.** Domain policy and ports import no framework, storage, or
-  adapter module. Application services depend on ports only. Hecate enforces
-  this; its `allowed` lists must not be widened. Adding a new module to an
-  existing group's `prefixes` is permitted, and is mandatory for every new
-  module here, because Hecate does not check ungrouped modules.
+  adapter module. Application services depend on ports only. Hecate, the
+  import-boundary linter configured under `[tool.hecate]` in `pyproject.toml`,
+  enforces this. Its `allowed` lists must not be widened. Adding a new module
+  to an existing group's `prefixes` is permitted, and is mandatory for every
+  new module here, because Hecate does not check ungrouped modules.
 - **CLI boundary.** The `episodic` command is a pure HTTP client
   ([ADR-0027](../adrs/adr-0027-cli-client-boundary.md)). It must gain no
   database access. The recovery command is a separate entry point.
@@ -82,47 +84,44 @@ is true of an automatic failure. One new failure category,
 - **Review guard.** A run with a checkpoint in `created` is never reclaimed.
   Both the predicate and the post-lock recheck in
   `episodic/canonical/storage/generation_run_lease_reclamation.py` stay.
+- **Claim fencing.** The `claim_token` rule delivered by roadmap item 4.4.1
+  stays as it is: a terminal write must name the stored claim.
 - **No schema change.** No Alembic revision, enum label, or column is added.
 - **No new dependency.** Celery beat, APScheduler, and `pg_cron` are excluded.
 - **Public HTTP surface.** No route, field, or status code changes. Lease
   fields stay out of the serialized run.
-- **Renewal is invisible to clients.** A renewal must not change `updated_at`,
-  which the API serializes, and must not append an event.
-- **Out of scope.** Retrying or reassigning a reclaimed run; relaunching
-  pending runs at start-up; checkpoint expiry (2.6.6); the general
+- **Out of scope.** Lease renewal; retrying or reassigning a reclaimed run;
+  relaunching pending runs at start-up; checkpoint expiry (2.6.6); the general
   real-PostgreSQL test tier (2.6.7); deploying an alerting backend.
 - **File size.** No code file may exceed 400 lines (Pylint `too-many-lines`).
-  Functions take at most four arguments, positional or keyword.
+  Functions take at most four arguments.
 - **Language.** Python 3.14. Unparenthesized `except A, B:` is valid here.
 - **Historical documents.** Completed ExecPlans must not be edited.
 - **Commits.** Each commit passes `make check-fmt`, `make typecheck`,
   `make lint`, and `make test`, run sequentially. Set `UV_PYTHON=3.14` when
-  running gates, because a changed `pyproject.toml` can otherwise move the
-  virtual environment to a free-threaded interpreter.
+  running gates, because the build can otherwise select a free-threaded
+  interpreter for which a dependency has no wheel.
 - Implementation begins only after the user approves this plan.
 
 ## Tolerances (exception triggers)
 
-Compare against the merge base with `main` after #405 lands. ExecPlan files are
-excluded from every count, and snapshot files (`*.ambr`) are excluded as
-generated. All limits are net lines (additions minus deletions), counted with:
+Compare against the merge base with `main`. ExecPlan files are excluded from
+every count, and snapshot files (`*.ambr`) are excluded as generated. All
+limits are net lines (additions minus deletions), counted with:
 
 ```bash
 BASE=$(git merge-base origin/main HEAD)
-git diff --numstat "$BASE" -- episodic tests scripts ':!*.ambr'   # code
-git diff --numstat "$BASE" -- charts pyproject.toml uv.lock .github  # config
+git diff --numstat "$BASE" -- episodic tests scripts ':!*.ambr'      # code
+git diff --numstat "$BASE" -- charts pyproject.toml uv.lock .github \
+  ':!charts/episodic/README.md'                                     # config
 git diff --numstat "$BASE" -- docs charts/episodic/README.md \
-  ':!docs/execplans'                                              # docs
+  ':!docs/execplans'                                                # docs
 ```
 
-`charts/episodic/README.md` counts as documentation and not configuration.
-Executable logic has no place in the chart, so no hunk splitting is needed.
-
-- **Files:** more than 85 non-ExecPlan files.
+- **Files:** more than 65 non-ExecPlan files.
 - **Code:** more than 6,000 net lines in total, or more than these by
-  milestone: `EP-M1` 1,900; `EP-M2` 900; `EP-M3` 1,100; `EP-M4` 1,200; `EP-M5`
-  900.
-- **Configuration:** more than 350 net lines.
+  milestone: `EP-M1` 1,300; `EP-M2` 1,000; `EP-M3` 2,600; `EP-M4` 1,100.
+- **Configuration:** more than 300 net lines.
 - **Documentation:** more than 800 net lines.
 - **Interface:** any change to a port, or any new public symbol, beyond those
   in `Interfaces and dependencies`.
@@ -130,51 +129,53 @@ Executable logic has no place in the chart, so no hunk splitting is needed.
 - **Architecture:** any widened Hecate `allowed` list or reordered group.
 - **Persistence:** any need for a migration.
 - **Performance:** the observation query takes a sequential scan of
-  `generation_events` on PostgreSQL 17, or the sweep exceeds five seconds with
-  1,000 non-terminal and 100,000 terminal runs.
+  `generation_events` on PostgreSQL 17 with seeded, analysed tables, or the
+  sweep exceeds five seconds with 1,000 non-terminal and 100,000 terminal runs.
 - **Iterations:** a milestone's gates still fail after three focused attempts.
-- **Prerequisite drift:** #405 merges without the `claim_token` column, or
-  without the terminal-claim gate.
 - **Ambiguity:** an unsettled choice would change observable behaviour.
 
 The basis for these numbers is in `Context and orientation`. Deliver as two
-stacked pull requests: `EP-M0` to `EP-M2` (safe leases), then `EP-M3` to
-`EP-M6` (recovery). Each is coherent on its own. If the first exceeds its
-budget, stop before starting the second.
+stacked pull requests: `EP-M0` to `EP-M2` (leases that mean something, and
+safe reclamation), then `EP-M3` to `EP-M5` (detection, command, schedule, and
+documents). Each is coherent on its own.
 
 ## Risks
 
-- Risk: #405 changes shape before it merges, or does not merge.
-  Severity: high. Likelihood: medium. Mitigation: `EP-M0` re-verifies every
-  relied-upon symbol. If #405 stalls, escalate rather than fork its design.
-- Risk: the sweep is enabled while API pods that do not renew leases are still
-  running. Severity: high. Likelihood: medium. Mitigation: the two pull
-  requests deploy in order; the chart defaults to disabled; the runbook
-  requires an observe-only period after the rollout completes.
-- Risk: lease renewal contends for database connections during an incident and
-  worsens it. Severity: medium. Likelihood: low. Mitigation: at most four
-  concurrent runs, one short statement each per minute, and a per-attempt
-  timeout. SQLAlchemy's default pool holds fifteen connections.
-- Risk: the event loop stalls (for example on a large synchronous parse), so
-  neither renewal nor self-cancellation runs in time. Severity: medium.
-  Likelihood: low. Mitigation: safety does not depend on it; the row lock,
-  terminal guard, and claim token refuse late writes. Only accuracy degrades.
-- Risk: clocks differ between the API pod and the sweep. Severity: medium.
-  Likelihood: low. Mitigation: a 30-second safety margin between the worker's
-  local deadline and its durable expiry. Cluster nodes keep time with NTP.
-- Risk: the structured metrics sink is silent above `INFO`. Severity: medium.
-  Likelihood: medium. Mitigation: the authoritative report is a line of JSON on
-  standard output, independent of log level.
-- Risk: femtologging delivers records asynchronously and a short-lived process
-  exits before they are written. Severity: medium. Likelihood: medium.
-  Mitigation: `EP-M0` probes it; standard output carries the report either way.
-- Risk: a savepoint rollback expires ORM state, and a later synchronous
-  attribute read raises `MissingGreenlet`. Severity: medium. Likelihood:
-  medium. Mitigation: copy identifiers before the loop; `EP-M0` probes it.
+- Risk: the sweep is enabled while API pods without the execution deadline are
+  still running. Severity: high. Likelihood: medium. Mitigation: the two pull
+  requests deploy in order; the chart defaults to disabled and to observe-only;
+  the runbook requires an observation period after the rollout completes.
+- Risk: cancellation at the deadline is slow or swallowed. A design-review
+  probe showed a database call against a paused server taking eleven seconds
+  to unwind, and an evaluator adapter can swallow a cancellation and return.
+  Severity: medium. Likelihood: low. Mitigation: the deadline bounds when
+  cancellation is _requested_; the 60-second margin absorbs the unwinding;
+  beyond that, the row lock, terminal guard, and claim token refuse the late
+  write. Only the worker's effort is lost, never correctness.
+- Risk: clocks differ between the API pod, the database, and the sweep.
+  Severity: medium. Likelihood: low. Mitigation: the sweep compares its clock
+  with the database's and refuses to reclaim beyond 15 seconds of skew; the
+  margin covers the rest. See AXIOM-CLOCK.
+- Risk: one unreadable candidate row aborts every batch that selects it.
+  Severity: medium. Likelihood: low. Mitigation: accepted; the Job fails
+  visibly, observation still runs first, and the backlog is reported as
+  `lease_unreclaimed`. See D9.
 - Risk: no alerting backend exists in this repository, so a named owner may
   still not be paged. Severity: high. Likelihood: medium. Mitigation: deliver
   the alert conditions as a written contract with queries, a Job that fails
-  visibly, and an explicit open item against the infrastructure design. See D10.
+  visibly, and an explicit open item against the infrastructure design. `REQ-owner`
+  is recorded as partly discharged until routing exists. See D10.
+- Risk: the structured metrics sink is silent above `INFO`. Severity: medium.
+  Likelihood: medium. Mitigation: the authoritative report is a line of JSON on
+  standard output, independent of log level; the command defaults to `INFO`.
+- Risk: femtologging delivers records asynchronously and a short-lived process
+  exits before they are written. Severity: medium. Likelihood: medium.
+  Mitigation: `EP-M0` probes it; standard output carries the report either way.
+- Risk: the decisive concurrency tests need a real PostgreSQL server and are
+  skipped in continuous integration (CI). Severity: medium. Likelihood: high.
+  Mitigation: a compiled-SQL assertion that runs everywhere guards the
+  `SKIP LOCKED` clause; the real-server transcript is recorded in this plan;
+  roadmap item 2.6.7 is annotated to adopt the new module.
 - Risk: the in-memory adapter retains no lease, so a shared contract test could
   treat its emptiness as agreement. Severity: low. Likelihood: medium.
   Mitigation: keep lease-time assertions in SQL-only suites, as 2.6.2 does.
@@ -184,84 +185,95 @@ budget, stop before starting the second.
 - [x] (2026-11-25 15:05Z) Reconnaissance by three Wyvern agents: state machine
   and races; worker, deployment, and Hecate; tests and budget history.
 - [x] (2026-11-25 15:10Z) Prior art gathered with Firecrawl.
-- [x] (2026-11-25 15:20Z) Feasibility probes for the lease scope and for
+- [x] (2026-11-25 15:20Z) Feasibility probes for the deadline scope and for
   `SKIP LOCKED` run; results under `Artefacts and notes`.
 - [x] (2026-11-25 15:40Z) First draft written.
-- [ ] Community-of-experts design review applied.
+- [x] (2026-11-25 16:30Z) Four-reviewer community-of-experts design review
+  completed; verdicts were three "proceed with conditions" and one "revise".
+- [x] (2026-12-11) Rebased onto `main` after #405 (4.4.1) and #425 (2.6.3)
+  merged; facts re-verified; review findings applied (see `Revision note`).
 - [ ] Plan approved by the user.
-- [ ] `EP-M0` prerequisite gate and remaining probes.
-- [ ] `EP-M1` leases are renewed and bound the work they cover.
+- [ ] `EP-M0` feasibility probes.
+- [ ] `EP-M1` a lease bounds the work it covers.
 - [ ] `EP-M2` reclamation is safe to run unattended.
-- [ ] `EP-M3` every non-terminal run has a liveness verdict.
-- [ ] `EP-M4` one command performs one recovery sweep.
-- [ ] `EP-M5` the sweep is scheduled and owned.
-- [ ] `EP-M6` documentation and delivery closure.
+- [ ] `EP-M3` one command sweeps, reports, and remedies.
+- [ ] `EP-M4` the sweep is scheduled and owned.
+- [ ] `EP-M5` documentation and delivery closure.
 
 ## Surprises & discoveries
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
   `OPENAI_TIMEOUT_SECONDS: "600"`; `episodic/llm/openai_api/adapter.py` defaults
-  `max_attempts` to 3; `DEFAULT_LEASE_SECONDS` is 900. Impact: renewal is a
-  precondition of scheduling, not an optional refinement (D3).
+  `max_attempts` to 3; `DEFAULT_LEASE_SECONDS` is 900. Impact: bounding
+  execution is a precondition of scheduling (D3).
+- Observation: lease renewal, the first draft's answer to that, is unsafe as
+  drafted. Evidence: a reviewer's probe on PostgreSQL 17 forced a renewal to
+  overlap a run's final transaction; in 12 of 40 trials a run that had
+  committed `succeeded` was then reported as a lost lease, because the renewal
+  waited on the row lock and found the run terminal. Impact: D3 was replaced.
 - Observation: the only non-reclaimable stuck state that production code can
   produce today is `pending`. Evidence: no production caller writes `paused` or
-  creates a review checkpoint, and every claim writes a lease. Impact: the
-  policy covers the remaining states for totality, but `pending_unclaimed` and
-  `no_progress` are the ones expected to fire.
-- Observation: a client cannot revive its own pending run. Evidence: within the
-  24-hour idempotency window a retry replays the stored `202` or receives
-  `409`; `launch` is not called again. Impact: pending runs lost at restart are
-  invisible without this work.
-- Observation: `updated_at` is declared with `onupdate=sa.func.now()`, so a
-  naive renewal `UPDATE` would change an API-visible field every minute.
-  Evidence: `episodic/canonical/storage/generation_run_models.py`. Impact:
-  INV-QUIET.
+  creates a review checkpoint (2.6.3 added responses only), and every execution
+  claim writes a lease. Impact: `pending_unclaimed` is the reason expected to
+  fire; the others exist so that the classification is total.
+- Observation: a client usually cannot revive its own pending run. Evidence:
+  within the 24-hour idempotency window a retry replays the stored `202`;
+  [ADR-0033](../adrs/adr-0033-generation-run-rest-completion.md) allows a
+  re-offer only after that window. Impact: pending runs lost at restart are
+  invisible for a day without this work.
 - Observation: the API `Service` selects pods by the chart's `selectorLabels`.
   A CronJob pod carrying those labels would receive HTTP traffic. Evidence:
-  `charts/episodic/templates/service.yaml` and `deployment.yaml`. Impact: the
-  CronJob pod carries a different `app.kubernetes.io/name`, asserted by test.
+  `charts/episodic/templates/service.yaml`. Impact: the CronJob pod carries a
+  different `app.kubernetes.io/name`, asserted by test.
 - Observation: plain `FOR UPDATE` lets one stalled worker transaction block the
   whole sweep. Evidence: probe B below. Impact: D4.
-- Observation: #405 budgeted 65 files and 3,500 lines and stands at 126 files
-  and about 13,800 net lines. Impact: budgets here are set per milestone.
+- Observation: a Kubernetes label cannot hold an email address or a space.
+  Evidence: a reviewer rendered both through `helm template`; the API server
+  would reject them. Impact: the owner is an annotation.
+- Observation: 4.4.1 budgeted 65 files and 3,500 lines and merged at roughly
+  120 files and 13,000 net lines. Impact: budgets here are set per milestone
+  with the measured test-to-production ratio.
 
 ## Decision log
 
-- D1. Decision: build on #405 rather than beside it.
-  Rationale: its `claim_token` is the fencing proof renewal needs, its session
-  is the seam every run passes through, and it edits the same files. The
-  rejected alternative fences renewal on the previous `lease_expires_at` value;
-  that works on `main` today but would be replaced within weeks.
-  Date/Author: 2026-11-25, planning agent.
+- D1. Decision: build on the claim token, run session, and real-PostgreSQL
+  harness that 4.4.1 delivered.
+  Rationale: all three are on `main` as of 2026-12-02. The token already
+  fences terminal writes, so this plan adds no second fencing mechanism.
+  Date/Author: 2026-11-25, planning agent; updated 2026-12-11.
 - D2. Decision: schedule with a Kubernetes `CronJob` that runs a one-shot
-  command once every five minutes.
-  Rationale: it adds no dependency, shares no process with the thing it
-  recovers, is trivially testable as a process boundary, and produces failures
+  command every five minutes.
+  Rationale: it adds no dependency, runs with only the database credential,
+  gives the operator the same command by hand, and produces failures that
   Kubernetes already reports. The strongest alternative is an asyncio loop in
-  the API process: it needs no chart work and runs everywhere. It was rejected
-  because it dies with its patient, runs once per replica and per Granian
-  worker, and needs lifecycle code that a CronJob gets for free. Celery beat
-  was rejected because neither a worker nor a broker is deployed, tasks run
-  under gevent with no async bridge, and beat itself requires exactly one
-  scheduler. `pg_cron` was rejected because it moves domain transitions into
-  SQL. The sweep is an application service, so a Celery task can call it
+  the API process. With one replica it would work, and at-most-once (D5) makes
+  duplicates harmless. It was rejected because it needs start-up and shutdown
+  lifecycle code, runs once per replica and per server worker, cannot be run by
+  hand, and is silent when the API is down. Celery beat was rejected because
+  neither a worker nor a broker is deployed and beat itself requires exactly
+  one scheduler. `pg_cron` was rejected because it moves domain transitions
+  into SQL. The sweep is an application service, so a Celery task can call it
   unchanged once Celery owns execution.
   Date/Author: 2026-11-25, planning agent.
-- D3. Decision: the launcher renews leases and bounds each run by its own lease.
-  Rationale: see `Surprises`. The alternative of a fixed execution deadline
-  below a longer lease is simpler, but it either caps healthy runs or delays
-  crash detection by the longest conceivable run. Renewal gives short detection
-  and unbounded healthy runs, and it makes "stuck" a different thing from
-  "expired", which is what the roadmap asks for. It also discharges the 4.4.1
-  residual gap that reclamation must not act on a stale lease while a run is at
-  its `evaluate` node.
-  Date/Author: 2026-11-25, planning agent.
+- D3. Decision: bound each run by a hard execution deadline derived from its
+  lease; do not renew leases.
+  Rationale: the deadline is `lease - margin`, enforced with `asyncio.timeout`
+  around the run. The first draft chose renewal for faster crash detection.
+  Review falsified it three ways: a renewal can race the run's own terminal
+  commit (see `Surprises`); a hung run with a live event loop would renew for
+  ever and hold one of four execution slots; and a database outage shorter
+  than today's lease would cancel paid provider work that needs no database.
+  A fixed deadline has none of these faults and needs no new port. Its cost is
+  detection time of about one lease, and that a deployment with long provider
+  timeouts must lengthen the lease. Renewal can be added later, with an
+  absolute cap, if iterative redrafting (4.4.3) makes one lease too coarse.
+  Date/Author: 2026-12-11, planning agent, from design review.
 - D4. Decision: add `SKIP LOCKED` to the candidate query.
   Rationale: a run row locked by somebody else is either being worked on or
   being reclaimed already; both mean "not mine". 2.6.2 omitted the clause
-  because py-pglite could not demonstrate it. #405's harness can, and probe B
-  did. Plain `FOR UPDATE` with `lock_timeout` was rejected: one locked row
+  because py-pglite could not demonstrate it. The 4.4.1 harness can, and probe
+  B did. Plain `FOR UPDATE` with `lock_timeout` was rejected: one locked row
   aborts the batch, and because selection is oldest-first the same row aborts
   every later batch too.
   Date/Author: 2026-11-25, planning agent.
@@ -274,37 +286,50 @@ budget, stop before starting the second.
   lock or leader election is added; neither could strengthen a per-row
   guarantee that already holds.
   Date/Author: 2026-11-25, planning agent.
-- D6. Decision: stuck-run detection reports and never mutates.
+- D6. Decision: automatic detection reports and never mutates.
   Rationale: an expired lease is proof under the stated axioms. Age is only
-  suspicion. Failing an old pending run could destroy work that a queue, a
-  replay (2.6.3), or a later claim would still perform.
+  suspicion. Failing an old pending run automatically could destroy work that
+  a queue, a re-offer, or a later claim would still perform. A human may decide
+  otherwise, one run at a time (D12).
   Date/Author: 2026-11-25, planning agent.
 - D7. Decision: read liveness through a new, separate port.
   Rationale: `GenerationRunPort` already composes four sub-ports. Reporting is
-  a query with its own shape (run, last event, oldest open checkpoint) and no
-  place in a unit of work. Adding it to the composite would oblige the
-  in-memory adapter to fake three joins.
+  a query with its own shape (run, oldest open checkpoint, database time) and
+  no place in a unit of work. Adding it to the composite would oblige the
+  in-memory adapter to fake a join.
   Date/Author: 2026-11-25, planning agent.
 - D8. Decision: read all non-terminal runs, bounded and oldest first, and
   classify them in Python.
   Rationale: the set is small, the rule stays in one pure function, and there
-  is no SQL prefilter whose completeness would need its own proof.
+  is no SQL prefilter whose completeness would need its own proof. The reader
+  also returns the total count, so truncation cannot hide newer stuck runs.
   Date/Author: 2026-11-25, planning agent.
-- D9. Decision: isolate each reclaimed run in a savepoint.
-  Rationale: unattended, one unreadable row must not starve the rows behind it.
-  Connection-level failures still abort the batch.
-  Date/Author: 2026-11-25, planning agent.
+- D9. Decision: do not isolate candidates with savepoints.
+  Rationale: the first draft did. Review showed that rows which fail to load
+  raise before any savepoint, that swallowing `RunAlreadyTerminal` under the
+  lock would hide a broken invariant, and that no poison row has ever been
+  observed. A failing batch now fails the sweep visibly. Revisit only on
+  evidence.
+  Date/Author: 2026-12-11, planning agent, from design review.
 - D10. Decision: name the operational owner in deployment configuration and
   make the chart refuse to render the schedule without one.
   Rationale: the roadmap requires an owner. A paragraph in a guide can be true
   of nobody; a required value cannot be forgotten. The role is "generation-run
-  recovery owner". The person or team is the deploying environment's to name.
+  recovery owner". The value is free text (a team, rota, or address), rendered
+  as an annotation and printed in every report. Who that is, and how alerts
+  reach them, is the deploying environment's to settle.
   Date/Author: 2026-11-25, planning agent. Requires user confirmation.
 - D11. Decision: findings do not change the exit status.
   Rationale: exit status reports whether the sweep ran. If findings failed the
   Job, a single long human review would raise a permanent alarm and hide a
   genuine outage.
   Date/Author: 2026-11-25, planning agent.
+- D12. Decision: give the owner a command that fails one abandoned pending run.
+  Rationale: review found that the runbook pointed at SQL that does not exist;
+  the documented manual procedure requires a `running` row. A command that
+  reuses the launcher's own claim-then-fail transaction is smaller and safer
+  than new handwritten SQL, and it leaves an event.
+  Date/Author: 2026-12-11, planning agent, from design review.
 
 ## Outcomes & retrospective
 
@@ -312,37 +337,42 @@ Not started. Complete this at each milestone and at closure.
 
 ## Context and orientation
 
-Inspected revision: `0ef7e046` on `main`, with #405 at `7c438ae7`.
+Inspected revision: `bfa9cca4` on `main` (2026-12-11).
 
 ### How a run executes
 
-`episodic/api/resources/generation_runs.py` commits a `pending` run and then
-calls `launcher.launch(run.id)`. `InProcessGenerationRunLauncher` in
-`episodic/generation/launcher.py` admits up to four executing and sixteen
-waiting runs. A waiting run is still `pending` and holds no lease.
-`GenerationRunClaimer` in `episodic/generation/launcher_claim.py` moves it to
-`running` by compare-and-set, stores `lease_expires_at`, appends `run.started`,
-and commits. It then hydrates sources, which may read object storage, and the
-draft generator calls the provider. `GenerationRunPersistence` in
-`episodic/generation/launcher_persistence.py` writes the script and the
-terminal status in one transaction. If the process stops gracefully, the
-launcher fails outstanding runs with `launcher.shutdown`. If it does not, the
-run is orphaned.
+`episodic/api/resources/generation_runs_scheduling.py` receives a committed
+`pending` run and calls `launcher.launch(run.id)`.
+`InProcessGenerationRunLauncher` in `episodic/generation/launcher.py` admits up
+to four executing and sixteen waiting runs through `GenerationRunScheduler`
+(`episodic/generation/launcher_scheduling.py`). A waiting run is still
+`pending` and holds no lease.
 
-After #405, `_execute_run` drives a compiled LangGraph graph through
-`_LauncherRunSession` (`episodic/generation/launcher_session.py`).
-`session.initialize` calls the claimer. A mutable `RunClaim` carries the claim
-token; its `token` attribute is `None` until the claim commits. Terminal status
-updates must carry that token, or the store raises `RunClaimMismatch`.
+Once a run holds an execution permit, `_execute_run` drives a compiled
+LangGraph graph through `_LauncherRunSession`
+(`episodic/generation/launcher_session.py`). The session's `initialize` calls
+`GenerationRunClaimer` (`episodic/generation/launcher_claim.py`), which moves
+the run to `running` by compare-and-set, stores `lease_expires_at` and a
+`claim_token`, appends `run.started`, and commits. The lease is the claim
+instant plus `lease_seconds`, whose default `DEFAULT_LEASE_SECONDS = 900` lives
+in `episodic/generation/launcher_claim_defaults.py`. The graph then generates a
+draft, optionally evaluates it, and persists the outcome. Any exception reaches
+the `except Exception` branch of `_execute_run`, where `classify_failure`
+(`episodic/generation/launcher_support_events.py`) maps it to a stable category
+and `GenerationRunFailurePersistence.record_failure` writes the terminal state.
+
+If the process stops gracefully, the launcher fails outstanding runs with
+`launcher.shutdown`. If it does not, the run is orphaned.
 
 ### What guards a run's writes
 
 Every mutating store path resolves the run through `_require_mutable_run`,
 which takes `FOR UPDATE` on the run row and raises `RunAlreadyTerminal` if the
-run has ended. A worker that wakes after reclamation is therefore refused, and
+run has ended. A terminal status update must also carry the stored
+`claim_token`, or `require_terminal_claim` raises `RunClaimMismatch`. Together
+these are the _fence_: a worker that wakes after reclamation is refused, and
 because its script write shares that transaction, the script is rolled back
-too. The provider cost of that attempt is not recorded; this is an existing
-gap, and renewal makes it rarer.
+too.
 
 ### Reclamation as it stands
 
@@ -353,66 +383,61 @@ gap, and renewal makes it rarer.
 `episodic/canonical/storage/generation_run_lease_reclamation.py`. It selects
 `running` rows whose lease is at or before `now` and which have no checkpoint in
 `created`, oldest expiry first, `FOR UPDATE`. It rechecks checkpoints once the
-locks are held, appends `run.failed`, and applies the terminal status. The
-caller commits. A partial index on `lease_expires_at` where `status =
-'running'` already supports it.
+locks are held, appends `run.failed`, and applies the terminal status with the
+stored claim token. The caller commits. A partial index on `lease_expires_at`
+where `status = 'running'` already supports it.
 
 ### Deployment
 
 The chart in `charts/episodic` deploys one API `Deployment` with one replica.
-No worker, beat, `CronJob`, or alert rule exists anywhere in the repository.
-Metrics leave the process as structured log lines. `tests/test_helm_chart_contract.py`
-asserts the exact ordered tuple of kinds that the local values render.
+No worker, beat, `CronJob`, or alert rule exists in the repository. Application
+metrics leave the process as structured log lines.
+`tests/test_helm_chart_contract.py` shells out to `helm template` and asserts
+the exact ordered tuple of kinds that the local values render.
 
 ### Testing landscape
 
 `pytest`, `pytest-bdd` (`tests/features`, `tests/steps`), Hypothesis with
 per-test settings, and Syrupy. SQL tests use py-pglite, which serves one
-connection; fixtures are in `tests/fixtures/database.py`. #405 adds
-`tests/canonical_storage/_postgres_claim_race_support.py`, which runs two-connection
-tests when `EPISODIC_TEST_POSTGRES_DSN` names a disposable server and skips
-otherwise. `tests/steps/vidaimock_harness.py` starts Vidai Mock with
-`--isolated`; local runs need `vidaimock` 0.2.8 or newer. pytest-timeout is 180
-seconds. Lease helpers are in
+connection; fixtures are in `tests/fixtures/database.py`.
+`tests/canonical_storage/_postgres_claim_race_support.py` runs two-connection
+tests when `EPISODIC_TEST_POSTGRES_DSN` names a disposable server whose
+database name ends in `_test`, and skips otherwise.
+`tests/steps/vidaimock_harness.py` starts Vidai Mock, an offline OpenAI-compatible
+server, with `--isolated`; local runs need `vidaimock` 0.2.8 or newer.
+pytest-timeout is 180 seconds. Lease helpers are in
 `tests/canonical_storage/_generation_run_lease_support.py`.
 
-Every implementer and double of the composite port must change together:
-`SqlAlchemyGenerationRunPortAdapter`, `SqlAlchemyGenerationRunStore`,
-`InMemoryGenerationRunStore`, `NoopGenerationRunPort` in
-`tests/test_generation_run_port_contract_support.py`, and the duck-typed
-`RecordingGenerationRuns` doubles in `tests/generation_run_claim_support.py`
-and `tests/generation_run_persistence_support.py`.
-
-Other gates that bite: `interrogate` at 100%, Skylos strict mode, the nose
-duplication gate with `top = 0`, and Hecate.
+Other gates that bite: `interrogate` (docstring coverage at 100%), Skylos
+(dead-code detection in strict mode; a symbol with no caller fails it), the
+nose duplication gate, and Hecate.
 
 ### Headroom
 
-Line counts with #405 applied: `adapters/generation_runs.py` 397,
-`generation_run_ports.py` 393, `storage/generation_runs.py` 387,
-`launcher_claim.py` 384, `launcher_scheduling.py` 384, `launcher.py` 343,
-`launcher_runtime_views.py` 310, `storage/generation_run_lease_reclamation.py`
-289. New behaviour must live in new modules. In particular, put the in-memory
-`renew_lease` in `adapters/generation_run_claim_store.py` (98 lines) so that
-`adapters/generation_runs.py` does not change.
+Current line counts: `launcher_claim.py` 396, `launcher.py` 363,
+`launcher_persistence.py` 361, `launcher_scheduling.py` 350,
+`api/runtime.py` 350, `generation_run_ports.py` 344, `api/runtime_config.py`
+330, `launcher_runtime_views.py` 310,
+`storage/generation_run_lease_reclamation.py` 289. New behaviour must live in
+new modules; `launcher.py` can take the few lines that wrap the graph run.
 
 ### Budget survey
 
-| Plan  | Budget                | Outcome                                             |
-| ----- | --------------------- | --------------------------------------------------- |
-| 2-6-1 | 18 files, 1,400 lines | Within; property test trimmed at 400 lines.         |
-| 2-6-2 | 32 files, 2,200 lines | Raised once to match the enumerated file count.     |
-| 2-2-7 | 50 files, 3,200 lines | Split trigger passed and recorded; a module split.  |
-| 4-4-1 | 65 files, 3,500 lines | Exceeded: 126 files, about 13,800 lines (its D17).  |
+| Plan  | Budget                | Outcome                                            |
+| ----- | --------------------- | -------------------------------------------------- |
+| 2-6-1 | 18 files, 1,400 lines | Within; property test trimmed at 400 lines.        |
+| 2-6-2 | 32 files, 2,200 lines | Raised once to match the enumerated file count.    |
+| 2-2-7 | 50 files, 3,200 lines | Split trigger passed and recorded; a module split. |
+| 4-4-1 | 65 files, 3,500 lines | Exceeded: about 120 files and 13,000 lines (D17).  |
 
 _Table 1: Size budgets and outcomes of comparable ExecPlans._
 
-Two causes recur. Tests outweigh production code by two or three to one, and
-the 400-line limit turns additions into splits. The 4-4-1 overrun was mostly
-review-driven ownership and cancellation work in the launcher, which is the
-area `EP-M1` enters. The bottom-up estimate here is about 1,500 lines of
-production code and 3,200 of tests. `EP-M1` carries 50% contingency for that
-history, and the other milestones 25%.
+Two causes recur. Tests outweigh production code, by 2.9 to 1 in 4.4.1, and the
+400-line limit turns additions into splits. The 4.4.1 overrun was accepted
+scope growth, mostly review-driven ownership and cancellation work in the
+launcher. This plan now touches the launcher in one place. The bottom-up
+estimate is about 1,100 lines of production code, so about 4,300 lines with
+tests at the measured ratio; 6,000 leaves 40% contingency.
 
 ### Documentation and skills to consult
 
@@ -421,7 +446,7 @@ history, and the other milestones 25%.
 - `docs/episodic-tui-api-design.md`: run, event, and checkpoint contracts.
 - `docs/developers-guide.md`: "Manual recovery of expired generation-run
   leases" and "Reclaiming expired leases through the port".
-- ADR-0017, ADR-0024, ADR-0027, ADR-0031, and ADR-0029 from #405.
+- ADR-0017, ADR-0024, ADR-0027, ADR-0029, ADR-0031, and ADR-0033.
 - `docs/async-sqlalchemy-with-pg-and-falcon.md`,
   `docs/testing-sqlalchemy-with-pytest-and-py-pglite.md`, and
   `docs/testing-async-falcon-endpoints.md`.
@@ -438,24 +463,23 @@ history, and the other milestones 25%.
 Load these skills: `execplans`, `sdlc-implementation`, `hexagonal-architecture`,
 `python-router` (then `python-concurrency`, `python-data-shapes`,
 `python-errors-and-logging`, `python-testing`, and `hypothesis` as each
-milestone needs), `vidai-mock`, `skylos`, `codegraph-mcp`, `arch-decision-records`,
-`commit-message`, and `pr-creation`.
+milestone needs), `vidai-mock`, `skylos`, `codegraph-mcp`,
+`arch-decision-records`, `commit-message`, and `pr-creation`.
 
 ### Prior art
 
 River's Rescuer marks jobs stuck after a configured duration (by default one
 hour plus any explicit job timeout) and warns that a job still running past it
-may be executed alongside its replacement. That is the failure D3 avoids.
-Oban's Lifeline plugin takes the same threshold approach. Celery's
-documentation requires a single beat scheduler. Kubernetes documents that a
-CronJob does not prevent duplicate or missed Jobs entirely and asks for
+may be executed alongside its replacement. Oban's Lifeline plugin takes the
+same threshold approach. Both show why the deadline must sit inside the lease.
+Celery's documentation requires a single beat scheduler. Kubernetes documents
+that a CronJob does not prevent duplicate or missed Jobs entirely and asks for
 idempotent Jobs. PostgreSQL documents that, under Read Committed,
 `SELECT FOR UPDATE` waits for a concurrent updater and then re-evaluates the
 `WHERE` clause on the updated row. Kleppmann's argument on distributed locks is
 the reason expiry is never trusted without a fence at the resource.
 
-Sources:
-<https://riverqueue.com/docs/maintenance-services>,
+Sources: <https://riverqueue.com/docs/maintenance-services>,
 <https://hexdocs.pm/oban/2.9.1/lifeline.html>,
 <https://docs.celeryq.dev/en/stable/userguide/periodic-tasks.html>,
 <https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/>,
@@ -465,16 +489,15 @@ Sources:
 ## Conformance basis
 
 There is no Terms of Reference for this item. Upstream artefacts, at revision
-`0ef7e046` unless noted:
+`bfa9cca4`:
 
 - `docs/roadmap.md`, item `2.6.5`.
 - `docs/episodic-podcast-generation-system-design.md`, "Hexagonal architecture
   enforcement", which names scheduler entry points as inbound adapters, and
   "Source-to-script vertical slice".
 - ADR-0017, which defers automatic recovery; ADR-0024, which defers scheduling
-  to this item; ADR-0027; and ADR-0031.
-- ADR-0029 at `7c438ae7`, whose negative consequences record that no lease
-  renewal happens at `evaluate`.
+  to this item; ADR-0027; ADR-0031; and ADR-0029, whose negative consequences
+  record that reclamation must not act on a stale lease during evaluation.
 
 Requirements derived from them:
 
@@ -486,24 +509,24 @@ Requirements derived from them:
 
 Gaps:
 
-- `GAP-no-renewal`: a healthy run can outlive its lease.
+- `GAP-unbounded`: a healthy run can outlive its lease.
 - `GAP-no-timer`: nothing calls `fail_expired_leases`.
-- `GAP-blocked-sweep`: one locked or unreadable row blocks or aborts a batch.
-- `GAP-pending`: unclaimed runs are invisible.
+- `GAP-blocked-sweep`: one locked row blocks a whole batch.
+- `GAP-pending`: unclaimed runs are invisible and have no remedy.
 - `GAP-no-owner`: nobody is responsible for reclaimed or stuck runs.
 
 Trace:
 
 ```plaintext
-GAP-no-renewal    -> D1,D3     -> EP-M1 -> INV-ACCURATE, INV-FENCE, INV-QUIET
-REQ-once          -> D4,D5     -> EP-M2 -> INV-ONCE
-GAP-blocked-sweep -> D4,D9     -> EP-M2 -> INV-ISOLATE
+GAP-unbounded     -> D3        -> EP-M1 -> INV-BOUND
+REQ-once          -> D4,D5     -> EP-M2 -> INV-ONCE, INV-FENCE
+GAP-blocked-sweep -> D4        -> EP-M2 -> INV-SKIP
 REQ-stuck         -> D6,D7,D8  -> EP-M3 -> INV-TOTAL, INV-READONLY
-GAP-pending       -> D6        -> EP-M3 -> scenario "a lost pending run"
-REQ-schedule      -> D2,D11    -> EP-M4, EP-M5 -> end-to-end command test
-GAP-no-timer      -> D2        -> EP-M5 -> Helm contract tests
-REQ-owner         -> D10       -> EP-M5 -> Helm refusal test
-REQ-hex           -> D7        -> every milestone -> make check-architecture
+GAP-pending       -> D6,D12    -> EP-M3 -> scenario "a lost pending run"
+REQ-schedule      -> D2,D11    -> EP-M3, EP-M4 -> end-to-end command test
+GAP-no-timer      -> D2        -> EP-M4 -> Helm contract tests
+REQ-owner         -> D10       -> EP-M4 -> Helm refusal test (routing open)
+REQ-hex           -> D7        -> every milestone -> make lint (Hecate)
 ```
 
 ## Verification plan
@@ -511,12 +534,13 @@ REQ-hex           -> D7        -> every milestone -> make check-architecture
 ### Abstract model
 
 A run is a tuple of status, optional lease expiry, optional claim token, a set
-of open checkpoints, and an append-only event list. Time is a monotonically
-non-decreasing instant. The transitions are claim, renew, succeed, fail, open
-and resolve checkpoint, and sweep. Each transition is one transaction that
-locks the run row, so for a single run any execution is equivalent to some
-sequential order of its transitions. Sweeps act on many runs but affect each
-one independently.
+of open checkpoints, and an append-only event list. The transitions are claim,
+succeed, fail, open and resolve checkpoint, and sweep. Every transition that
+changes the run row or its events first locks that row, so for a single run any
+execution is equivalent to some sequential order of those transitions.
+Resolving a checkpoint updates only the checkpoint; it is safe because the
+sweep rechecks checkpoints after taking the run lock. Sweeps act on many runs
+but affect each one independently.
 
 A sweep takes one instant `now`. Preconditions are a timezone-aware `now`, a
 positive batch size, and a positive batch count; violations raise `ValueError`
@@ -524,29 +548,27 @@ before any query. A missing or mistyped setting fails the command with status 2.
 
 ### Invariants and lemmas
 
-- `INV-ONCE` (`REQ-once`): over any interleaving of sweeps, claims, renewals,
-  and worker writes, a run has at most one terminal transition and at most one
+- `INV-ONCE` (`REQ-once`): over any interleaving of sweeps, claims, and worker
+  writes, a run has at most one terminal transition and at most one
   `run.failed` event.
-- `INV-FENCE` (`REQ-once`): once a run is terminal, no later claim, renewal,
-  event, status, or script write for that run commits.
-- `INV-ACCURATE` (`GAP-no-renewal`): under AXIOM-CLOCK and AXIOM-LOOP, a run
-  whose keeper's renewals succeed is never reclaimed.
-- `INV-MONO`: a successful renewal strictly increases `lease_expires_at`, and
-  an already expired lease is never renewed.
-- `INV-QUIET`: renewal changes no column but `lease_expires_at` and appends no
-  event.
+- `INV-FENCE` (`REQ-once`): once a run is terminal, no later claim, event,
+  status, or script write for that run commits.
+- `INV-BOUND` (`GAP-unbounded`): the launcher requests cancellation of a run no
+  later than `lease - margin` after it began executing, and the claim instant
+  is never earlier than that beginning. So the request precedes lease expiry by
+  at least the margin on the worker's clock.
 - `INV-REVIEW`: a run with an open checkpoint is never reclaimed.
-- `INV-ISOLATE` (`GAP-blocked-sweep`): a locked or unreadable candidate does not
-  prevent any other eligible candidate in the same batch from being reclaimed.
+- `INV-SKIP` (`GAP-blocked-sweep`): a candidate whose row another transaction
+  has locked does not delay or prevent reclamation of the other candidates.
 - `INV-TOTAL` (`REQ-stuck`): every non-terminal observation maps to exactly one
-  of healthy, reclaimable, or stuck with one reason. Passing time never turns a
-  stuck run healthy while its other facts are unchanged.
+  of healthy, reclaimable, or stuck with one reason, and no observation with
+  missing optional fields raises.
 - `INV-READONLY`: observing changes no row.
-- `L-DEADLINE`: the keeper's local deadline, expressed on the wall clock, is at
-  least the safety margin before the durable expiry it last established.
-- `L-BOUND`: a sweep issues at most `max_batches` reclamation transactions and
-  one observation query.
+- `L-BOUND`: a sweep issues one observation query and at most `max_batches`
+  reclamation transactions.
 - `L-INSTANT`: every timestamp one sweep writes equals that sweep's `now`.
+- `L-CONFIG`: start-up accepts a configuration only if
+  `provider timeout x attempts <= lease - margin`.
 
 ### Axioms (trusted, not verified here)
 
@@ -555,13 +577,14 @@ before any query. A missing or mistyped setting fails the command with status 2.
   13.2. Boundary: the candidate query. Exercised by real-PostgreSQL tests.
 - `AXIOM-PGLITE`: py-pglite serializes sessions, so it cannot exhibit
   contention.
-- `AXIOM-CLOCK`: clocks of pods that claim, renew, and sweep differ by less
-  than the safety margin (30 seconds).
-- `AXIOM-LOOP`: the event loop is not blocked for longer than the safety
-  margin. If false, only `INV-ACCURATE` is lost.
-- `AXIOM-TIMEOUT`: `asyncio.Timeout.reschedule` cancels the enclosing task,
-  converts only its own cancellation to `TimeoutError`, and leaves an external
-  cancellation intact. Source: CPython documentation; probe A.
+- `AXIOM-CLOCK`: the sum of clock skew between pods, event-loop stall, and
+  cancellation unwinding stays below the margin (60 seconds). The loop's
+  monotonic clock advances at wall-clock rate; a suspended virtual machine
+  breaks this. If the axiom fails, `INV-FENCE` still holds and only a worker's
+  effort is lost.
+- `AXIOM-TIMEOUT`: `asyncio.timeout` cancels the enclosing task at its
+  deadline, converts only its own cancellation to `TimeoutError`, and leaves an
+  external cancellation intact. Source: CPython documentation; probe A.
 - `AXIOM-LANGGRAPH`: LangGraph propagates an external task cancellation as
   `CancelledError`, and reports a node's self-raised one as
   `NodeCancelledError`. Probe A, LangGraph 1.2.24.
@@ -569,61 +592,61 @@ before any query. A missing or mistyped setting fails the command with status 2.
 
 ### Methods per obligation
 
-- Obligation: `INV-ONCE`, `INV-FENCE`, `INV-MONO`, `INV-REVIEW`, `L-INSTANT`.
-  Method: property test over operation sequences, plus real-PostgreSQL
-  concurrency tests. Rationale: sequences cover orderings; only a real server
-  covers simultaneous lock holders. Domain: lists of up to 12 operations over
-  three runs, drawn from claim, renew, advance time, open and resolve
-  checkpoint, succeed, fail, sweep, and a repeated sweep. Artefacts:
+- Obligation: `INV-ONCE`, `INV-FENCE`, `INV-REVIEW`, `L-INSTANT`.
+  Method: a Hypothesis property over operation sequences on py-pglite, plus
+  real-PostgreSQL race tests. Rationale: sequences cover orderings; only a real
+  server covers simultaneous lock holders. Domain: lists of up to 12 operations
+  over three runs, drawn from claim, advance time, open and resolve checkpoint,
+  succeed or fail with the right, a wrong, or no token, sweep with a limit
+  below the eligible count, and a repeated sweep. Artefacts:
   `tests/canonical_storage/test_generation_run_recovery_sequences.py` and
   `tests/canonical_storage/test_generation_run_recovery_concurrency.py`.
-  Oracle: an independent dictionary model in the test. Evidence: both fail
-  before `EP-M2` and pass after. Non-vacuity: `hypothesis.event` must show
-  sequences that reclaim, refuse a late write, renew, and spare a reviewed run;
-  an explicit example is pinned for each. Negative controls: remove the
-  `running` predicate; remove the terminal guard; change the renewal predicate
-  to allow an expired lease. Each must be rejected by a named assertion and
-  then reverted.
-- Obligation: `INV-ISOLATE`. Method: real-PostgreSQL test for the locked row;
-  py-pglite test for the unreadable row, seeded by forcing one candidate's
-  append to raise `IntegrityError`. Artefacts: the concurrency module above and
-  `tests/canonical_storage/test_generation_run_lease_isolation.py`. Evidence:
-  other candidates are failed and the victim is unchanged. Non-vacuity: the
-  victim is the oldest candidate. Negative controls: drop `SKIP LOCKED` (the
-  test must time out on the lock) and drop the savepoint. A third case raises
-  `OperationalError` and must abort the batch, which proves that the isolation
-  does not hide an outage.
-- Obligation: `INV-ACCURATE`, `L-DEADLINE`. Method: unit tests of the keeper
-  with a fake clock and recording port, a property over renewal outcomes, and a
-  behavioural test with Vidai Mock. Domain: sequences of renewed, error, hang,
-  and lost. Artefacts: `tests/test_generation_run_lease_keeper.py` and
-  `tests/test_generation_run_lease_keeper_properties.py`. Evidence: work
-  survives if and only if a renewal lands before each deadline. Non-vacuity:
-  cases on both sides of the deadline by one tick. Negative controls: sample
-  the clock after the request instead of before it; omit the margin.
-- Obligation: `INV-QUIET`. Method: py-pglite test comparing every other column
-  before and after renewal, and the event count. Artefact:
-  `tests/canonical_storage/test_generation_run_lease_renewal.py`. Negative
-  control: omit the explicit `updated_at` assignment.
+  Oracle: an independent dictionary model in the test. Evidence: the property
+  is a characterization test and passes from the start; it is proved by
+  mutants, not by a red phase. The race tests are red before `EP-M2`.
+  Non-vacuity: `hypothesis.event` must show sequences that reclaim, refuse a
+  late write, and spare a reviewed run; an explicit example is pinned for each.
+  Negative controls, each applied, observed to fail a named assertion, and
+  reverted: remove the terminal guard in `_require_mutable_run`; remove the
+  checkpoint predicate; write the status before the event. The real-server
+  module adds one three-way race of worker failure, shutdown write, and sweep.
+- Obligation: `INV-SKIP`. Method: a real-PostgreSQL test in which a second
+  connection holds the oldest candidate's lock, and a compiled-SQL assertion,
+  run everywhere, that the candidate statement ends in
+  `FOR UPDATE SKIP LOCKED`. Evidence: other candidates are failed within the
+  lock timeout and the held one is unchanged. Negative control: drop the
+  clause; the first test must time out on the lock and the second must fail.
+- Obligation: `INV-BOUND`, `L-CONFIG`. Method: unit tests of the deadline
+  wrapper with a short real deadline, a parameterized table for the
+  configuration rule, and a behavioural test with Vidai Mock latency. A fake
+  clock cannot drive `asyncio.timeout`, so tests use deadlines of tens of
+  milliseconds. Artefacts: `tests/test_generation_run_deadline.py` and
+  `tests/test_runtime_config_lease.py`. Cases: work finishes in time; deadline
+  fires (category `launcher.execution_timeout`, run failed, cost of a finished
+  draft retained); shutdown cancellation arrives first (stays
+  `launcher.shutdown`); inner `TimeoutError` from the work itself (not
+  reclassified); deadline and shutdown coincide. Negative controls: convert on
+  `scope.expired()` alone instead of on a caught `TimeoutError`; compute the
+  deadline as the full lease.
 - Obligation: `INV-TOTAL`. Method: Hypothesis over observations, policies, and
   instants, with a parameterized table for each boundary (one second below, at,
-  and above each threshold). Artefact: `tests/test_generation_run_liveness.py`.
-  Oracle: a handwritten decision table, not the function's own branches.
-  Non-vacuity: `event` per reason; a run that lacks any reason fails the test
-  through `hypothesis.find` witnesses. Negative control: swap two precedence
-  rules.
-- Obligation: `INV-READONLY`, `L-BOUND`. Method: unit test with a recording
-  unit of work, and a SQL test asserting equal table digests before and after
+  and above each threshold) and for each nullable field. Artefact:
+  `tests/test_generation_run_liveness.py`. Oracle: a handwritten decision
+  table, not the function's own branches. Non-vacuity: `event` per reason, and
+  a pinned witness per reason. Negative control: swap two precedence rules.
+- Obligation: `INV-READONLY`, `L-BOUND`. Method: a unit test with recording
+  ports, and a SQL test asserting equal table digests before and after
   observation. Artefacts: `tests/test_generation_run_recovery_service.py` and
   `tests/canonical_storage/test_generation_run_liveness_reader.py`.
 
 ### Formal verification decision
 
 No model checker or prover is used. Per-run behaviour reduces to a small
-sequential machine because every transition holds the row lock, so generated
-sequences plus a few real lock interleavings cover the risk. A TLA+ model would
-restate `AXIOM-PG` and leave the Python and SQL unverified. CrossHair is not
-extended to the liveness policy, whose datetime arithmetic it handles poorly.
+sequential machine because every mutating transition holds the row lock, so
+generated sequences plus a few real lock interleavings cover the risk. A TLA+
+model would restate `AXIOM-PG` and leave the Python and SQL unverified.
+CrossHair is not extended to the liveness policy, whose datetime arithmetic it
+handles poorly.
 
 ### Suggested BDD features
 
@@ -642,15 +665,16 @@ Feature: Generation-run recovery
     And its event log contains exactly one "run.failed" event
 
   Scenario: A worker that wakes after reclamation cannot finish its run
-    Given a run that was reclaimed while its worker was paused
+    Given a run whose worker has no execution deadline
+    And the run was reclaimed while that worker was paused
     When that worker's inference response arrives
-    Then the run remains failed
+    Then the worker's write is refused because the run is terminal
     And no script is persisted for the episode
 
-  Scenario: A slow but healthy run is not reclaimed
-    Given an inference response that takes longer than one lease
-    When the recovery sweep runs throughout the generation
-    Then the run succeeds
+  Scenario: A run that exceeds its deadline stops itself
+    Given an inference response slower than the execution deadline
+    When the launcher executes the run
+    Then the run is failed with category "launcher.execution_timeout"
     And the recovery report counts no reclaimed runs
 
   Scenario: A lost pending run is reported and left alone
@@ -658,6 +682,11 @@ Feature: Generation-run recovery
     When the recovery sweep runs
     Then the report names it as "pending_unclaimed"
     And the run is still pending
+
+  Scenario: The owner fails an abandoned pending run
+    Given a pending run older than the pending threshold
+    When the operator fails that run by identifier
+    Then the run is failed with category "operator.abandoned"
 
   Scenario: A run awaiting review is never reclaimed
     Given a running run with an expired lease and an open checkpoint
@@ -671,203 +700,221 @@ Feature: Generation-run recovery
     And the run is still running
 ```
 
-Trace: scenarios 1 and 2 to `REQ-once` (`EP-M5`), 3 to `GAP-no-renewal`
-(`EP-M1`, completed in `EP-M5`), 4 to `GAP-pending`, 5 to the review guard, and
-6 to D6.
+Trace: scenarios 1 and 2 to `REQ-once`; 3 to `GAP-unbounded`; 4 and 5 to
+`GAP-pending`; 6 to the review guard; 7 to D6. All are completed in `EP-M4`.
 
 ## Plan of work
 
-### `EP-M0` prerequisite gate and probes
+### `EP-M0` feasibility probes
 
-Confirm that #405 is merged and rebase this branch onto `main`. Verify by name
-that these exist: `GenerationRunStatusUpdate.claim_token`,
-`require_terminal_claim`, `RunClaim.token`, `_LauncherRunSession`, and
-`tests/canonical_storage/_postgres_claim_race_support.py`. Then answer three
-questions with scratch code under `/tmp`, deleted afterwards:
+Answer two questions with scratch code in a new directory under `/tmp`, run
+with `python -I` and deleted afterwards. Record the transcripts in
+`Artefacts and notes`.
 
-1. Does probe A still hold through the real content graph, including the node
-   check on `asyncio.current_task().cancelling()`?
-2. Does `AsyncSession.begin_nested()` roll back one run under py-pglite without
-   expiring state that the loop still needs?
-3. Can a subprocess reach the py-pglite server once the test's own engine is
-   disposed, and do femtologging records reach standard error before exit? If
-   the first answer is no, the end-to-end process test runs only against
-   `EPISODIC_TEST_POSTGRES_DSN`.
+1. Wrap `ContentGenerationGraph.run` (`episodic/orchestration/content_generation.py`)
+   with fake step ports in `asyncio.timeout(0.05)` while a step sleeps. Expect
+   `TimeoutError` at the wrapper, with the graph task and node tasks drained.
+   Repeat with an external `task.cancel()`; expect `CancelledError`.
+2. Start a py-pglite server as the fixtures do, then run a child Python process
+   that connects to it and queries. Expect either success or a clear failure.
+   Also emit one femtologging record from a child process that exits at once,
+   and note whether it reaches standard error.
 
-Go if (1) and (2) hold. If (1) fails, escalate: D3 needs another mechanism.
+Go if (1) holds. If (1) fails, stop and escalate: D3 needs another mechanism.
+If (2) fails, the end-to-end process test in `EP-M4` runs only against
+`EPISODIC_TEST_POSTGRES_DSN`, and the in-process test of the command's `main`
+function carries the default coverage.
 
-### `EP-M1` leases are renewed and bound the work they cover
+### `EP-M1` a lease bounds the work it covers
 
-Discharges `GAP-no-renewal`. Red: write the keeper unit tests, the renewal SQL
-tests, and the port contract additions, marked
-`@pytest.mark.xfail(strict=True)`.
+Discharges `GAP-unbounded`. Red: write the deadline tests and configuration
+tests first, marked `@pytest.mark.xfail(strict=True)`.
 
-Add `LeaseRenewal` and `GenerationRunLeaseRenewalPort` to
-`episodic/canonical/generation_run_lease_ports.py` and compose the port into
-`GenerationRunPort`. Implement it as a mixin in the new
-`episodic/canonical/storage/generation_run_lease_renewal.py`: one `UPDATE` that
-requires the run's identifier, `running` status, the same claim token, an
-expiry later than `renewed_at`, and an expiry earlier than the new one. It
-assigns `updated_at` to itself so that `onupdate` does not fire, and returns
-whether one row changed. Delegate from `SqlAlchemyGenerationRunPortAdapter`.
-The in-memory version goes in `adapters/generation_run_claim_store.py` and
-checks status and token only.
+Add `episodic/generation/launcher_deadline.py` with `LeaseSettings`,
+`GenerationExecutionTimeoutError`, and `run_within_lease`. The last awaits a
+coroutine inside `asyncio.timeout(settings.execution_seconds)`. It converts a
+caught `TimeoutError` to `GenerationExecutionTimeoutError` only when the
+scope reports `expired()`; any other exception, including `CancelledError`,
+passes through untouched.
 
-Add `episodic/generation/launcher_lease.py` with `LeaseSettings` and
-`LeaseKeeper`. The keeper is an asynchronous context manager. On entry it opens
-`asyncio.timeout_at` at the entry instant plus the lease less the margin and
-starts one renewal task. Each interval the task does nothing if
-`claim.token is None`; otherwise it samples the loop clock, issues the renewal
-in its own unit of work under a per-attempt timeout, and on success reschedules
-the scope to the sampled instant plus the lease less the margin. A refused
-renewal reschedules the scope to now. Errors are counted and retried, so a long
-outage simply lets the deadline arrive. On exit the task is cancelled and
-awaited with a bound. If, and only if, `scope.expired()`, the resulting
-`TimeoutError` becomes `GenerationLeaseLostError`.
+In `_execute_run`, wrap only the `content_graph.run(...)` call. The existing
+`except Exception` branch then records the failure with the session's claim.
+Add the error to `_FAILURE_CATEGORIES` as `launcher.execution_timeout`; import
+it from the new leaf module so that no import cycle forms. If the deadline
+fires before the claim commits, the existing failure path claims the pending
+run and fails it, exactly as it does for any other pre-claim fault.
 
-Because the deadline is measured from before the claim is requested, a claim
-that itself blocks for most of a lease can end in a spurious stop. That is
-accepted: it is safe, and such a claim is already pathological.
+Replace `lease_seconds: int` with `lease: LeaseSettings` on
+`InProcessGenerationRunLauncher`, `ClaimerRuntime`, `ClaimerContext`
+(`launcher_claim_context.py`), both views in `launcher_runtime_views.py`, and
+the fixture in `tests/canonical_storage/_postgres_claim_race_support.py`. All
+callers change in the same commit; this is an internal, pre-1.0 interface.
 
-Wrap the graph run in `_execute_run` with the keeper, inside the existing
-handlers for cancellation and failure. Add `GenerationLeaseLostError` to
-`classify_failure` as `launcher.lease_lost`. Replace the launcher's
-`lease_seconds` field with `lease: LeaseSettings`, updating every caller in the
-same commit. Record `generation_run_lease_renewals_total` with outcome
-`renewed`, `lost`, or `error`.
+In `episodic/api/runtime_config.py`, read `GENERATION_RUN_LEASE_SECONDS`
+(default 900) and `GENERATION_RUN_LEASE_MARGIN_SECONDS` (default 60), and
+enforce `L-CONFIG` using the adapter's attempt count. Set
+`GENERATION_RUN_LEASE_SECONDS: "2100"` in `charts/episodic/values.local.yaml`,
+which the rule would otherwise reject. Record
+`generation_run_execution_timeouts_total` when the deadline fires.
 
-Green, then refactor. Run the gates. This milestone changes no scheduling, and
+Green, then refactor. Run the gates. This milestone changes no scheduling and
 is safe to deploy alone.
 
 ### `EP-M2` reclamation is safe to run unattended
 
 Discharges `REQ-once` and `GAP-blocked-sweep`. In
-`generation_run_lease_reclamation.py`, add `skip_locked=True`, run each
-`_fail_run` in a savepoint, and replace the message with "Generation lease
-expired before the run finished." The category is unchanged. Treat
-`IntegrityError`, `DataError`, `ValueError`, and the errors in
-`episodic.canonical.generation_run_errors` as faults of that run: log
-`sql_generation_run_store.reclaim_run_failed` with the run identifier and error
-type, and continue. Let every other error propagate. Rewrite the docstring that
-explains the absence of `SKIP LOCKED`, and update the port notes: a short batch
-can now also mean a locked or unreadable candidate.
+`generation_run_lease_reclamation.py`, add `skip_locked=True` to the candidate
+statement, replace the message with "Generation lease expired before the run
+finished.", and move the summary log after the runs are failed so that it
+counts what was done. The category is unchanged. Rewrite the docstring that
+explains the absence of `SKIP LOCKED`, and update the port notes: a short or
+empty batch can now also mean a locked candidate.
 
-Red tests are the sequence property, the isolation tests, and the concurrency
-tests listed above. Run the concurrency module against PostgreSQL 17 (see
-`Concrete steps`) and record the transcript, because CI skips it.
+Tests are the sequence property, the compiled-SQL assertion, and the
+concurrency module listed above. Run the concurrency module against PostgreSQL
+17 (see `Concrete steps`) and record the transcript, because CI skips it.
 
-### `EP-M3` every non-terminal run has a liveness verdict
+### `EP-M3` one command sweeps, reports, and remedies
 
-Discharges `REQ-stuck` and `GAP-pending`. Add
-`episodic/canonical/generation_run_liveness.py`, a pure module, and
+Discharges `REQ-stuck`, `GAP-pending`, and the application half of
+`REQ-schedule`. Policy, reader, service, and command land together so that no
+symbol is left without a caller.
+
+Add `episodic/canonical/generation_run_liveness.py`, a pure module, and
 `episodic/canonical/generation_run_liveness_ports.py`. Table 2 gives the rule;
-the first matching row wins.
+the first matching row wins, and "at least" is inclusive.
 
-| Order | Condition                                                  | Verdict                    | Default    |
-| ----- | ---------------------------------------------------------- | -------------------------- | ---------- |
-| 1     | `pending`, created at least this long ago                  | stuck: `pending_unclaimed` | 2 hours    |
-| 2     | `pending`                                                  | healthy                    |            |
-| 3     | open checkpoint or `paused`, at least this long            | stuck: `review_overdue`    | 72 hours   |
-| 4     | open checkpoint or `paused`                                | healthy                    |            |
-| 5     | `running`, no lease, started at least this long ago        | stuck: `running_unleased`  | 15 minutes |
-| 6     | `running`, no lease                                        | healthy                    |            |
-| 7     | lease expired at least this long ago                       | stuck: `lease_unreclaimed` | 15 minutes |
-| 8     | lease expired                                              | reclaimable                |            |
-| 9     | lease live, no event for at least this long                | stuck: `no_progress`       | 1 hour     |
-| 10    | lease live                                                 | healthy                    |            |
+| Order | Condition                                              | Verdict                    | Default    |
+| ----- | ------------------------------------------------------ | -------------------------- | ---------- |
+| 1     | `pending`, created at least this long ago              | stuck: `pending_unclaimed` | 4 hours    |
+| 2     | `pending`                                              | healthy                    |            |
+| 3     | open checkpoint, oldest opened at least this long ago  | stuck: `review_overdue`    | 72 hours   |
+| 4     | open checkpoint                                        | healthy                    |            |
+| 5     | no lease (including `paused`), at least this long      | stuck: `unleased`          | 15 minutes |
+| 6     | no lease                                               | healthy                    |            |
+| 7     | lease expired at least this long ago                   | stuck: `lease_unreclaimed` | 15 minutes |
+| 8     | lease expired                                          | reclaimable                |            |
+| 9     | lease live                                             | healthy                    |            |
 
-_Table 2: Liveness rule. "At least" is inclusive at the boundary._
+_Table 2: Liveness rule for non-terminal runs._
 
-`pending_unclaimed` defaults to two hours because four concurrent runs of up to
-half an hour each can legitimately hold sixteen waiting runs for that long.
-`no_progress` must exceed the longest provider call plus retries. Terminal
-observations raise `ValueError`.
+Row 5 measures from `started_at`, falling back to `updated_at` and then
+`created_at` when a field is null. The pending default is four hours because
+sixteen waiting runs behind four slots can legitimately wait for four full
+leases, which is one hour by default and over two with the local preview's
+lease; four hours leaves headroom. Roadmap item 2.6.6 will replace row 3's
+age threshold with the checkpoint's own deadline. A terminal observation
+raises `ValueError`.
 
 Implement the reader in
 `episodic/canonical/storage/generation_run_liveness.py` over a session factory.
-It selects non-terminal runs by `(created_at, id)`, with correlated scalar
-subqueries for the latest event's `created_at` (by descending `seq`) and the
-oldest open checkpoint, limited to one more than the bound so that truncation
-is detectable. It runs in a read-only transaction. Add an `EXPLAIN` assertion
-in the real-PostgreSQL tier that no sequential scan of `generation_events`
-occurs.
+One read-only transaction selects non-terminal runs by `(created_at, id)` with
+a correlated subquery for the oldest open checkpoint, limited to the bound,
+plus the total count of non-terminal runs and the database's `now()`.
 
-Register every new module in its Hecate group. Extend
-`tests/test_architecture_hecate_config.py` so that a missing registration fails.
+Add `episodic/generation/run_recovery.py` with `RunRecoveryService`:
 
-### `EP-M4` one command performs one recovery sweep
-
-Discharges the application half of `REQ-schedule`. Add
-`episodic/generation/run_recovery.py` with `RunRecoveryService.sweep()`. It
-samples one instant, and unless observing only it calls `fail_expired_leases`
-in a fresh unit of work per batch, commits, and then records
-`generation_run_terminal_total` for each reclaimed run. It stops when a batch
-is short or `max_batches` is reached. It then observes, classifies, records
-metrics, logs a warning per non-zero reason, and returns a report.
-
-Gauges are emitted for every reason, including zeros, so that an alert clears.
-Metrics are recorded after commit: a crash in between loses a metric and never
-double-counts, and the event log stays authoritative.
+- `sweep()` observes and classifies first. It then compares its clock with the
+  database's; beyond 15 seconds of skew it skips reclamation and reports
+  `outcome: "clock_skew"`. Otherwise, unless observing only, it calls
+  `fail_expired_leases` in a fresh unit of work per batch and commits, until a
+  batch comes back empty or `max_batches` is reached. It never treats a short
+  batch as proof of exhaustion; the next tick continues. Metrics are recorded
+  after each commit, so a crash loses a metric and never double-counts. If
+  reclamation raises, the report built so far is still emitted before the
+  error propagates.
+- `fail_pending_run(run_id, minimum_age)` claims the run without a lease,
+  appends `run.failed`, and applies the terminal status with the claim's
+  token, in one transaction, as `GenerationRunClaimer.claim_for_failure`
+  already does. It refuses a run that is not `pending` or is younger than
+  `minimum_age`. The category is `operator.abandoned`.
 
 Extract `_normalize_database_urls` and its helpers from `episodic/api/runtime.py`
 to `episodic/canonical/storage/database_url.py` in a separate refactoring
-commit first, so the two composition roots share it.
+commit first, so that two composition roots share it. Update the two imports in
+`tests/test_env_runtime_wiring.py`.
 
-Add `episodic/maintenance/__init__.py` and
-`episodic/maintenance/run_recovery.py`, a composition root built with Cyclopts,
-and the console script `episodic-run-recovery`. It reads `DATABASE_URL`,
-`EPISODIC_LOG_LEVEL`, and `GENERATION_RUN_RECOVERY_OWNER`, accepts
-`--observe-only`, `--batch-size`, `--max-batches`, and the five thresholds,
-bounds the whole sweep with `asyncio.timeout(100)`, prints one JSON line, and
-exits. Status 0 means the sweep completed, 1 that it failed, and 2 that it was
-misconfigured. It must not require any provider or authorization secret.
+Add the package `episodic/maintenance` with `run_recovery.py`, a composition
+root built with Cyclopts, and the console script `episodic-run-recovery`:
+
+- `episodic-run-recovery sweep [--observe-only] [--batch-size 100]
+  [--max-batches 10] [--observe-limit 500]`
+- `episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]`
+
+It reads `DATABASE_URL`, `EPISODIC_LOG_LEVEL` (default `INFO`), and
+`GENERATION_RUN_RECOVERY_OWNER` (optional; reported as `null` when unset). It
+needs no provider or authorization secret. The whole sweep runs inside
+`asyncio.timeout(120)`. It prints exactly one line of JSON to standard output
+and exits 0 when the action completed, 1 when it failed, and 2 when arguments
+or settings are invalid. Failures print `{"schema": 1, "outcome": "error",
+"error_type": ...}` and never a credential.
+
+Register every new module in its Hecate group, following the explicit map in
+`tests/test_production_hecate_cost_config.py`: the liveness modules in
+`domain_ports`, `episodic.maintenance` in `composition_root`.
 
 Snapshot the report JSON with Syrupy for an empty, a reclaiming, an
-observe-only, a fully stuck, and a truncated sweep.
+observe-only, a fully stuck, a truncated, and a skewed sweep.
 
-### `EP-M5` the sweep is scheduled and owned
+### `EP-M4` the sweep is scheduled and owned
 
 Discharges `GAP-no-timer` and `REQ-owner`. Add
-`charts/episodic/templates/run-recovery-cronjob.yaml`, values, and schema under
-`runRecovery`. The CronJob uses `concurrencyPolicy: Forbid`,
-`startingDeadlineSeconds: 120`, `activeDeadlineSeconds: 120`,
-`backoffLimit: 0` (the next tick is the retry), `restartPolicy: Never`, one
-retained success, and three retained failures. It mounts only `DATABASE_URL`
-from the Secret. Its pod carries
-`app.kubernetes.io/name: <chart>-run-recovery`, not the API selector labels.
-`runRecovery.enabled` defaults to `false`; `operationalOwner` is rendered
-through `required` into a label and into `GENERATION_RUN_RECOVERY_OWNER`.
-Enable it in `values.local.yaml` with owner `local-preview`, and update the
-exact-kind assertion in `tests/test_helm_chart_contract.py`.
+`charts/episodic/templates/run-recovery-cronjob.yaml`, with values and schema
+under `runRecovery`:
 
-Write the behavioural feature and the end-to-end process test. The latter seeds
-an orphaned run, runs the installed `episodic-run-recovery` in a subprocess,
-and reads the result through `GET /v1/generation-runs/{run_id}` and its events.
+```yaml
+runRecovery:
+  enabled: false
+  observeOnly: true
+  schedule: "*/5 * * * *"
+  operationalOwner: ""
+  resources: {}
+```
 
-### `EP-M6` documentation and delivery closure
+The CronJob uses `concurrencyPolicy: Forbid`, `startingDeadlineSeconds: 120`,
+`activeDeadlineSeconds: 240`, `backoffLimit: 0` (the next tick is the retry),
+`restartPolicy: Never`, one retained success, and three retained failures. Its
+name comes from a helper that truncates to 52 characters. It reuses the
+Deployment's image, pull secrets, service account, and security contexts, and
+mounts only `DATABASE_URL` from the Secret; rendering fails if
+`secretEnvFromKeys.DATABASE_URL` is absent. Its pod carries
+`app.kubernetes.io/name: <name>-run-recovery`, not the API selector labels.
+`operationalOwner` is rendered through `required` into an annotation and into
+`GENERATION_RUN_RECOVERY_OWNER`. The local preview leaves it disabled, because
+the preview applies migrations by hand; the existing exact-kind assertion is
+therefore unchanged, and new tests render with `--set`.
 
-- Add ADR-0033 (take the next free number at the time), "Generation-run lease
-  renewal and recovery sweep", recording D2 to D6, D9, and D10. Index it in
-  `docs/contents.md` and reference it from the system design document. Add
-  "Amended by" banners to ADR-0017 and ADR-0024, and correct the consequence in
-  ADR-0029 that says no renewal happens at `evaluate`.
+Write the behavioural feature and the end-to-end test. The latter seeds an
+orphaned run, runs `episodic-run-recovery sweep` (in a subprocess where `EP-M0`
+allows), and reads the result through `GET /v1/generation-runs/{run_id}` and
+its events.
+
+### `EP-M5` documentation and delivery closure
+
+- Add ADR-0034 (take the next free number at the time), "Generation-run
+  execution deadline and recovery sweep", recording D2 to D6 and D9 to D12.
+  Index it in `docs/contents.md` and reference it from the system design
+  document. For ADR-0017, ADR-0024, and ADR-0029, add an
+  `Amended by ADR-0034 (date)` banner and an `## Amendments` section that
+  preserves the original text, as the style guide requires.
 - System design: replace the sentence that lease fields "support manual
   recovery until Celery assumes the launcher port".
-- `docs/episodic-tui-api-design.md`: add the renewal and liveness ports to the
-  class diagram, and regenerate the prose around it.
+- `docs/episodic-tui-api-design.md`: add the liveness port to the class diagram
+  and the two new failure categories to the run contract.
 - `docs/developers-guide.md`: rewrite the two lease-recovery sections. Document
-  the keeper, the sweep, the liveness table, the metrics, the alert conditions,
-  and a runbook entry for each stuck reason. Keep the manual SQL for pending
-  runs and for emergencies.
-- `docs/users-guide.md`: describe the two failure categories, the time within
-  which an abandoned run fails, that a failed run keeps its idempotency key so
-  a new attempt needs a new key, and that a run may remain pending until an
-  operator acts.
+  the deadline, the sweep, Table 2, the report schema, the metrics, the alert
+  conditions with example queries, and a runbook entry (diagnosis, action,
+  verification) for each stuck reason and for a failing sweep.
+- `docs/users-guide.md`: the two new failure categories; the time within which
+  an abandoned run fails; that a failed run keeps its idempotency key, so a new
+  attempt needs a new key; that a run may stay pending until an operator acts;
+  and the two new settings.
 - `docs/infrastructure-design.md`: the CronJob, its owner, and alert routing as
-  an open item. `charts/episodic/README.md`: the new values and roll-out order.
+  an open item. `charts/episodic/README.md`: the new values and rollout order.
 - `docs/repository-layout.md` and
   `docs/testing-sqlalchemy-with-pytest-and-py-pglite.md`.
-- Mark `2.6.5` done in `docs/roadmap.md` with a one-line completion note.
+- `docs/roadmap.md`: mark `2.6.5` done with a one-line completion note, and add
+  to 2.6.7 that it adopts the recovery concurrency module into its tier.
 
 Find stale claims with the following, ignoring `docs/execplans`:
 
@@ -878,30 +925,32 @@ grep -rniE "no automatic reaper|nothing (schedules|renews)|failed manually" docs
 ## Milestones and plateaus
 
 - `EP-M0`. Outcome: go or no-go. Recovery: delete scratch files. Remaining: all.
-- `EP-M1`. Outcome: leases mean something. Evidence: keeper and renewal tests.
-  Conformance: composite port gains exactly one method; no HTTP, schema, or
-  trust-boundary change; ADR-0029 constraint discharged. Recovery: revert; old
-  leases simply expire unread. Remaining: no schedule. Compatibility: none; a
-  pre-1.0 internal interface changes with all its callers.
-- `EP-M2`. Outcome: reclamation tolerates contention and bad rows. Evidence:
-  sequence, isolation, and concurrency tests. Conformance: review guard intact;
-  2.6.2 decision on `SKIP LOCKED` superseded by D4 and recorded. Recovery:
-  revert. Remaining: no schedule, no detection. Compatibility: the changed
-  message affects only new rows; nothing parses it.
-- `EP-M3`. Outcome: every open run can be classified. Evidence: liveness
-  property and reader tests. Conformance: new port is domain-owned; modules
-  registered with Hecate. Recovery: revert; nothing depends on it yet.
-  Remaining: no caller.
-- `EP-M4`. Outcome: an operator can sweep by hand. Evidence: snapshots and
-  command tests. Conformance: CLI boundary untouched; new composition root
-  added to Hecate's prefixes only. Recovery: revert. Remaining: no schedule.
-- `EP-M5`. Outcome: the item's behaviour is delivered. Evidence: features, end
-  to end, Helm contracts. Conformance: least-privilege Secret exposure; chart
-  off by default. Recovery: set `runRecovery.enabled=false`. Remaining: docs.
-- `EP-M6`. Outcome: documents match the system. Evidence: documentation gates.
+- `EP-M1`. Outcome: an expired lease implies an absent or broken worker.
+  Requirements: `GAP-unbounded`. Evidence: deadline and configuration tests.
+  Conformance: no port, HTTP, schema, or trust-boundary change; the ADR-0029
+  constraint on stale leases is discharged. Recovery: revert. Remaining: no
+  schedule. Compatibility: none.
+- `EP-M2`. Outcome: reclamation tolerates contention. Requirements: `REQ-once`,
+  `GAP-blocked-sweep`. Evidence: sequence property, SQL assertion, recorded
+  real-server transcript. Conformance: review guard intact; the 2.6.2 decision
+  on `SKIP LOCKED` is superseded by D4. Recovery: revert. Remaining: no
+  schedule, no detection. Compatibility: the changed message affects only new
+  rows; nothing parses it.
+- `EP-M3`. Outcome: an operator can sweep, read a report, and fail a lost
+  pending run by hand. Requirements: `REQ-stuck`, `GAP-pending`. Evidence:
+  liveness property, reader tests, snapshots, command tests. Conformance: new
+  port is domain-owned; CLI boundary untouched; one composition root added to
+  Hecate's prefixes. Recovery: revert; nothing runs it automatically.
+  Remaining: no schedule.
+- `EP-M4`. Outcome: the item's behaviour is delivered. Requirements:
+  `REQ-schedule`, `GAP-no-timer`, `REQ-owner`. Evidence: feature, end-to-end
+  test, Helm contracts. Conformance: least-privilege Secret exposure; chart
+  disabled and observe-only by default. Recovery: set
+  `runRecovery.enabled=false`. Remaining: documents; alert routing.
+- `EP-M5`. Outcome: documents match the system. Evidence: documentation gates.
 
-At each boundary, run the conformance questions in `Conformance basis` and
-record the answers in `Progress`.
+At each boundary, answer the five conformance questions of the `execplans`
+skill and record the answers in `Progress`.
 
 ## Concrete steps
 
@@ -922,21 +971,21 @@ make markdownlint 2>&1 | tee "/tmp/markdownlint-$P-$B.out"
 make nixie 2>&1 | tee "/tmp/nixie-$P-$B.out"
 ```
 
-Focused commands by milestone, each expected to fail before implementation
-(strict `xfail` first, then a genuine failure when the marker is removed) and
-to pass after it:
+Focused commands by milestone. Unless `Verification plan` says otherwise, each
+fails before implementation (strict `xfail` first, then a genuine failure when
+the marker is removed) and passes after it:
 
 ```bash
-uv run pytest tests/test_generation_run_lease_keeper.py \
-  tests/canonical_storage/test_generation_run_lease_renewal.py      # EP-M1
-uv run pytest tests/canonical_storage/test_generation_run_recovery_sequences.py \
-  tests/canonical_storage/test_generation_run_lease_isolation.py    # EP-M2
+uv run pytest tests/test_generation_run_deadline.py \
+  tests/test_runtime_config_lease.py                                # EP-M1
+uv run pytest \
+  tests/canonical_storage/test_generation_run_recovery_sequences.py # EP-M2
 uv run pytest tests/test_generation_run_liveness.py \
-  tests/canonical_storage/test_generation_run_liveness_reader.py    # EP-M3
-uv run pytest tests/test_generation_run_recovery_service.py \
-  tests/test_run_recovery_command.py                                # EP-M4
+  tests/canonical_storage/test_generation_run_liveness_reader.py \
+  tests/test_generation_run_recovery_service.py \
+  tests/test_run_recovery_command.py                                # EP-M3
 uv run pytest tests/steps/test_generation_run_recovery_steps.py \
-  tests/test_helm_chart_contract.py                                 # EP-M5
+  tests/test_helm_chart_contract.py                                 # EP-M4
 ```
 
 Real PostgreSQL, for `EP-M2` onwards:
@@ -952,25 +1001,23 @@ podman rm -f episodic-265-pg
 ```
 
 Timeouts above 180 seconds on the shared host are usually contention. Re-run
-the affected suite alone before treating one as a regression. The CI coverage
-step is known to fail on every branch while parsing `coverage.xml`.
+the affected suite alone before treating one as a regression.
 
 ## Validation and acceptance
 
-Acceptance is behaviour:
+Acceptance is behaviour, and each item is automated by the test named:
 
-1. Start the API against PostgreSQL with Vidai Mock at high latency, create a
-   run, and kill the API process with `SIGKILL`. After five minutes run
-   `episodic-run-recovery`. The report shows `"reclaimed": 1`. After restarting
-   the API, the run reads `failed` with `launcher.lease_expired` and its event
-   log ends with a single `run.failed`. Running the command again reports
-   `"reclaimed": 0` and changes nothing.
-2. With a lease of two seconds and a provider latency of six, sweep once a
-   second. The run succeeds and no sweep reclaims it.
+1. An orphaned run with a lapsed lease is failed once. Running
+   `episodic-run-recovery sweep` prints a report with `"reclaimed": 1`; the run
+   then reads `failed` with `launcher.lease_expired` through the API and its
+   event log ends with a single `run.failed`. A second sweep prints
+   `"reclaimed": 0` and changes nothing. (End-to-end test; scenario 1.)
+2. A run slower than its deadline fails itself with
+   `launcher.execution_timeout`, and no sweep reclaims it. (Scenario 3.)
 3. `helm template charts/episodic --set runRecovery.enabled=true` fails and
-   names `operationalOwner`. Supplying it renders one `CronJob`.
-4. `DATABASE_URL= episodic-run-recovery` exits 2 and names the setting without
-   printing a credential.
+   names `operationalOwner`. Adding
+   `--set runRecovery.operationalOwner="Platform rota"` renders one `CronJob`.
+4. `DATABASE_URL= episodic-run-recovery sweep` exits 2 and names the setting.
 
 Done means: `make check-fmt`, `make typecheck`, `make lint`, `make test`,
 `make markdownlint`, and `make nixie` pass; every obligation is discharged with
@@ -983,20 +1030,21 @@ Every step may be repeated. The sweep is idempotent by `INV-ONCE`. To stop
 recovery at once, set `runRecovery.enabled=false` or run
 `kubectl patch cronjob <name> -p '{"spec":{"suspend":true}}'`. A reclaimed run
 cannot be revived; the client starts a new one. Roll out in this order: deploy
-the renewing API to every pod; enable the CronJob with `observeOnly: true`;
-review a day of reports; set `observeOnly: false`.
+the first pull request to every API pod and wait one full lease; enable the
+CronJob, which observes only by default; review a day of reports; set
+`observeOnly: false`.
 
 ## Artefacts and notes
 
-Planning probes, run on 2026-11-25. The scratch code is not retained.
+Planning probes, run on 2026-11-25. The scratch code was not retained; `EP-M0`
+repeats probe A against the real graph.
 
-Probe A, `asyncio.Timeout.reschedule` through LangGraph 1.2.24, CPython 3.14:
+Probe A, an `asyncio.timeout` scope around a LangGraph 1.2.24 graph, CPython
+3.14:
 
 ```plaintext
--- lease refused while a node awaits
+-- deadline passes while a node awaits
 node sees CancelledError; cancelling()= 1
-TimeoutError expired= True cancelling after= 0
--- deadline passes after one renewal
 TimeoutError expired= True cancelling after= 0
 -- node raises CancelledError itself
 NodeCancelledError (an Exception) expired= False
@@ -1010,39 +1058,45 @@ Probe B, five expired runs on PostgreSQL 17, one held by a worker:
 skip locked while worker holds row 1: [2, 3] 0.01 s
 overlapping sweep gets: [4, 5]
 plain FOR UPDATE: LockNotAvailable
-renewal after reclaim rowcount: [0]
-sweep during uncommitted renewal of 2: [3]
-sweep after renewal of 2: [3, 4, 5]
 sweep while checkpoint insert on 3 is in flight: [4, 5]
 sweep after checkpoint on 3 commits: [4, 5]
 ```
 
-The last pair matters: an uncommitted checkpoint insert holds a key-share lock
-on its parent run, so the sweep skips that run rather than racing the reviewer.
+The last pair matters: an uncommitted checkpoint insert holds a lock on its
+parent run through the foreign key, so the sweep skips that run rather than
+racing the reviewer.
+
+Design-review probes (reviewer-run, PostgreSQL 17): a savepoint rollback keeps
+the candidate's row lock and leaves the session usable; a one-second
+`asyncio.timeout` around a query to a paused server took 11.0 seconds to exit.
 
 ## Interfaces and dependencies
 
-No dependency is added. In
-`episodic/canonical/generation_run_lease_ports.py` (group `domain_ports`):
+No dependency is added, and no existing port changes.
+
+In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
 ```python
 @dc.dataclass(frozen=True, slots=True)
-class LeaseRenewal:
-    """Extend a held lease, proving the claim that holds it."""
+class LeaseSettings:
+    """Lease length and the margin kept between deadline and expiry."""
 
-    claim_token: uuid.UUID
-    renewed_at: dt.datetime
-    lease_expires_at: dt.datetime
+    lease_seconds: float = 900.0
+    margin_seconds: float = 60.0
+
+    @property
+    def execution_seconds(self) -> float: ...  # lease_seconds - margin_seconds
 
 
-class GenerationRunLeaseRenewalPort(typ.Protocol):
-    async def renew_lease(
-        self, run_id: uuid.UUID, renewal: LeaseRenewal
-    ) -> bool: ...
+class GenerationExecutionTimeoutError(RuntimeError): ...
+
+
+async def run_within_lease[T](
+    work: cabc.Awaitable[T], settings: LeaseSettings
+) -> T: ...
 ```
 
-`renew_lease` returns `False` for an absent, terminal, unclaimed, foreign, or
-expired run; it does not raise for any of them.
+`LeaseSettings` requires `0 < margin_seconds < lease_seconds`.
 
 In `episodic/canonical/generation_run_liveness.py` (group `domain_ports`):
 
@@ -1050,9 +1104,8 @@ In `episodic/canonical/generation_run_liveness.py` (group `domain_ports`):
 class StuckReason(enum.StrEnum):
     PENDING_UNCLAIMED = "pending_unclaimed"
     REVIEW_OVERDUE = "review_overdue"
-    RUNNING_UNLEASED = "running_unleased"
+    UNLEASED = "unleased"
     LEASE_UNRECLAIMED = "lease_unreclaimed"
-    NO_PROGRESS = "no_progress"
 
 
 class LivenessState(enum.StrEnum):
@@ -1070,72 +1123,107 @@ def classify_run_liveness(
 ```
 
 `RunObservation` holds `run_id`, `status`, `created_at`, `updated_at`,
-`started_at`, `lease_expires_at`, `last_event_at`, and
-`oldest_open_checkpoint_at`. `RunLiveness` holds a state, an optional reason,
-and the instant the condition began. `StuckRunPolicy` holds five positive
-`timedelta` thresholds.
+`started_at`, `lease_expires_at`, and `oldest_open_checkpoint_at`; the last
+three may be `None`. `RunLiveness` holds a state, an optional reason, and the
+instant the condition began. `StuckRunPolicy` holds four positive `timedelta`
+thresholds with the defaults of Table 2; they are constants, not options.
 
-In `episodic/canonical/generation_run_liveness_ports.py`:
+In `episodic/canonical/generation_run_liveness_ports.py` (group `domain_ports`):
 
 ```python
+@dc.dataclass(frozen=True, slots=True)
+class RunObservationPage:
+    observations: tuple[RunObservation, ...]
+    total_non_terminal: int
+    database_now: dt.datetime
+
+
 class GenerationRunLivenessPort(typ.Protocol):
     async def observe_non_terminal_runs(
         self, *, limit: int
     ) -> RunObservationPage: ...
 ```
 
-In `episodic/generation/launcher_lease.py` (group `application`):
-
-```python
-@dc.dataclass(frozen=True, slots=True)
-class LeaseSettings:
-    lease_seconds: float = 300.0
-    renewal_interval_seconds: float = 60.0
-    safety_margin_seconds: float = 30.0
-
-
-class GenerationLeaseLostError(RuntimeError): ...
-
-
-class LeaseKeeper:
-    def hold(
-        self, run_id: uuid.UUID, claim: RunClaim
-    ) -> contextlib.AbstractAsyncContextManager[None]: ...
-```
-
-`LeaseSettings` requires a positive interval, a non-negative margin, and
-`2 * interval + margin <= lease`, so that one failed renewal is survivable.
-
 In `episodic/generation/run_recovery.py` (group `application`):
 
 ```python
 class RunRecoveryService:
     async def sweep(self) -> RecoveryReport: ...
+    async def fail_pending_run(
+        self, run_id: uuid.UUID, *, minimum_age: dt.timedelta
+    ) -> GenerationRun: ...
 ```
 
-`episodic/maintenance/run_recovery.py` joins the `composition_root` group.
+`RecoveryReport.as_json()` yields this object, whose keys are stable:
 
-Reuse `Clock` from `episodic/runtime_providers.py`, `ValueMetricsPort`,
-`TracerPort`, and `MonotonicClockPort` from `episodic/observability`, `log_event`
-from `episodic/logging`, and the Cyclopts conventions in `episodic/cli`.
+```json
+{
+  "schema": 1,
+  "outcome": "completed",
+  "mode": "reclaim",
+  "owner": "Platform rota",
+  "swept_at": "2026-12-11T10:00:00+00:00",
+  "reclaimable": 1,
+  "reclaimed": 1,
+  "backlog_may_remain": false,
+  "non_terminal": 3,
+  "observed": 3,
+  "stuck": {
+    "pending_unclaimed": {"count": 1, "oldest_since": "2026-12-11T04:00:00+00:00"},
+    "review_overdue": {"count": 0, "oldest_since": null},
+    "unleased": {"count": 0, "oldest_since": null},
+    "lease_unreclaimed": {"count": 0, "oldest_since": null}
+  }
+}
+```
 
-Reuse policy: `LeaseKeeper` belongs to launcher implementations; a future Celery
-launcher must use it rather than renew by hand. `classify_run_liveness` is the
-only definition of stuck; no query, dashboard, or endpoint may restate it.
-`RunRecoveryService` is the only production caller of `fail_expired_leases`.
+`outcome` is `completed`, `clock_skew`, or `error`; `mode` is `reclaim` or
+`observe_only`. `observed < non_terminal` means the page was truncated. Every
+reason is always present, so that an alert on it can clear.
 
-Metrics: `generation_run_lease_renewals_total{outcome}`,
+In `episodic/canonical/storage/database_url.py` (group `outbound_adapter`):
+`normalize_database_urls(database_url)` and `PsycopgConnectKwargs`, moved
+unchanged from `episodic/api/runtime.py`.
+
+`episodic/maintenance/run_recovery.py` joins the `composition_root` group and
+exposes `main`.
+
+Reuse `Clock` and `utc_now` from `episodic/runtime_providers.py`,
+`ValueMetricsPort` from `episodic/observability`, `log_event` from
+`episodic/logging`, and `GenerationRunClaimer.claim_for_failure`. Follow the
+Cyclopts conventions of `episodic/cli/app.py` without importing from
+`episodic.cli`, which the composition root may not do.
+
+Reuse policy: `run_within_lease` belongs to launcher implementations; a future
+Celery launcher must use it. `classify_run_liveness` is the only definition of
+stuck; no query, dashboard, or endpoint may restate it. `RunRecoveryService` is
+the only production caller of `fail_expired_leases`.
+
+Metrics, none labelled with a run identifier:
+`generation_run_execution_timeouts_total`,
 `generation_run_recovery_sweeps_total{outcome,mode}`,
-`generation_run_recovery_sweep_latency_ms{mode}`,
-`generation_run_recovery_reclaimed`, `generation_run_stuck{reason}`, and
-`generation_run_stuck_oldest_age_seconds{reason}`. No label carries a run
-identifier.
+`generation_run_recovery_reclaimed_total`, and `generation_run_stuck{reason}`.
 
-Alert conditions owed to the owner: no completed sweep for 20 minutes; any
-failed sweep twice in succession; any non-zero stuck reason for 30 minutes;
-more than three reclaimed runs in an hour; any `lost` renewal.
+Alert conditions owed to the owner, to be expressed over the Job's status and
+the report lines once routing exists: no successful sweep for 20 minutes
+(`kube_cronjob_status_last_successful_time`); two failed sweeps in succession;
+a stuck count that is new or rising across two sweeps; more than three
+reclaimed runs in an hour; any `clock_skew` outcome.
 
 ## Revision note
 
 - 2026-11-25: initial draft, from Wyvern reconnaissance, Firecrawl research,
   and two feasibility probes.
+- 2026-12-11: revised after the four-reviewer design review and a rebase onto
+  `main`, where #405 (4.4.1) and #425 (2.6.3) had merged. Lease renewal was
+  replaced by a fixed execution deadline (D3) after a reviewer's probe showed
+  renewal misreporting successful runs; this removed the renewal port, the
+  keeper, and three invariants. Savepoint isolation was dropped (D9). The
+  prerequisite on #405 was removed. Liveness reasons fell from five to four and
+  the thresholds became constants. Detection, service, and command were merged
+  into one milestone so that no symbol lacks a caller. Added: start-up
+  validation of provider timeouts against the lease, a clock-skew guard, the
+  `fail-pending` remedy (D12), the report schema, an owner annotation in place
+  of a label, and corrected ADR amendment instructions. Budgets were recomputed
+  with the measured test ratio. The remaining work is unchanged in outcome and
+  smaller in size.

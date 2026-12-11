@@ -167,6 +167,9 @@ or delivery planning.
 - [REST endpoints for generation runs](
   execplans/2-6-3-rest-endpoints-for-generation-runs.md)
   - implementation plan for roadmap task 2.6.3.
+- [Lease reclamation and stuck-run detection](
+  execplans/2-6-5-lease-reclamation-and-stuck-run-detection.md)
+  - implementation plan for roadmap task 2.6.5.
 - [Benchmark pyscn and Skylos dead-code detection](execplans/benchmark-pyscn-skylos-dead-code.md)
   - comparative evaluation plan for the two Python dead-code scanners.
 - [No-QA generation runs and TEI-P5 retrieval](
