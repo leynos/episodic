@@ -962,6 +962,8 @@ The worker scaffold mirrors the Falcon composition-root pattern:
   with typed payload and dependency seams.
 - `episodic/worker/runtime.py` reads environment configuration, exposes worker
   launch profiles, and builds the Celery application.
+- `episodic/worker/startup_logging.py` owns the broker endpoint redaction and
+  the `worker.startup` diagnostic emission called by the composition root.
 
 Run the worker app locally with:
 
