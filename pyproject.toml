@@ -583,6 +583,14 @@ full_name = [
 reason = "notify_committed_failure is called by GenerationRunFailurePersistence.record_failure; Skylos does not follow calls made from a class entrypoint."
 
 [[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic.api.idempotency_release.ClaimReleaseObserver.observe",
+    "episodic.api.idempotency_release.ClaimReleaseObserver._observe_failure",
+]
+reason = "ClaimReleaseObserver is injected as a ClaimReleaseRecorder, and _release_and_observe calls observe on every claim release; observe delegates failed releases to _observe_failure. Skylos does not follow calls made through a protocol-typed seam."
+
+[[tool.skylos.dead_code.entrypoints]]
 type = "parameter"
 full_name = [
     "episodic.api.app._ShutdownHooksMiddleware.process_shutdown.scope",

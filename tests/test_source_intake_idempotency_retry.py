@@ -8,6 +8,7 @@ import pytest
 
 from episodic.api.source_idempotency import (
     IdempotencyPolicy,
+    IdempotentExecution,
     IdempotentResponse,
     _idempotent_response,
 )
@@ -54,7 +55,9 @@ async def _acquire_and_run_failing_work(
             lambda: SqlAlchemyUnitOfWork(session_factory),
             outcome,
             failing_work,
-            IdempotencyPolicy(fail_on_cancellation=fail_on_cancellation),
+            IdempotentExecution(
+                IdempotencyPolicy(fail_on_cancellation=fail_on_cancellation)
+            ),
         )
     return outcome
 

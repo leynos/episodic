@@ -9,7 +9,7 @@ import typing as typ
 import falcon
 
 from episodic.api.errors import http_error, validation_error
-from episodic.api.idempotency_release import ClaimReleaseObserver, release_claim
+from episodic.api.idempotency_release import ClaimReleaseRecorder, release_claim
 from episodic.canonical.idempotency import (
     Acquired,
     Conflict,
@@ -18,7 +18,6 @@ from episodic.canonical.idempotency import (
     Replay,
 )
 from episodic.json_canonicalization import canonical_json_bytes
-from episodic.observability import MetricsPort, NoopMetrics
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -47,7 +46,7 @@ class IdempotentResponse:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class IdempotencyPolicy:
-    """Cancellation and observability policy for acquired work.
+    """Cancellation policy for acquired work.
 
     ``fail_on_cancellation`` is set only by routes whose work tolerates a
     repeated attempt. A source-intake retry may create a duplicate upload,
@@ -55,31 +54,36 @@ class IdempotencyPolicy:
     addressable and recoverable by operational cleanup. Releasing the key is
     otherwise unsafe: a write that already committed could be repeated by a
     retry.
-
-    ``operation`` and ``metrics`` record releases on a bounded counter; every
-    release is logged at INFO. A failed release write increments the counter
-    with reason ``release_failed`` and logs at ERROR while the work error
-    propagates.
     """
 
-    operation: str | None = None
-    metrics: MetricsPort = dataclasses.field(default_factory=NoopMetrics)
     fail_on_cancellation: bool = False
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class IdempotentExecution:
+    """How one acquired-work execution is policed and observed.
+
+    ``recorder`` is the injected release sink. When omitted, releases are
+    performed without observability.
+    """
+
+    policy: IdempotencyPolicy = dataclasses.field(default_factory=IdempotencyPolicy)
+    recorder: ClaimReleaseRecorder | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class IdempotencyContext:
     """Inputs and policy for one idempotent request.
 
-    ``metrics`` is the adapter's bounded sink for release counters. It
-    defaults to an inert sink; HTTP routes pass the injected dependencies sink.
+    ``recorder`` is the injected release sink. HTTP routes build one from the
+    dependencies metrics and the route operation; direct callers may omit it.
     """
 
     req: falcon.Request
     operation: str
     body_hash: str
     fail_on_cancellation: bool = False
-    metrics: MetricsPort = dataclasses.field(default_factory=NoopMetrics)
+    recorder: ClaimReleaseRecorder | None = None
 
 
 async def run_idempotent(
@@ -99,8 +103,8 @@ async def run_idempotent(
     return value is ignored, so a caller can pass a validation function that
     returns its prepared result.
 
-    ``context.metrics`` receives a bounded release counter when an acquired
-    record is failed. Direct callers may omit it.
+    ``context.recorder`` observes any release of an acquired record. Direct
+    callers may omit it.
 
     Returns
     -------
@@ -137,10 +141,9 @@ async def run_idempotent(
         uow_factory,
         outcome,
         work,
-        IdempotencyPolicy(
-            operation=context.operation,
-            metrics=context.metrics,
-            fail_on_cancellation=context.fail_on_cancellation,
+        IdempotentExecution(
+            policy=IdempotencyPolicy(context.fail_on_cancellation),
+            recorder=context.recorder,
         ),
     )
 
@@ -164,15 +167,15 @@ async def _idempotent_response(
     uow_factory: UowFactory,
     outcome: Acquired | Replay | Conflict | InFlight,
     work: cabc.Callable[[], cabc.Awaitable[IdempotentResponse]],
-    policy: IdempotencyPolicy | None = None,
+    execution: IdempotentExecution | None = None,
 ) -> IdempotentResponse:
     """Return the adapter response for an idempotency acquire outcome.
 
     Parameters
     ----------
-    policy : IdempotencyPolicy | None
-        Cancellation and observability policy. The default releases failed
-        records but keeps a cancelled claim in flight.
+    execution : IdempotentExecution | None
+        Execution policy and injected release recorder. The default releases
+        failed records but keeps a cancelled claim in flight.
 
     Returns
     -------
@@ -191,11 +194,11 @@ async def _idempotent_response(
     Cancellation from the work propagates to the caller; the acquired record
     is failed first only when the policy opts in.
     """
-    if policy is None:
-        policy = IdempotencyPolicy()
+    if execution is None:
+        execution = IdempotentExecution()
     match outcome:
         case Acquired(record_id=record_id):
-            response = await _run_acquired_work(uow_factory, policy, record_id, work)
+            response = await _run_acquired_work(uow_factory, execution, record_id, work)
             async with uow_factory() as uow:
                 await uow.idempotency.complete(
                     record_id=record_id,
@@ -214,23 +217,43 @@ async def _idempotent_response(
 
 async def _run_acquired_work(
     uow_factory: UowFactory,
-    policy: IdempotencyPolicy,
+    execution: IdempotentExecution,
     record_id: uuid.UUID,
     work: cabc.Callable[[], cabc.Awaitable[IdempotentResponse]],
 ) -> IdempotentResponse:
     """Run acquired work, releasing the claim when its policy allows it."""
-    observer = ClaimReleaseObserver(policy.metrics, policy.operation)
     try:
         return await work()
     except asyncio.CancelledError:
-        if policy.fail_on_cancellation:
-            release = await release_claim(uow_factory, record_id)
-            observer.observe(record_id, reason="cancelled", release=release)
+        if execution.policy.fail_on_cancellation:
+            await _release_and_observe(
+                uow_factory,
+                execution,
+                record_id,
+                reason="cancelled",
+            )
         raise
     except Exception:
-        release = await release_claim(uow_factory, record_id)
-        observer.observe(record_id, reason="failed", release=release)
+        await _release_and_observe(
+            uow_factory,
+            execution,
+            record_id,
+            reason="failed",
+        )
         raise
+
+
+async def _release_and_observe(
+    uow_factory: UowFactory,
+    execution: IdempotentExecution,
+    record_id: uuid.UUID,
+    *,
+    reason: str,
+) -> None:
+    """Release the claim and report it to the injected recorder, if any."""
+    release = await release_claim(uow_factory, record_id)
+    if execution.recorder is not None:
+        execution.recorder.observe(record_id, reason=reason, release=release)
 
 
 def _build_idempotency_http_conflict(

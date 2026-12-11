@@ -1847,18 +1847,20 @@ expires.
 Claim-release persistence and observability live in
 `episodic/api/idempotency_release.py`; the idempotency adapter in
 `episodic/api/source_idempotency.py` delegates to that unit.
-`IdempotencyPolicy` in `episodic/api/source_idempotency.py` groups the
-per-request cancellation and observability policy: `fail_on_cancellation`
-(default false), the route `operation`, and the injected `MetricsPort`.
-`run_idempotent` builds it from `IdempotencyContext`. Every claim release
-increments `source_intake_idempotency_release_total` and emits
+`IdempotencyPolicy` in `episodic/api/source_idempotency.py` carries only the
+`fail_on_cancellation` opt-in (default false). Routes inject a
+`ClaimReleaseObserver` built from the dependencies metrics and the route
+operation; `run_idempotent` groups the policy and recorder into an
+`IdempotentExecution`. Every claim release increments
+`source_intake_idempotency_release_total` and emits
 `source_intake_idempotency_claim_released` with `operation`, `record_id`,
 `reason` (`cancelled` or `failed`) and `transition=in_flight_to_released`;
 neither the idempotency key, body nor principal is logged or labelled. A failed
 release write increments the same counter with `reason="release_failed"` and
 logs `source_intake_idempotency_claim_release_failed` at `ERROR` with
-`outcome=release_failed`, `error_type` and the traceback, then propagates the
-original work error.
+`outcome=release_failed` and `error_type` (the exception class only), then
+propagates the original work error. Exception messages and tracebacks are never
+logged because they may chain request data.
 
 `require_ingestion_job_owner` in `episodic/api/source_intake_support.py` treats
 a job outside the authenticated principal as not found, so ownership failures

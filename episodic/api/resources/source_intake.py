@@ -12,6 +12,7 @@ from episodic.api.helpers import (
     parse_uuid,
     require_payload_dict,
 )
+from episodic.api.idempotency_release import ClaimReleaseObserver
 from episodic.api.serializers import (
     serialize_ingestion_job,
     serialize_ingestion_job_source,
@@ -134,7 +135,7 @@ class UploadsResource:
                 operation=_UPLOAD_OPERATION,
                 body_hash=body_hash,
                 fail_on_cancellation=True,
-                metrics=self._config.metrics,
+                recorder=ClaimReleaseObserver(self._config.metrics, _UPLOAD_OPERATION),
             ),
             work=work,
         )
@@ -224,7 +225,7 @@ class IngestionJobsResource:
                 operation=_INGESTION_JOB_OPERATION,
                 body_hash=body_hash,
                 fail_on_cancellation=True,
-                metrics=self._metrics,
+                recorder=ClaimReleaseObserver(self._metrics, _INGESTION_JOB_OPERATION),
             ),
             work=work,
         )
@@ -336,7 +337,9 @@ class IngestionJobSourcesResource:
                 operation=_INGESTION_SOURCE_OPERATION,
                 body_hash=body_hash,
                 fail_on_cancellation=True,
-                metrics=self._metrics,
+                recorder=ClaimReleaseObserver(
+                    self._metrics, _INGESTION_SOURCE_OPERATION
+                ),
             ),
             work=work,
         )

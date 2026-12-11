@@ -8,7 +8,7 @@ import pytest
 import sqlalchemy as sa
 
 from episodic.canonical.storage.source_intake_models import IdempotencyRecordModel
-from tests.test_source_intake_api import _source_intake_client
+from tests.fixtures.source_intake_api import source_intake_client
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -43,7 +43,7 @@ async def test_upload_persists_adr_multipart_fingerprint(
     if declared_sha256 is not None:
         data["declared_sha256"] = declared_sha256
 
-    async with _source_intake_client(session_factory, tmp_path) as client:
+    async with source_intake_client(session_factory, tmp_path) as client:
         response = await client.post(
             "/v1/uploads",
             headers={"Idempotency-Key": key},
@@ -88,7 +88,7 @@ async def test_upload_persists_declared_size_in_fingerprint(
     expected = hashlib.sha256(f"{body_sha256}:{canonical}".encode()).hexdigest()
     key = "adr-015-declared-size"
 
-    async with _source_intake_client(session_factory, tmp_path) as client:
+    async with source_intake_client(session_factory, tmp_path) as client:
         response = await client.post(
             "/v1/uploads",
             headers={"Idempotency-Key": key},

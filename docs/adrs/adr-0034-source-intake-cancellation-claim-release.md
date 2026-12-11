@@ -29,13 +29,13 @@ failure or cancellation. ADR-015 defines the idempotency ports and the
 
 Release persistence and observability live in
 `episodic/api/idempotency_release.py`; the idempotency adapter delegates to
-that unit. Add `IdempotencyPolicy`, which carries `fail_on_cancellation`
-(default false), the route `operation`, and the injected `MetricsPort`.
-`run_idempotent` builds it from `IdempotencyContext`. The three source-intake
-`POST` routes set the opt-in. A cancelled or failed acquired claim is released,
-so the same key and body can retry immediately. Routes whose repeated write
-would be unsafe keep the default and leave the record in flight until it
-expires.
+that unit. `IdempotencyPolicy` carries only `fail_on_cancellation` (default
+false). Routes inject a `ClaimReleaseObserver` built from the dependencies
+metrics and the route operation, and `run_idempotent` groups both into an
+`IdempotentExecution`. The three source-intake `POST` routes set the opt-in. A
+cancelled or failed acquired claim is released, so the same key and body can
+retry immediately. Routes whose repeated write would be unsafe keep the default
+and leave the record in flight until it expires.
 
 The source-intake commands have no natural-key deduplication. A cancellation
 delivered after a command committed can therefore let the retry create a
@@ -50,8 +50,9 @@ Every release increments `source_intake_idempotency_release_total` with
 `source_intake_idempotency_claim_released` at INFO with operation, record id,
 reason and `transition=in_flight_to_released`. A failed release write
 increments the counter with `reason="release_failed"` and logs
-`source_intake_idempotency_claim_release_failed` at ERROR with `error_type` and
-traceback data, while the original work error propagates.
+`source_intake_idempotency_claim_release_failed` at ERROR with `error_type`
+(the exception class only), while the original work error propagates. Exception
+messages and tracebacks are never observed because they may chain request data.
 
 ## Consequences
 

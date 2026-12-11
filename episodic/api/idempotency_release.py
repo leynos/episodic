@@ -7,7 +7,6 @@ import typing as typ
 from episodic.logging import get_logger, log_error, log_info
 
 if typ.TYPE_CHECKING:
-    import types
     import uuid
 
     from episodic.api.types import UowFactory
@@ -27,13 +26,27 @@ class ClaimReleaseOutcome(enum.StrEnum):
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class ClaimRelease:
-    """Result of attempting to release an acquired claim."""
+    """Result of attempting to release an acquired claim.
+
+    Only the outcome and the exception class name are retained. Exception
+    messages and tracebacks may chain request data and are never observed.
+    """
 
     outcome: ClaimReleaseOutcome
-    error: Exception | None = None
-    exc_info: (
-        tuple[type[BaseException], BaseException, types.TracebackType | None] | None
-    ) = None
+    error_type: str | None = None
+
+
+class ClaimReleaseRecorder(typ.Protocol):
+    """Bounded sink for claim-release observations."""
+
+    def observe(
+        self,
+        record_id: uuid.UUID,
+        *,
+        reason: str,
+        release: ClaimRelease,
+    ) -> None:
+        """Record one release outcome."""
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -90,8 +103,7 @@ class ClaimReleaseObserver:
             record_id,
             reason,
             release.outcome.value,
-            type(release.error).__name__ if release.error is not None else "unknown",
-            exc_info=release.exc_info,
+            release.error_type or "unknown",
         )
 
 
@@ -105,8 +117,7 @@ async def release_claim(
     except Exception as exc:  # ruff: ignore[blind-except] - report any release failure.
         return ClaimRelease(
             ClaimReleaseOutcome.RELEASE_FAILED,
-            error=exc,
-            exc_info=(type(exc), exc, exc.__traceback__),
+            error_type=type(exc).__name__,
         )
     return ClaimRelease(ClaimReleaseOutcome.RELEASED)
 
