@@ -1,4 +1,12 @@
-"""Check the worker task-name contract over generated names and types."""
+"""Property-based checks for the Celery worker task-name contract.
+
+Hypothesis exercises ``_validate_task_name`` in
+:mod:`episodic.worker.topology` over arbitrary Unicode, generated valid
+dotted names, and non-string inputs. The properties also check that
+``WorkerTopology.task_routes`` accepts exactly the names the validator
+accepts, using ``DEFAULT_WORKER_TOPOLOGY``. Example-based coverage lives
+in ``tests/test_worker_routing_contract.py``.
+"""
 
 import re
 import typing as typ
