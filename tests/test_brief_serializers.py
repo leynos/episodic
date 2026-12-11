@@ -2,10 +2,12 @@
 
 import dataclasses
 import datetime as dt
+import typing as typ
 import uuid
 
 from episodic.canonical.domain import (
     EpisodeTemplate,
+    JsonMapping,
     ReferenceBinding,
     ReferenceBindingTargetKind,
     ReferenceDocument,
@@ -19,23 +21,30 @@ from episodic.canonical.profile_templates._brief_serializers import (
     _serialize_reference_document_for_brief,
     _serialize_template_for_brief,
 )
+from tests.snapshot_redaction import redact_snapshot_uuids
+
+if typ.TYPE_CHECKING:
+    from syrupy.assertion import SnapshotAssertion
+
+_FIXED_CREATED_AT = dt.datetime(2025, 12, 31, tzinfo=dt.UTC)
+_FIXED_UPDATED_AT = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
 
 
 class TestSerializeProfileForBrief:
     """Tests for this group."""
 
-    def test_it_includes_all_expected_keys(self) -> None:
-        """Test case."""
-        now = dt.datetime.now(tz=dt.UTC)
+    def test_it_includes_all_expected_keys(self, snapshot: SnapshotAssertion) -> None:
+        """Pin the complete profile brief payload."""
+        updated_at = _FIXED_UPDATED_AT
         profile = SeriesProfile(
-            id=uuid.uuid4(),
+            id=uuid.UUID(int=1),
             slug="test-series",
             title="Test Series",
             description="A test series",
             configuration={"tone": "casual"},
             guardrails={"max_length": 100},
-            created_at=now,
-            updated_at=now,
+            created_at=_FIXED_CREATED_AT,
+            updated_at=updated_at,
         )
 
         result = _serialize_profile_for_brief(profile, 3)
@@ -53,28 +62,32 @@ class TestSerializeProfileForBrief:
             "expected guardrails to match profile.guardrails"
         )
         assert result["revision"] == 3, "expected revision to match input revision"
-        assert result["updated_at"] == now.isoformat(), (
-            "expected updated_at to match now.isoformat()"
+        assert result["updated_at"] == updated_at.isoformat(), (
+            "expected updated_at to match updated_at.isoformat()"
+        )
+        typ.assert_type(result, JsonMapping)
+        assert redact_snapshot_uuids(result) == snapshot, (
+            "Expected the complete profile payload"
         )
 
 
 class TestSerializeTemplateForBrief:
     """Tests for this group."""
 
-    def test_it_includes_all_expected_keys(self) -> None:
-        """Test case."""
-        now = dt.datetime.now(tz=dt.UTC)
-        series_id = uuid.uuid4()
+    def test_it_includes_all_expected_keys(self, snapshot: SnapshotAssertion) -> None:
+        """Pin the complete template brief payload."""
+        updated_at = _FIXED_UPDATED_AT
+        series_id = uuid.UUID(int=1)
         template = EpisodeTemplate(
-            id=uuid.uuid4(),
+            id=uuid.UUID(int=2),
             series_profile_id=series_id,
             slug="test-template",
             title="Test Template",
             description="A test template",
             structure={"segments": ["intro", "body"]},
             guardrails={"style": "formal"},
-            created_at=now,
-            updated_at=now,
+            created_at=_FIXED_CREATED_AT,
+            updated_at=updated_at,
         )
 
         result = _serialize_template_for_brief(template, 1)
@@ -97,8 +110,12 @@ class TestSerializeTemplateForBrief:
             "expected guardrails to match template.guardrails"
         )
         assert result["revision"] == 1, "expected revision to match input revision"
-        assert result["updated_at"] == now.isoformat(), (
-            "expected updated_at to match now.isoformat()"
+        assert result["updated_at"] == updated_at.isoformat(), (
+            "expected updated_at to match updated_at.isoformat()"
+        )
+        typ.assert_type(result, JsonMapping)
+        assert redact_snapshot_uuids(result) == snapshot, (
+            "Expected the complete template payload"
         )
 
 
@@ -172,17 +189,65 @@ def _make_ref_doc_triple(
     return document, revision, binding
 
 
+def _assert_reference_document_payload(
+    result: JsonMapping,
+    *,
+    binding: ReferenceBinding,
+    document: ReferenceDocument,
+    revision: ReferenceDocumentRevision,
+) -> None:
+    """Assert the brief payload mirrors the document, revision and binding."""
+    assert result["binding_id"] == str(binding.id), (
+        f"expected result binding_id to match binding.id {binding.id}"
+    )
+    assert result["document_id"] == str(document.id), (
+        f"expected result document_id to match document.id {document.id}"
+    )
+    assert result["revision_id"] == str(revision.id), (
+        f"expected result revision_id to match revision.id {revision.id}"
+    )
+    assert result["kind"] == document.kind.value, (
+        f"expected result kind {document.kind.value}, got {result['kind']}"
+    )
+    assert result["target_kind"] == binding.target_kind.value, (
+        "expected result target_kind to match binding.target_kind "
+        f"{binding.target_kind.value}, got {result['target_kind']}"
+    )
+    assert result["effective_from_episode_id"] == str(
+        binding.effective_from_episode_id
+    ), (
+        "expected result effective_from_episode_id to match "
+        f"binding.effective_from_episode_id {binding.effective_from_episode_id}"
+    )
+    assert result["lifecycle_state"] == document.lifecycle_state.value, (
+        "expected result lifecycle_state to match document.lifecycle_state "
+        f"{document.lifecycle_state.value}, got {result['lifecycle_state']}"
+    )
+    assert result["metadata"] == document.metadata, (
+        f"expected metadata to match document metadata, got {result['metadata']}"
+    )
+    assert result["content"] == revision.content, (
+        f"expected content to match revision content, got {result['content']}"
+    )
+    assert result["content_hash"] == revision.content_hash, (
+        "expected result content_hash to match revision.content_hash "
+        f"{revision.content_hash}, got {result['content_hash']}"
+    )
+
+
 class TestSerializeReferenceDocumentForBrief:
     """Tests for this group."""
 
-    def test_it_includes_all_expected_keys_with_effective_from(self) -> None:
-        """Test case."""
-        now = dt.datetime.now(tz=dt.UTC)
-        doc_id = uuid.uuid4()
-        series_id = uuid.uuid4()
-        revision_id = uuid.uuid4()
-        binding_id = uuid.uuid4()
-        episode_id = uuid.uuid4()
+    def test_it_includes_all_expected_keys_with_effective_from(
+        self, snapshot: SnapshotAssertion
+    ) -> None:
+        """Pin the complete reference document brief payload."""
+        now = _FIXED_UPDATED_AT
+        doc_id = uuid.UUID(int=1)
+        series_id = uuid.UUID(int=2)
+        revision_id = uuid.UUID(int=3)
+        binding_id = uuid.UUID(int=4)
+        episode_id = uuid.UUID(int=5)
 
         document, revision, binding = _make_ref_doc_triple(
             _TripleIds(
@@ -212,36 +277,15 @@ class TestSerializeReferenceDocumentForBrief:
             revision=revision,
         )
 
-        assert result["binding_id"] == str(binding_id), (
-            f"expected result binding_id to match binding_id {binding_id}"
+        typ.assert_type(result, JsonMapping)
+        _assert_reference_document_payload(
+            result,
+            binding=binding,
+            document=document,
+            revision=revision,
         )
-        assert result["document_id"] == str(doc_id), (
-            f"expected result document_id to match doc_id {doc_id}"
-        )
-        assert result["revision_id"] == str(revision_id), (
-            f"expected result revision_id to match revision_id {revision_id}"
-        )
-        assert result["kind"] == "style_guide", (
-            f"expected result kind style_guide, got {result['kind']}"
-        )
-        assert result["target_kind"] == "series_profile", (
-            f"expected result target_kind series_profile, got {result['target_kind']}"
-        )
-        assert result["effective_from_episode_id"] == str(episode_id), (
-            "expected result effective_from_episode_id to match "
-            f"episode_id {episode_id}"
-        )
-        assert result["lifecycle_state"] == "active", (
-            f"expected result lifecycle_state active, got {result['lifecycle_state']}"
-        )
-        assert result["metadata"] == {"version": "2.0"}, (
-            f"expected metadata to match document metadata, got {result['metadata']}"
-        )
-        assert result["content"] == {"rules": ["rule1"]}, (
-            f"expected content to match revision content, got {result['content']}"
-        )
-        assert result["content_hash"] == "abc123", (
-            f"expected result content_hash abc123, got {result['content_hash']}"
+        assert redact_snapshot_uuids(result) == snapshot, (
+            "Expected the complete reference document payload"
         )
 
     def test_it_handles_none_effective_from_episode(self) -> None:
