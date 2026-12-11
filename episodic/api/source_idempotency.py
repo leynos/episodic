@@ -9,6 +9,7 @@ import typing as typ
 import falcon
 
 from episodic.api.errors import http_error, validation_error
+from episodic.api.idempotency_release import ClaimReleaseObserver, release_claim
 from episodic.canonical.idempotency import (
     Acquired,
     Conflict,
@@ -17,7 +18,6 @@ from episodic.canonical.idempotency import (
     Replay,
 )
 from episodic.json_canonicalization import canonical_json_bytes
-from episodic.logging import get_logger, log_error, log_info
 from episodic.observability import MetricsPort, NoopMetrics
 
 if typ.TYPE_CHECKING:
@@ -33,9 +33,6 @@ _IDEMPOTENCY_CONFLICT = "Idempotency key body mismatch."
 _IDEMPOTENCY_IN_FLIGHT = "Idempotent request is in flight."
 _SERIALISED_OUTCOME_MAX_BYTES = 64 * 1024
 _SERIALISED_OUTCOME_TOO_LARGE = "Idempotency outcome exceeds 64 KiB."
-_IDEMPOTENCY_RELEASE_TOTAL = "source_intake_idempotency_release_total"
-
-logger = get_logger(__name__)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -222,84 +219,18 @@ async def _run_acquired_work(
     work: cabc.Callable[[], cabc.Awaitable[IdempotentResponse]],
 ) -> IdempotentResponse:
     """Run acquired work, releasing the claim when its policy allows it."""
+    observer = ClaimReleaseObserver(policy.metrics, policy.operation)
     try:
         return await work()
     except asyncio.CancelledError:
         if policy.fail_on_cancellation:
-            await _release_claim(
-                uow_factory,
-                policy,
-                record_id,
-                reason="cancelled",
-            )
+            release = await release_claim(uow_factory, record_id)
+            observer.observe(record_id, reason="cancelled", release=release)
         raise
     except Exception:
-        await _release_claim(uow_factory, policy, record_id, reason="failed")
+        release = await release_claim(uow_factory, record_id)
+        observer.observe(record_id, reason="failed", release=release)
         raise
-
-
-async def _release_claim(
-    uow_factory: UowFactory,
-    policy: IdempotencyPolicy,
-    record_id: uuid.UUID,
-    *,
-    reason: str,
-) -> None:
-    """Fail the acquired record, observing a release failure."""
-    try:
-        await _fail_record(uow_factory, record_id)
-    except Exception:  # ruff: ignore[blind-except] - observe every release failure without masking the work error.
-        policy.metrics.increment_counter(
-            _IDEMPOTENCY_RELEASE_TOTAL,
-            labels={
-                "operation": policy.operation or "unknown",
-                "reason": "release_failed",
-            },
-        )
-        log_error(
-            logger,
-            "source_intake_idempotency_claim_release_failed "
-            "operation=%s record_id=%s reason=%s outcome=release_failed",
-            policy.operation or "unknown",
-            record_id,
-            reason,
-        )
-        return
-    _record_claim_release(
-        policy.metrics,
-        policy.operation,
-        record_id=record_id,
-        reason=reason,
-    )
-
-
-async def _fail_record(uow_factory: UowFactory, record_id: uuid.UUID) -> None:
-    """Mark an acquired record failed so a later retry can acquire it."""
-    async with uow_factory() as uow:
-        await uow.idempotency.fail(record_id=record_id)
-        await uow.commit()
-
-
-def _record_claim_release(
-    metrics: MetricsPort,
-    operation: str | None,
-    *,
-    record_id: uuid.UUID,
-    reason: str,
-) -> None:
-    """Record one released claim without putting identifiers in labels."""
-    metrics.increment_counter(
-        _IDEMPOTENCY_RELEASE_TOTAL,
-        labels={"operation": operation or "unknown", "reason": reason},
-    )
-    log_info(
-        logger,
-        "source_intake_idempotency_claim_released operation=%s record_id=%s "
-        "reason=%s transition=in_flight_to_released",
-        operation or "unknown",
-        record_id,
-        reason,
-    )
 
 
 def _build_idempotency_http_conflict(

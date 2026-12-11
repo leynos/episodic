@@ -1,0 +1,74 @@
+# ADR-034: Source-intake cancellation claim release
+
+## Status
+
+Accepted, 2026-12-11. Implements the retryability requirement of issue #140 for
+the source-intake routes while preserving the conservative default for other
+routes.
+
+## Date
+
+2026-12-11.
+
+## Context and problem statement
+
+Acquired idempotency records stayed `IN_FLIGHT` until expiry when the work
+raised or was cancelled, so a retry returned `409 idempotency_in_progress`
+instead of reaching the work. Issue #140 requires a retry to succeed after a
+failure or cancellation. ADR-015 defines the idempotency ports and the
+`IN_FLIGHT` record state; it did not define an explicit release policy.
+
+## Decision drivers
+
+- Retryability after cancellation and failure (issue #140).
+- Safety of repeating a committed write.
+- Bounded observability for releases and release failures.
+- A conservative default for routes whose repeated write is unsafe.
+
+## Decision outcome
+
+Release persistence and observability live in
+`episodic/api/idempotency_release.py`; the idempotency adapter delegates to
+that unit. Add `IdempotencyPolicy`, which carries `fail_on_cancellation`
+(default false), the route `operation`, and the injected `MetricsPort`.
+`run_idempotent` builds it from `IdempotencyContext`. The three source-intake
+`POST` routes set the opt-in. A cancelled or failed acquired claim is released,
+so the same key and body can retry immediately. Routes whose repeated write
+would be unsafe keep the default and leave the record in flight until it
+expires.
+
+The source-intake commands have no natural-key deduplication. A cancellation
+delivered after a command committed can therefore let the retry create a
+duplicate upload, ingestion job or source attachment. The contract is
+at-least-once at that boundary: duplicates are independently addressable and
+recovered by the operational cleanup procedure in the developers' guide, which
+treats the newest attempt as authoritative. Command-level deduplication needs
+new natural keys and migrations and is deferred to a separate change.
+
+Every release increments `source_intake_idempotency_release_total` with
+`operation` and `reason` (`cancelled` or `failed`) and emits
+`source_intake_idempotency_claim_released` at INFO with operation, record id,
+reason and `transition=in_flight_to_released`. A failed release write
+increments the counter with `reason="release_failed"` and logs
+`source_intake_idempotency_claim_release_failed` at ERROR with `error_type` and
+traceback data, while the original work error propagates.
+
+## Consequences
+
+### Positive
+
+- A cancelled source-intake request is retryable immediately.
+- The opt-in is visible at each route.
+- Releases and release failures are bounded and diagnosable.
+
+### Negative
+
+- A retry after a committed cancellation can create a duplicate resource;
+  operators treat the newest attempt as authoritative and remove the surplus.
+- The adapter carries release policy and observability that a future domain
+  deduplication change may supersede.
+
+## References
+
+[ADR 015](adr-0015-upload-and-idempotency-ports.md) defines the idempotency
+ports and record states. Issue #140 requires the retry behaviour.

@@ -4,8 +4,9 @@
 
 Accepted for roadmap item `4.3.1`.
 
-> **Amended 2026-12-11:** cancellation release and at-least-once retry
-> semantics, recorded under [Amendments](#amendments).
+> **Amended by ADR-0034 (2026-12-11):** source-intake cancellation claim
+> release and at-least-once retry semantics, recorded under
+> [Amendments](#amendments).
 
 ## Context
 
@@ -231,29 +232,13 @@ Structured log levels are fixed as follows:
 
 ### Cancellation release (2026-12-11)
 
-Roadmap item `4.3.1` originally left an acquired idempotency record in flight
-until its expiry when the request's work raised or was cancelled. The
-source-intake routes now opt in to releasing the claim when work is cancelled,
-so a client can retry immediately with the same key and body.
-
-`IdempotencyPolicy.fail_on_cancellation` (default false) is the opt-in. The
-source-intake `POST` routes set it; routes whose repeated write would be unsafe
-keep the default. Releasing a claim increments
-`source_intake_idempotency_release_total` and emits an INFO
-`source_intake_idempotency_claim_released` event with operation, record id,
-reason, and the `in_flight_to_released` transition. A failed release write
-increments the same counter with `reason="release_failed"`, logs
-`source_intake_idempotency_claim_release_failed` at ERROR with
-`outcome=release_failed`, and still propagates the original work error.
-
-This slice does not add natural-key deduplication to the source-intake
-commands. A cancellation delivered after a command has committed can therefore
-let the retry create a duplicate upload, ingestion job, or source attachment.
-The intake contract is at-least-once at that boundary: duplicates are
-independently addressable and recovered by the operational cleanup procedure in
-the developers' guide, which treats the newest attempt as authoritative. Adding
-command-level deduplication requires new natural keys and migrations and is
-deferred to a separate change.
+Amended by [ADR-0034](adr-0034-source-intake-cancellation-claim-release.md).
+The source-intake routes opt in to `IdempotencyPolicy.fail_on_cancellation`, so
+a cancelled or failed acquired claim is released and the same key and body can
+retry immediately. Source-intake commands have no natural-key deduplication, so
+a retry after a committed cancellation can create a duplicate resource; the
+intake contract is at-least-once at that boundary. ADR-0034 records the full
+decision, the release counter and events, and the duplicate-cleanup trade-off.
 
 ## References
 

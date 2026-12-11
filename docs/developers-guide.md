@@ -22,6 +22,7 @@ Accepted design decisions relevant to current implementation work:
 - [`adr-0014-hexagonal-architecture-enforcement.md`](adrs/adr-0014-hexagonal-architecture-enforcement.md)
 - [`adr-0031-generation-run-port-split.md`](adrs/adr-0031-generation-run-port-split.md)
 - [`adr-0015-upload-and-idempotency-ports.md`](adrs/adr-0015-upload-and-idempotency-ports.md)
+- [`adr-0034-source-intake-cancellation-claim-release.md`](adrs/adr-0034-source-intake-cancellation-claim-release.md)
 - [`adr-0017-no-qa-generation-run-execution-and-tei-persistence.md`][adr-017]
 - [`episodic-podcast-generation-system-design.md`](episodic-podcast-generation-system-design.md)
 
@@ -1843,6 +1844,9 @@ the operational cleanup paths described below. Routes whose repeated write
 would be unsafe keep the default and leave the record in flight until it
 expires.
 
+Claim-release persistence and observability live in
+`episodic/api/idempotency_release.py`; the idempotency adapter in
+`episodic/api/source_idempotency.py` delegates to that unit.
 `IdempotencyPolicy` in `episodic/api/source_idempotency.py` groups the
 per-request cancellation and observability policy: `fail_on_cancellation`
 (default false), the route `operation`, and the injected `MetricsPort`.
@@ -1853,7 +1857,8 @@ increments `source_intake_idempotency_release_total` and emits
 neither the idempotency key, body nor principal is logged or labelled. A failed
 release write increments the same counter with `reason="release_failed"` and
 logs `source_intake_idempotency_claim_release_failed` at `ERROR` with
-`outcome=release_failed`, then propagates the original work error.
+`outcome=release_failed`, `error_type` and the traceback, then propagates the
+original work error.
 
 `require_ingestion_job_owner` in `episodic/api/source_intake_support.py` treats
 a job outside the authenticated principal as not found, so ownership failures

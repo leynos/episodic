@@ -10,7 +10,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from episodic.api import source_idempotency as source_idempotency_module
+from episodic.api import idempotency_release as idempotency_release_module
 from episodic.api.source_idempotency import (
     IdempotencyPolicy,
     IdempotentResponse,
@@ -28,7 +28,11 @@ from episodic.canonical.idempotency import (
 from episodic.canonical.upload_protocols import IdempotencyStore
 from episodic.logging import get_logger
 from tests.fixtures.recording_metrics import RecordingMetrics
-from tests.log_record_support import collect_log_records, wait_for_message
+from tests.log_record_support import (
+    RecordCollector,
+    collect_log_records,
+    wait_for_message,
+)
 
 if typ.TYPE_CHECKING:
     from episodic.api.types import UowFactory
@@ -280,46 +284,28 @@ async def test_claim_release_follows_cancellation_policy(
         assert isinstance(retry, Acquired), retry
 
 
-@pytest.mark.asyncio
-async def test_release_failure_is_observed_and_original_error_kept(
-    monkeypatch: pytest.MonkeyPatch,
+async def _raise_release_failure(  # ruff: ignore[unused-async] - raises before any await.
+    uow_factory: object,
+    record_id: uuid.UUID,
 ) -> None:
-    """A failed claim release is observed and the work error still propagates."""
-    store = _InMemoryIdempotencyStore()
-    outcome = await _acquire(store, body_hash="body-a", key="release-failure-key")
-    metrics = RecordingMetrics()
-    logger_name = "episodic.api.source_idempotency.release_failure_test"
-    monkeypatch.setattr(
-        source_idempotency_module,
-        "logger",
-        get_logger(logger_name),
-    )
+    """Fail the release write."""
+    _ = (uow_factory, record_id)
+    msg = "release failed"
+    raise RuntimeError(msg)
 
-    async def broken_fail(*, record_id: uuid.UUID) -> None:  # ruff: ignore[unused-async] - raises before any await.
-        """Fail the release write."""
-        _ = record_id
-        msg = "release failed"
-        raise RuntimeError(msg)
 
-    monkeypatch.setattr(source_idempotency_module, "_fail_record", broken_fail)
+async def _raise_work_failure() -> IdempotentResponse:  # ruff: ignore[unused-async] - raises before any await.
+    """Raise a work error that must survive the release failure."""
+    msg = "work failed"
+    raise ValueError(msg)
 
-    async def failing_work() -> IdempotentResponse:  # ruff: ignore[unused-async] - raises before any await.
-        """Raise a work error that must survive the release failure."""
-        msg = "work failed"
-        raise ValueError(msg)
 
-    factory = typ.cast("UowFactory", lambda: _InMemoryUnitOfWork(store))
-    with (
-        collect_log_records(logger_name) as records,
-        pytest.raises(ValueError, match="work failed"),
-    ):
-        await _idempotent_response(
-            factory,
-            outcome,
-            failing_work,
-            IdempotencyPolicy(operation="upload.create", metrics=metrics),
-        )
-
+def _assert_release_failure_observed(
+    metrics: RecordingMetrics,
+    records: RecordCollector,
+    record_id: uuid.UUID,
+) -> None:
+    """Assert the failure counter, event fields, and ERROR level."""
     assert (
         "source_intake_idempotency_release_total",
         {"operation": "upload.create", "reason": "release_failed"},
@@ -332,7 +318,45 @@ async def test_release_failure_is_observed_and_original_error_kept(
     assert failure_messages, records.messages
     assert any(
         "operation=upload.create" in message
+        and f"record_id={record_id}" in message
         and "reason=failed" in message
         and "outcome=release_failed" in message
+        and "error_type=RuntimeError" in message
         for message in failure_messages
     ), failure_messages
+    assert any(level.upper() == "ERROR" for level in records.levels), records.levels
+
+
+@pytest.mark.asyncio
+async def test_release_failure_is_observed_and_original_error_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed claim release is observed and the work error still propagates."""
+    store = _InMemoryIdempotencyStore()
+    outcome = await _acquire(store, body_hash="body-a", key="release-failure-key")
+    metrics = RecordingMetrics()
+    logger_name = "episodic.api.idempotency_release.release_failure_test"
+    monkeypatch.setattr(
+        idempotency_release_module,
+        "logger",
+        get_logger(logger_name),
+    )
+    monkeypatch.setattr(
+        idempotency_release_module,
+        "_fail_record",
+        _raise_release_failure,
+    )
+
+    factory = typ.cast("UowFactory", lambda: _InMemoryUnitOfWork(store))
+    with (
+        collect_log_records(logger_name) as records,
+        pytest.raises(ValueError, match="work failed"),
+    ):
+        await _idempotent_response(
+            factory,
+            outcome,
+            _raise_work_failure,
+            IdempotencyPolicy(operation="upload.create", metrics=metrics),
+        )
+
+    _assert_release_failure_observed(metrics, records, outcome.record_id)

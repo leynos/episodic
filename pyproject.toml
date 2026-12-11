@@ -1451,6 +1451,9 @@ reason = "The graph node and checkpoint files import shared orchestration types.
 [[tool.duplication_gate.allow]]
 members = ["episodic/orchestration/prometheus.py::__init__", "episodic/orchestration/prometheus.py::_observe", "episodic/orchestration/prometheus.py::_render_lines"]
 reason = "Registration, measurement and exposition each traverse the bounded metric family and sample maps for a distinct operation."
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/source_intake_support.py", "episodic/api/source_idempotency.py"]
+reason = "The shared span is a standard adapter import preamble (errors, canonicalization and observability) in two unrelated units; import lists cannot be factored into a helper."
 [tool.hecate]
 root_packages = ["episodic"]
 default_rule_id = "ARCH001"

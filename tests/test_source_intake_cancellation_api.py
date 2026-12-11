@@ -6,7 +6,7 @@ import typing as typ
 
 import pytest
 
-from episodic.api import source_idempotency as source_idempotency_module
+from episodic.api import idempotency_release as idempotency_release_module
 from episodic.api.resources import source_intake as source_intake_resources
 from episodic.logging import get_logger
 from tests.fixtures.recording_metrics import RecordingMetrics
@@ -134,7 +134,7 @@ async def _post_upload_release_case(
     )
     request = TextUploadRequest(key=case.key, payload=b"hello\n")
     monkeypatch.setattr(
-        source_idempotency_module,
+        idempotency_release_module,
         "logger",
         get_logger(case.logger_name),
     )
