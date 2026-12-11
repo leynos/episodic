@@ -962,6 +962,14 @@ The worker scaffold mirrors the Falcon composition-root pattern:
   with typed payload and dependency seams.
 - `episodic/worker/runtime.py` reads environment configuration, exposes worker
   launch profiles, and builds the Celery application.
+- `episodic/worker/startup_logging.py` owns the broker endpoint redaction and
+  the `worker.startup` diagnostic emission called by the composition root.
+
+`create_celery_app` accepts an injected `MonotonicClockPort` for route-build
+timing (defaulting to `PerfCounterClock`), and `create_celery_app_from_env`
+accepts an optional environment mapping. `startup_logging` exports
+`redacted_broker_endpoint()` and `log_worker_startup()`; ambiguous or malformed
+broker URLs are logged as `<redacted>`.
 
 Run the worker app locally with:
 
@@ -984,6 +992,9 @@ Required environment:
   default pool choices (`gevent` and `prefork` respectively).
 - `EPISODIC_CELERY_IO_CONCURRENCY` and `EPISODIC_CELERY_CPU_CONCURRENCY`
   override the default worker-profile concurrency values.
+- `EPISODIC_LOG_LEVEL` selects the worker process log level and defaults to
+  `INFO`. The worker entrypoint configures the logging port before emitting its
+  startup diagnostics.
 - `EPISODIC_CELERY_ALWAYS_EAGER=true` is for tests and local contract checks
   only, not for deployed workers.
 
@@ -999,6 +1010,14 @@ Optional interpreter-pool flags:
   these flags directly; enable the interpreter-pool explicitly with
   `EPISODIC_USE_INTERPRETER_POOL=1`, then use the other two variables as the
   tuning thresholds for that path.
+
+Worker startup emits `worker.startup` at INFO with the configured worker pools,
+concurrency limits, and the broker scheme, host, and port. It omits broker
+credentials, virtual hosts, and URL parameters. After route construction
+succeeds, `worker.routes_materialized` records the route-table build time in
+milliseconds at DEBUG. `configure_logging` applies the configured level to the
+port's named loggers, so setting `EPISODIC_LOG_LEVEL=DEBUG` makes that record
+observable.
 
 Queue contract:
 
@@ -3860,12 +3879,12 @@ registry starts empty, so a sink writing through `get_logger` delivers nothing
 until the process calls `configure_logging`. `episodic.cli.entrypoint`
 therefore configures logging as part of choosing its production sinks, and
 `tests/test_qa_cli_telemetry_delivery.py` runs the entry point in a fresh
-interpreter to prove the records arrive before the process exits. The same
-backend does not filter records by the configured level, so a command that must
-stay quiet above `INFO` declines the sinks itself instead of relying on the
-level. Keep that pair together: a new adapter that logs through femtologging
-needs a configuration seam and an end-to-end delivery test, not only a unit
-test of the adapter.
+interpreter to prove the records arrive before the process exits. The port
+applies the configured level to its named loggers, so records below that level
+are filtered; a command that must stay quiet above `INFO` still declines the
+sinks itself rather than relying on level filtering alone. Keep that pair
+together: a new adapter that logs through femtologging needs a configuration
+seam and an end-to-end delivery test, not only a unit test of the adapter.
 
 The wrappers fall back to the backend's generic `log` method when a level
 method is absent. If a DEBUG call raises `TypeError` and signature inspection
@@ -3961,8 +3980,8 @@ The `force` parameter is forwarded directly to `femtologging.basicConfig`.
 ### Internal protocol interfaces
 
 Two private Protocol types define the backend logger surface wrapped by
-`LoggerHandle`. `_SupportsConvenienceLog` lives in `episodic/_logging_types.py`;
-`_SupportsLogMethod` lives in `episodic/logging.py`:
+`LoggerHandle`. Both `_SupportsConvenienceLog` and `_SupportsLogMethod` live in
+`episodic/_logging_types.py`:
 
 - `_SupportsConvenienceLog` — objects exposing the five stdlib-style
   convenience methods (`debug`, `info`, `warning`, `error`, `exception`):
@@ -4035,9 +4054,14 @@ Two private Protocol types define the backend logger surface wrapped by
 
   `level` accepts an `int | LogLevel` value.
 
-`episodic/_logging_types.py` also owns the private wrapper configuration and
-signature predicate used by the port's DEBUG compatibility fallback. These
-internals exist only for backend dispatch and are not a second logging API.
+`episodic/_logging_types.py` also owns the public `LogLevel` enum, the private
+wrapper configuration and signature predicate used by the port's DEBUG
+compatibility fallback, and the `_NamedLoggerRegistry` behind `_named_loggers`.
+`get_logger` registers each port-owned backend logger with the registry;
+`configure_logging` applies the normalized level to every registered logger,
+and a logger registered after configuration receives the stored level.
+Duplicate registrations are ignored. These internals exist only for backend
+dispatch and are not a second logging API.
 
 In every signature, the message (and `level` plus message for `log`) are
 positional-only before `/`, and `exc_info` and `stack_info` are keyword-only

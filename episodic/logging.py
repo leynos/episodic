@@ -22,41 +22,14 @@ from femtologging import basicConfig
 from femtologging import get_logger as _get_femtologger
 
 from episodic._logging_types import (
+    LogLevel,
     _LogCall,
     _LogWrapperConfig,
     _method_rejects_logging_call,
+    _named_loggers,
     _SupportsConvenienceLog,
+    _SupportsLogMethod,
 )
-
-
-class LogLevel(enum.StrEnum):
-    """Supported log levels for femtologging.
-
-    Attributes
-    ----------
-    TRACE : str
-        Verbose trace-level logging.
-    DEBUG : str
-        Debug-level logging.
-    INFO : str
-        Informational logging.
-    WARN : str
-        Warning logging (deprecated alias of WARNING).
-    WARNING : str
-        Warning logging.
-    ERROR : str
-        Error logging.
-    CRITICAL : str
-        Critical error logging.
-    """
-
-    TRACE = "TRACE"
-    DEBUG = "DEBUG"
-    INFO = "INFO"
-    WARN = "WARN"
-    WARNING = "WARNING"
-    ERROR = "ERROR"
-    CRITICAL = "CRITICAL"
 
 
 def configure_logging(
@@ -93,22 +66,8 @@ def configure_logging(
             normalized = LogLevel.WARNING
 
     basicConfig(level=normalized, force=force)
+    _named_loggers.configure(normalized)
     return (normalized, used_default)
-
-
-class _SupportsLogMethod(typ.Protocol):
-    """Protocol for loggers exposing the stdlib-style `log` entry point."""
-
-    def log(
-        self,
-        level: int | LogLevel,
-        message: str,
-        /,
-        *,
-        exc_info: object | None = None,
-        stack_info: bool = False,
-    ) -> None:
-        """Emit a log record at the given numeric or LogLevel level."""
 
 
 type _CompatibleLogger = _SupportsConvenienceLog | _SupportsLogMethod
@@ -154,7 +113,9 @@ def get_logger(name: str) -> LoggerHandle:
     LoggerHandle
         Handle accepted by the ``log_*`` helpers.
     """
-    return LoggerHandle(typ.cast("_CompatibleLogger", _get_femtologger(name)))
+    backend = typ.cast("_CompatibleLogger", _get_femtologger(name))
+    _named_loggers.register(backend)
+    return LoggerHandle(backend)
 
 
 getLogger = get_logger  # ruff: ignore[mixed-case-variable-in-global-scope]  # Preserve the stdlib-compatible constructor alias.
@@ -302,6 +263,7 @@ log_exception: _LogWrapper = _make_log_wrapper(
 # Keep the raw backend private to this module. The public structured-event
 # helper is itself part of the logging port and preserves the historical API.
 _event_log = typ.cast("_CompatibleLogger", _get_femtologger(__name__))
+_named_loggers.register(_event_log)
 
 
 def _serialize_log_field(value: object) -> object:

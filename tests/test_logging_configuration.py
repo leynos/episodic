@@ -5,6 +5,18 @@ import pytest
 from episodic import logging as episodic_logging
 
 
+class _RecordingRegistry:
+    """Record the levels forwarded to the logging port registry."""
+
+    def __init__(self) -> None:
+        """Start with no recorded levels."""
+        self.levels: list[str] = []
+
+    def configure(self, level: str) -> None:
+        """Record one configured level."""
+        self.levels += [level]
+
+
 @pytest.mark.parametrize(
     ("requested_level", "expected_level", "expected_used_default"),
     [
@@ -72,4 +84,28 @@ def test_configure_logging_uses_false_as_default_force_value(
     ), "configure_logging must return DEBUG with a non-default level marker"
     assert recorded_calls == [(episodic_logging.LogLevel.DEBUG, False)], (
         "configure_logging must delegate force=False when force is omitted"
+    )
+
+
+def test_configure_logging_applies_level_to_registered_loggers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """configure_logging must apply the normalized level to port loggers."""
+
+    def _ignore_basic_config(*, level: str, force: bool) -> None:
+        """Stand in for the backend configuration call."""
+        del level, force
+
+    monkeypatch.setattr(episodic_logging, "basicConfig", _ignore_basic_config)
+    registry = _RecordingRegistry()
+    monkeypatch.setattr(episodic_logging, "_named_loggers", registry)
+
+    effective_level, used_default = episodic_logging.configure_logging("debug")
+
+    assert effective_level is episodic_logging.LogLevel.DEBUG, (
+        "configure_logging must normalize the requested level"
+    )
+    assert used_default is False, "A recognized level must not report a default"
+    assert registry.levels == [episodic_logging.LogLevel.DEBUG], (
+        "configure_logging must forward the normalized level to the registry"
     )

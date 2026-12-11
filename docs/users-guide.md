@@ -865,6 +865,16 @@ Required environment:
   `EPISODIC_CELERY_CPU_CONCURRENCY` controls CPU worker concurrency. The
   runtime only applies the documented defaults when these variables are unset,
   so set them explicitly when tuning worker counts.
+- `EPISODIC_LOG_LEVEL` selects the worker process log level and defaults to
+  `INFO`. The worker configures logging before emitting its startup diagnostics.
+
+Worker startup diagnostics:
+
+- `worker.startup` is emitted at `INFO` and reports the configured I/O and CPU
+  pools, their concurrency values, and the broker scheme, host, and port. It
+  omits broker credentials, virtual hosts, and URL parameters.
+- `worker.routes_materialized` is emitted at `DEBUG` with the route-table build
+  time in milliseconds. Set `EPISODIC_LOG_LEVEL=DEBUG` to see it.
 
 Optional interpreter-pool flags:
 

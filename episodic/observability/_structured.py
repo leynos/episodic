@@ -59,9 +59,10 @@ def configure_structured_logging(level: str | None) -> LogLevel:
 def admits_telemetry(level: LogLevel) -> bool:
     """Return whether ``level`` admits the structured observers' records.
 
-    The pinned femtologging backend does not filter records by the configured
-    level, so a caller that must stay quiet above ``INFO`` has to decline the
-    structured sinks itself rather than rely on the backend.
+    The structured sinks emit at ``INFO``, so a caller must decline them at
+    ``WARNING`` and above. The logging port also applies the configured level
+    to its named loggers; this check keeps the caller's intent explicit rather
+    than depending on backend filtering alone.
 
     Parameters
     ----------
