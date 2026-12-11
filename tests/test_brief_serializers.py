@@ -188,6 +188,52 @@ def _make_ref_doc_triple(
     return document, revision, binding
 
 
+def _assert_reference_document_payload(
+    result: JsonMapping,
+    *,
+    binding: ReferenceBinding,
+    document: ReferenceDocument,
+    revision: ReferenceDocumentRevision,
+) -> None:
+    """Assert the brief payload mirrors the document, revision and binding."""
+    assert result["binding_id"] == str(binding.id), (
+        f"expected result binding_id to match binding.id {binding.id}"
+    )
+    assert result["document_id"] == str(document.id), (
+        f"expected result document_id to match document.id {document.id}"
+    )
+    assert result["revision_id"] == str(revision.id), (
+        f"expected result revision_id to match revision.id {revision.id}"
+    )
+    assert result["kind"] == document.kind.value, (
+        f"expected result kind {document.kind.value}, got {result['kind']}"
+    )
+    assert result["target_kind"] == binding.target_kind.value, (
+        "expected result target_kind to match binding.target_kind "
+        f"{binding.target_kind.value}, got {result['target_kind']}"
+    )
+    assert result["effective_from_episode_id"] == str(
+        binding.effective_from_episode_id
+    ), (
+        "expected result effective_from_episode_id to match "
+        f"binding.effective_from_episode_id {binding.effective_from_episode_id}"
+    )
+    assert result["lifecycle_state"] == document.lifecycle_state.value, (
+        "expected result lifecycle_state to match document.lifecycle_state "
+        f"{document.lifecycle_state.value}, got {result['lifecycle_state']}"
+    )
+    assert result["metadata"] == document.metadata, (
+        f"expected metadata to match document metadata, got {result['metadata']}"
+    )
+    assert result["content"] == revision.content, (
+        f"expected content to match revision content, got {result['content']}"
+    )
+    assert result["content_hash"] == revision.content_hash, (
+        "expected result content_hash to match revision.content_hash "
+        f"{revision.content_hash}, got {result['content_hash']}"
+    )
+
+
 class TestSerializeReferenceDocumentForBrief:
     """Tests for this group."""
 
@@ -230,38 +276,13 @@ class TestSerializeReferenceDocumentForBrief:
             revision=revision,
         )
 
-        assert result["binding_id"] == str(binding_id), (
-            f"expected result binding_id to match binding_id {binding_id}"
-        )
-        assert result["document_id"] == str(doc_id), (
-            f"expected result document_id to match doc_id {doc_id}"
-        )
-        assert result["revision_id"] == str(revision_id), (
-            f"expected result revision_id to match revision_id {revision_id}"
-        )
-        assert result["kind"] == "style_guide", (
-            f"expected result kind style_guide, got {result['kind']}"
-        )
-        assert result["target_kind"] == "series_profile", (
-            f"expected result target_kind series_profile, got {result['target_kind']}"
-        )
-        assert result["effective_from_episode_id"] == str(episode_id), (
-            "expected result effective_from_episode_id to match "
-            f"episode_id {episode_id}"
-        )
-        assert result["lifecycle_state"] == "active", (
-            f"expected result lifecycle_state active, got {result['lifecycle_state']}"
-        )
-        assert result["metadata"] == {"version": "2.0"}, (
-            f"expected metadata to match document metadata, got {result['metadata']}"
-        )
-        assert result["content"] == {"rules": ["rule1"]}, (
-            f"expected content to match revision content, got {result['content']}"
-        )
-        assert result["content_hash"] == "abc123", (
-            f"expected result content_hash abc123, got {result['content_hash']}"
-        )
         typ.assert_type(result, JsonMapping)
+        _assert_reference_document_payload(
+            result,
+            binding=binding,
+            document=document,
+            revision=revision,
+        )
         assert redact_snapshot_uuids(result) == snapshot, (
             "Expected the complete reference document payload"
         )
