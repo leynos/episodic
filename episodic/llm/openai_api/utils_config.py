@@ -15,6 +15,7 @@ from episodic.llm.openai_api.utils_logging import _log_error_event, _operation_l
 if typ.TYPE_CHECKING:
     from episodic.llm.ports import LLMProviderOperation
 
+_DEFAULT_CHARS_PER_TOKEN = 4.0
 _MIN_CHARS_PER_TOKEN = 0.001
 
 

@@ -8,6 +8,7 @@ emit a structured `openai_adapter.usage_budget_exceeded` error event.
 
 import typing as typ
 
+from episodic.llm.openai_api.utils_config import _DEFAULT_CHARS_PER_TOKEN
 from episodic.llm.openai_api.utils_logging import _log_error_event, _operation_label
 from episodic.llm.ports import (
     LLMProviderOperation,
@@ -17,90 +18,48 @@ from episodic.llm.ports import (
     LLMTokenBudgetExceededError,
 )
 
-type _TokenBudgetLabel = typ.Literal["input", "output", "total"]
+if typ.TYPE_CHECKING:
+    from episodic.observability import MetricsPort
 
 
-def _check_token_limit(actual: int, limit: int, label: str) -> None:
-    """Raise when an actual usage dimension exceeds its configured limit."""
-    if actual > limit:
-        msg = f"Provider usage exceeded {label} token budget: {actual} > {limit}."
+# Preserve the existing validation arguments and accept telemetry context by keyword.
+# pylint: disable-next=too-many-arguments
+def _validate_usage_budget(  # ruff: ignore[too-many-arguments]
+    response: LLMResponse,
+    token_budget: LLMTokenBudget,
+    operation: LLMProviderOperation,
+    *,
+    chars_per_token: float = _DEFAULT_CHARS_PER_TOKEN,
+    metrics: MetricsPort | None = None,
+) -> None:
+    """Log and count the first provider-reported usage limit exceeded."""
+    usage = response.usage
+    for reason, actual, limit in (
+        ("input", usage.input_tokens, token_budget.max_input_tokens),
+        ("output", usage.output_tokens, token_budget.max_output_tokens),
+        ("total", usage.total_tokens, token_budget.max_total_tokens),
+    ):
+        if limit is None or actual <= limit:
+            continue
+
+        event = "openai_adapter.usage_budget_exceeded"
+        _log_error_event(
+            event,
+            reason=reason,
+            model=response.model,
+            provider_operation=_operation_label(operation),
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            total_tokens=usage.total_tokens,
+            max_input_tokens=token_budget.max_input_tokens,
+            max_output_tokens=token_budget.max_output_tokens,
+            max_total_tokens=token_budget.max_total_tokens,
+            chars_per_token=chars_per_token,
+        )
+        if metrics is not None:
+            metrics.increment_counter(event, labels={"reason": reason})
+        msg = f"Provider usage exceeded {reason} token budget: {actual} > {limit}."
         raise LLMTokenBudgetExceededError(msg)
-
-
-def _usage_values_for_label(
-    response: LLMResponse,
-    token_budget: LLMTokenBudget,
-) -> dict[_TokenBudgetLabel, tuple[int, int | None]]:
-    """Return actual and budgeted usage values keyed by token dimension."""
-    return {
-        "input": (response.usage.input_tokens, token_budget.max_input_tokens),
-        "output": (response.usage.output_tokens, token_budget.max_output_tokens),
-        "total": (response.usage.total_tokens, token_budget.max_total_tokens),
-    }
-
-
-def _check_usage_budget(
-    label: _TokenBudgetLabel,
-    response: LLMResponse,
-    token_budget: LLMTokenBudget,
-    operation: LLMProviderOperation,
-) -> None:
-    """Log and reject provider usage values that exceed one budget dimension.
-
-    Emits ``openai_adapter.usage_budget_exceeded`` with normalized usage and
-    limit fields before raising when the selected usage dimension exceeds its
-    configured budget.
-    """
-    actual, limit = _usage_values_for_label(response, token_budget)[label]
-    if limit is None:
-        return
-    if actual <= limit:
-        return
-
-    _log_error_event(
-        "openai_adapter.usage_budget_exceeded",
-        reason=label,
-        model=response.model,
-        provider_operation=_operation_label(operation),
-        input_tokens=response.usage.input_tokens,
-        output_tokens=response.usage.output_tokens,
-        total_tokens=response.usage.total_tokens,
-        max_input_tokens=token_budget.max_input_tokens,
-        max_output_tokens=token_budget.max_output_tokens,
-        max_total_tokens=token_budget.max_total_tokens,
-    )
-    _check_token_limit(actual, limit, label)
-
-
-def _validate_usage_budget(
-    response: LLMResponse,
-    token_budget: LLMTokenBudget,
-    operation: LLMProviderOperation,
-) -> None:
-    """Reject responses whose actual usage exceeds the configured budget.
-
-    Emits structured usage-budget error events through the delegated dimension
-    checks before raising when provider-reported usage is over any configured
-    input, output, or total limit.
-    """
-    _check_usage_budget(
-        "input",
-        response,
-        token_budget,
-        operation,
-    )
-    _check_usage_budget(
-        "output",
-        response,
-        token_budget,
-        operation,
-    )
-    _check_usage_budget(
-        "total",
-        response,
-        token_budget,
-        operation,
-    )
 
 
 def _has_non_negative_int_mapping_value(

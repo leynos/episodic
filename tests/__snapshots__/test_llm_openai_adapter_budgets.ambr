@@ -6,11 +6,11 @@
 # ---
 # name: test_generate_rejects_response_usage_that_exceeds_total_budget[alternate-usage]
   list([
-    '{"event": "openai_adapter.usage_budget_exceeded", "input_tokens": 180, "max_input_tokens": 400, "max_output_tokens": 200, "max_total_tokens": 250, "model": "gpt-4o-mini", "output_tokens": 120, "provider_operation": "chat_completions", "reason": "total", "total_tokens": 300}',
+    '{"chars_per_token": 2.5, "event": "openai_adapter.usage_budget_exceeded", "input_tokens": 180, "max_input_tokens": 400, "max_output_tokens": 200, "max_total_tokens": 250, "model": "gpt-4o-mini", "output_tokens": 120, "provider_operation": "chat_completions", "reason": "total", "total_tokens": 300}',
   ])
 # ---
 # name: test_generate_rejects_response_usage_that_exceeds_total_budget[canonical-usage]
   list([
-    '{"event": "openai_adapter.usage_budget_exceeded", "input_tokens": 200, "max_input_tokens": 400, "max_output_tokens": 200, "max_total_tokens": 250, "model": "gpt-4o-mini", "output_tokens": 100, "provider_operation": "chat_completions", "reason": "total", "total_tokens": 300}',
+    '{"chars_per_token": 2.5, "event": "openai_adapter.usage_budget_exceeded", "input_tokens": 200, "max_input_tokens": 400, "max_output_tokens": 200, "max_total_tokens": 250, "model": "gpt-4o-mini", "output_tokens": 100, "provider_operation": "chat_completions", "reason": "total", "total_tokens": 300}',
   ])
 # ---

@@ -20,6 +20,7 @@ from episodic.llm import (
     LLMTokenBudgetExceededError,
 )
 from episodic.llm.openai_adapter import _estimate_token_count
+from tests.llm_observability_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
     from syrupy.assertion import SnapshotAssertion
@@ -173,11 +174,16 @@ async def test_generate_preflight_budget_rejection_log_snapshot(
     snapshot: SnapshotAssertion,
 ) -> None:
     """Preflight budget failures should emit stable structured diagnostics."""
+    metrics = RecordingMetrics()
     transport = httpx.MockTransport(lambda _r: openai_json_response({}))
-    async with openai_adapter_factory(transport=transport) as adapter:
+    async with openai_adapter_factory(transport=transport, metrics=metrics) as adapter:
         with pytest.raises(LLMTokenBudgetExceededError, match="input token budget"):
             await adapter.generate(_PREFLIGHT_OVERFLOW_REQUEST)
 
+    assert metrics.counters == [
+        ("openai_adapter.preflight_budget_exceeded", {"reason": "input"})
+    ], metrics.counters
+    assert not metrics.latencies, "preflight rejection must occur before HTTP"
     assert openai_log_spy.messages == snapshot, (
         "each preflight rejection log payload must match its recorded snapshot"
     )
@@ -211,10 +217,23 @@ async def test_generate_rejects_response_usage_that_exceeds_total_budget(
     usage_budget_transport: httpx.MockTransport,
 ) -> None:
     """Reject provider budget failures and emit stable structured diagnostics."""
-    async with openai_adapter_factory(transport=usage_budget_transport) as adapter:
+    metrics = RecordingMetrics()
+    async with openai_adapter_factory(
+        transport=usage_budget_transport,
+        chars_per_token=2.5,
+        metrics=metrics,
+    ) as adapter:
         with pytest.raises(LLMTokenBudgetExceededError, match="total token budget"):
             await adapter.generate(_OVER_BUDGET_USAGE_REQUEST)
 
+    expected_counters = [
+        (
+            "llm.provider_request",
+            {"operation": "chat_completions", "outcome": "success"},
+        ),
+        ("openai_adapter.usage_budget_exceeded", {"reason": "total"}),
+    ]
+    assert metrics.counters == expected_counters, metrics.counters
     assert openai_log_spy.messages == snapshot, (
         "each usage rejection log payload must match its recorded snapshot"
     )
