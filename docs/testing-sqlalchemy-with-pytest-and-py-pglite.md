@@ -239,11 +239,26 @@ serialized with an `asyncio.Lock`; separate processes still migrate in parallel
 against their own databases. A test runs two invocations concurrently and
 asserts each owns a distinct database that survives until its own teardown.
 
-The tests synchronize on the database, not on a sleep: after starting the
-competing claim they poll `pg_stat_activity` until a backend reports a lock
-wait, which proves the competitor reached PostgreSQL and was refused the row
-lock. They are evidence for row-locking behaviour, not a replacement for the
-py-pglite suite that `make test` runs by default.
+The claim tests poll `pg_stat_activity` for a row-lock wait. The pricing
+snapshot tests in `tests/test_cost_snapshot_concurrency.py` use the same
+fixture and poll `pg_blocking_pids` to confirm that one writer is waiting on
+the other before committing or rolling back. For distinct snapshots, both
+inserts must finish before either transaction commits. These tests complement
+the py-pglite suite that `make test` runs by default.
+
+To run just the live pricing snapshot cases with rootless Podman, start a
+disposable server on a loopback port and wait for `pg_isready` to report that
+it is accepting connections.
+
+```sh
+podman run --rm -d --name episodic-pricing-postgres \
+  -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=episodic \
+  docker.io/library/postgres:18
+podman exec episodic-pricing-postgres pg_isready -h 127.0.0.1
+EPISODIC_TEST_POSTGRES_DSN=postgresql+psycopg://postgres:episodic@127.0.0.1:55432/episodic_test \
+  uv run pytest tests/test_cost_snapshot_concurrency.py -k live_postgres
+podman stop episodic-pricing-postgres
+```
 
 ## 8. Maintenance guidance
 
