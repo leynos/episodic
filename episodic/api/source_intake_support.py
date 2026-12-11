@@ -11,8 +11,10 @@ import falcon
 from episodic.api.errors import http_error, validation_error
 from episodic.api.helpers import parse_uuid
 from episodic.canonical.ingestion_sources import AttachmentKind
+from episodic.canonical.source_intake_errors import IngestionJobNotFoundError
 from episodic.canonical.source_intake_service import AttachSourceRequest
 from episodic.json_canonicalization import canonical_json_bytes
+from episodic.observability import MetricsPort, NoopMetrics
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -75,6 +77,7 @@ class UploadResourceConfig:
     object_store: ObjectStorePort | None
     max_bytes: int
     content_types: frozenset[str]
+    metrics: MetricsPort = dataclasses.field(default_factory=NoopMetrics)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -191,6 +194,28 @@ def build_attach_source_request(
         weight=weight,
         metadata=metadata,
     )
+
+
+class _OwnedJob(typ.Protocol):
+    """Minimal ingestion-job view needed for owner filtering."""
+
+    @property
+    def id(self) -> object:
+        """The job identifier used in the not-found error."""
+
+    @property
+    def owner_principal_id(self) -> str | None:
+        """The owning principal identifier."""
+
+
+def require_ingestion_job_owner(
+    job: _OwnedJob,
+    principal: str | None,
+) -> None:
+    """Hide ingestion jobs that do not belong to the authenticated principal."""
+    if principal is not None and job.owner_principal_id == principal:
+        return
+    raise IngestionJobNotFoundError(str(job.id))
 
 
 def require_str(payload: JsonPayload, field_name: str) -> str:

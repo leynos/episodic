@@ -6,7 +6,11 @@ import typing as typ
 
 import pytest
 
-from episodic.api.source_idempotency import IdempotentResponse, _idempotent_response
+from episodic.api.source_idempotency import (
+    IdempotencyPolicy,
+    IdempotentResponse,
+    _idempotent_response,
+)
 from episodic.canonical.idempotency import Acquired, IdempotencyAcquireRequest
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 
@@ -74,7 +78,7 @@ async def test_cancellation_keeps_the_key_unless_release_is_opted_in(
             lambda: SqlAlchemyUnitOfWork(session_factory),
             outcome,
             cancelled_work,
-            fail_on_cancellation=False,
+            IdempotencyPolicy(fail_on_cancellation=False),
         )
 
     assert not isinstance(await _retry(session_factory, "keep-key"), Acquired), (
@@ -98,7 +102,7 @@ async def test_cancellation_releases_the_key_when_opted_in(
             lambda: SqlAlchemyUnitOfWork(session_factory),
             outcome,
             cancelled_work,
-            fail_on_cancellation=True,
+            IdempotencyPolicy(fail_on_cancellation=True),
         )
 
     assert isinstance(await _retry(session_factory, "release-key"), Acquired), (

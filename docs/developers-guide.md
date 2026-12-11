@@ -1875,6 +1875,7 @@ Required metrics are:
 - `source_intake_object_store_operations_total`
 - `source_intake_object_store_operation_duration_seconds`
 - `source_intake_idempotency_outcomes_total`
+- `source_intake_idempotency_release_total` (labels: operation, reason)
 - `source_intake_orphan_uploads_total`
 - `source_intake_stuck_idempotency_records_total`
 - `source_intake_stream_errors_total`
@@ -1887,7 +1888,8 @@ use the same bounded vocabulary as metrics.
 Use log levels consistently:
 
 - `INFO` for successful upload registration, idempotency replay, ingestion-job
-  creation, source attachment, and ready-for-generation transitions.
+  creation, source attachment, ready-for-generation transitions, and release of
+  an acquired claim after failure or opted-in cancellation.
 - `WARN` for client-correctable validation failures, idempotency conflicts,
   in-flight duplicate requests, hash or size mismatches, and recovery sweeps
   that find orphan uploads or stale idempotency records.

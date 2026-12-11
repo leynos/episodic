@@ -157,13 +157,14 @@ def _register_intake_routes(
                 object_store=dependencies.object_store,
                 max_bytes=dependencies.upload_max_bytes,
                 content_types=frozenset(dependencies.upload_content_types),
+                metrics=dependencies.metrics,
             ),
         ),
     )
     app.add_route("/v1/uploads/{upload_id}", UploadResource(uow_factory))
     app.add_route(
         "/v1/ingestion-jobs",
-        IngestionJobsResource(uow_factory),
+        IngestionJobsResource(uow_factory, metrics=dependencies.metrics),
     )
     app.add_route(
         "/v1/ingestion-jobs/{ingestion_job_id}",
@@ -171,7 +172,7 @@ def _register_intake_routes(
     )
     app.add_route(
         "/v1/ingestion-jobs/{ingestion_job_id}/sources",
-        IngestionJobSourcesResource(uow_factory),
+        IngestionJobSourcesResource(uow_factory, metrics=dependencies.metrics),
     )
 
 

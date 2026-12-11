@@ -1,13 +1,20 @@
 """Property tests for source-intake idempotency invariants."""
 
+import asyncio
 import dataclasses as dc
 import datetime as dt
+import typing as typ
 import uuid
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from episodic.api.source_idempotency import (
+    IdempotencyPolicy,
+    IdempotentResponse,
+    _idempotent_response,
+)
 from episodic.canonical.idempotency import (
     Acquired,
     Conflict,
@@ -18,6 +25,9 @@ from episodic.canonical.idempotency import (
     Replay,
 )
 from episodic.canonical.upload_protocols import IdempotencyStore
+
+if typ.TYPE_CHECKING:
+    from episodic.api.types import UowFactory
 
 
 @dc.dataclass
@@ -80,6 +90,15 @@ class _InMemoryIdempotencyStore(IdempotencyStore):
         msg = f"unknown idempotency record: {record_id}"
         raise LookupError(msg)
 
+    async def fail(self, *, record_id: uuid.UUID) -> None:
+        """Delete an in-flight record so a retry can acquire it."""
+        for key, record in list(self.records.items()):
+            if record.id == record_id:
+                del self.records[key]
+                return
+        msg = f"unknown idempotency record: {record_id}"
+        raise LookupError(msg)
+
     async def lookup(
         self,
         *,
@@ -89,6 +108,25 @@ class _InMemoryIdempotencyStore(IdempotencyStore):
     ) -> IdempotencyRecord | None:
         """Fetch a stored idempotency record by logical key."""
         return self.records.get((principal_id, operation, idempotency_key))
+
+
+class _InMemoryUnitOfWork:
+    """Minimal unit of work over the in-memory idempotency store."""
+
+    def __init__(self, store: _InMemoryIdempotencyStore) -> None:
+        """Store the in-memory idempotency store."""
+        self.idempotency = store
+
+    async def __aenter__(self) -> _InMemoryUnitOfWork:
+        """Enter the unit of work."""
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        """Exit the unit of work without suppressing errors."""
+        _ = exc_info
+
+    async def commit(self) -> None:
+        """Accept a commit; the in-memory store writes immediately."""
 
 
 @pytest.mark.asyncio
@@ -215,3 +253,54 @@ async def test_same_key_is_scoped_by_authenticated_principal(
     assert isinstance(second, Acquired), "Expected value to have the required type"
     assert first.record_id != second.record_id, "Expected values to differ"
     assert len(store.records) == 2, "Expected values to match"
+
+
+@pytest.mark.asyncio
+@pytest.mark.hypothesis
+@given(
+    error_type=st.sampled_from([
+        RuntimeError,
+        ValueError,
+        KeyError,
+        asyncio.CancelledError,
+    ]),
+    fail_on_cancellation=st.booleans(),
+)
+async def test_claim_release_follows_cancellation_policy(
+    error_type: type[BaseException],
+    *,
+    fail_on_cancellation: bool,
+) -> None:
+    """Property: failures release the claim unless cancellation is not opted in."""
+    store = _InMemoryIdempotencyStore()
+    request = IdempotencyAcquireRequest(
+        principal_id="principal",
+        operation="upload.create",
+        idempotency_key="release-policy-key",
+        body_hash="body-a",
+        expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=1),
+    )
+    outcome = await store.acquire(request=request)
+    assert isinstance(outcome, Acquired), outcome
+
+    async def failing_work() -> IdempotentResponse:  # ruff: ignore[unused-async] - raises before any await.
+        """Raise the sampled exception before any side effect."""
+        raise error_type("boom")
+
+    factory = typ.cast("UowFactory", lambda: _InMemoryUnitOfWork(store))
+    with pytest.raises(error_type, match="boom"):
+        await _idempotent_response(
+            factory,
+            outcome,
+            failing_work,
+            IdempotencyPolicy(
+                operation="upload.create",
+                fail_on_cancellation=fail_on_cancellation,
+            ),
+        )
+
+    retry = await store.acquire(request=request)
+    if error_type is asyncio.CancelledError and not fail_on_cancellation:
+        assert isinstance(retry, InFlight), retry
+    else:
+        assert isinstance(retry, Acquired), retry

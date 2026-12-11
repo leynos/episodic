@@ -17,6 +17,8 @@ from episodic.canonical.idempotency import (
     Replay,
 )
 from episodic.json_canonicalization import canonical_json_bytes
+from episodic.logging import get_logger, log_info
+from episodic.observability import MetricsPort, NoopMetrics
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -31,6 +33,9 @@ _IDEMPOTENCY_CONFLICT = "Idempotency key body mismatch."
 _IDEMPOTENCY_IN_FLIGHT = "Idempotent request is in flight."
 _SERIALISED_OUTCOME_MAX_BYTES = 64 * 1024
 _SERIALISED_OUTCOME_TOO_LARGE = "Idempotency outcome exceeds 64 KiB."
+_IDEMPOTENCY_RELEASE_TOTAL = "source_intake_idempotency_release_total"
+
+logger = get_logger(__name__)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -44,20 +49,37 @@ class IdempotentResponse:
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
-class IdempotencyContext:
-    """Inputs required to acquire an idempotency record.
+class IdempotencyPolicy:
+    """Cancellation and observability policy for acquired work.
 
     ``fail_on_cancellation`` is set only by routes whose work can safely be
     retried after cancellation: the write either deduplicates on its own
     natural key or leaves only recoverable state. Releasing the key is
     otherwise unsafe: a write that already committed could be repeated by a
     retry.
+
+    ``operation`` and ``metrics`` record releases on a bounded counter; an
+    opted-in cancellation release is also logged.
+    """
+
+    operation: str | None = None
+    metrics: MetricsPort = dataclasses.field(default_factory=NoopMetrics)
+    fail_on_cancellation: bool = False
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class IdempotencyContext:
+    """Inputs and policy for one idempotent request.
+
+    ``metrics`` is the adapter's bounded sink for release counters. It
+    defaults to an inert sink; HTTP routes pass the injected dependencies sink.
     """
 
     req: falcon.Request
     operation: str
     body_hash: str
     fail_on_cancellation: bool = False
+    metrics: MetricsPort = dataclasses.field(default_factory=NoopMetrics)
 
 
 async def run_idempotent(
@@ -76,6 +98,9 @@ async def run_idempotent(
     the work itself validates, so a rejection can release the record. Its
     return value is ignored, so a caller can pass a validation function that
     returns its prepared result.
+
+    ``context.metrics`` receives a bounded release counter when an acquired
+    record is failed. Direct callers may omit it.
 
     Returns
     -------
@@ -112,7 +137,11 @@ async def run_idempotent(
         uow_factory,
         outcome,
         work,
-        fail_on_cancellation=context.fail_on_cancellation,
+        IdempotencyPolicy(
+            operation=context.operation,
+            metrics=context.metrics,
+            fail_on_cancellation=context.fail_on_cancellation,
+        ),
     )
 
 
@@ -135,18 +164,15 @@ async def _idempotent_response(
     uow_factory: UowFactory,
     outcome: Acquired | Replay | Conflict | InFlight,
     work: cabc.Callable[[], cabc.Awaitable[IdempotentResponse]],
-    *,
-    fail_on_cancellation: bool = False,
+    policy: IdempotencyPolicy | None = None,
 ) -> IdempotentResponse:
     """Return the adapter response for an idempotency acquire outcome.
 
     Parameters
     ----------
-    fail_on_cancellation : bool
-        Whether cancellation should fail the acquired record. Only a route
-        whose work can safely be retried after cancellation may release the
-        key: the write either deduplicates on its own natural key or leaves
-        only recoverable state.
+    policy : IdempotencyPolicy | None
+        Cancellation and observability policy. The default releases failed
+        records but keeps a cancelled claim in flight.
 
     Returns
     -------
@@ -155,25 +181,21 @@ async def _idempotent_response(
 
     Raises
     ------
-    asyncio.CancelledError
-        If the work is cancelled; the record is failed first only when
-        ``fail_on_cancellation`` is set.
     _idempotency_conflict
         If the key was reused with different request meaning.
     _idempotency_in_flight
         If the key is already in flight.
+
+    Notes
+    -----
+    Cancellation from the work propagates to the caller; the acquired record
+    is failed first only when the policy opts in.
     """
+    if policy is None:
+        policy = IdempotencyPolicy()
     match outcome:
         case Acquired(record_id=record_id):
-            try:
-                response = await work()
-            except asyncio.CancelledError:
-                if fail_on_cancellation:
-                    await _fail_record(uow_factory, record_id)
-                raise
-            except Exception:
-                await _fail_record(uow_factory, record_id)
-                raise
+            response = await _run_acquired_work(uow_factory, policy, record_id, work)
             async with uow_factory() as uow:
                 await uow.idempotency.complete(
                     record_id=record_id,
@@ -190,11 +212,63 @@ async def _idempotent_response(
     typ.assert_never(outcome)
 
 
+async def _run_acquired_work(
+    uow_factory: UowFactory,
+    policy: IdempotencyPolicy,
+    record_id: uuid.UUID,
+    work: cabc.Callable[[], cabc.Awaitable[IdempotentResponse]],
+) -> IdempotentResponse:
+    """Run acquired work, releasing the claim when its policy allows it."""
+    try:
+        return await work()
+    except asyncio.CancelledError:
+        if policy.fail_on_cancellation:
+            await _fail_record(uow_factory, record_id)
+            _record_claim_release(
+                policy.metrics,
+                policy.operation,
+                record_id=record_id,
+                reason="cancelled",
+            )
+        raise
+    except Exception:
+        await _fail_record(uow_factory, record_id)
+        _record_claim_release(
+            policy.metrics,
+            policy.operation,
+            record_id=record_id,
+            reason="failed",
+        )
+        raise
+
+
 async def _fail_record(uow_factory: UowFactory, record_id: uuid.UUID) -> None:
     """Mark an acquired record failed so a later retry can acquire it."""
     async with uow_factory() as uow:
         await uow.idempotency.fail(record_id=record_id)
         await uow.commit()
+
+
+def _record_claim_release(
+    metrics: MetricsPort,
+    operation: str | None,
+    *,
+    record_id: uuid.UUID,
+    reason: str,
+) -> None:
+    """Record one released claim without putting identifiers in labels."""
+    metrics.increment_counter(
+        _IDEMPOTENCY_RELEASE_TOTAL,
+        labels={"operation": operation or "unknown", "reason": reason},
+    )
+    if reason == "cancelled":
+        log_info(
+            logger,
+            "source_intake_idempotency_claim_released "
+            "operation=%s record_id=%s transition=in_flight_to_released",
+            operation or "unknown",
+            record_id,
+        )
 
 
 def _build_idempotency_http_conflict(

@@ -6,7 +6,11 @@ import typing as typ
 
 import pytest
 
-from episodic.api.source_idempotency import IdempotentResponse, _idempotent_response
+from episodic.api.source_idempotency import (
+    IdempotencyPolicy,
+    IdempotentResponse,
+    _idempotent_response,
+)
 from episodic.canonical.idempotency import Acquired, IdempotencyAcquireRequest
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.source_intake_models import IdempotencyRecordModel
@@ -50,7 +54,7 @@ async def _acquire_and_run_failing_work(
             lambda: SqlAlchemyUnitOfWork(session_factory),
             outcome,
             failing_work,
-            fail_on_cancellation=fail_on_cancellation,
+            IdempotencyPolicy(fail_on_cancellation=fail_on_cancellation),
         )
     return outcome
 

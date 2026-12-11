@@ -1,63 +1,21 @@
 """Integration tests for the source-intake REST workflow."""
 
-import contextlib
-import dataclasses
-import hashlib
 import typing as typ
 
-import httpx
 import pytest
 
-from episodic.api import create_app
-from episodic.api.authorization import (
-    AuthorizationContext,
-    AuthorizationDecision,
-    AuthorizationResult,
+from tests.fixtures.source_intake_api import (
+    TextUploadRequest,
+    create_series_profile,
+    post_text_upload,
+    source_intake_client,
 )
-from episodic.canonical.storage import FilesystemObjectStore
-from tests.fixtures.api import build_api_dependencies
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
     from pathlib import Path
 
-    from httpx._transports.asgi import _ASGIApp
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
     from syrupy.assertion import SnapshotAssertion
-
-
-class HeaderPrincipalAuthorization:
-    """Permit requests and derive the principal from the Authorization header."""
-
-    async def decide(self, context: AuthorizationContext) -> AuthorizationResult:
-        """Return the header value as the authenticated principal."""
-        principal = context.authorization_header
-        return AuthorizationResult(
-            decision=AuthorizationDecision.PERMIT,
-            principal_id=principal,
-        )
-
-
-@contextlib.asynccontextmanager
-async def _source_intake_client(
-    session_factory: async_sessionmaker[AsyncSession],
-    tmp_path: Path,
-    *,
-    headers: dict[str, str] | None = None,
-) -> cabc.AsyncIterator[httpx.AsyncClient]:
-    """Yield an authenticated source-intake API client."""
-    dependencies = build_api_dependencies(
-        session_factory,
-        authorization=HeaderPrincipalAuthorization(),
-        object_store=FilesystemObjectStore(tmp_path / "objects"),
-    )
-    transport = httpx.ASGITransport(app=typ.cast("_ASGIApp", create_app(dependencies)))
-    async with httpx.AsyncClient(
-        transport=transport,
-        base_url="http://testserver",
-        headers={"Authorization": "principal-a"} if headers is None else headers,
-    ) as client:
-        yield client
 
 
 @pytest.mark.asyncio
@@ -66,20 +24,20 @@ async def test_source_intake_upload_job_and_attach_flow(
     tmp_path: Path,
 ) -> None:
     """Client can upload bytes, create a job, attach the upload, and poll ready."""
-    async with _source_intake_client(session_factory, tmp_path) as client:
-        profile_id = await _create_series_profile(client)
-        upload_response = await _post_text_upload(
+    async with source_intake_client(session_factory, tmp_path) as client:
+        profile_id = await create_series_profile(client)
+        upload_response = await post_text_upload(
             client,
-            _TextUploadRequest(
+            TextUploadRequest(
                 key="upload-key",
                 payload=b"hello\n",
                 metadata='{"language":"en"}',
             ),
         )
         assert upload_response.status_code == 201, upload_response.text
-        replay_response = await _post_text_upload(
+        replay_response = await post_text_upload(
             client,
-            _TextUploadRequest(
+            TextUploadRequest(
                 key="upload-key",
                 payload=b"hello\n",
                 metadata='{"language":"en"}',
@@ -130,11 +88,11 @@ async def test_source_intake_idempotency_conflict(
     tmp_path: Path,
 ) -> None:
     """Same idempotency key with different upload body returns 409."""
-    async with _source_intake_client(session_factory, tmp_path) as client:
-        first_request = _TextUploadRequest(key="conflict-key", payload=b"hello\n")
-        second_request = _TextUploadRequest(key="conflict-key", payload=b"bye\n")
-        first = await _post_text_upload(client, first_request)
-        second = await _post_text_upload(client, second_request)
+    async with source_intake_client(session_factory, tmp_path) as client:
+        first_request = TextUploadRequest(key="conflict-key", payload=b"hello\n")
+        second_request = TextUploadRequest(key="conflict-key", payload=b"bye\n")
+        first = await post_text_upload(client, first_request)
+        second = await post_text_upload(client, second_request)
 
     assert first.status_code == 201, first.text
     assert second.status_code == 409, "Expected values to match"
@@ -147,24 +105,24 @@ async def test_source_intake_idempotency_is_scoped_by_authorized_principal(
     tmp_path: Path,
 ) -> None:
     """The authorization principal scopes idempotency records for upload replay."""
-    async with _source_intake_client(
+    async with source_intake_client(
         session_factory,
         tmp_path,
         headers={},
     ) as client:
-        principal_a_request = _TextUploadRequest(
+        principal_a_request = TextUploadRequest(
             key="principal-key",
             payload=b"same\n",
             authorization="principal-a",
         )
-        principal_b_request = _TextUploadRequest(
+        principal_b_request = TextUploadRequest(
             key="principal-key",
             payload=b"same\n",
             authorization="principal-b",
         )
-        first = await _post_text_upload(client, principal_a_request)
-        second = await _post_text_upload(client, principal_b_request)
-        replay = await _post_text_upload(client, principal_a_request)
+        first = await post_text_upload(client, principal_a_request)
+        second = await post_text_upload(client, principal_b_request)
+        replay = await post_text_upload(client, principal_a_request)
 
     assert first.status_code == 201, first.text
     assert second.status_code == 201, second.text
@@ -180,22 +138,11 @@ async def test_source_intake_response_envelope_snapshot(
     snapshot: SnapshotAssertion,
 ) -> None:
     """Snapshot stable fields from source-intake response envelopes."""
-    object_store = FilesystemObjectStore(tmp_path / "objects")
-    dependencies = build_api_dependencies(
-        session_factory,
-        authorization=HeaderPrincipalAuthorization(),
-        object_store=object_store,
-    )
-    transport = httpx.ASGITransport(app=typ.cast("_ASGIApp", create_app(dependencies)))
-    async with httpx.AsyncClient(
-        transport=transport,
-        base_url="http://testserver",
-        headers={"Authorization": "principal-a"},
-    ) as client:
-        profile_id = await _create_series_profile(client)
-        upload_response = await _post_text_upload(
+    async with source_intake_client(session_factory, tmp_path) as client:
+        profile_id = await create_series_profile(client)
+        upload_response = await post_text_upload(
             client,
-            _TextUploadRequest(key="snapshot-upload-key", payload=b"snapshot\n"),
+            TextUploadRequest(key="snapshot-upload-key", payload=b"snapshot\n"),
         )
         job_response = await client.post(
             "/v1/ingestion-jobs",
@@ -230,24 +177,6 @@ async def test_source_intake_response_envelope_snapshot(
     assert response_envelopes == snapshot, "actual output must match snapshot"
 
 
-async def _create_series_profile(client: httpx.AsyncClient) -> str:
-    """Create a series profile through the public API and return its id."""
-    response = await client.post(
-        "/v1/series-profiles",
-        json={
-            "slug": "source-intake",
-            "title": "Source Intake",
-            "description": "Created for intake tests.",
-            "configuration": {"tone": "clear"},
-            "guardrails": {"instruction": "Keep claims sourced."},
-            "actor": "api-user@example.com",
-            "note": "Initial profile",
-        },
-    )
-    assert response.status_code == 201, response.text
-    return typ.cast("str", response.json()["id"])
-
-
 def _stable_upload_fields(payload: dict[str, object]) -> dict[str, object]:
     """Return the stable upload fields that define the public response shape."""
     content_hash = typ.cast("str", payload["content_hash"])
@@ -278,35 +207,3 @@ def _stable_source_fields(payload: dict[str, object]) -> dict[str, object]:
         "source_uri": payload["source_uri"],
         "metadata": payload["metadata"],
     }
-
-
-@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
-class _TextUploadRequest:
-    """Describe a deterministic text-upload multipart request."""
-
-    key: str
-    payload: bytes
-    authorization: str | None = None
-    metadata: str | None = None
-
-
-async def _post_text_upload(
-    client: httpx.AsyncClient,
-    request: _TextUploadRequest,
-) -> httpx.Response:
-    """Post a text upload with a deterministic multipart shape."""
-    headers = {"Idempotency-Key": request.key}
-    if request.authorization is not None:
-        headers["Authorization"] = request.authorization
-    files: dict[
-        str,
-        tuple[str, bytes, str] | tuple[None, str] | tuple[None, str, str],
-    ] = {
-        "file": ("source.txt", request.payload, "text/plain"),
-        "content_type": (None, "text/plain"),
-        "declared_size": (None, str(len(request.payload))),
-        "declared_sha256": (None, hashlib.sha256(request.payload).hexdigest()),
-    }
-    if request.metadata is not None:
-        files["metadata"] = (None, request.metadata, "application/json")
-    return await client.post("/v1/uploads", headers=headers, files=files)
