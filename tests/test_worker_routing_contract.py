@@ -13,20 +13,19 @@ if typ.TYPE_CHECKING:
 
 @dc.dataclass(slots=True)
 class _FakeWorkerLogger:
-    """Capture worker runtime log messages."""
+    """Capture worker runtime log records in emission order."""
 
-    infos: list[str]
-    exceptions: list[str]
+    records: list[tuple[str, str]]
 
     def info(self, message: str, **kwargs: object) -> None:
         """Record an info message."""
         del kwargs
-        self.infos += [message]
+        self.records += [("info", message)]
 
     def exception(self, message: str, **kwargs: object) -> None:
         """Record an exception message."""
         del kwargs
-        self.exceptions += [message]
+        self.records += [("exception", message)]
 
     def log(
         self,
@@ -39,10 +38,8 @@ class _FakeWorkerLogger:
     ) -> None:
         """Record a fallback port emission by its level."""
         del exc_info, stack_info
-        if level == 20:
-            self.infos += [message]
-        else:
-            self.exceptions += [message]
+        name = "info" if level == 20 else "exception"
+        self.records += [(name, message)]
 
 
 def _runtime_environ() -> dict[str, str]:
@@ -136,32 +133,30 @@ def test_task_routes_reject_malformed_task_names_and_workloads() -> None:
 
 
 def test_create_celery_app_logs_task_route_materialisation(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, snapshot: SnapshotAssertion
 ) -> None:
     """Log route-table materialisation for worker startup diagnosis."""
     from episodic.worker import create_celery_app, load_runtime_config
     from episodic.worker import runtime as runtime_module
 
-    logger = _FakeWorkerLogger(infos=[], exceptions=[])
+    logger = _FakeWorkerLogger(records=[])
     monkeypatch.setattr(runtime_module, "logger", LoggerHandle(logger))
 
     create_celery_app(load_runtime_config(_runtime_environ()))
 
-    assert logger.infos == [
-        "Building Celery worker task routes for 2 tasks.",
-        "Built Celery worker task routes for 2 tasks.",
-    ], "Expected values to match"
-    assert not logger.exceptions, "Expected condition to be false"
+    assert logger.records == snapshot, (
+        "Expected the complete successful route materialisation log"
+    )
 
 
 def test_create_celery_app_logs_task_route_validation_failures(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, snapshot: SnapshotAssertion
 ) -> None:
     """Log invalid route-table context before propagating startup failures."""
     from episodic.worker import WorkloadClass
     from episodic.worker import runtime as runtime_module
 
-    logger = _FakeWorkerLogger(infos=[], exceptions=[])
+    logger = _FakeWorkerLogger(records=[])
     monkeypatch.setattr(runtime_module, "logger", LoggerHandle(logger))
 
     with pytest.raises(
@@ -173,16 +168,6 @@ def test_create_celery_app_logs_task_route_validation_failures(
             {typ.cast("str", 42): WorkloadClass.IO_BOUND},
         )
 
-    assert logger.infos == ["Building Celery worker task routes for 1 tasks."], (
-        "Expected values to match"
+    assert logger.records == snapshot, (
+        "Expected the complete route validation failure log"
     )
-    assert len(logger.exceptions) == 1, "Expected values to match"
-    assert "tasks=(42,)" in logger.exceptions[0], (
-        "Expected collection to contain the value"
-    )
-    assert (
-        "workloads=(<WorkloadClass.IO_BOUND: 'io_bound'>,)" in logger.exceptions[0]
-    ), "Expected collection to contain the value"
-    assert (
-        "Worker task names must be non-empty dotted names." in logger.exceptions[0]
-    ), "Expected collection to contain the value"
