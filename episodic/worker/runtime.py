@@ -21,7 +21,6 @@ import dataclasses as dc
 import enum
 import importlib
 import os
-from time import perf_counter
 from urllib.parse import urlparse
 
 from celery import Celery
@@ -33,7 +32,9 @@ from episodic.logging import (
     log_exception,
     log_info,
 )
+from episodic.observability import MonotonicClockPort, PerfCounterClock
 
+from .startup_logging import log_worker_startup
 from .tasks import SCAFFOLD_TASK_WORKLOADS, WorkerDependencies, register_scaffold_tasks
 from .topology import DEFAULT_WORKER_TOPOLOGY, WorkerTopology
 from .workloads import WorkloadClass
@@ -267,32 +268,36 @@ def create_celery_app(
     config: WorkerRuntimeConfig,
     dependencies: WorkerDependencies | None = None,
     topology: WorkerTopology = DEFAULT_WORKER_TOPOLOGY,
+    *,
+    clock: MonotonicClockPort | None = None,
 ) -> Celery:
-    """Build and return the Celery worker scaffold application."""
+    """Build and return the Celery worker scaffold application.
+
+    Parameters
+    ----------
+    config : WorkerRuntimeConfig
+        Broker, backend, pool, and concurrency settings.
+    dependencies : WorkerDependencies | None, optional
+        Task dependencies; a default container is built when omitted.
+    topology : WorkerTopology, optional
+        Queue and routing contract; the default worker topology when omitted.
+    clock : MonotonicClockPort | None, optional
+        Clock used for route-build timing; a performance-counter clock when
+        omitted.
+
+    Returns
+    -------
+    Celery
+        Configured worker application.
+    """
     worker_dependencies = WorkerDependencies() if dependencies is None else dependencies
+    timing_clock = PerfCounterClock() if clock is None else clock
     app = Celery(
         "episodic.worker", broker=config.broker_url, backend=config.result_backend
     )
     default_queue = topology.queue_for(topology.default_workload)
-    broker = urlparse(config.broker_url)
-    # Log the broker endpoint without virtual hosts, credentials or parameters.
-    broker_host = broker.netloc.rsplit("@", maxsplit=1)[-1]
-    log_event(
-        "info",
-        "worker.startup",
-        broker_url=f"{broker.scheme}://{broker_host}",
-        io_pool=config.io_pool,
-        io_concurrency=config.io_concurrency,
-        cpu_pool=config.cpu_pool,
-        cpu_concurrency=config.cpu_concurrency,
-    )
-    started = perf_counter()
-    task_routes = _build_task_routes(topology)
-    log_event(
-        "debug",
-        "worker.routes_materialized",
-        elapsed_ms=(perf_counter() - started) * 1000,
-    )
+    log_worker_startup(config)
+    task_routes = _materialize_task_routes(topology, timing_clock)
     app.conf.update(
         broker_url=config.broker_url,
         result_backend=config.result_backend,
@@ -311,6 +316,21 @@ def create_celery_app(
     )
     register_scaffold_tasks(app, worker_dependencies)
     return app
+
+
+def _materialize_task_routes(
+    topology: WorkerTopology,
+    clock: MonotonicClockPort,
+) -> dict[str, dict[str, str]]:
+    """Build task routes and emit their build duration at DEBUG."""
+    started = clock.monotonic_seconds()
+    task_routes = _build_task_routes(topology)
+    log_event(
+        "debug",
+        "worker.routes_materialized",
+        elapsed_ms=(clock.monotonic_seconds() - started) * 1000,
+    )
+    return task_routes
 
 
 def _build_task_routes(
@@ -346,17 +366,25 @@ def _build_task_routes(
     return task_routes
 
 
-def create_celery_app_from_env() -> Celery:
+def create_celery_app_from_env(
+    environ: cabc.Mapping[str, str] | None = None,
+) -> Celery:
     """Build the Celery worker scaffold from environment configuration.
 
     The logging port is configured from ``EPISODIC_LOG_LEVEL`` first, because
     femtologging starts with no handlers and would otherwise drop the startup
     diagnostics emitted while the application is built.
 
+    Parameters
+    ----------
+    environ : Mapping[str, str] | None, optional
+        Environment mapping to read; the process environment when omitted.
+
     Returns
     -------
     Celery
-        Configured worker application built from the process environment.
+        Configured worker application built from the supplied environment.
     """
-    configure_logging(os.environ.get("EPISODIC_LOG_LEVEL"))
-    return create_celery_app(load_runtime_config())
+    environment = os.environ if environ is None else environ
+    configure_logging(environment.get("EPISODIC_LOG_LEVEL"))
+    return create_celery_app(load_runtime_config(environment))

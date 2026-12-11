@@ -336,6 +336,10 @@ need to provide an error emitter, because
 supplies the default logging port. Levels above `INFO` disable structured
 metrics and trace events while keeping redacted API error diagnostics enabled.
 
+The Celery worker now configures logging from `EPISODIC_LOG_LEVEL` before it
+builds the app and emits `worker.startup` at `INFO`. See the
+[worker runtime](users-guide.md#worker-runtime) section of the users' guide.
+
 ```python
 from episodic.api import ApiDependencies, create_app
 from episodic.generation.episode_run_commands import RunOfferRegistry

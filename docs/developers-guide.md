@@ -3972,8 +3972,8 @@ The `force` parameter is forwarded directly to `femtologging.basicConfig`.
 ### Internal protocol interfaces
 
 Two private Protocol types define the backend logger surface wrapped by
-`LoggerHandle`. `_SupportsConvenienceLog` lives in `episodic/_logging_types.py`;
-`_SupportsLogMethod` lives in `episodic/logging.py`:
+`LoggerHandle`. Both `_SupportsConvenienceLog` and `_SupportsLogMethod` live in
+`episodic/_logging_types.py`:
 
 - `_SupportsConvenienceLog` — objects exposing the five stdlib-style
   convenience methods (`debug`, `info`, `warning`, `error`, `exception`):
@@ -4046,9 +4046,14 @@ Two private Protocol types define the backend logger surface wrapped by
 
   `level` accepts an `int | LogLevel` value.
 
-`episodic/_logging_types.py` also owns the private wrapper configuration and
-signature predicate used by the port's DEBUG compatibility fallback. These
-internals exist only for backend dispatch and are not a second logging API.
+`episodic/_logging_types.py` also owns the public `LogLevel` enum, the private
+wrapper configuration and signature predicate used by the port's DEBUG
+compatibility fallback, and the `_NamedLoggerRegistry` behind `_named_loggers`.
+`get_logger` registers each port-owned backend logger with the registry;
+`configure_logging` applies the normalized level to every registered logger,
+and a logger registered after configuration receives the stored level.
+Duplicate registrations are ignored. These internals exist only for backend
+dispatch and are not a second logging API.
 
 In every signature, the message (and `level` plus message for `log`) are
 positional-only before `/`, and `exc_info` and `stack_info` are keyword-only
