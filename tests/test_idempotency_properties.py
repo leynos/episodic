@@ -129,6 +129,41 @@ class _InMemoryUnitOfWork:
         """Accept a commit; the in-memory store writes immediately."""
 
 
+def _request(
+    *,
+    body_hash: str,
+    key: str = "same-key",
+    principal_id: str = "principal",
+) -> IdempotencyAcquireRequest:
+    """Build one acquire request with a far-future expiry."""
+    return IdempotencyAcquireRequest(
+        principal_id=principal_id,
+        operation="upload.create",
+        idempotency_key=key,
+        body_hash=body_hash,
+        expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=1),
+    )
+
+
+async def _acquire(
+    store: _InMemoryIdempotencyStore,
+    *,
+    body_hash: str,
+    key: str = "same-key",
+    principal_id: str = "principal",
+) -> Acquired:
+    """Acquire a keyed record and assert the store returned it."""
+    outcome = await store.acquire(
+        request=_request(
+            body_hash=body_hash,
+            key=key,
+            principal_id=principal_id,
+        )
+    )
+    assert isinstance(outcome, Acquired), "Expected value to have the required type"
+    return outcome
+
+
 @pytest.mark.asyncio
 @pytest.mark.hypothesis
 @given(
@@ -141,29 +176,10 @@ async def test_identical_body_for_key_replays_one_completed_resource(
 ) -> None:
     """Property: identical bodies for a key converge on one completed record."""
     store = _InMemoryIdempotencyStore()
-    expires_at = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
-
-    first = await store.acquire(
-        request=IdempotencyAcquireRequest(
-            principal_id="principal",
-            operation="upload.create",
-            idempotency_key="same-key",
-            body_hash=body_hash,
-            expires_at=expires_at,
-        ),
-    )
-    assert isinstance(first, Acquired), "Expected value to have the required type"
+    first = await _acquire(store, body_hash=body_hash)
     await store.complete(record_id=first.record_id, serialised_outcome=replay_payload)
 
-    second = await store.acquire(
-        request=IdempotencyAcquireRequest(
-            principal_id="principal",
-            operation="upload.create",
-            idempotency_key="same-key",
-            body_hash=body_hash,
-            expires_at=expires_at,
-        ),
-    )
+    second = await store.acquire(request=_request(body_hash=body_hash))
 
     assert isinstance(second, Replay), "Expected value to have the required type"
     assert second.serialised_outcome == replay_payload, "Expected values to match"
@@ -184,28 +200,8 @@ async def test_different_body_for_key_conflicts(
     if first_hash == second_hash:
         second_hash = f"{second_hash}:different"
     store = _InMemoryIdempotencyStore()
-    expires_at = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
-
-    first = await store.acquire(
-        request=IdempotencyAcquireRequest(
-            principal_id="principal",
-            operation="upload.create",
-            idempotency_key="same-key",
-            body_hash=first_hash,
-            expires_at=expires_at,
-        ),
-    )
-    assert isinstance(first, Acquired), "Expected value to have the required type"
-
-    second = await store.acquire(
-        request=IdempotencyAcquireRequest(
-            principal_id="principal",
-            operation="upload.create",
-            idempotency_key="same-key",
-            body_hash=second_hash,
-            expires_at=expires_at,
-        ),
-    )
+    first = await _acquire(store, body_hash=first_hash)
+    second = await store.acquire(request=_request(body_hash=second_hash))
 
     assert isinstance(second, Conflict), "Expected value to have the required type"
     assert second.record_id == first.record_id, "Expected values to match"
@@ -228,29 +224,9 @@ async def test_same_key_is_scoped_by_authenticated_principal(
     if principal_a == principal_b:
         principal_b = f"{principal_b}:other"
     store = _InMemoryIdempotencyStore()
-    expires_at = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
+    first = await _acquire(store, body_hash=body_hash, principal_id=principal_a)
+    second = await _acquire(store, body_hash=body_hash, principal_id=principal_b)
 
-    first = await store.acquire(
-        request=IdempotencyAcquireRequest(
-            principal_id=principal_a,
-            operation="upload.create",
-            idempotency_key="same-key",
-            body_hash=body_hash,
-            expires_at=expires_at,
-        ),
-    )
-    second = await store.acquire(
-        request=IdempotencyAcquireRequest(
-            principal_id=principal_b,
-            operation="upload.create",
-            idempotency_key="same-key",
-            body_hash=body_hash,
-            expires_at=expires_at,
-        ),
-    )
-
-    assert isinstance(first, Acquired), "Expected value to have the required type"
-    assert isinstance(second, Acquired), "Expected value to have the required type"
     assert first.record_id != second.record_id, "Expected values to differ"
     assert len(store.records) == 2, "Expected values to match"
 
@@ -273,15 +249,7 @@ async def test_claim_release_follows_cancellation_policy(
 ) -> None:
     """Property: failures release the claim unless cancellation is not opted in."""
     store = _InMemoryIdempotencyStore()
-    request = IdempotencyAcquireRequest(
-        principal_id="principal",
-        operation="upload.create",
-        idempotency_key="release-policy-key",
-        body_hash="body-a",
-        expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=1),
-    )
-    outcome = await store.acquire(request=request)
-    assert isinstance(outcome, Acquired), outcome
+    outcome = await _acquire(store, body_hash="body-a", key="release-policy-key")
 
     async def failing_work() -> IdempotentResponse:  # ruff: ignore[unused-async] - raises before any await.
         """Raise the sampled exception before any side effect."""
@@ -299,7 +267,9 @@ async def test_claim_release_follows_cancellation_policy(
             ),
         )
 
-    retry = await store.acquire(request=request)
+    retry = await store.acquire(
+        request=_request(body_hash="body-a", key="release-policy-key")
+    )
     if error_type is asyncio.CancelledError and not fail_on_cancellation:
         assert isinstance(retry, InFlight), retry
     else:

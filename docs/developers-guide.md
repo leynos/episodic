@@ -1852,6 +1852,10 @@ increments `source_intake_idempotency_release_total` and emits
 `reason` (`cancelled` or `failed`) and `transition=in_flight_to_released`;
 neither the idempotency key, body nor principal is logged or labelled.
 
+`require_ingestion_job_owner` in `episodic/api/source_intake_support.py` treats
+a job outside the authenticated principal as not found, so ownership failures
+do not reveal that a job exists.
+
 The following error codes are reserved for the source-intake implementation:
 
 | Error code                 | HTTP status | Meaning                                                       |
@@ -1922,7 +1926,11 @@ Until the automated purge worker lands, operators can recover stale upload and
 idempotency state manually. Stale `uploads` rows in `pending` or `failed` state
 identify blobs that can be deleted through the configured object-store adapter.
 Expired idempotency rows can be purged with a bounded SQL delete against
-`idempotency_records.expires_at`.
+`idempotency_records.expires_at`. Retries after a cancellation delivered beyond
+a committed command can leave duplicate completed uploads, ingestion jobs, or
+source attachments. Those rows are independently addressable; delete the
+surplus row and any object-store blob through the adapter, keeping the newest
+attempt as authoritative.
 
 ### Source-intake storage runtime
 

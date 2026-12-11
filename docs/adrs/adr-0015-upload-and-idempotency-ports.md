@@ -224,6 +224,29 @@ Structured log levels are fixed as follows:
   fixtures belong to later roadmap items. The intake slice has no inference
   call and does not need a mock inference service.
 
+## Addendum: cancellation release (2026-12-11)
+
+Roadmap item `4.3.1` originally left an acquired idempotency record in flight
+until its expiry when the request's work raised or was cancelled. The
+source-intake routes now opt in to releasing the claim when work is cancelled,
+so a client can retry immediately with the same key and body.
+
+`IdempotencyPolicy.fail_on_cancellation` (default false) is the opt-in. The
+source-intake `POST` routes set it; routes whose repeated write would be unsafe
+keep the default. Releasing a claim increments
+`source_intake_idempotency_release_total` and emits an INFO
+`source_intake_idempotency_claim_released` event with operation, record id,
+reason, and the `in_flight_to_released` transition.
+
+This slice does not add natural-key deduplication to the source-intake
+commands. A cancellation delivered after a command has committed can therefore
+let the retry create a duplicate upload, ingestion job, or source attachment.
+The intake contract is at-least-once at that boundary: duplicates are
+independently addressable and recovered by the operational cleanup procedure in
+the developers' guide, which treats the newest attempt as authoritative. Adding
+command-level deduplication requires new natural keys and migrations and is
+deferred to a separate change.
+
 ## References
 
 ADR 009 defines the source-to-script REST slice.[^1] ADR 014 defines the
