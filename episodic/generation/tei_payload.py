@@ -43,7 +43,8 @@ def _format_type_error_message(
 ) -> str:
     """Build a consistent type mismatch message for payload validators."""
     qualifier = f"{prefix} " if prefix else ""
-    return f"{qualifier}{field_name} must be a {expected_type}."
+    article = "an" if expected_type == "object" else "a"
+    return f"{qualifier}{field_name} must be {article} {expected_type}."
 
 
 def require_mapping(
