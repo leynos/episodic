@@ -865,6 +865,8 @@ Required environment:
   `EPISODIC_CELERY_CPU_CONCURRENCY` controls CPU worker concurrency. The
   runtime only applies the documented defaults when these variables are unset,
   so set them explicitly when tuning worker counts.
+- `EPISODIC_LOG_LEVEL` selects the worker process log level and defaults to
+  `INFO`. The worker configures logging before emitting its startup diagnostics.
 
 Optional interpreter-pool flags:
 

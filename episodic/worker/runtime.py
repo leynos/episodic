@@ -12,7 +12,8 @@ so that startup failures carry enough diagnostic information to identify the
 offending task name or workload classification.
 
 :func:`create_celery_app_from_env` is the Celery runtime entrypoint; it
-chains :func:`load_runtime_config` and :func:`create_celery_app`.
+configures the logging port, then chains :func:`load_runtime_config` and
+:func:`create_celery_app`.
 """
 
 import collections.abc as cabc  # ruff: ignore[typing-only-standard-library-import]  # This type remains available at runtime for annotation introspection.
@@ -25,7 +26,13 @@ from urllib.parse import urlparse
 
 from celery import Celery
 
-from episodic.logging import get_logger, log_event, log_exception, log_info
+from episodic.logging import (
+    configure_logging,
+    get_logger,
+    log_event,
+    log_exception,
+    log_info,
+)
 
 from .tasks import SCAFFOLD_TASK_WORKLOADS, WorkerDependencies, register_scaffold_tasks
 from .topology import DEFAULT_WORKER_TOPOLOGY, WorkerTopology
@@ -340,5 +347,16 @@ def _build_task_routes(
 
 
 def create_celery_app_from_env() -> Celery:
-    """Build the Celery worker scaffold from environment configuration."""
+    """Build the Celery worker scaffold from environment configuration.
+
+    The logging port is configured from ``EPISODIC_LOG_LEVEL`` first, because
+    femtologging starts with no handlers and would otherwise drop the startup
+    diagnostics emitted while the application is built.
+
+    Returns
+    -------
+    Celery
+        Configured worker application built from the process environment.
+    """
+    configure_logging(os.environ.get("EPISODIC_LOG_LEVEL"))
     return create_celery_app(load_runtime_config())

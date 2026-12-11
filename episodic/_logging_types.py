@@ -1,8 +1,40 @@
 """Private protocols and dispatch support used by the logging port."""
 
 import annotationlib
+import dataclasses as dc
+import enum
 import inspect
 import typing as typ
+
+
+class LogLevel(enum.StrEnum):
+    """Supported log levels for femtologging.
+
+    Attributes
+    ----------
+    TRACE : str
+        Verbose trace-level logging.
+    DEBUG : str
+        Debug-level logging.
+    INFO : str
+        Informational logging.
+    WARN : str
+        Warning logging (deprecated alias of WARNING).
+    WARNING : str
+        Warning logging.
+    ERROR : str
+        Error logging.
+    CRITICAL : str
+        Critical error logging.
+    """
+
+    TRACE = "TRACE"
+    DEBUG = "DEBUG"
+    INFO = "INFO"
+    WARN = "WARN"
+    WARNING = "WARNING"
+    ERROR = "ERROR"
+    CRITICAL = "CRITICAL"
 
 
 class _SupportsConvenienceLog(typ.Protocol):
@@ -109,3 +141,56 @@ def _method_rejects_logging_call(
     except TypeError:
         return True
     return False
+
+
+class _SupportsLogMethod(typ.Protocol):
+    """Protocol for loggers exposing the stdlib-style `log` entry point."""
+
+    def log(
+        self,
+        level: int | LogLevel,
+        message: str,
+        /,
+        *,
+        exc_info: object | None = None,
+        stack_info: bool = False,
+    ) -> None:
+        """Emit a log record at the given numeric or LogLevel level."""
+
+
+class _SettableLevelLogger(typ.Protocol):
+    """Protocol for backend loggers exposing a level setter."""
+
+    def set_level(self, level: str) -> None:
+        """Set the logger's minimum level."""
+
+
+@dc.dataclass(slots=True)
+class _NamedLoggerRegistry:
+    """Track port-owned loggers so configuration reaches every named logger.
+
+    femtologging's ``basicConfig`` configures the root logger, but named
+    loggers keep their default ``INFO`` level. Without this registry a
+    configured ``DEBUG`` level would never admit records emitted through a
+    ``LoggerHandle`` or the module-level event logger.
+    """
+
+    level: str | None = None
+    loggers: list[object] = dc.field(default_factory=list)
+
+    def register(self, logger: object) -> None:
+        """Track one backend logger and apply an already configured level."""
+        if any(existing is logger for existing in self.loggers):
+            return
+        self.loggers.append(logger)
+        if self.level is not None:
+            typ.cast("_SettableLevelLogger", logger).set_level(self.level)
+
+    def configure(self, level: str) -> None:
+        """Apply ``level`` to every tracked backend logger."""
+        self.level = level
+        for logger in self.loggers:
+            typ.cast("_SettableLevelLogger", logger).set_level(level)
+
+
+_named_loggers = _NamedLoggerRegistry()

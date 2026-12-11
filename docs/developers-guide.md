@@ -984,6 +984,9 @@ Required environment:
   default pool choices (`gevent` and `prefork` respectively).
 - `EPISODIC_CELERY_IO_CONCURRENCY` and `EPISODIC_CELERY_CPU_CONCURRENCY`
   override the default worker-profile concurrency values.
+- `EPISODIC_LOG_LEVEL` selects the worker process log level and defaults to
+  `INFO`. The worker entrypoint configures the logging port before emitting its
+  startup diagnostics.
 - `EPISODIC_CELERY_ALWAYS_EAGER=true` is for tests and local contract checks
   only, not for deployed workers.
 
@@ -1002,9 +1005,11 @@ Optional interpreter-pool flags:
 
 Worker startup emits `worker.startup` at INFO with the configured worker pools,
 concurrency limits, and the broker scheme, host, and port. It omits broker
-credentials, virtual hosts, and URL parameters. Enable DEBUG to see
-`worker.routes_materialized` with the time spent building the routes in
-milliseconds.
+credentials, virtual hosts, and URL parameters. After route construction
+succeeds, `worker.routes_materialized` records the route-table build time in
+milliseconds at DEBUG. `configure_logging` applies the configured level to the
+port's named loggers, so setting `EPISODIC_LOG_LEVEL=DEBUG` makes that record
+observable.
 
 Queue contract:
 
@@ -3866,12 +3871,12 @@ registry starts empty, so a sink writing through `get_logger` delivers nothing
 until the process calls `configure_logging`. `episodic.cli.entrypoint`
 therefore configures logging as part of choosing its production sinks, and
 `tests/test_qa_cli_telemetry_delivery.py` runs the entry point in a fresh
-interpreter to prove the records arrive before the process exits. The same
-backend does not filter records by the configured level, so a command that must
-stay quiet above `INFO` declines the sinks itself instead of relying on the
-level. Keep that pair together: a new adapter that logs through femtologging
-needs a configuration seam and an end-to-end delivery test, not only a unit
-test of the adapter.
+interpreter to prove the records arrive before the process exits. The port
+applies the configured level to its named loggers, so records below that level
+are filtered; a command that must stay quiet above `INFO` still declines the
+sinks itself rather than relying on level filtering alone. Keep that pair
+together: a new adapter that logs through femtologging needs a configuration
+seam and an end-to-end delivery test, not only a unit test of the adapter.
 
 The wrappers fall back to the backend's generic `log` method when a level
 method is absent. If a DEBUG call raises `TypeError` and signature inspection
