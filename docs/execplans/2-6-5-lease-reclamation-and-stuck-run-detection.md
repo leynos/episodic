@@ -65,8 +65,7 @@ Existing behaviour is preserved except where stated. The stored failure message
 changes from "Generation lease expired; failed manually." to a statement that
 is true of an automatic failure. One new failure category,
 `launcher.execution_timeout`, appears when a worker stops its own run. Start-up
-now rejects a configuration whose provider timeouts cannot fit inside the
-lease.
+now rejects a configuration whose provider timeouts cannot fit inside the lease.
 
 ## Constraints
 
@@ -135,8 +134,8 @@ git diff --numstat "$BASE" -- docs charts/episodic/README.md \
 - **Ambiguity:** an unsettled choice would change observable behaviour.
 
 The basis for these numbers is in `Context and orientation`. Deliver as two
-stacked pull requests: `EP-M0` to `EP-M2` (leases that mean something, and
-safe reclamation), then `EP-M3` to `EP-M5` (detection, command, schedule, and
+stacked pull requests: `EP-M0` to `EP-M2` (leases that mean something, and safe
+reclamation), then `EP-M3` to `EP-M5` (detection, command, schedule, and
 documents). Each is coherent on its own.
 
 ## Risks
@@ -146,8 +145,8 @@ documents). Each is coherent on its own.
   requests deploy in order; the chart defaults to disabled and to observe-only;
   the runbook requires an observation period after the rollout completes.
 - Risk: cancellation at the deadline is slow or swallowed. A design-review
-  probe showed a database call against a paused server taking eleven seconds
-  to unwind, and an evaluator adapter can swallow a cancellation and return.
+  probe showed a database call against a paused server taking eleven seconds to
+  unwind, and an evaluator adapter can swallow a cancellation and return.
   Severity: medium. Likelihood: low. Mitigation: the deadline bounds when
   cancellation is _requested_; the 60-second margin absorbs the unwinding;
   beyond that, the row lock, terminal guard, and claim token refuse the late
@@ -163,8 +162,8 @@ documents). Each is coherent on its own.
 - Risk: no alerting backend exists in this repository, so a named owner may
   still not be paged. Severity: high. Likelihood: medium. Mitigation: deliver
   the alert conditions as a written contract with queries, a Job that fails
-  visibly, and an explicit open item against the infrastructure design. `REQ-owner`
-  is recorded as partly discharged until routing exists. See D10.
+  visibly, and an explicit open item against the infrastructure design.
+  `REQ-owner` is recorded as partly discharged until routing exists. See D10.
 - Risk: the structured metrics sink is silent above `INFO`. Severity: medium.
   Likelihood: medium. Mitigation: the authoritative report is a line of JSON on
   standard output, independent of log level; the command defaults to `INFO`.
@@ -209,9 +208,9 @@ documents). Each is coherent on its own.
   execution is a precondition of scheduling (D3).
 - Observation: lease renewal, the first draft's answer to that, is unsafe as
   drafted. Evidence: a reviewer's probe on PostgreSQL 17 forced a renewal to
-  overlap a run's final transaction; in 12 of 40 trials a run that had
-  committed `succeeded` was then reported as a lost lease, because the renewal
-  waited on the row lock and found the run terminal. Impact: D3 was replaced.
+  overlap a run's final transaction; in 12 of 40 trials a run that had committed
+  `succeeded` was then reported as a lost lease, because the renewal waited on
+  the row lock and found the run terminal. Impact: D3 was replaced.
 - Observation: the only non-reclaimable stuck state that production code can
   produce today is `pending`. Evidence: no production caller writes `paused` or
   creates a review checkpoint (2.6.3 added responses only), and every execution
@@ -238,98 +237,89 @@ documents). Each is coherent on its own.
 ## Decision log
 
 - D1. Decision: build on the claim token, run session, and real-PostgreSQL
-  harness that 4.4.1 delivered.
-  Rationale: all three are on `main` as of 2026-12-02. The token already
-  fences terminal writes, so this plan adds no second fencing mechanism.
-  Date/Author: 2026-11-25, planning agent; updated 2026-12-11.
+  harness that 4.4.1 delivered. Rationale: all three are on `main` as of
+  2026-12-02. The token already fences terminal writes, so this plan adds no
+  second fencing mechanism. Date/Author: 2026-11-25, planning agent; updated
+  2026-12-11.
 - D2. Decision: schedule with a Kubernetes `CronJob` that runs a one-shot
-  command every five minutes.
-  Rationale: it adds no dependency, runs with only the database credential,
-  gives the operator the same command by hand, and produces failures that
-  Kubernetes already reports. The strongest alternative is an asyncio loop in
-  the API process. With one replica it would work, and at-most-once (D5) makes
-  duplicates harmless. It was rejected because it needs start-up and shutdown
-  lifecycle code, runs once per replica and per server worker, cannot be run by
-  hand, and is silent when the API is down. Celery beat was rejected because
-  neither a worker nor a broker is deployed and beat itself requires exactly
-  one scheduler. `pg_cron` was rejected because it moves domain transitions
-  into SQL. The sweep is an application service, so a Celery task can call it
-  unchanged once Celery owns execution.
-  Date/Author: 2026-11-25, planning agent.
+  command every five minutes. Rationale: it adds no dependency, runs with only
+  the database credential, gives the operator the same command by hand, and
+  produces failures that Kubernetes already reports. The strongest alternative
+  is an asyncio loop in the API process. With one replica it would work, and
+  at-most-once (D5) makes duplicates harmless. It was rejected because it needs
+  start-up and shutdown lifecycle code, runs once per replica and per server
+  worker, cannot be run by hand, and is silent when the API is down. Celery
+  beat was rejected because neither a worker nor a broker is deployed and beat
+  itself requires exactly one scheduler. `pg_cron` was rejected because it
+  moves domain transitions into SQL. The sweep is an application service, so a
+  Celery task can call it unchanged once Celery owns execution. Date/Author:
+  2026-11-25, planning agent.
 - D3. Decision: bound each run by a hard execution deadline derived from its
-  lease; do not renew leases.
-  Rationale: the deadline is `lease - margin`, enforced with `asyncio.timeout`
-  around the run. The first draft chose renewal for faster crash detection.
-  Review falsified it three ways: a renewal can race the run's own terminal
-  commit (see `Surprises`); a hung run with a live event loop would renew for
-  ever and hold one of four execution slots; and a database outage shorter
-  than today's lease would cancel paid provider work that needs no database.
-  A fixed deadline has none of these faults and needs no new port. Its cost is
-  detection time of about one lease, and that a deployment with long provider
-  timeouts must lengthen the lease. Renewal can be added later, with an
-  absolute cap, if iterative redrafting (4.4.3) makes one lease too coarse.
-  Date/Author: 2026-12-11, planning agent, from design review.
+  lease; do not renew leases. Rationale: the deadline is `lease - margin`,
+  enforced with `asyncio.timeout` around the run. The first draft chose renewal
+  for faster crash detection. Review falsified it three ways: a renewal can
+  race the run's own terminal commit (see `Surprises`); a hung run with a live
+  event loop would renew for ever and hold one of four execution slots; and a
+  database outage shorter than today's lease would cancel paid provider work
+  that needs no database. A fixed deadline has none of these faults and needs
+  no new port. Its cost is detection time of about one lease, and that a
+  deployment with long provider timeouts must lengthen the lease. Renewal can
+  be added later, with an absolute cap, if iterative redrafting (4.4.3) makes
+  one lease too coarse. Date/Author: 2026-12-11, planning agent, from design
+  review.
 - D4. Decision: add `SKIP LOCKED` to the candidate query.
   Rationale: a run row locked by somebody else is either being worked on or
   being reclaimed already; both mean "not mine". 2.6.2 omitted the clause
   because py-pglite could not demonstrate it. The 4.4.1 harness can, and probe
   B did. Plain `FOR UPDATE` with `lock_timeout` was rejected: one locked row
   aborts the batch, and because selection is oldest-first the same row aborts
-  every later batch too.
-  Date/Author: 2026-11-25, planning agent.
+  every later batch too. Date/Author: 2026-11-25, planning agent.
 - D5. Decision: at-most-once is a property of the database effect, not of the
-  schedule.
-  Rationale: Kubernetes documents that a CronJob may start two Jobs or none and
-  asks that Jobs be idempotent. The guarantee therefore rests on one
-  transaction per batch, the row lock, the `running` predicate that PostgreSQL
-  re-evaluates on the locked row version, and the terminal guard. No advisory
-  lock or leader election is added; neither could strengthen a per-row
-  guarantee that already holds.
-  Date/Author: 2026-11-25, planning agent.
+  schedule. Rationale: Kubernetes documents that a CronJob may start two Jobs
+  or none and asks that Jobs be idempotent. The guarantee therefore rests on
+  one transaction per batch, the row lock, the `running` predicate that
+  PostgreSQL re-evaluates on the locked row version, and the terminal guard. No
+  advisory lock or leader election is added; neither could strengthen a per-row
+  guarantee that already holds. Date/Author: 2026-11-25, planning agent.
 - D6. Decision: automatic detection reports and never mutates.
   Rationale: an expired lease is proof under the stated axioms. Age is only
-  suspicion. Failing an old pending run automatically could destroy work that
-  a queue, a re-offer, or a later claim would still perform. A human may decide
-  otherwise, one run at a time (D12).
-  Date/Author: 2026-11-25, planning agent.
+  suspicion. Failing an old pending run automatically could destroy work that a
+  queue, a re-offer, or a later claim would still perform. A human may decide
+  otherwise, one run at a time (D12). Date/Author: 2026-11-25, planning agent.
 - D7. Decision: read liveness through a new, separate port.
   Rationale: `GenerationRunPort` already composes four sub-ports. Reporting is
   a query with its own shape (run, oldest open checkpoint, database time) and
   no place in a unit of work. Adding it to the composite would oblige the
-  in-memory adapter to fake a join.
-  Date/Author: 2026-11-25, planning agent.
+  in-memory adapter to fake a join. Date/Author: 2026-11-25, planning agent.
 - D8. Decision: read all non-terminal runs, bounded and oldest first, and
-  classify them in Python.
-  Rationale: the set is small, the rule stays in one pure function, and there
-  is no SQL prefilter whose completeness would need its own proof. The reader
-  also returns the total count, so truncation cannot hide newer stuck runs.
-  Date/Author: 2026-11-25, planning agent.
+  classify them in Python. Rationale: the set is small, the rule stays in one
+  pure function, and there is no SQL prefilter whose completeness would need
+  its own proof. The reader also returns the total count, so truncation cannot
+  hide newer stuck runs. Date/Author: 2026-11-25, planning agent.
 - D9. Decision: do not isolate candidates with savepoints.
   Rationale: the first draft did. Review showed that rows which fail to load
   raise before any savepoint, that swallowing `RunAlreadyTerminal` under the
   lock would hide a broken invariant, and that no poison row has ever been
   observed. A failing batch now fails the sweep visibly. Revisit only on
-  evidence.
-  Date/Author: 2026-12-11, planning agent, from design review.
+  evidence. Date/Author: 2026-12-11, planning agent, from design review.
 - D10. Decision: name the operational owner in deployment configuration and
-  make the chart refuse to render the schedule without one.
-  Rationale: the roadmap requires an owner. A paragraph in a guide can be true
-  of nobody; a required value cannot be forgotten. The role is "generation-run
-  recovery owner". The value is free text (a team, rota, or address), rendered
-  as an annotation and printed in every report. Who that is, and how alerts
-  reach them, is the deploying environment's to settle.
-  Date/Author: 2026-11-25, planning agent. Requires user confirmation.
+  make the chart refuse to render the schedule without one. Rationale: the
+  roadmap requires an owner. A paragraph in a guide can be true of nobody; a
+  required value cannot be forgotten. The role is "generation-run recovery
+  owner". The value is free text (a team, rota, or address), rendered as an
+  annotation and printed in every report. Who that is, and how alerts reach
+  them, is the deploying environment's to settle. Date/Author: 2026-11-25,
+  planning agent. Requires user confirmation.
 - D11. Decision: findings do not change the exit status.
   Rationale: exit status reports whether the sweep ran. If findings failed the
   Job, a single long human review would raise a permanent alarm and hide a
-  genuine outage.
-  Date/Author: 2026-11-25, planning agent.
+  genuine outage. Date/Author: 2026-11-25, planning agent.
 - D12. Decision: give the owner a command that fails one abandoned pending run.
   Rationale: review found that the runbook pointed at SQL that does not exist;
   the documented manual procedure requires a `running` row. A command that
   reuses the launcher's own claim-then-fail transaction is smaller and safer
-  than new handwritten SQL, and it leaves an event.
-  Date/Author: 2026-12-11, planning agent, from design review.
+  than new handwritten SQL, and it leaves an event. Date/Author: 2026-12-11,
+  planning agent, from design review.
 
 ## Outcomes & retrospective
 
@@ -371,8 +361,7 @@ which takes `FOR UPDATE` on the run row and raises `RunAlreadyTerminal` if the
 run has ended. A terminal status update must also carry the stored
 `claim_token`, or `require_terminal_claim` raises `RunClaimMismatch`. Together
 these are the _fence_: a worker that wakes after reclamation is refused, and
-because its script write shares that transaction, the script is rolled back
-too.
+because its script write shares that transaction, the script is rolled back too.
 
 ### Reclamation as it stands
 
@@ -403,9 +392,9 @@ connection; fixtures are in `tests/fixtures/database.py`.
 `tests/canonical_storage/_postgres_claim_race_support.py` runs two-connection
 tests when `EPISODIC_TEST_POSTGRES_DSN` names a disposable server whose
 database name ends in `_test`, and skips otherwise.
-`tests/steps/vidaimock_harness.py` starts Vidai Mock, an offline OpenAI-compatible
-server, with `--isolated`; local runs need `vidaimock` 0.2.8 or newer.
-pytest-timeout is 180 seconds. Lease helpers are in
+`tests/steps/vidaimock_harness.py` starts Vidai Mock, an offline
+OpenAI-compatible server, with `--isolated`; local runs need `vidaimock` 0.2.8
+or newer. pytest-timeout is 180 seconds. Lease helpers are in
 `tests/canonical_storage/_generation_run_lease_support.py`.
 
 Other gates that bite: `interrogate` (docstring coverage at 100%), Skylos
@@ -415,11 +404,11 @@ nose duplication gate, and Hecate.
 ### Headroom
 
 Current line counts: `launcher_claim.py` 396, `launcher.py` 363,
-`launcher_persistence.py` 361, `launcher_scheduling.py` 350,
-`api/runtime.py` 350, `generation_run_ports.py` 344, `api/runtime_config.py`
-330, `launcher_runtime_views.py` 310,
-`storage/generation_run_lease_reclamation.py` 289. New behaviour must live in
-new modules; `launcher.py` can take the few lines that wrap the graph run.
+`launcher_persistence.py` 361, `launcher_scheduling.py` 350, `api/runtime.py`
+350, `generation_run_ports.py` 344, `api/runtime_config.py` 330,
+`launcher_runtime_views.py` 310, `storage/generation_run_lease_reclamation.py`
+289. New behaviour must live in new modules; `launcher.py` can take the few
+lines that wrap the graph run.
 
 ### Budget survey
 
@@ -707,14 +696,15 @@ Trace: scenarios 1 and 2 to `REQ-once`; 3 to `GAP-unbounded`; 4 and 5 to
 
 ### `EP-M0` feasibility probes
 
-Answer two questions with scratch code in a new directory under `/tmp`, run
-with `python -I` and deleted afterwards. Record the transcripts in
+Answer two questions with scratch code in a new directory under `/tmp`, run with
+`python -I` and deleted afterwards. Record the transcripts in
 `Artefacts and notes`.
 
-1. Wrap `ContentGenerationGraph.run` (`episodic/orchestration/content_generation.py`)
-   with fake step ports in `asyncio.timeout(0.05)` while a step sleeps. Expect
-   `TimeoutError` at the wrapper, with the graph task and node tasks drained.
-   Repeat with an external `task.cancel()`; expect `CancelledError`.
+1. Wrap `ContentGenerationGraph.run`
+   (`episodic/orchestration/content_generation.py`) with fake step ports in
+   `asyncio.timeout(0.05)` while a step sleeps. Expect `TimeoutError` at the
+   wrapper, with the graph task and node tasks drained. Repeat with an external
+   `task.cancel()`; expect `CancelledError`.
 2. Start a py-pglite server as the fixtures do, then run a child Python process
    that connects to it and queries. Expect either success or a clear failure.
    Also emit one femtologging record from a child process that exits at once,
@@ -733,9 +723,9 @@ tests first, marked `@pytest.mark.xfail(strict=True)`.
 Add `episodic/generation/launcher_deadline.py` with `LeaseSettings`,
 `GenerationExecutionTimeoutError`, and `run_within_lease`. The last awaits a
 coroutine inside `asyncio.timeout(settings.execution_seconds)`. It converts a
-caught `TimeoutError` to `GenerationExecutionTimeoutError` only when the
-scope reports `expired()`; any other exception, including `CancelledError`,
-passes through untouched.
+caught `TimeoutError` to `GenerationExecutionTimeoutError` only when the scope
+reports `expired()`; any other exception, including `CancelledError`, passes
+through untouched.
 
 In `_execute_run`, wrap only the `content_graph.run(...)` call. The existing
 `except Exception` branch then records the failure with the session's claim.
@@ -784,17 +774,17 @@ Add `episodic/canonical/generation_run_liveness.py`, a pure module, and
 `episodic/canonical/generation_run_liveness_ports.py`. Table 2 gives the rule;
 the first matching row wins, and "at least" is inclusive.
 
-| Order | Condition                                              | Verdict                    | Default    |
-| ----- | ------------------------------------------------------ | -------------------------- | ---------- |
-| 1     | `pending`, created at least this long ago              | stuck: `pending_unclaimed` | 4 hours    |
-| 2     | `pending`                                              | healthy                    |            |
-| 3     | open checkpoint, oldest opened at least this long ago  | stuck: `review_overdue`    | 72 hours   |
-| 4     | open checkpoint                                        | healthy                    |            |
-| 5     | no lease (including `paused`), at least this long      | stuck: `unleased`          | 15 minutes |
-| 6     | no lease                                               | healthy                    |            |
-| 7     | lease expired at least this long ago                   | stuck: `lease_unreclaimed` | 15 minutes |
-| 8     | lease expired                                          | reclaimable                |            |
-| 9     | lease live                                             | healthy                    |            |
+| Order | Condition                                             | Verdict                    | Default    |
+| ----- | ----------------------------------------------------- | -------------------------- | ---------- |
+| 1     | `pending`, created at least this long ago             | stuck: `pending_unclaimed` | 4 hours    |
+| 2     | `pending`                                             | healthy                    |            |
+| 3     | open checkpoint, oldest opened at least this long ago | stuck: `review_overdue`    | 72 hours   |
+| 4     | open checkpoint                                       | healthy                    |            |
+| 5     | no lease (including `paused`), at least this long     | stuck: `unleased`          | 15 minutes |
+| 6     | no lease                                              | healthy                    |            |
+| 7     | lease expired at least this long ago                  | stuck: `lease_unreclaimed` | 15 minutes |
+| 8     | lease expired                                         | reclaimable                |            |
+| 9     | lease live                                            | healthy                    |            |
 
 _Table 2: Liveness rule for non-terminal runs._
 
@@ -802,15 +792,15 @@ Row 5 measures from `started_at`, falling back to `updated_at` and then
 `created_at` when a field is null. The pending default is four hours because
 sixteen waiting runs behind four slots can legitimately wait for four full
 leases, which is one hour by default and over two with the local preview's
-lease; four hours leaves headroom. Roadmap item 2.6.6 will replace row 3's
-age threshold with the checkpoint's own deadline. A terminal observation
-raises `ValueError`.
+lease; four hours leaves headroom. Roadmap item 2.6.6 will replace row 3's age
+threshold with the checkpoint's own deadline. A terminal observation raises
+`ValueError`.
 
-Implement the reader in
-`episodic/canonical/storage/generation_run_liveness.py` over a session factory.
-One read-only transaction selects non-terminal runs by `(created_at, id)` with
-a correlated subquery for the oldest open checkpoint, limited to the bound,
-plus the total count of non-terminal runs and the database's `now()`.
+Implement the reader in `episodic/canonical/storage/generation_run_liveness.py`
+over a session factory. One read-only transaction selects non-terminal runs by
+`(created_at, id)` with a correlated subquery for the oldest open checkpoint,
+limited to the bound, plus the total count of non-terminal runs and the
+database's `now()`.
 
 Add `episodic/generation/run_recovery.py` with `RunRecoveryService`:
 
@@ -821,18 +811,18 @@ Add `episodic/generation/run_recovery.py` with `RunRecoveryService`:
   batch comes back empty or `max_batches` is reached. It never treats a short
   batch as proof of exhaustion; the next tick continues. Metrics are recorded
   after each commit, so a crash loses a metric and never double-counts. If
-  reclamation raises, the report built so far is still emitted before the
-  error propagates.
+  reclamation raises, the report built so far is still emitted before the error
+  propagates.
 - `fail_pending_run(run_id, minimum_age)` claims the run without a lease,
-  appends `run.failed`, and applies the terminal status with the claim's
-  token, in one transaction, as `GenerationRunClaimer.claim_for_failure`
-  already does. It refuses a run that is not `pending` or is younger than
-  `minimum_age`. The category is `operator.abandoned`.
+  appends `run.failed`, and applies the terminal status with the claim's token,
+  in one transaction, as `GenerationRunClaimer.claim_for_failure` already does.
+  It refuses a run that is not `pending` or is younger than `minimum_age`. The
+  category is `operator.abandoned`.
 
-Extract `_normalize_database_urls` and its helpers from `episodic/api/runtime.py`
-to `episodic/canonical/storage/database_url.py` in a separate refactoring
-commit first, so that two composition roots share it. Update the two imports in
-`tests/test_env_runtime_wiring.py`.
+Extract `_normalize_database_urls` and its helpers from
+`episodic/api/runtime.py` to `episodic/canonical/storage/database_url.py` in a
+separate refactoring commit first, so that two composition roots share it.
+Update the two imports in `tests/test_env_runtime_wiring.py`.
 
 Add the package `episodic/maintenance` with `run_recovery.py`, a composition
 root built with Cyclopts, and the console script `episodic-run-recovery`:
@@ -846,8 +836,8 @@ It reads `DATABASE_URL`, `EPISODIC_LOG_LEVEL` (default `INFO`), and
 needs no provider or authorization secret. The whole sweep runs inside
 `asyncio.timeout(120)`. It prints exactly one line of JSON to standard output
 and exits 0 when the action completed, 1 when it failed, and 2 when arguments
-or settings are invalid. Failures print `{"schema": 1, "outcome": "error",
-"error_type": ...}` and never a credential.
+or settings are invalid. Failures print
+`{"schema": 1, "outcome": "error", "error_type": …}` and never a credential.
 
 Register every new module in its Hecate group, following the explicit map in
 `tests/test_production_hecate_cost_config.py`: the liveness modules in
@@ -955,8 +945,8 @@ skill and record the answers in `Progress`.
 ## Concrete steps
 
 Work from the repository root. Run gates one at a time, through the scrutineer
-agent where possible, and keep logs. Enable `pipefail` so that `tee` cannot hide
-a failure.
+agent where possible, and keep logs. Enable `pipefail` so that `tee` cannot
+hide a failure.
 
 ```bash
 set -o pipefail
