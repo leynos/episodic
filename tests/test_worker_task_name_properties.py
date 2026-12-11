@@ -14,6 +14,9 @@ from episodic.worker.topology import (
 )
 
 _TASK_NAME = re.compile(r"[^.\s]+(?:\.[^.\s]+)+")
+# The bare characters() alphabet includes surrogate code points; the default
+# text() alphabet excludes them because they are invalid UTF-8.
+_ANY_TEXT = st.text(st.characters())
 _VALID_PARTS = st.text(st.characters(exclude_characters="."), min_size=1).filter(
     lambda part: not any(map(str.isspace, part))
 )
@@ -28,7 +31,7 @@ def _is_valid_task_name(name: str) -> bool:
     return True
 
 
-@given(st.text())
+@given(_ANY_TEXT)
 def test_task_name_acceptance_matches_dotted_name_grammar(name: str) -> None:
     """Validate arbitrary Unicode against the dotted-name grammar."""
     if _TASK_NAME.fullmatch(name) is None:
@@ -44,6 +47,16 @@ def test_task_name_accepts_generated_dotted_names(parts: list[str]) -> None:
     _validate_task_name(".".join(parts))
 
 
+@given(st.lists(_VALID_PARTS, min_size=2))
+def test_task_routes_accept_generated_dotted_names(parts: list[str]) -> None:
+    """Route deliberately constructed valid dotted names every run."""
+    name = ".".join(parts)
+    routes = DEFAULT_WORKER_TOPOLOGY.task_routes({name: WorkloadClass.IO_BOUND})
+    assert set(routes) == {name}, (
+        f"task routes should contain the generated name {name!r}"
+    )
+
+
 @given(st.none() | st.booleans() | st.integers() | st.binary())
 def test_task_name_rejects_non_strings(value: object) -> None:
     """Reject non-string values before applying string operations."""
@@ -51,7 +64,7 @@ def test_task_name_rejects_non_strings(value: object) -> None:
         _validate_task_name(typ.cast("str", value))
 
 
-@given(st.text())
+@given(_ANY_TEXT)
 def test_task_routes_accept_exactly_validated_task_names(name: str) -> None:
     """Route a task name exactly when the task-name validator accepts it."""
     task_workloads = {name: WorkloadClass.IO_BOUND}
