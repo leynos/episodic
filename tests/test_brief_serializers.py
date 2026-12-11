@@ -26,7 +26,8 @@ from tests.snapshot_redaction import redact_snapshot_uuids
 if typ.TYPE_CHECKING:
     from syrupy.assertion import SnapshotAssertion
 
-_FIXED_TIMESTAMP = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+_FIXED_CREATED_AT = dt.datetime(2025, 12, 31, tzinfo=dt.UTC)
+_FIXED_UPDATED_AT = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
 
 
 class TestSerializeProfileForBrief:
@@ -34,7 +35,7 @@ class TestSerializeProfileForBrief:
 
     def test_it_includes_all_expected_keys(self, snapshot: SnapshotAssertion) -> None:
         """Pin the complete profile brief payload."""
-        now = _FIXED_TIMESTAMP
+        updated_at = _FIXED_UPDATED_AT
         profile = SeriesProfile(
             id=uuid.UUID(int=1),
             slug="test-series",
@@ -42,8 +43,8 @@ class TestSerializeProfileForBrief:
             description="A test series",
             configuration={"tone": "casual"},
             guardrails={"max_length": 100},
-            created_at=now,
-            updated_at=now,
+            created_at=_FIXED_CREATED_AT,
+            updated_at=updated_at,
         )
 
         result = _serialize_profile_for_brief(profile, 3)
@@ -61,8 +62,8 @@ class TestSerializeProfileForBrief:
             "expected guardrails to match profile.guardrails"
         )
         assert result["revision"] == 3, "expected revision to match input revision"
-        assert result["updated_at"] == now.isoformat(), (
-            "expected updated_at to match now.isoformat()"
+        assert result["updated_at"] == updated_at.isoformat(), (
+            "expected updated_at to match updated_at.isoformat()"
         )
         typ.assert_type(result, JsonMapping)
         assert redact_snapshot_uuids(result) == snapshot, (
@@ -75,7 +76,7 @@ class TestSerializeTemplateForBrief:
 
     def test_it_includes_all_expected_keys(self, snapshot: SnapshotAssertion) -> None:
         """Pin the complete template brief payload."""
-        now = _FIXED_TIMESTAMP
+        updated_at = _FIXED_UPDATED_AT
         series_id = uuid.UUID(int=1)
         template = EpisodeTemplate(
             id=uuid.UUID(int=2),
@@ -85,8 +86,8 @@ class TestSerializeTemplateForBrief:
             description="A test template",
             structure={"segments": ["intro", "body"]},
             guardrails={"style": "formal"},
-            created_at=now,
-            updated_at=now,
+            created_at=_FIXED_CREATED_AT,
+            updated_at=updated_at,
         )
 
         result = _serialize_template_for_brief(template, 1)
@@ -109,8 +110,8 @@ class TestSerializeTemplateForBrief:
             "expected guardrails to match template.guardrails"
         )
         assert result["revision"] == 1, "expected revision to match input revision"
-        assert result["updated_at"] == now.isoformat(), (
-            "expected updated_at to match now.isoformat()"
+        assert result["updated_at"] == updated_at.isoformat(), (
+            "expected updated_at to match updated_at.isoformat()"
         )
         typ.assert_type(result, JsonMapping)
         assert redact_snapshot_uuids(result) == snapshot, (
@@ -241,7 +242,7 @@ class TestSerializeReferenceDocumentForBrief:
         self, snapshot: SnapshotAssertion
     ) -> None:
         """Pin the complete reference document brief payload."""
-        now = _FIXED_TIMESTAMP
+        now = _FIXED_UPDATED_AT
         doc_id = uuid.UUID(int=1)
         series_id = uuid.UUID(int=2)
         revision_id = uuid.UUID(int=3)
