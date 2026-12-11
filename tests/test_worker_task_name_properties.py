@@ -7,12 +7,25 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from episodic.worker.topology import _validate_task_name
+from episodic.worker.topology import (
+    DEFAULT_WORKER_TOPOLOGY,
+    WorkloadClass,
+    _validate_task_name,
+)
 
 _TASK_NAME = re.compile(r"[^.\s]+(?:\.[^.\s]+)+")
 _VALID_PARTS = st.text(st.characters(exclude_characters="."), min_size=1).filter(
     lambda part: not any(map(str.isspace, part))
 )
+
+
+def _is_valid_task_name(name: str) -> bool:
+    """Return whether the production validator accepts a task name."""
+    try:
+        _validate_task_name(name)
+    except ValueError:
+        return False
+    return True
 
 
 @given(st.text())
@@ -36,3 +49,17 @@ def test_task_name_rejects_non_strings(value: object) -> None:
     """Reject non-string values before applying string operations."""
     with pytest.raises(TypeError, match="non-empty dotted names"):
         _validate_task_name(typ.cast("str", value))
+
+
+@given(st.text())
+def test_task_routes_accept_exactly_validated_task_names(name: str) -> None:
+    """Route a task name exactly when the task-name validator accepts it."""
+    task_workloads = {name: WorkloadClass.IO_BOUND}
+    if _is_valid_task_name(name):
+        routes = DEFAULT_WORKER_TOPOLOGY.task_routes(task_workloads)
+        assert set(routes) == {name}, (
+            f"task routes should contain the validated name {name!r}"
+        )
+    else:
+        with pytest.raises(ValueError, match="non-empty dotted names"):
+            DEFAULT_WORKER_TOPOLOGY.task_routes(task_workloads)
