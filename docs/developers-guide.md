@@ -1836,9 +1836,21 @@ body returns `409 Conflict`.
 
 When source-intake work is cancelled, its acquired record is marked failed so
 the same key and body can acquire the claim again immediately. The route opts
-in with `fail_on_cancellation=True`, which is safe here because a repeated
-attempt leaves only recoverable state. Routes that cannot tolerate a retried
-write keep the default and leave the record in flight until it expires.
+in with `fail_on_cancellation=True`. Source-intake commands have no natural-key
+deduplication, so a retry can create a duplicate upload, ingestion job or
+source attachment; those rows are independently addressable and recovered by
+the operational cleanup paths described below. Routes whose repeated write
+would be unsafe keep the default and leave the record in flight until it
+expires.
+
+`IdempotencyPolicy` in `episodic/api/source_idempotency.py` groups the
+per-request cancellation and observability policy: `fail_on_cancellation`
+(default false), the route `operation`, and the injected `MetricsPort`.
+`run_idempotent` builds it from `IdempotencyContext`. Every claim release
+increments `source_intake_idempotency_release_total` and emits
+`source_intake_idempotency_claim_released` with `operation`, `record_id`,
+`reason` (`cancelled` or `failed`) and `transition=in_flight_to_released`;
+neither the idempotency key, body nor principal is logged or labelled.
 
 The following error codes are reserved for the source-intake implementation:
 

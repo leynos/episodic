@@ -52,14 +52,15 @@ class IdempotentResponse:
 class IdempotencyPolicy:
     """Cancellation and observability policy for acquired work.
 
-    ``fail_on_cancellation`` is set only by routes whose work can safely be
-    retried after cancellation: the write either deduplicates on its own
-    natural key or leaves only recoverable state. Releasing the key is
+    ``fail_on_cancellation`` is set only by routes whose work tolerates a
+    repeated attempt. A source-intake retry may create a duplicate upload,
+    ingestion job or source attachment; those rows are independently
+    addressable and recoverable by operational cleanup. Releasing the key is
     otherwise unsafe: a write that already committed could be repeated by a
     retry.
 
-    ``operation`` and ``metrics`` record releases on a bounded counter; an
-    opted-in cancellation release is also logged.
+    ``operation`` and ``metrics`` record releases on a bounded counter; every
+    release is also logged at INFO.
     """
 
     operation: str | None = None
@@ -261,14 +262,14 @@ def _record_claim_release(
         _IDEMPOTENCY_RELEASE_TOTAL,
         labels={"operation": operation or "unknown", "reason": reason},
     )
-    if reason == "cancelled":
-        log_info(
-            logger,
-            "source_intake_idempotency_claim_released "
-            "operation=%s record_id=%s transition=in_flight_to_released",
-            operation or "unknown",
-            record_id,
-        )
+    log_info(
+        logger,
+        "source_intake_idempotency_claim_released operation=%s record_id=%s "
+        "reason=%s transition=in_flight_to_released",
+        operation or "unknown",
+        record_id,
+        reason,
+    )
 
 
 def _build_idempotency_http_conflict(

@@ -59,30 +59,34 @@ class _RecordingMetrics:
         _ = (name, value, labels)
 
 
-def _cancel_once(
+def _fail_once(
     real: cabc.Callable[..., cabc.Awaitable[object]],
+    error_type: type[BaseException],
 ) -> cabc.Callable[..., cabc.Awaitable[object]]:
-    """Return a service stub that cancels on its first call, then delegates."""
-    has_cancelled = False
+    """Return a service stub that raises once, then delegates."""
+    has_failed = False
 
     async def wrapper(*args: object, **kwargs: object) -> object:
-        """Cancel once, then delegate to the real service."""
-        nonlocal has_cancelled
-        if not has_cancelled:
-            has_cancelled = True
-            raise asyncio.CancelledError
+        """Raise once, then delegate to the real service."""
+        nonlocal has_failed
+        if not has_failed:
+            has_failed = True
+            raise error_type("boom")
         return await real(*args, **kwargs)
 
     return wrapper
 
 
-def _cancel_first_service(name: str) -> cabc.Callable[..., cabc.Awaitable[object]]:
-    """Wrap one route service so its first call is cancelled."""
+def _fail_first_service(
+    name: str,
+    error_type: type[BaseException],
+) -> cabc.Callable[..., cabc.Awaitable[object]]:
+    """Wrap one route service so its first call raises *error_type*."""
     real = typ.cast(
         "cabc.Callable[..., cabc.Awaitable[object]]",
         getattr(source_intake_resources, name),
     )
-    return _cancel_once(real)
+    return _fail_once(real, error_type)
 
 
 def _remove_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,7 +126,7 @@ async def test_cancelled_upload_releases_claim_for_retry(
     monkeypatch.setattr(
         source_intake_resources,
         "register_upload",
-        _cancel_first_service("register_upload"),
+        _fail_first_service("register_upload", asyncio.CancelledError),
     )
     request = TextUploadRequest(key="cancel-upload-key", payload=b"hello\n")
     logger_name = "episodic.api.source_idempotency.cancellation_test"
@@ -153,6 +157,47 @@ async def test_cancelled_upload_releases_claim_for_retry(
 
 
 @pytest.mark.asyncio
+async def test_failed_upload_records_release_and_retries(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-cancellation failure releases its claim and the retry succeeds."""
+    metrics = _RecordingMetrics()
+    monkeypatch.setattr(
+        source_intake_resources,
+        "register_upload",
+        _fail_first_service("register_upload", RuntimeError),
+    )
+    request = TextUploadRequest(key="failed-upload-key", payload=b"hello\n")
+    logger_name = "episodic.api.source_idempotency.failed_test"
+    monkeypatch.setattr(
+        source_idempotency_module,
+        "logger",
+        get_logger(logger_name),
+    )
+
+    with collect_log_records(logger_name) as records:
+        async with source_intake_client(
+            session_factory, tmp_path, metrics=metrics
+        ) as client:
+            failed = await post_text_upload(client, request)
+            retry = await post_text_upload(client, request)
+
+    assert failed.status_code == 500, failed.text
+    assert retry.status_code == 201, retry.text
+    assert (
+        _RELEASE_COUNTER,
+        {"operation": "upload.create", "reason": "failed"},
+    ) in metrics.counters, metrics.counters
+    assert wait_for_message(
+        records,
+        "source_intake_idempotency_claim_released",
+        timeout_seconds=5.0,
+    ), records.messages
+
+
+@pytest.mark.asyncio
 async def test_cancelled_job_creation_releases_claim_for_retry(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
@@ -163,7 +208,7 @@ async def test_cancelled_job_creation_releases_claim_for_retry(
     monkeypatch.setattr(
         source_intake_resources,
         "create_ingestion_job",
-        _cancel_first_service("create_ingestion_job"),
+        _fail_first_service("create_ingestion_job", asyncio.CancelledError),
     )
     async with source_intake_client(
         session_factory, tmp_path, metrics=metrics
@@ -193,7 +238,7 @@ async def test_cancelled_source_attachment_releases_claim_for_retry(
     monkeypatch.setattr(
         source_intake_resources,
         "attach_source_to_ingestion_job",
-        _cancel_first_service("attach_source_to_ingestion_job"),
+        _fail_first_service("attach_source_to_ingestion_job", asyncio.CancelledError),
     )
     body = {
         "type": "source_uri",
@@ -236,7 +281,7 @@ async def test_cancelled_upload_keeps_claim_without_opt_in(
     monkeypatch.setattr(
         source_intake_resources,
         "register_upload",
-        _cancel_first_service("register_upload"),
+        _fail_first_service("register_upload", asyncio.CancelledError),
     )
     _remove_opt_in(monkeypatch)
     request = TextUploadRequest(key="keep-claim-key", payload=b"hello\n")
