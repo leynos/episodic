@@ -133,9 +133,11 @@ def test_route_build_failure_skips_timing_event(
         ("amqp://guest:guest@localhost:5672//", "amqp://localhost:5672"),
         ("amqp://localhost//", "amqp://localhost"),
         ("amqps://user:secret@host.example/private", "amqps://host.example"),
-        ("amqp://user:pa/ss@host.example:5672/vh", "amqp://"),
-        ("amqp://user:pa?ss@host.example:5672/vh", "amqp://"),
-        ("amqp://user:pa#ss@host.example:5672/vh", "amqp://"),
+        ("amqp://user:pa/ss@host.example:5672/vh", "<redacted>"),
+        ("amqp://user:pa?ss@host.example:5672/vh", "<redacted>"),
+        ("amqp://user:pa#ss@host.example:5672/vh", "<redacted>"),
+        ("amqp:user:s3cr3t@host.example", "<redacted>"),
+        ("amqp://a:s3cr3t@XYZ/@b", "<redacted>"),
         ("amqp://[::1]:5672//", "amqp://[::1]:5672"),
     ],
 )
@@ -180,7 +182,9 @@ def test_broker_endpoint_redaction_never_leaks_userinfo(broker_url: str) -> None
     assert _SECRET not in logged, f"The endpoint {logged!r} leaked a password"
     assert "?" not in logged, f"The endpoint {logged!r} must not contain a query"
     assert "#" not in logged, f"The endpoint {logged!r} must not contain a fragment"
-    assert logged.count("/") == 2, f"The endpoint {logged!r} must not contain a path"
+    assert logged == "<redacted>" or logged.count("/") == 2, (
+        f"The endpoint {logged!r} must be a marker or scheme and host only"
+    )
 
 
 @pytest.mark.parametrize("log_level", ["INFO", "DEBUG"])

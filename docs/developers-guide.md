@@ -965,6 +965,12 @@ The worker scaffold mirrors the Falcon composition-root pattern:
 - `episodic/worker/startup_logging.py` owns the broker endpoint redaction and
   the `worker.startup` diagnostic emission called by the composition root.
 
+`create_celery_app` accepts an injected `MonotonicClockPort` for route-build
+timing (defaulting to `PerfCounterClock`), and `create_celery_app_from_env`
+accepts an optional environment mapping. `startup_logging` exports
+`redacted_broker_endpoint()` and `log_worker_startup()`; ambiguous or malformed
+broker URLs are logged as `<redacted>`.
+
 Run the worker app locally with:
 
 ```shell
