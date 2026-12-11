@@ -19,6 +19,10 @@ class ShowNotesResponseFormatError(ValueError):
     """Raised when the LLM response cannot be parsed into ShowNotesResult."""
 
 
+class _InvalidShowNotesTimingError(ShowNotesResponseFormatError):
+    """Distinguish an invalid timestamp duration from an invalid response shape."""
+
+
 def _decode_object(value: object, field_name: str) -> dict[str, object]:
     """Decode a JSON value as a dictionary or raise a format error."""
     return require_mapping(
@@ -79,4 +83,4 @@ def _parse_entry(raw: dict[str, object]) -> ShowNotesEntry:
             tei_locator=tei_locator,
         )
     except ValueError as exc:
-        raise ShowNotesResponseFormatError(str(exc)) from exc
+        raise _InvalidShowNotesTimingError(str(exc)) from exc
