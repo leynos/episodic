@@ -1835,9 +1835,10 @@ hash. A repeated request with the same key and same canonical body replays the
 stored response. A repeated request with the same key and a different canonical
 body returns `409 Conflict`.
 
-When source-intake work is cancelled, its acquired record is marked failed so
-the same key and body can acquire the claim again immediately. The route opts
-in with `fail_on_cancellation=True`. Source-intake commands have no natural-key
+When source-intake work is cancelled, the server attempts to mark its acquired
+record failed; when that release succeeds, the same key and body can acquire
+the claim again immediately. The route opts in with
+`fail_on_cancellation=True`. Source-intake commands have no natural-key
 deduplication, so a retry can create a duplicate upload, ingestion job or
 source attachment; those rows are independently addressable and recovered by
 the operational cleanup paths described below. Routes whose repeated write

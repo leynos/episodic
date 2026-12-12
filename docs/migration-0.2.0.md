@@ -43,11 +43,15 @@ Any wrapper, container entry point, or local documentation that invokes
 ## Source-intake cancellation and failure retries
 
 A failed or cancelled `POST /v1/uploads`, `POST /v1/ingestion-jobs` or
-`POST /v1/ingestion-jobs/{job_id}/sources` request now releases its idempotency
-claim so the same key and body can be retried immediately. No client change is
-required. If the failure or cancellation arrived after the command committed,
-the retry can create a duplicate upload, ingestion job or source attachment;
-treat the newest attempt as authoritative and remove the surplus resource.
+`POST /v1/ingestion-jobs/{job_id}/sources` request now attempts to release its
+idempotency claim so the same key and body can be retried immediately. No
+client change is required. If the release write fails, or cancellation
+interrupts idempotency completion, the claim can remain in flight until it
+expires or an operator recovers it, and a retry may return
+`409 idempotency_in_progress`. If the failure or cancellation arrived after the
+command committed, the retry can create a duplicate upload, ingestion job or
+source attachment; treat the newest attempt as authoritative and remove the
+surplus resource.
 
 ## QA-gated generation
 

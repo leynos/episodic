@@ -33,9 +33,11 @@ that unit. `IdempotencyPolicy` carries only `fail_on_cancellation` (default
 false). Routes inject a `ClaimReleaseObserver` built from the dependencies
 metrics and the route operation, and `run_idempotent` groups both into an
 `IdempotentExecution`. The three source-intake `POST` routes set the opt-in. A
-cancelled or failed acquired claim is released, so the same key and body can
-retry immediately. Routes whose repeated write would be unsafe keep the default
-and leave the record in flight until it expires.
+cancelled or failed acquired claim is released; when the release succeeds, the
+same key and body can retry immediately. Routes whose repeated write would be
+unsafe keep the default and leave the record in flight until it expires. If the
+release write fails, the claim can remain in flight until expiry or operator
+recovery, and a retry then returns `409 idempotency_in_progress`.
 
 The source-intake commands have no natural-key deduplication. A cancellation
 delivered after a command committed can therefore let the retry create a
@@ -58,7 +60,8 @@ messages and tracebacks are never observed because they may chain request data.
 
 ### Positive
 
-- A cancelled source-intake request is retryable immediately.
+- A cancelled source-intake request is retryable immediately when its claim
+  release succeeds.
 - The opt-in is visible at each route.
 - Releases and release failures are bounded and diagnosable.
 
