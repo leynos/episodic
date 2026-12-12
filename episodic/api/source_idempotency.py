@@ -9,7 +9,11 @@ import typing as typ
 import falcon
 
 from episodic.api.errors import http_error, validation_error
-from episodic.api.idempotency_release import ClaimReleaseRecorder, release_claim
+from episodic.api.idempotency_release import (
+    ClaimReleaseObserver,
+    ClaimReleaseRecorder,
+    release_claim,
+)
 from episodic.canonical.idempotency import (
     Acquired,
     Conflict,
@@ -18,6 +22,7 @@ from episodic.canonical.idempotency import (
     Replay,
 )
 from episodic.json_canonicalization import canonical_json_bytes
+from episodic.observability import NoopMetrics
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -32,6 +37,7 @@ _IDEMPOTENCY_CONFLICT = "Idempotency key body mismatch."
 _IDEMPOTENCY_IN_FLIGHT = "Idempotent request is in flight."
 _SERIALISED_OUTCOME_MAX_BYTES = 64 * 1024
 _SERIALISED_OUTCOME_TOO_LARGE = "Idempotency outcome exceeds 64 KiB."
+_DEFAULT_RELEASE_RECORDER = ClaimReleaseObserver(NoopMetrics())
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -250,10 +256,10 @@ async def _release_and_observe(
     *,
     reason: str,
 ) -> None:
-    """Release the claim and report it to the injected recorder, if any."""
+    """Release the claim and report it through the injected or default recorder."""
     release = await release_claim(uow_factory, record_id)
-    if execution.recorder is not None:
-        execution.recorder.observe(record_id, reason=reason, release=release)
+    recorder = execution.recorder or _DEFAULT_RELEASE_RECORDER
+    recorder.observe(record_id, reason=reason, release=release)
 
 
 def _build_idempotency_http_conflict(

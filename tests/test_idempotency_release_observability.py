@@ -144,6 +144,48 @@ class _RecordingObserver:
 
 
 @pytest.mark.asyncio
+async def test_failed_release_without_recorder_is_still_logged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A route that injects no recorder still logs a failed release."""
+    store = InMemoryIdempotencyStore()
+    outcome = await acquire(store, body_hash="body-a", key="no-recorder-key")
+    logger_name = "episodic.api.idempotency_release.no_recorder_test"
+    monkeypatch.setattr(
+        idempotency_release_module,
+        "logger",
+        get_logger(logger_name),
+    )
+    monkeypatch.setattr(
+        idempotency_release_module,
+        "_fail_record",
+        _raise_release_failure,
+    )
+    factory = typ.cast("UowFactory", lambda: InMemoryUnitOfWork(store))
+
+    with (
+        collect_log_records(logger_name) as records,
+        pytest.raises(ValueError, match="work failed"),
+    ):
+        await _idempotent_response(
+            factory,
+            outcome,
+            _raise_work_failure,
+            IdempotentExecution(IdempotencyPolicy()),
+        )
+
+    messages = wait_for_message(
+        records,
+        "source_intake_idempotency_claim_release_failed",
+        timeout_seconds=5.0,
+    )
+    assert any(
+        "operation=unknown" in message and "error_type=RuntimeError" in message
+        for message in messages
+    ), messages
+
+
+@pytest.mark.asyncio
 async def test_injected_recorder_receives_release_outcomes() -> None:
     """An injected recorder observes a failed work release directly."""
     store = InMemoryIdempotencyStore()

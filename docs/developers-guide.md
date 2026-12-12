@@ -1864,7 +1864,10 @@ logs `source_intake_idempotency_claim_release_failed` at `ERROR` with
 propagates the original work error. Exception messages and tracebacks are never
 logged because they may chain request data. An idempotency completion error
 after successful acquired work can also leave the claim in flight; a retry then
-returns `409 idempotency_in_progress` until expiry or operator recovery.
+returns `409 idempotency_in_progress` until expiry or operator recovery. Routes
+that inject no recorder still observe releases through an inert default
+recorder with operation `unknown`; injected recorders add the route operation
+and metrics labels.
 
 `require_ingestion_job_owner` in `episodic/api/source_intake_support.py` treats
 a job outside the authenticated principal as not found, so ownership failures
