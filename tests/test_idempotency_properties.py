@@ -134,3 +134,34 @@ async def test_claim_release_follows_cancellation_policy(
         assert isinstance(retry, InFlight), retry
     else:
         assert isinstance(retry, Acquired), retry
+
+
+@pytest.mark.asyncio
+async def test_task_cancellation_releases_claim_for_retry() -> None:
+    """Cancelling the running task releases the claim for an immediate retry."""
+    store = InMemoryIdempotencyStore()
+    outcome = await acquire(store, body_hash="body-a", key="task-cancel-key")
+    started = asyncio.Event()
+
+    async def suspended_work() -> IdempotentResponse:
+        """Suspend the work until the task is cancelled."""
+        started.set()
+        await asyncio.Event().wait()
+        msg = "cancelled work must not return"
+        raise AssertionError(msg)
+
+    factory = typ.cast("UowFactory", lambda: InMemoryUnitOfWork(store))
+    execution = IdempotentExecution(IdempotencyPolicy(fail_on_cancellation=True))
+    task = asyncio.create_task(
+        _idempotent_response(factory, outcome, suspended_work, execution)
+    )
+    await started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    retry = await store.acquire(
+        request=request(body_hash="body-a", key="task-cancel-key")
+    )
+    assert isinstance(retry, Acquired), retry
