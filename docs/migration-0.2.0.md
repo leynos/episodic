@@ -18,7 +18,7 @@ episode TEI.
 | ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
 | Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                                                      |
 | Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                   |
-| Review if called   | Source-intake API  | Retries after cancellation may duplicate a resource; treat the newest attempt as authoritative.                            |
+| Review if called   | Source-intake API  | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.               |
 | Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. |
 | Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                            |
 
@@ -40,14 +40,14 @@ Any wrapper, container entry point, or local documentation that invokes
 `stilyagi` must invoke `episodic` instead. The distribution name and the
 `episodic` import path are unchanged.
 
-## Source-intake cancellation retries
+## Source-intake cancellation and failure retries
 
-A cancelled `POST /v1/uploads`, `POST /v1/ingestion-jobs` or
+A failed or cancelled `POST /v1/uploads`, `POST /v1/ingestion-jobs` or
 `POST /v1/ingestion-jobs/{job_id}/sources` request now releases its idempotency
 claim so the same key and body can be retried immediately. No client change is
-required. If cancellation arrived after the command committed, the retry can
-create a duplicate upload, ingestion job or source attachment; treat the newest
-attempt as authoritative and remove the surplus resource.
+required. If the failure or cancellation arrived after the command committed,
+the retry can create a duplicate upload, ingestion job or source attachment;
+treat the newest attempt as authoritative and remove the surplus resource.
 
 ## QA-gated generation
 

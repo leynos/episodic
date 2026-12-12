@@ -41,13 +41,13 @@ async def _raise_release_failure(  # ruff: ignore[unused-async] - raises before 
 ) -> None:
     """Fail the release write with a message that must never be logged."""
     _ = (uow_factory, record_id)
-    msg = "release failed secret-token"
+    msg = "release failed release-secret"
     raise RuntimeError(msg)
 
 
 async def _raise_work_failure() -> IdempotentResponse:  # ruff: ignore[unused-async] - raises before any await.
     """Raise a work error that must survive the release failure."""
-    msg = "work failed"
+    msg = "work failed work-secret"
     raise ValueError(msg)
 
 
@@ -70,7 +70,8 @@ def _assert_release_failure_observed(
     matching = [
         (index, message)
         for index, message in enumerate(records.messages)
-        if "operation=upload.create" in message
+        if "source_intake_idempotency_claim_release_failed" in message
+        and "operation=upload.create" in message
         and f"record_id={record_id}" in message
         and "reason=failed" in message
         and "outcome=release_failed" in message
@@ -80,8 +81,10 @@ def _assert_release_failure_observed(
     assert all(records.levels[index].upper() == "ERROR" for index, _ in matching), (
         records.levels
     )
-    assert "secret-token" not in " ".join(records.messages), records.messages
-    assert "Traceback" not in " ".join(records.messages), records.messages
+    observed = repr(records.records)
+    assert "release-secret" not in observed, observed
+    assert "work-secret" not in observed, observed
+    assert "Traceback" not in observed, observed
 
 
 @pytest.mark.asyncio
