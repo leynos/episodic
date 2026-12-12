@@ -1842,8 +1842,9 @@ the claim again immediately. The route opts in with
 deduplication, so a retry can create a duplicate upload, ingestion job or
 source attachment; those rows are independently addressable and recovered by
 the operational cleanup paths described below. Routes whose repeated write
-would be unsafe keep the default and leave the record in flight until it
-expires.
+would be unsafe keep the default, so cancellation does not release the claim;
+an ordinary work failure still releases it, so such a route must tolerate a
+retry after either outcome.
 
 Claim-release persistence and observability live in
 `episodic/api/idempotency_release.py`; the idempotency adapter in
@@ -1941,11 +1942,12 @@ Until the automated purge worker lands, operators can recover stale upload and
 idempotency state manually. Stale `uploads` rows in `pending` or `failed` state
 identify blobs that can be deleted through the configured object-store adapter.
 Expired idempotency rows can be purged with a bounded SQL delete against
-`idempotency_records.expires_at`. Retries after a cancellation delivered beyond
-a committed command can leave duplicate completed uploads, ingestion jobs, or
-source attachments. Those rows are independently addressable; delete the
-surplus row and any object-store blob through the adapter, keeping the newest
-attempt as authoritative.
+`idempotency_records.expires_at`. Retries after a cancellation or ordinary
+failure delivered beyond a committed command can leave duplicate completed
+uploads, ingestion jobs, or source attachments. Those rows are independently
+addressable; delete the surplus row with a bounded SQL delete against `uploads`,
+`ingestion_jobs` or `ingestion_job_sources`, delete any object-store blob
+through the adapter, and keep the newest attempt as authoritative.
 
 ### Source-intake storage runtime
 

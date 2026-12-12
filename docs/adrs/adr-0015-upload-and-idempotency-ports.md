@@ -233,12 +233,15 @@ Structured log levels are fixed as follows:
 ### Cancellation release (2026-12-11)
 
 Amended by [ADR-0034](adr-0034-source-intake-cancellation-claim-release.md).
-The source-intake routes opt in to `IdempotencyPolicy.fail_on_cancellation`, so
-a cancelled or failed acquired claim is released and the same key and body can
-retry immediately. Source-intake commands have no natural-key deduplication, so
-a retry after a committed cancellation can create a duplicate resource; the
-intake contract is at-least-once at that boundary. ADR-0034 records the full
-decision, the release counter and events, and the duplicate-cleanup trade-off.
+The source-intake routes opt in to `IdempotencyPolicy.fail_on_cancellation`,
+which controls cancellation release only; an ordinary work failure releases the
+claim under the default policy as well. When the release succeeds, the same key
+and body can retry immediately; if the release write fails, the claim can
+remain in flight and a retry may return `409 idempotency_in_progress`.
+Source-intake commands have no natural-key deduplication, so a retry after a
+committed write can create a duplicate resource; the intake contract is
+at-least-once at that boundary. ADR-0034 records the full decision, the release
+counter and events, and the duplicate-cleanup trade-off.
 
 ## References
 

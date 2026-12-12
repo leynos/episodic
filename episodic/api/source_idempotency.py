@@ -48,12 +48,12 @@ class IdempotentResponse:
 class IdempotencyPolicy:
     """Cancellation policy for acquired work.
 
-    ``fail_on_cancellation`` is set only by routes whose work tolerates a
-    repeated attempt. A source-intake retry may create a duplicate upload,
-    ingestion job or source attachment; those rows are independently
-    addressable and recoverable by operational cleanup. Releasing the key is
-    otherwise unsafe: a write that already committed could be repeated by a
-    retry.
+    ``fail_on_cancellation`` controls only whether cancellation releases the
+    acquired claim. An ordinary work failure releases the claim under the
+    default policy as well, so a route whose repeated write is unsafe must
+    tolerate a retry after either outcome. A source-intake retry may create a
+    duplicate upload, ingestion job or source attachment; those rows are
+    independently addressable and recoverable by operational cleanup.
     """
 
     fail_on_cancellation: bool = False

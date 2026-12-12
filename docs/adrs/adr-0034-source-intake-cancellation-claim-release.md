@@ -32,22 +32,25 @@ Release persistence and observability live in
 that unit. `IdempotencyPolicy` carries only `fail_on_cancellation` (default
 false). Routes inject a `ClaimReleaseObserver` built from the dependencies
 metrics and the route operation, and `run_idempotent` groups both into an
-`IdempotentExecution`. The three source-intake `POST` routes set the opt-in. A
-cancelled or failed acquired claim is released; when the release succeeds, the
-same key and body can retry immediately. Routes whose repeated write would be
-unsafe keep the default and leave the record in flight until it expires. If the
-release write fails, the claim can remain in flight until expiry or operator
-recovery, and a retry then returns `409 idempotency_in_progress`. An
-idempotency completion error after successful work has the same outcome even
-though the work committed.
+`IdempotentExecution`. The three source-intake `POST` routes set the opt-in.
+The opt-in controls cancellation release only: an ordinary work failure
+releases the claim under the default policy as well. When the release succeeds,
+the same key and body can retry immediately. Routes whose repeated write would
+be unsafe keep the default, so cancellation does not release the claim; an
+ordinary failure still releases it, so such a route must also tolerate a retry
+after an ordinary failure. If the release write fails, the claim can remain in
+flight until expiry or operator recovery, and a retry then returns
+`409 idempotency_in_progress`. An idempotency completion error after successful
+work has the same outcome even though the work committed.
 
-The source-intake commands have no natural-key deduplication. A cancellation
-delivered after a command committed can therefore let the retry create a
-duplicate upload, ingestion job or source attachment. The contract is
-at-least-once at that boundary: duplicates are independently addressable and
-recovered by the operational cleanup procedure in the developers' guide, which
-treats the newest attempt as authoritative. Command-level deduplication needs
-new natural keys and migrations and is deferred to a separate change.
+The source-intake commands have no natural-key deduplication. A cancellation or
+ordinary failure delivered after a command committed can therefore let the
+retry create a duplicate upload, ingestion job or source attachment. The
+contract is at-least-once at that boundary: duplicates are independently
+addressable and recovered by the operational cleanup procedure in the
+developers' guide, which treats the newest attempt as authoritative.
+Command-level deduplication needs new natural keys and migrations and is
+deferred to a separate change.
 
 Every release increments `source_intake_idempotency_release_total` with
 `operation` and `reason` (`cancelled` or `failed`) and emits
