@@ -120,7 +120,18 @@ The implemented endpoints are `POST /v1/uploads`, `POST /v1/ingestion-jobs`,
 `Idempotency-Key`; the server scopes that key by the authenticated principal
 from authorization. Repeated requests from the same principal with the same key
 and canonical body replay the stored response. Reusing the same key with a
-different canonical body returns `409 Conflict`. The resumable
+different canonical body returns `409 Conflict`. If a `POST /v1/uploads`,
+`POST /v1/ingestion-jobs` or `POST /v1/ingestion-jobs/{job_id}/sources` request
+has acquired work that fails or is cancelled, the server attempts to release
+its idempotency claim so the same key and body can be retried immediately. If
+the release write itself fails, or cancellation interrupts idempotency
+completion, the claim can remain in flight until it expires or an operator
+recovers it, and a retry may return `409 idempotency_in_progress`. An
+idempotency completion error after successful work can also leave the claim in
+flight even though the work committed; the same recovery applies. A failure or
+cancellation delivered after the command committed can let a retry create a
+duplicate upload, ingestion job or source attachment; treat the newest attempt
+as authoritative and remove the surplus resource. The resumable
 `POST /v1/uploads/init` flow remains a future extension for an object-store
 adapter that can use pre-signed upload URLs.
 

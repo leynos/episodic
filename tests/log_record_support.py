@@ -19,15 +19,22 @@ class RecordCollector:
     def __init__(self) -> None:
         """Start with no records."""
         self.messages: list[str] = []
+        self.levels: list[str] = []
+        self.records: list[dict[str, object]] = []
 
     def handle(self, logger_name: str, level: str, message: str) -> None:
-        """Accept the basic handler protocol and keep the message."""
-        _ = (logger_name, level)
+        """Accept the basic handler protocol and keep every field."""
         self.messages.append(message)
+        self.levels.append(level)
+        self.records.append({"logger": logger_name, "level": level, "message": message})
 
     def handle_record(self, record: dict[str, object]) -> None:
-        """Keep the formatted message from a structured record."""
+        """Keep the complete structured record."""
+        self.records.append(dict(record))
         self.messages.append(str(record.get("message", "")))
+        level = record.get("level")
+        if level is not None:
+            self.levels.append(str(level))
 
     def flush(self) -> bool:  # ruff: ignore[no-self-use]  # Handler protocol method.
         """Report that nothing is buffered."""

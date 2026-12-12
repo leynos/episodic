@@ -12,6 +12,7 @@ from episodic.api.helpers import (
     parse_uuid,
     require_payload_dict,
 )
+from episodic.api.idempotency_release import ClaimReleaseObserver
 from episodic.api.serializers import (
     serialize_ingestion_job,
     serialize_ingestion_job_source,
@@ -30,16 +31,14 @@ from episodic.api.source_intake_support import (
     json_body_hash,
     parse_optional_payload_uuid,
     parse_upload_form,
+    require_ingestion_job_owner,
     require_str,
 )
-from episodic.canonical.domain import IngestionJob, IngestionJobListFilters, IntakeState
+from episodic.canonical.domain import IngestionJobListFilters, IntakeState
 from episodic.canonical.idempotency_service import (
     multipart_request_hash,
 )
-from episodic.canonical.source_intake_errors import (
-    IngestionJobNotFoundError,
-    UploadNotFoundError,
-)
+from episodic.canonical.source_intake_errors import UploadNotFoundError
 from episodic.canonical.source_intake_service import (
     CreateIngestionJobRequest,
     SourceIntakeError,
@@ -52,9 +51,11 @@ from episodic.canonical.source_intake_service import (
     list_ingestion_jobs,
     register_upload,
 )
+from episodic.observability import NoopMetrics
 
 if typ.TYPE_CHECKING:
     from episodic.api.types import UowFactory
+    from episodic.observability import MetricsPort
 
 _UPLOAD_OPERATION = "upload.create"
 _INGESTION_JOB_OPERATION = "ingestion_job.create"
@@ -133,6 +134,8 @@ class UploadsResource:
                 req=req,
                 operation=_UPLOAD_OPERATION,
                 body_hash=body_hash,
+                fail_on_cancellation=True,
+                recorder=ClaimReleaseObserver(self._config.metrics, _UPLOAD_OPERATION),
             ),
             work=work,
         )
@@ -169,9 +172,15 @@ class UploadResource:
 class IngestionJobsResource:
     """Handle ingestion-job collection endpoints."""
 
-    def __init__(self, uow_factory: UowFactory) -> None:
-        """Store the unit-of-work factory used for each request."""
+    def __init__(
+        self,
+        uow_factory: UowFactory,
+        *,
+        metrics: MetricsPort | None = None,
+    ) -> None:
+        """Store the unit-of-work factory and release metrics sink."""
         self._uow_factory = uow_factory
+        self._metrics = NoopMetrics() if metrics is None else metrics
 
     async def on_post(self, req: falcon.Request, resp: falcon.Response) -> None:
         """Create one intake-stage ingestion job."""
@@ -215,6 +224,8 @@ class IngestionJobsResource:
                 req=req,
                 operation=_INGESTION_JOB_OPERATION,
                 body_hash=body_hash,
+                fail_on_cancellation=True,
+                recorder=ClaimReleaseObserver(self._metrics, _INGESTION_JOB_OPERATION),
             ),
             work=work,
         )
@@ -263,7 +274,7 @@ class IngestionJobResource:
         async with self._uow_factory() as uow:
             try:
                 job = await get_ingestion_job_status(uow, parsed_job_id)
-                _require_ingestion_job_owner(job, principal_id(req))
+                require_ingestion_job_owner(job, principal_id(req))
             except SourceIntakeError as exc:
                 raise map_source_intake_error(
                     exc,
@@ -281,9 +292,15 @@ class IngestionJobResource:
 class IngestionJobSourcesResource:
     """Handle source attachments for an ingestion job."""
 
-    def __init__(self, uow_factory: UowFactory) -> None:
-        """Store the unit-of-work factory used for each request."""
+    def __init__(
+        self,
+        uow_factory: UowFactory,
+        *,
+        metrics: MetricsPort | None = None,
+    ) -> None:
+        """Store the unit-of-work factory and release metrics sink."""
         self._uow_factory = uow_factory
+        self._metrics = NoopMetrics() if metrics is None else metrics
 
     async def on_post(
         self,
@@ -302,7 +319,7 @@ class IngestionJobSourcesResource:
             async with self._uow_factory() as uow:
                 try:
                     job = await get_ingestion_job_status(uow, parsed_job_id)
-                    _require_ingestion_job_owner(job, principal_id(req))
+                    require_ingestion_job_owner(job, principal_id(req))
                     source = await attach_source_to_ingestion_job(uow, attach_request)
                 except SourceIntakeError as exc:
                     raise map_source_intake_error(
@@ -319,6 +336,10 @@ class IngestionJobSourcesResource:
                 req=req,
                 operation=_INGESTION_SOURCE_OPERATION,
                 body_hash=body_hash,
+                fail_on_cancellation=True,
+                recorder=ClaimReleaseObserver(
+                    self._metrics, _INGESTION_SOURCE_OPERATION
+                ),
             ),
             work=work,
         )
@@ -336,7 +357,7 @@ class IngestionJobSourcesResource:
         async with self._uow_factory() as uow:
             try:
                 job = await get_ingestion_job_status(uow, parsed_job_id)
-                _require_ingestion_job_owner(job, principal_id(req))
+                require_ingestion_job_owner(job, principal_id(req))
                 page = await list_ingestion_job_sources(
                     uow,
                     parsed_job_id,
@@ -353,16 +374,6 @@ class IngestionJobSourcesResource:
             "total": page.total,
         }
         resp.status = falcon.HTTP_200
-
-
-def _require_ingestion_job_owner(
-    job: IngestionJob,
-    principal: str | None,
-) -> None:
-    """Hide ingestion jobs that do not belong to the authenticated principal."""
-    if principal is not None and job.owner_principal_id == principal:
-        return
-    raise IngestionJobNotFoundError(str(job.id))
 
 
 def _require_upload_owner(

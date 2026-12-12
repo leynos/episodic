@@ -22,6 +22,7 @@ Accepted design decisions relevant to current implementation work:
 - [`adr-0014-hexagonal-architecture-enforcement.md`](adrs/adr-0014-hexagonal-architecture-enforcement.md)
 - [`adr-0031-generation-run-port-split.md`](adrs/adr-0031-generation-run-port-split.md)
 - [`adr-0015-upload-and-idempotency-ports.md`](adrs/adr-0015-upload-and-idempotency-ports.md)
+- [`adr-0034-source-intake-cancellation-claim-release.md`](adrs/adr-0034-source-intake-cancellation-claim-release.md)
 - [`adr-0017-no-qa-generation-run-execution-and-tei-persistence.md`][adr-017]
 - [`episodic-podcast-generation-system-design.md`](episodic-podcast-generation-system-design.md)
 
@@ -1834,6 +1835,44 @@ hash. A repeated request with the same key and same canonical body replays the
 stored response. A repeated request with the same key and a different canonical
 body returns `409 Conflict`.
 
+When source-intake work is cancelled, the server attempts to mark its acquired
+record failed; when that release succeeds, the same key and body can acquire
+the claim again immediately. The route opts in with
+`fail_on_cancellation=True`. Source-intake commands have no natural-key
+deduplication, so a retry can create a duplicate upload, ingestion job or
+source attachment; those rows are independently addressable and recovered by
+the operational cleanup paths described below. Routes whose repeated write
+would be unsafe keep the default, so cancellation does not release the claim;
+an ordinary work failure still releases it, so such a route must tolerate a
+retry after either outcome.
+
+Claim-release persistence and observability live in
+`episodic/api/idempotency_release.py`; the idempotency adapter in
+`episodic/api/source_idempotency.py` delegates to that unit.
+`IdempotencyPolicy` in `episodic/api/source_idempotency.py` carries only the
+`fail_on_cancellation` opt-in (default false). Routes inject a
+`ClaimReleaseObserver` built from the dependencies metrics and the route
+operation; `run_idempotent` groups the policy and recorder into an
+`IdempotentExecution`. Every claim release increments
+`source_intake_idempotency_release_total` and emits
+`source_intake_idempotency_claim_released` with `operation`, `record_id`,
+`reason` (`cancelled` or `failed`) and `transition=in_flight_to_released`;
+neither the idempotency key, body nor principal is logged or labelled. A failed
+release write increments the same counter with `reason="release_failed"` and
+logs `source_intake_idempotency_claim_release_failed` at `ERROR` with
+`outcome=release_failed` and `error_type` (the exception class only), then
+propagates the original work error. Exception messages and tracebacks are never
+logged because they may chain request data. An idempotency completion error
+after successful acquired work can also leave the claim in flight; a retry then
+returns `409 idempotency_in_progress` until expiry or operator recovery. Routes
+that inject no recorder still observe releases through an inert default
+recorder with operation `unknown`; injected recorders add the route operation
+and metrics labels.
+
+`require_ingestion_job_owner` in `episodic/api/source_intake_support.py` treats
+a job outside the authenticated principal as not found, so ownership failures
+do not reveal that a job exists.
+
 The following error codes are reserved for the source-intake implementation:
 
 | Error code                 | HTTP status | Meaning                                                       |
@@ -1869,6 +1908,8 @@ Required metrics are:
 - `source_intake_object_store_operations_total`
 - `source_intake_object_store_operation_duration_seconds`
 - `source_intake_idempotency_outcomes_total`
+- `source_intake_idempotency_release_total` (labels: operation, reason;
+  reason includes `cancelled`, `failed`, and `release_failed`)
 - `source_intake_orphan_uploads_total`
 - `source_intake_stuck_idempotency_records_total`
 - `source_intake_stream_errors_total`
@@ -1881,13 +1922,15 @@ use the same bounded vocabulary as metrics.
 Use log levels consistently:
 
 - `INFO` for successful upload registration, idempotency replay, ingestion-job
-  creation, source attachment, and ready-for-generation transitions.
+  creation, source attachment, ready-for-generation transitions, and release of
+  an acquired claim after failure or opted-in cancellation.
 - `WARN` for client-correctable validation failures, idempotency conflicts,
   in-flight duplicate requests, hash or size mismatches, and recovery sweeps
   that find orphan uploads or stale idempotency records.
 - `ERROR` for object-store failures, database transaction failures, accepted
-  request stream failures, and idempotency completion failures that may make a
-  committed side effect non-replayable.
+  request stream failures, failed claim releases that can leave a record in
+  flight, and idempotency completion failures that may make a committed side
+  effect non-replayable.
 
 Production alerting must page when upload errors exceed 5 percent of requests
 over 15 minutes after excluding expected client rejections, when object-store
@@ -1902,7 +1945,12 @@ Until the automated purge worker lands, operators can recover stale upload and
 idempotency state manually. Stale `uploads` rows in `pending` or `failed` state
 identify blobs that can be deleted through the configured object-store adapter.
 Expired idempotency rows can be purged with a bounded SQL delete against
-`idempotency_records.expires_at`.
+`idempotency_records.expires_at`. Retries after a cancellation or ordinary
+failure delivered beyond a committed command can leave duplicate completed
+uploads, ingestion jobs, or source attachments. Those rows are independently
+addressable; delete the surplus row with a bounded SQL delete against `uploads`,
+`ingestion_jobs` or `ingestion_job_sources`, delete any object-store blob
+through the adapter, and keep the newest attempt as authoritative.
 
 ### Source-intake storage runtime
 

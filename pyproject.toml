@@ -583,6 +583,14 @@ full_name = [
 reason = "notify_committed_failure is called by GenerationRunFailurePersistence.record_failure; Skylos does not follow calls made from a class entrypoint."
 
 [[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic.api.idempotency_release.ClaimReleaseObserver.observe",
+    "episodic.api.idempotency_release.ClaimReleaseObserver._observe_failure",
+]
+reason = "ClaimReleaseObserver is injected as a ClaimReleaseRecorder, and _release_and_observe calls observe on every claim release; observe delegates failed releases to _observe_failure. Skylos does not follow calls made through a protocol-typed seam."
+
+[[tool.skylos.dead_code.entrypoints]]
 type = "parameter"
 full_name = [
     "episodic.api.app._ShutdownHooksMiddleware.process_shutdown.scope",
@@ -1451,6 +1459,9 @@ reason = "The graph node and checkpoint files import shared orchestration types.
 [[tool.duplication_gate.allow]]
 members = ["episodic/orchestration/prometheus.py::__init__", "episodic/orchestration/prometheus.py::_observe", "episodic/orchestration/prometheus.py::_render_lines"]
 reason = "Registration, measurement and exposition each traverse the bounded metric family and sample maps for a distinct operation."
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/source_intake_support.py", "episodic/api/source_idempotency.py"]
+reason = "The shared span is a standard adapter import preamble (errors, canonicalization and observability) in two unrelated units; import lists cannot be factored into a helper."
 [tool.hecate]
 root_packages = ["episodic"]
 default_rule_id = "ARCH001"
