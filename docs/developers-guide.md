@@ -1861,7 +1861,9 @@ release write increments the same counter with `reason="release_failed"` and
 logs `source_intake_idempotency_claim_release_failed` at `ERROR` with
 `outcome=release_failed` and `error_type` (the exception class only), then
 propagates the original work error. Exception messages and tracebacks are never
-logged because they may chain request data.
+logged because they may chain request data. An idempotency completion error
+after successful acquired work can also leave the claim in flight; a retry then
+returns `409 idempotency_in_progress` until expiry or operator recovery.
 
 `require_ingestion_job_owner` in `episodic/api/source_intake_support.py` treats
 a job outside the authenticated principal as not found, so ownership failures

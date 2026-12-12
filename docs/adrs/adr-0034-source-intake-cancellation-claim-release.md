@@ -37,7 +37,9 @@ cancelled or failed acquired claim is released; when the release succeeds, the
 same key and body can retry immediately. Routes whose repeated write would be
 unsafe keep the default and leave the record in flight until it expires. If the
 release write fails, the claim can remain in flight until expiry or operator
-recovery, and a retry then returns `409 idempotency_in_progress`.
+recovery, and a retry then returns `409 idempotency_in_progress`. An
+idempotency completion error after successful work has the same outcome even
+though the work committed.
 
 The source-intake commands have no natural-key deduplication. A cancellation
 delivered after a command committed can therefore let the retry create a
