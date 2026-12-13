@@ -167,12 +167,15 @@ def list_sources(
     list_attached_sources(context, session_factory, tmp_path)
 
 
-@then("the ingestion job is ready for generation")
+@then(
+    "polling shows the ingestion job move from awaiting sources to ready for generation"
+)
 def assert_job_ready(context: SourceIntakeContext) -> None:
-    """Verify the source attachment transitioned the intake state."""
+    """Verify the pending poll hint and its removal after the first attachment."""
     assert context.upload is not None, "source-intake flow must create an upload"
     assert context.job is not None, "source-intake flow must create an ingestion job"
     assert context.source is not None, "source-intake flow must attach a source"
+    assert context.awaiting_status is not None, "the first poll must return job status"
     assert context.status is not None, "source-intake flow must return job status"
     assert context.job["intake_state"] == "awaiting_sources", (
         "new ingestion job must await sources"
@@ -182,6 +185,27 @@ def assert_job_ready(context: SourceIntakeContext) -> None:
     )
     assert context.status["intake_state"] == "ready_for_generation", (
         "attached source must transition intake state to ready_for_generation"
+    )
+    assert context.awaiting_status["id"] == context.status["id"] == context.job["id"], (
+        "both polls must report the created job"
+    )
+    assert context.awaiting_status["intake_state"] == "awaiting_sources", (
+        "polling before attachment must report awaiting_sources"
+    )
+    poll_after = context.awaiting_status["next_poll_after_seconds"]
+    assert type(poll_after) is int, "the poll interval must use whole seconds"
+    assert poll_after > 0, "the poll interval must be positive"
+    assert "next_poll_after_seconds" not in context.status, (
+        "ready jobs must omit the poll interval"
+    )
+
+
+@then("attaching another source leaves the ready job unchanged")
+def assert_job_remains_ready(context: SourceIntakeContext) -> None:
+    """Verify a distinct attachment does not update an already-ready job."""
+    assert context.status is not None, "the first attachment must yield a job status"
+    assert context.status_after_second_source == context.status, (
+        "a further source attachment must preserve the job, including updated_at"
     )
 
 
@@ -204,16 +228,14 @@ def assert_upload_conflict(context: SourceIntakeContext) -> None:
     )
 
 
-@then(parsers.parse('the source-intake API rejects the request with "{error_code}"'))
+@then(parsers.parse('the source-intake API returns HTTP {status:d} and "{error_code}"'))
 def assert_source_intake_error(
     context: SourceIntakeContext,
     error_code: str,
+    status: int,
 ) -> None:
     """Verify the source-intake API returned a documented error envelope."""
-    assert context.error_status is not None, "error response must include HTTP status"
-    assert context.error_status >= 400, (
-        "source-intake error status must be at least HTTP 400"
-    )
+    assert context.error_status == status, "HTTP status must match the step"
     assert context.error_code == error_code, "error envelope code must match the step"
 
 
