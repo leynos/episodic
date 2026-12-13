@@ -36,6 +36,7 @@ from tests._orchestration_fakes import (
     _response,
     _usage,
 )
+from tests.llm_observability_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -61,10 +62,14 @@ async def test_show_notes_tool_executor_uses_execution_model_and_returns_result(
             usage=_usage(input_tokens=18, output_tokens=7),
         )
     ])
-    tool_executor = ShowNotesToolExecutor(llm=llm, config=_config())
+    metrics = RecordingMetrics()
+    tool_executor = ShowNotesToolExecutor(llm=llm, config=_config(), metrics=metrics)
 
     result = await tool_executor.execute(_planned_action(), _request())
 
+    assert [name for name, _, _ in metrics.latencies] == [
+        "show_notes.generate.latency_ms"
+    ], "The executor should pass the metrics sink to its default generator"
     assert result.model == "gpt-4o-mini", "Expected values to match"
     assert result.usage == _usage(input_tokens=18, output_tokens=7), (
         "Expected values to match"
