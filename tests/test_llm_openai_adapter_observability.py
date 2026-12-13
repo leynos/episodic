@@ -61,8 +61,7 @@ async def test_interrupted_request_never_emits_success(
 
     assert caught.value is failure, "the original failure must propagate unchanged"
     assert attempts == 1, "unclassified failures and cancellations must not retry"
-    assert len(tracer.spans) == 1, "the interrupted attempt must emit one span"
-    span = tracer.spans[0]
+    retry_span, span = tracer.spans
     assert span.name == "llm.provider_request", "preserve the provider span name"
     assert span.is_completed, "the interrupted attempt span must complete"
     labels = {
@@ -71,6 +70,9 @@ async def test_interrupted_request_never_emits_success(
         "failure_category": category,
     }
     assert span.attributes == labels, "span attributes must remain bounded"
+    assert retry_span.name == "llm.provider_retries", retry_span
+    assert retry_span.is_completed, retry_span
+    assert retry_span.attributes == labels, retry_span
     assert metrics.counters == [("llm.provider_request", labels)], (
         "failed attempts must record their fixed category without success"
     )
@@ -226,7 +228,9 @@ async def test_provider_failure_emits_bounded_error_labels(
         with pytest.raises(LLMProviderResponseError):
             await adapter.generate(openai_request_builder())
 
-    span = tracer.spans[0]
+    retry_span, span = tracer.spans
+    assert retry_span.is_completed, retry_span
+    assert retry_span.attributes == span.attributes, retry_span
     assert span.is_completed, "the failed request span must complete"
     assert span.attributes["outcome"] == "error", (
         f"expected an error outcome, got {span.attributes!r}"
@@ -269,7 +273,7 @@ async def test_provider_timeout_emits_timeout_outcome(
 
     async with openai_adapter_factory(
         transport=httpx.MockTransport(handler),
-        max_attempts=1,
+        max_attempts=2,
         retry_delay_seconds=0.0,
         tracer=tracer,
         metrics=metrics,
@@ -278,20 +282,39 @@ async def test_provider_timeout_emits_timeout_outcome(
         with pytest.raises(LLMTransientProviderError):
             await adapter.generate(openai_request_builder())
 
-    assert metrics.counters == [
-        (
-            "llm.provider_request",
-            {
-                "operation": "chat_completions",
-                "outcome": "timeout",
-                "failure_category": "provider.timeout",
-            },
-        )
-    ], f"expected one bounded timeout counter, got {metrics.counters!r}"
-    assert tracer.spans[0].is_completed, "the timed-out request span must complete"
-    assert tracer.spans[0].attributes["failure_category"] == "provider.timeout", (
-        f"expected the timeout category, got {tracer.spans[0].attributes!r}"
+    attempt_labels = {
+        "operation": "chat_completions",
+        "outcome": "timeout",
+        "failure_category": "provider.timeout",
+    }
+    retry_span, *attempt_spans = tracer.spans
+    assert retry_span.name == "llm.provider_retries", retry_span
+    assert retry_span.is_completed, retry_span
+    assert retry_span.attributes == {**attempt_labels, "outcome": "exhausted"}, (
+        retry_span
     )
+    assert len(attempt_spans) == 2, attempt_spans
+    assert all(
+        span.name == "llm.provider_request"
+        and span.is_completed
+        and span.attributes == attempt_labels
+        for span in attempt_spans
+    ), attempt_spans
+    expected_counters = [
+        ("llm.provider_request", attempt_labels),
+        ("llm.provider_request", attempt_labels),
+        (
+            "openai_adapter.retries_exhausted",
+            {"operation": "chat_completions", "failure_category": "provider.timeout"},
+        ),
+    ]
+    assert metrics.counters == expected_counters, metrics.counters
+    timeout_latency = (
+        "llm.provider_request.duration_ms",
+        500.0,
+        {"operation": "chat_completions", "outcome": "timeout"},
+    )
+    assert metrics.latencies == [timeout_latency] * 2, metrics.latencies
 
 
 @pytest.mark.asyncio
