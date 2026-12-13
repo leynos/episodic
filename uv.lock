@@ -370,15 +370,6 @@ wheels = [
 ]
 
 [[package]]
-name = "dnspython"
-version = "2.8.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/8c/8b/57666417c0f90f08bcafa776861060426765fdb422eb10212086fb811d26/dnspython-2.8.0.tar.gz", hash = "sha256:181d3c6996452cb1189c4046c61599b84a5a86e099562ffde77d26984ff26d0f", size = 368251, upload-time = "2025-09-07T18:58:00.022Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ba/5a/18ad964b0086c6e62e2e7500f7edc89e3faa45033c71c1893d34eed2b2de/dnspython-2.8.0-py3-none-any.whl", hash = "sha256:01d9bbc4a2d76bf0db7c1f729812ded6d912bd318d3b1cf81d30c0f845dbf3af", size = 331094, upload-time = "2025-09-07T18:57:58.071Z" },
-]
-
-[[package]]
 name = "docstring-parser"
 version = "0.18.0"
 source = { registry = "https://pypi.org/simple" }
@@ -405,7 +396,6 @@ dependencies = [
     { name = "asyncpg" },
     { name = "celery" },
     { name = "cyclopts" },
-    { name = "eventlet" },
     { name = "falcon" },
     { name = "femtologging" },
     { name = "gevent" },
@@ -445,7 +435,6 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.20.0,<1.0" },
     { name = "celery", specifier = ">=5.5,<6.0" },
     { name = "cyclopts", specifier = ">=4.25.2,<5" },
-    { name = "eventlet", specifier = ">=0.41.2,<0.42" },
     { name = "falcon", specifier = ">=4.3.1,<5.0" },
     { name = "femtologging", git = "https://github.com/leynos/femtologging?rev=691a73962df8f99308a82348d99c4f707c245e63" },
     { name = "gevent", specifier = ">=26.8.0,<27.0" },
@@ -477,19 +466,6 @@ dev = [
     { name = "ruff" },
     { name = "syrupy", specifier = ">=5.5.3,<6" },
     { name = "ty" },
-]
-
-[[package]]
-name = "eventlet"
-version = "0.41.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "dnspython" },
-    { name = "greenlet" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/eb/e8/6a3a23a3b85ed129b21309c6eca873d833855e63879cd72b9dac20d9b76a/eventlet-0.41.2.tar.gz", hash = "sha256:721b86b77fca33a735598292022ac6feef99747bf48f52defdada6b572acd5af", size = 566270, upload-time = "2026-08-14T07:51:00.331Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/23/75/9681fa59c4b27d9e34e8be682d2fff3f5be87bf6552477f9a5d395a068c3/eventlet-0.41.2-py3-none-any.whl", hash = "sha256:6cae50e67fe6ae8bb7013e7fd4d8e0d0d20aeb9b3259b93f023c93eb6749631f", size = 364641, upload-time = "2026-08-14T07:50:58.838Z" },
 ]
 
 [[package]]

@@ -47,7 +47,6 @@ class WorkerPool(enum.StrEnum):
 
     PREFORK = "prefork"
     GEVENT = "gevent"
-    EVENTLET = "eventlet"
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -154,7 +153,7 @@ def _parse_pool(
     try:
         return WorkerPool(value.strip().lower())
     except ValueError as exc:
-        msg = f"{key} must be one of prefork, gevent, or eventlet."
+        msg = f"{key} must be {' or '.join(WorkerPool)}."
         raise RuntimeError(msg) from exc
 
 
