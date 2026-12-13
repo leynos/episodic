@@ -91,6 +91,15 @@ jobs:
 
       - name: Generate coverage
         uses: leynos/shared-actions/.github/actions/generate-coverage@dbe2e22ceaf498d85512679ccded38be9dbe7777
+        env:
+          # Slipcover starts before pytest and runs coverage in the same process.
+          # Load the test plug-ins explicitly so pytest does not try to rewrite Slipcover.
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+          PYTEST_ADDOPTS: >-
+            -p anyio.pytest_plugin -p pytest_asyncio.plugin
+            -p _hypothesis_pytestplugin -p langsmith.pytest_plugin
+            -p py_pglite.pytest_plugin -p pytest_bdd.plugin -p syrupy
+            -p pytest_timeout -p xdist.plugin -p xdist.looponfail
         with:
           language: python
           format: cobertura
