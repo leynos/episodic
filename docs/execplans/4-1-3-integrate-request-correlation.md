@@ -1,9 +1,9 @@
 # Integrate request correlation across HTTP, tasks, and outbound provider calls (4.1.3)
 
-This ExecPlan (execution plan) is a living document. The sections
-`Constraints`, `Tolerances`, `Risks`, `Progress`, `Surprises & Discoveries`,
-`Decision Log`, `Outcomes & Retrospective`, `Conformance Basis`, and
-`Verification Plan` must be kept up to date as work proceeds.
+This ExecPlan (execution plan) is a living document. The sections `Constraints`,
+`Tolerances`, `Risks`, `Progress`, `Surprises & Discoveries`, `Decision Log`,
+`Outcomes & Retrospective`, `Conformance Basis`, and `Verification Plan` must
+be kept up to date as work proceeds.
 
 Status: DRAFT — re-baselined on 2026-12-17 against `main` at `e35f94f7`, after
 a six-lens design review of the first draft. See `Design review outcomes`.
@@ -31,8 +31,8 @@ It is **not** the domain `correlation_id` that the orchestration layer already
 uses for workflow and generation-run identifiers. The two are different things
 with different lifetimes, and this plan keeps them apart by name; see D14.
 
-Success is observable like this. Start the service, send a request, and read the
-response header:
+Success is observable like this. Start the service, send a request, and read
+the response header:
 
 ```bash
 curl -i http://127.0.0.1:8080/health/live
@@ -103,9 +103,8 @@ upstream libraries were re-probed. The material changes:
    [falcon-correlate#158](https://github.com/leynos/falcon-correlate/issues/158)
    and [#159](https://github.com/leynos/falcon-correlate/issues/159) shipped in
    `falcon-correlate` 0.2.0, and
-   [femtologging#417](https://github.com/leynos/femtologging/issues/417),
-   [#418](https://github.com/leynos/femtologging/issues/418), and
-   [#419](https://github.com/leynos/femtologging/issues/419) shipped in
+   [femtologging#417](https://github.com/leynos/femtologging/issues/417), [#418](https://github.com/leynos/femtologging/issues/418),
+   and [#419](https://github.com/leynos/femtologging/issues/419) shipped in
    `femtologging` 0.2.0b1. Each fix was re-verified by probe; see
    `Surprises & discoveries`.
 2. **The dependency is still absent.** `falcon-correlate` is not in
@@ -185,11 +184,11 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   milestone is recorded as complete; documentation milestones also need
   `make markdownlint` and `make nixie`.
 - **C7. No new runtime dependency beyond `falcon-correlate`, and one version
-  bump.** The plan must not introduce `structlog`, `respx`,
-  `opentelemetry-*`, or `uuid-utils`. Python 3.14 provides `uuid.uuid7()`, so
-  `falcon-correlate`'s `uuid-utils` dependency is excluded by its own
-  environment marker (`python_full_version < "3.14"`). The femtologging upgrade
-  in D13 is a version change of an existing dependency, not a new one.
+  bump.** The plan must not introduce `structlog`, `respx`, `opentelemetry-*`,
+  or `uuid-utils`. Python 3.14 provides `uuid.uuid7()`, so `falcon-correlate`'s
+  `uuid-utils` dependency is excluded by its own environment marker
+  (`python_full_version < "3.14"`). The femtologging upgrade in D13 is a
+  version change of an existing dependency, not a new one.
 - **C8. No module exceeds 400 lines.** `pyproject.toml:224` sets
   `max-module-lines = 400`, and `too-many-lines` is enabled at line 408, so
   this is a blocking `make lint` failure. `episodic/logging.py` is 361 lines,
@@ -235,20 +234,17 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
 ## Risks
 
 - **Risk R1: `falcon-correlate` is a single-author dependency on a
-  security-relevant trust boundary.**
-  Much reduced since the first draft. Version 0.2.0 is published on PyPI as a
-  pure-Python wheel (`falcon_correlate-0.2.0-py3-none-any.whl`), declares
-  `falcon<5,>=4.3.1` as its only unconditional dependency, and moves Celery and
-  httpx behind `celery` and `httpx` extras. What remains: one author, a 0.x
-  version, and the trust decision described in R2.
-  Severity: low. Likelihood: low.
-  Mitigation: depend on `falcon-correlate[celery,httpx]>=0.2.0,<0.3.0` and let
-  `uv.lock` record the exact version; state the supply-chain posture in ADR
-  0035.
+  security-relevant trust boundary.** Much reduced since the first draft.
+  Version 0.2.0 is published on PyPI as a pure-Python wheel
+  (`falcon_correlate-0.2.0-py3-none-any.whl`), declares `falcon<5,>=4.3.1` as
+  its only unconditional dependency, and moves Celery and httpx behind `celery`
+  and `httpx` extras. What remains: one author, a 0.x version, and the trust
+  decision described in R2. Severity: low. Likelihood: low. Mitigation: depend
+  on `falcon-correlate[celery,httpx]>=0.2.0,<0.3.0` and let `uv.lock` record
+  the exact version; state the supply-chain posture in ADR 0035.
 
 - **Risk R2: the trusted-source model does not survive the deployment
-  topology.**
-  Three compounding facts, unchanged since the first draft:
+  topology.** Three compounding facts, unchanged since the first draft:
   1. `docs/infrastructure-design.md:40` puts **Traefik** in front. Falcon's
      `remote_addr` is the TCP peer, so the address seen is a Traefik **pod** IP
      drawn from the cluster pod CIDR. Pod IPs change on every rollout,
@@ -265,8 +261,8 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   Severity: high. Likelihood: high if the feature is enabled as documented.
   Mitigation: keep the empty default; enforce the hard contract unconditionally
   (D9) so that trusting the ingress cannot yield a hostile value; ship a Traefik
-  `Middleware` in the chart that overwrites the header at the edge (EP-M7); and
-  say in the users' guide that listing the pod CIDR is not a supported
+  `Middleware` in the chart that overwrites the header at the edge (EP-M7);
+  and say in the users' guide that listing the pod CIDR is not a supported
   configuration. Granian populates `scope["client"]`, so Falcon's `127.0.0.1`
   fallback does not fire under the deployed server.
 
@@ -279,9 +275,8 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   by that property — but it still means an operator who sets
   `EPISODIC_CELERY_RESULT_BACKEND=rpc://` turns correlation off with no signal.
   The default on `main` is no result backend at all
-  (`episodic/worker/runtime.py:75`), which correlates.
-  Severity: medium. Likelihood: low.
-  Mitigation: refuse to start unless
+  (`episodic/worker/runtime.py:75`), which correlates. Severity: medium.
+  Likelihood: low. Mitigation: refuse to start unless
   `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`, so a degraded
   deployment is a recorded, reviewable choice. Assert on
   `app.backend.as_uri()`, which is what the library consults. INV-4c.
@@ -295,44 +290,43 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   format, level filtering, flush timing. Two behaviours were checked and are
   unchanged: named loggers still do not inherit the root level (episodic's
   `_named_loggers` registry already compensates), and the default formatter
-  still renders `logger [LEVEL] message` with `WARN` for warnings.
-  Severity: medium. Likelihood: medium.
-  Mitigation: EP-M3a performs the upgrade alone, before any correlation code
-  depends on it, with the full suite and a characterization test of the
-  default output format. The `Pre-release` tolerance defines the fallback.
-  Moving from a Git commit to a published wheel also removes a Rust source
-  build from `make build`, which is a net supply-chain improvement.
+  still renders `logger [LEVEL] message` with `WARN` for warnings. Severity:
+  medium. Likelihood: medium. Mitigation: EP-M3a performs the upgrade alone,
+  before any correlation code depends on it, with the full suite and a
+  characterization test of the default output format. The `Pre-release`
+  tolerance defines the fallback. Moving from a Git commit to a published wheel
+  also removes a Rust source build from `make build`, which is a net
+  supply-chain improvement.
 
 - **Risk R5: Celery verification is vacuous by default.**
-  With `task_always_eager=True` Celery never publishes, so `before_task_publish`
-  does not fire, and the task body runs in the caller's context, so the
-  correlation variable is already set regardless of whether any integration
-  exists. The roadmap asks for "Celery eager-mode tests", which invites exactly
-  this mistake. The first draft's second vacuity — import-time registration —
-  is fixed upstream: 0.2.0 registers nothing until
+  With `task_always_eager=True` Celery never publishes, so
+  `before_task_publish` does not fire, and the task body runs in the caller's
+  context, so the correlation variable is already set regardless of whether any
+  integration exists. The roadmap asks for "Celery eager-mode tests", which
+  invites exactly this mistake. The first draft's second vacuity — import-time
+  registration — is fixed upstream: 0.2.0 registers nothing until
   `configure_celery_correlation(app)` is called (verified: zero receivers
-  before, one per signal after, idempotent across apps).
-  Severity: high. Likelihood: high.
-  Mitigation: INV-4a uses a non-eager application on a `memory://` broker, and
-  its negative control is simply not calling `configure_celery_correlation`.
+  before, one per signal after, idempotent across apps). Severity: high.
+  Likelihood: high. Mitigation: INV-4a uses a non-eager application on a
+  `memory://` broker, and its negative control is simply not calling
+  `configure_celery_correlation`.
 
 - **Risk R6: Celery signals are process-global even though configuration is
-  per application.**
-  Once any application in a process is configured, an **unconfigured**
-  application in the same process also has its publishes rewritten (verified).
-  Severity: low. Likelihood: low — episodic builds one Celery application per
-  process.
-  Mitigation: record in ADR 0035; no code change.
+  per application.** Once any application in a process is configured, an
+  **unconfigured** application in the same process also has its publishes
+  rewritten (verified). Severity: low. Likelihood: low — episodic builds one
+  Celery application per process. Mitigation: record in ADR 0035; no code
+  change.
 
 - **Risk R7: injected `httpx` clients bypass correlation.**
   `OpenAICompatibleLLMAdapter` accepts a caller-supplied client
   (`episodic/llm/openai_api/adapter.py:159,170-171`). The fixtures inject one
   (`tests/fixtures/llm.py:231,245`), as does the no-QA slice
-  (`tests/steps/no_qa_generation_slice_support.py:284-293`).
-  Severity: medium. Likelihood: certain without a fix.
-  Mitigation: D10's `correlate_client(client)`. The no-QA slice sets its chaos
-  header after construction (line 330), so that call site can adopt it without
-  losing chaos injection.
+  (`tests/steps/no_qa_generation_slice_support.py:284-293`). Severity: medium.
+  Likelihood: certain without a fix. Mitigation: D10's
+  `correlate_client(client)`. The no-QA slice sets its chaos header after
+  construction (line 330), so that call site can adopt it without losing chaos
+  injection.
 
 - **Risk R8: correlation identifiers are unbounded and unescaped by default.**
   Re-verified on 0.2.0: with the default `validator=None` and a trusted peer, a
@@ -343,30 +337,25 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   a fresh identifier is generated. Because D5 renders the identifier as the
   **last** logfmt-style field, an injected pair would win in a last-wins parser
   such as Loki's `| logfmt`, and under EP-M5 the same string would cross a
-  trust boundary to the inference provider.
-  Severity: high. Likelihood: medium.
+  trust boundary to the inference provider. Severity: high. Likelihood: medium.
   Mitigation: D9 — the seam always supplies a validator enforcing the hard
   contract.
 
 - **Risk R9: nothing observes correlation silently failing.**
   The two most likely production failures are both silent: an ingress range
   that stopped matching after a reschedule, and an `rpc://` backend disabling
-  task propagation.
-  Severity: medium. Likelihood: high.
-  Mitigation: D11 forwards upstream's new `CorrelationIDSelectionEvent` to the
-  existing `MetricsPort` as one bounded counter. R3's guard covers the second
-  failure.
+  task propagation. Severity: medium. Likelihood: high. Mitigation: D11
+  forwards upstream's new `CorrelationIDSelectionEvent` to the existing
+  `MetricsPort` as one bounded counter. R3's guard covers the second failure.
 
 - **Risk R10: `transport=` silently disables environment proxies and TLS
-  settings.**
-  `httpx` ignores `verify`, `cert`, `proxy`, `limits`, `http1`, `http2`, and
-  `trust_env` whenever a transport is supplied. The adapter today builds a bare
-  `httpx.AsyncClient()` (`adapter.py:170`), which honours `HTTPS_PROXY`.
-  Severity: medium. Likelihood: low today, certain the day an egress proxy
-  appears.
-  Mitigation: `build_correlated_async_client` constructs the inner
-  `httpx.AsyncHTTPTransport` explicitly and forwards those settings. D12,
-  INV-10.
+  settings.** `httpx` ignores `verify`, `cert`, `proxy`, `limits`, `http1`,
+  `http2`, and `trust_env` whenever a transport is supplied. The adapter today
+  builds a bare `httpx.AsyncClient()` (`adapter.py:170`), which honours
+  `HTTPS_PROXY`. Severity: medium. Likelihood: low today, certain the day an
+  egress proxy appears. Mitigation: `build_correlated_async_client` constructs
+  the inner `httpx.AsyncHTTPTransport` explicitly and forwards those settings.
+  D12, INV-10.
 
 - **Risk R11: correlation ends silently at concurrency boundaries.**
   `asyncio.create_task` and `asyncio.to_thread` carry the context;
@@ -375,8 +364,7 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   `threading.Thread` does not inherit it (re-verified against femtologging
   0.2.0b1's `log_context`, which behaves identically). Celery's prefork pool
   copies no context, so a missed `task_postrun` leaks a stale identifier into
-  the next task in that child.
-  Severity: medium. Likelihood: medium.
+  the next task in that child. Severity: medium. Likelihood: medium.
   Mitigation: AXIOM-9 states the semantics; INV-4d covers the prefork leak; the
   developers' guide names the boundaries.
 
@@ -387,19 +375,17 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   `correlation_id=record.workflow_id`, and a comment at line 127 claims
   "Workflow ids are built from request correlation ids", which is not true of
   any code path today. Rendering the HTTP identifier under the same key would
-  put two unrelated values under one name in a single line.
-  Severity: medium. Likelihood: certain if unaddressed.
-  Mitigation: D14 names the field `request_correlation_id`; EP-M3b corrects the
-  misleading comment.
+  put two unrelated values under one name in a single line. Severity: medium.
+  Likelihood: certain if unaddressed. Mitigation: D14 names the field
+  `request_correlation_id`; EP-M3b corrects the misleading comment.
 
 - **Risk R13: a callable formatter costs a Python call per record on the
-  femtologging worker thread.**
-  D5's suffix rendering runs in Python for every emitted record.
-  Severity: low. Likelihood: unknown until measured.
-  Mitigation: EP-M3b measures emit throughput before and after with
-  `hyperfine` and records both. If the cost exceeds the budget stated there,
-  switch to the `FormatterBuilder` alternative recorded under D5 and accept an
-  empty `request_correlation_id=` on lines emitted outside a request.
+  femtologging worker thread.** D5's suffix rendering runs in Python for every
+  emitted record. Severity: low. Likelihood: unknown until measured.
+  Mitigation: EP-M3b measures emit throughput before and after with `hyperfine`
+  and records both. If the cost exceeds the budget stated there, switch to the
+  `FormatterBuilder` alternative recorded under D5 and accept an empty
+  `request_correlation_id=` on lines emitted outside a request.
 
 ## Progress
 
@@ -429,105 +415,103 @@ re-baseline ran under CPython 3.14 with
 ### Re-baseline findings (2026-12-17)
 
 - **Observation:** `import falcon_correlate` 0.2.0 loads neither Falcon,
-  Celery, nor httpx, and registers no signal handlers.
-  **Evidence:** after the import, `"falcon"`, `"celery"`, and `"httpx"` are all
-  absent from `sys.modules`, including after importing
-  `falcon_correlate.celery`. Under `-X importtime` the package's cumulative
-  89 ms is almost entirely the standard library's `logging` module, which every
-  episodic process has already imported. `before_task_publish.receivers` is
-  empty until `configure_celery_correlation(app)` is called, then holds one
-  receiver; configuring a second application does not add another.
-  **Impact:** retires the first draft's D3 and AXIOM-8 and the import-cost
-  half of INV-9. `configure_celery_correlation` is now load-bearing, which
-  gives INV-4a an honest negative control.
+  Celery, nor httpx, and registers no signal handlers. **Evidence:** after the
+  import, `"falcon"`, `"celery"`, and `"httpx"` are all absent from
+  `sys.modules`, including after importing `falcon_correlate.celery`. Under
+  `-X importtime` the package's cumulative 89 ms is almost entirely the
+  standard library's `logging` module, which every episodic process has already
+  imported. `before_task_publish.receivers` is empty until
+  `configure_celery_correlation(app)` is called, then holds one receiver;
+  configuring a second application does not add another. **Impact:** retires
+  the first draft's D3 and AXIOM-8 and the import-cost half of INV-9.
+  `configure_celery_correlation` is now load-bearing, which gives INV-4a an
+  honest negative control.
 
 - **Observation:** `configure_celery_correlation` now uses its argument.
   **Evidence:** it rejects a non-weak-referenceable argument
   (`configure_celery_correlation(42)` raises `TypeError`), and per-application
-  `rpc://` verdicts are honoured on a real `app.send_task`: an `rpc://` app kept
-  its task identifier, while `cache+memory://` and backend-less apps carried
-  the request identifier. A direct `before_task_publish.send(...)` bypasses
-  `send_task`'s publisher context and falls back to `celery.current_app`, so
-  tests must publish through `send_task`.
-  **Impact:** INV-4a and INV-4c must publish through `send_task`; the first
-  draft's `app.set_current()` workaround is no longer needed.
+  `rpc://` verdicts are honoured on a real `app.send_task`: an `rpc://` app
+  kept its task identifier, while `cache+memory://` and backend-less apps
+  carried the request identifier. A direct `before_task_publish.send(...)`
+  bypasses `send_task`'s publisher context and falls back to
+  `celery.current_app`, so tests must publish through `send_task`. **Impact:**
+  INV-4a and INV-4c must publish through `send_task`; the first draft's
+  `app.set_current()` workaround is no longer needed.
 
 - **Observation:** the default validator is still `None`, so hostile values
   still pass from a trusted peer, and `default_uuid_validator` rejects them.
   **Evidence:** the matrix in Risk R8, with the new
   `CorrelationIDSelectionEvent` reporting `accepted/trusted` without a
   validator and `rejected_invalid/trusted` with one. Untrusted peers always
-  report `untrusted/untrusted` and get a generated identifier.
-  **Impact:** D9 stands. The seam composes the hard contract with
-  `default_uuid_validator`.
+  report `untrusted/untrusted` and get a generated identifier. **Impact:** D9
+  stands. The seam composes the hard contract with `default_uuid_validator`.
 
 - **Observation:** `falcon-correlate` 0.2.0 reports every selection through an
-  optional `metrics_recorder` callback.
-  **Evidence:** `CorrelationIDConfig(..., metrics_recorder=cb)` calls `cb` with
-  a frozen `CorrelationIDSelectionEvent(outcome, trust, header_name)`. The
-  outcome enum has five members: `missing`, `untrusted`, `accepted`,
-  `rejected_invalid`, `rejected_validator_error`. Trust has `trusted`,
-  `untrusted`, `not_evaluated`. `header_name` is canonicalized to
-  `X-Correlation-ID`, `X-Request-ID`, or `other`.
-  **Impact:** D11 no longer needs its own classifier; the labels are bounded by
-  construction.
+  optional `metrics_recorder` callback. **Evidence:**
+  `CorrelationIDConfig(..., metrics_recorder=cb)` calls `cb` with a frozen
+  `CorrelationIDSelectionEvent(outcome, trust, header_name)`. The outcome enum
+  has five members: `missing`, `untrusted`, `accepted`, `rejected_invalid`,
+  `rejected_validator_error`. Trust has `trusted`, `untrusted`, `not_evaluated`.
+  `header_name` is canonicalized to `X-Correlation-ID`, `X-Request-ID`, or
+  `other`. **Impact:** D11 no longer needs its own classifier; the labels are
+  bounded by construction.
 
 - **Observation:** femtologging 0.2.0b1's `log_context` reaches records, is
-  backed by `contextvars`, and isolates concurrent asyncio tasks.
-  **Evidence:** inside `with log_context(correlation_id="abc123")`, a callable
-  formatter observes `key_values == {"correlation_id": "abc123"}`; three
-  concurrent tasks interleaved across `await` points each logged only their own
-  value; `asyncio.to_thread` carried the value; a bare `threading.Thread` did
-  not. Level methods now accept `extra=`, merged with the context.
-  **Impact:** femtologging#417 is fixed. Makes D5 possible.
+  backed by `contextvars`, and isolates concurrent asyncio tasks. **Evidence:**
+  inside `with log_context(correlation_id="abc123")`, a callable formatter
+  observes `key_values == {"correlation_id": "abc123"}`; three concurrent tasks
+  interleaved across `await` points each logged only their own value;
+  `asyncio.to_thread` carried the value; a bare `threading.Thread` did not.
+  Level methods now accept `extra=`, merged with the context. **Impact:**
+  femtologging#417 is fixed. Makes D5 possible.
 
 - **Observation:** handler filters now work and cover child loggers;
-  `StdlibHandlerAdapter` now carries the producer's context.
-  **Evidence:** `StreamHandlerBuilder.with_filters([...])` accepted a
+  `StdlibHandlerAdapter` now carries the producer's context. **Evidence:**
+  `StreamHandlerBuilder.with_filters([...])` accepted a
   `PythonCallbackFilterBuilder`, whose callback ran on the main thread with the
   caller's context for records from both the root and a child logger. A
   standard-library filter behind `StdlibHandlerAdapter` ran on a worker thread
   but read the producer's context variable correctly. **Logger** filters still
-  do not cascade to child loggers.
-  **Impact:** femtologging#418 is fixed and #419 largely fixed. A handler filter
-  is now a viable alternative to D5's design, recorded there.
+  do not cascade to child loggers. **Impact:** femtologging#418 is fixed and
+  #419 largely fixed. A handler filter is now a viable alternative to D5's
+  design, recorded there.
 
 - **Observation:** femtologging's default formatter still omits `key_values`,
   `FormatterBuilder` renders named fields only in `%` style, and a missing
-  field renders as empty.
-  **Evidence:** `basicConfig()` output was `episodic.x [INFO] default fmt` with
-  a context active. `FormatterBuilder().with_format("%(name)s %(message)s
-  correlation_id=%(correlation_id)s")` rendered `correlation_id=FMT-1` inside a
-  context and `correlation_id=` outside one. A `{}`-style format was emitted
-  literally. `with_formatter(FormatterBuilder())` is now accepted.
-  **Impact:** D5 uses a port-owned callable formatter so the suffix appears only
-  when a value exists; Risk R13.
+  field renders as empty. **Evidence:** `basicConfig()` output was
+  `episodic.x [INFO] default fmt` with a context active.
+  `FormatterBuilder().with_format("%(name)s %(message)s
+  correlation_id=%(correlation_id)s")`
+  rendered `correlation_id=FMT-1` inside a context and `correlation_id=`
+  outside one. A `{}`-style format was emitted literally.
+  `with_formatter(FormatterBuilder())` is now accepted. **Impact:** D5 uses a
+  port-owned callable formatter so the suffix appears only when a value exists;
+  Risk R13.
 
 - **Observation:** episodic's logging is fully routed through the port, and
-  the port already has one emission choke point.
-  **Evidence:** `femtologging` is imported only at `episodic/logging.py:21-22`;
-  hecate's `logging_backend` group confines it there and
-  `tests/test_architecture_enforcement.py:220-240` proves the rule with a
-  fixture. All `log_*` wrappers funnel into `_emit` (`episodic/logging.py`),
-  and `log_event` is the second, JSON-message path. `configure_logging`
-  (`episodic/logging.py:35-71`) calls `basicConfig` and is invoked by
-  `episodic/api/runtime.py:288` (through `configure_structured_observability`),
-  `episodic/worker/runtime.py:389`, and `episodic/cli/entrypoint.py:61`.
-  **Impact:** D5's attach point; old D6 retired.
+  the port already has one emission choke point. **Evidence:** `femtologging`
+  is imported only at `episodic/logging.py:21-22`; hecate's `logging_backend`
+  group confines it there and `tests/test_architecture_enforcement.py:220-240`
+  proves the rule with a fixture. All `log_*` wrappers funnel into `_emit`
+  (`episodic/logging.py`), and `log_event` is the second, JSON-message path.
+  `configure_logging` (`episodic/logging.py:35-71`) calls `basicConfig` and is
+  invoked by `episodic/api/runtime.py:288` (through
+  `configure_structured_observability`), `episodic/worker/runtime.py:389`, and
+  `episodic/cli/entrypoint.py:61`. **Impact:** D5's attach point; old D6
+  retired.
 
 - **Observation:** the authorization denial now logs at `WARNING` through the
-  port, with bounded labels.
-  **Evidence:** `episodic/api/authorization_observability.py:148-161` calls
-  `log_warning` with `"Authorization denied with %s for %s %s."`, a decision
-  label, an allow-listed method, and an allow-listed route root.
-  **Impact:** the `Purpose` transcript quotes it. Nothing to change in the
-  authorization module.
+  port, with bounded labels. **Evidence:**
+  `episodic/api/authorization_observability.py:148-161` calls `log_warning` with
+  `"Authorization denied with %s for %s %s."`, a decision label, an
+  allow-listed method, and an allow-listed route root. **Impact:** the
+  `Purpose` transcript quotes it. Nothing to change in the authorization module.
 
 - **Observation:** generation runs detach through `asyncio.create_task` in a new
-  scheduler and are never resumed after a restart.
-  **Evidence:** `episodic/generation/launcher_scheduling.py:183`; the HTTP path
-  reaches it from `episodic/api/resources/generation_runs_scheduling.py:68`
-  through `InProcessGenerationRunLauncher.launch`
+  scheduler and are never resumed after a restart. **Evidence:**
+  `episodic/generation/launcher_scheduling.py:183`; the HTTP path reaches it
+  from `episodic/api/resources/generation_runs_scheduling.py:68` through
+  `InProcessGenerationRunLauncher.launch`
   (`episodic/generation/launcher.py:261-263`).
   `episodic/generation/run_scheduling.py:156` is a second caller. Expired
   leases are failed, not resumed
@@ -535,12 +519,10 @@ re-baseline ran under CPython 3.14 with
   **Impact:** AXIOM-10's location moved; INV-11 pins it.
 
 - **Observation:** the orchestration layer already logs a different
-  `correlation_id`.
-  **Evidence:** `grep -rn correlation_id episodic` finds it in thirteen modules,
-  chiefly `episodic/orchestration/*`, `episodic/worker/tasks.py:86`, and
-  `episodic/asyncio_tasks.py:35`, always as a workflow, run, or caller-supplied
-  identifier.
-  **Impact:** Risk R12 and D14.
+  `correlation_id`. **Evidence:** `grep -rn correlation_id episodic` finds it
+  in thirteen modules, chiefly `episodic/orchestration/*`,
+  `episodic/worker/tasks.py:86`, and `episodic/asyncio_tasks.py:35`, always as
+  a workflow, run, or caller-supplied identifier. **Impact:** Risk R12 and D14.
 
 - **Observation:** Prometheus metrics exist but are not wired in production.
   **Evidence:** `episodic/orchestration/prometheus.py` and
@@ -551,10 +533,9 @@ re-baseline ran under CPython 3.14 with
   whichever sink is wired later receives it.
 
 - **Observation:** ADRs moved to `docs/adrs/` with four-digit numbers; 0018 is
-  taken.
-  **Evidence:** `docs/adrs/adr-0001-*` through `adr-0034-*`;
-  `adr-0018-explicit-versioning-and-history-strategy.md` exists.
-  **Impact:** the new ADR is **0035**.
+  taken. **Evidence:** `docs/adrs/adr-0001-*` through `adr-0034-*`;
+  `adr-0018-explicit-versioning-and-history-strategy.md` exists. **Impact:**
+  the new ADR is **0035**.
 
 ### First-draft findings still in force
 
@@ -563,57 +544,51 @@ re-baseline ran under CPython 3.14 with
   **Impact:** do not "fix" them.
 
 - **Observation:** in Celery eager mode `before_task_publish` does not fire and
-  `task.request.correlation_id` is `None`.
-  **Impact:** Risk R5 and the INV-4 split.
+  `task.request.correlation_id` is `None`. **Impact:** Risk R5 and the INV-4
+  split.
 
 - **Observation:** Falcon runs `process_response` for every middleware even when
   an earlier component sets `resp.complete = True`, and wraps each in its own
   `try/except`. An end-to-end probe produced a `401` carrying the header with
-  the correlation middleware registered first.
-  **Impact:** makes the denial-correlation requirement satisfiable. The
-  authorization middleware still sets `resp.complete = True`
-  (`episodic/api/authorization.py:192`).
+  the correlation middleware registered first. **Impact:** makes the
+  denial-correlation requirement satisfiable. The authorization middleware
+  still sets `resp.complete = True` (`episodic/api/authorization.py:192`).
 
 - **Observation:** `Request.remote_addr` is the ASGI scope client and cannot be
-  spoofed through `X-Forwarded-For`.
-  **Impact:** `trusted_sources` means "ingress or proxy source ranges". The
-  security problem is R2, not spoofing.
+  spoofed through `X-Forwarded-For`. **Impact:** `trusted_sources` means
+  "ingress or proxy source ranges". The security problem is R2, not spoofing.
 
 - **Observation:** response splitting is blocked by Granian, not by the
-  application; Falcon's `set_header` only calls `str(value)`.
-  **Impact:** D9's hard contract makes it an application guarantee too.
+  application; Falcon's `set_header` only calls `str(value)`. **Impact:** D9's
+  hard contract makes it an application guarantee too.
 
 - **Observation:** gevent greenlets get a fresh empty context; Celery's prefork
-  pool copies no context at all.
-  **Impact:** AXIOM-9, Risk R11, INV-4d.
+  pool copies no context at all. **Impact:** AXIOM-9, Risk R11, INV-4d.
 
 - **Observation:** Vidai Mock templates can read request headers; the engine is
-  **Tera**, not Jinja2.
-  **Impact:** the constraints recorded in EP-M6b.
+  **Tera**, not Jinja2. **Impact:** the constraints recorded in EP-M6b.
 
 - **Observation:** `hypothesis.event()` cannot enforce class coverage, and a
-  module-level counter is unsafe under `pytest-xdist`.
-  **Impact:** INV-1 uses `@example` anchors.
+  module-level counter is unsafe under `pytest-xdist`. **Impact:** INV-1 uses
+  `@example` anchors.
 
 - **Observation:** a fresh `contextvars.Context()` cannot express INV-4b's
   decisive witness; one shared `Context` driven by sequential `ctx.run` calls
-  can.
-  **Impact:** INV-4b specifies the sequence.
+  can. **Impact:** INV-4b specifies the sequence.
 
 - **Observation:** `**client_kwargs: object` fails the typechecker with 18
-  `invalid-argument-type` diagnostics.
-  **Impact:** D12 uses explicit parameters.
+  `invalid-argument-type` diagnostics. **Impact:** D12 uses explicit parameters.
 
 - **Observation:** `AsyncCorrelationIDTransport` is not an
-  `httpx.AsyncBaseTransport` at runtime, yet works by duck typing.
-  **Impact:** note it in ADR 0035; recheck on every pin bump.
+  `httpx.AsyncBaseTransport` at runtime, yet works by duck typing. **Impact:**
+  note it in ADR 0035; recheck on every pin bump.
 
 ### First-draft findings superseded by the re-baseline
 
 Kept for the record, so nobody re-derives them from old notes: femtologging's
-`log_context` dropping fields (fixed in 0.2.0b1); `StdlibHandlerAdapter`
-losing context on the worker thread (fixed); handler filters rejected (fixed);
-29 of 48 log sites bypassing the helpers (fixed by #286); the denial at `DEBUG`
+`log_context` dropping fields (fixed in 0.2.0b1); `StdlibHandlerAdapter` losing
+context on the worker thread (fixed); handler filters rejected (fixed); 29 of
+48 log sites bypassing the helpers (fixed by #286); the denial at `DEBUG`
 (fixed by #287); no logging in `errors.py` (fixed by #288); Celery imported and
 signals registered at import time, and the submodule-import non-fix (fixed by
 `falcon-correlate` #158); the unused `app` argument and per-publish
@@ -630,17 +605,16 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   Celery integration and EP-M5 the httpx transport. What the library buys is
   the part that is hardest to get right: the context-variable token lifecycle,
   CIDR validation, per-application `rpc://` handling, and now bounded selection
-  events.
-  Date/Author: 2026-08-23; revised 2026-12-17 (was a Git tag pin at `v0.1.0`).
+  events. Date/Author: 2026-08-23; revised 2026-12-17 (was a Git tag pin at
+  `v0.1.0`).
 
 - **D2. Introduce `episodic/request_correlation.py` as the single seam, enforced
-  by hecate.**
-  Rationale: exactly one module imports `falcon_correlate`. The name says
-  "request" to keep it distinct from the domain `correlation_id`. Since C2 is
-  now a real gate, the seam is enforced rather than merely conventional. A
-  `Protocol` port with an adapter was considered and rejected as
-  over-engineering: behind the seam are a context variable, a header name, and
-  three library entry points, and a test can simply set the variable.
+  by hecate.** Rationale: exactly one module imports `falcon_correlate`. The
+  name says "request" to keep it distinct from the domain `correlation_id`.
+  Since C2 is now a real gate, the seam is enforced rather than merely
+  conventional. A `Protocol` port with an adapter was considered and rejected
+  as over-engineering: behind the seam are a context variable, a header name,
+  and three library entry points, and a test can simply set the variable.
   Date/Author: 2026-08-23; revised 2026-12-17.
 
 - **D3. Use the library's context variable.**
@@ -648,22 +622,20 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   doing so and documented owning the variable as an escape. 0.2.0 removed the
   cost, so the question is closed: the library's Celery handlers and httpx
   transport read their own variable, and sharing it is what makes the three
-  integrations agree.
-  Date/Author: 2026-08-23; revised 2026-12-17.
+  integrations agree. Date/Author: 2026-08-23; revised 2026-12-17.
 
 - **D4. The correlation middleware is registered first, and Celery correlation
-  is configured per application in the worker composition root.**
-  Rationale: Falcon executes `process_request` in registration order, so
-  registering ahead of `AuthorizationMiddleware` (`episodic/api/app.py:96`)
-  guarantees the identifier exists before any authorization outcome is logged.
-  Because `process_response` runs in reverse, the correlation middleware also
-  echoes the header last. `configure_celery_correlation(app)` is now what wires
+  is configured per application in the worker composition root.** Rationale:
+  Falcon executes `process_request` in registration order, so registering ahead
+  of `AuthorizationMiddleware` (`episodic/api/app.py:96`) guarantees the
+  identifier exists before any authorization outcome is logged. Because
+  `process_response` runs in reverse, the correlation middleware also echoes
+  the header last. `configure_celery_correlation(app)` is now what wires
   propagation, so it goes in `create_celery_app` (`episodic/worker/runtime.py`)
   after `app.conf.update(...)` at line 301 and before task registration at line
   317. Publishing from the API process needs no extra call: the API process
   does not build a Celery application today, and if one is added it must call
-  the same function.
-  Date/Author: 2026-08-23; revised 2026-12-17.
+  the same function. Date/Author: 2026-08-23; revised 2026-12-17.
 
 - **D5. The logging port attaches the identifier as a structured field from an
   injected provider, and a port-owned formatter renders it only when present.**
@@ -690,8 +662,7 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   serializer, `_log_error_event` in
   `episodic/llm/openai_api/utils_logging.py:35-38`, the structured metrics and
   tracer sinks, `log_worker_startup`, and the unit of work — gains the field
-  with no edit.
-  Alternatives considered:
+  with no edit. Alternatives considered:
   - **`log_context` at each boundary.** Rejected: it needs a `with` block at the
     HTTP middleware, at Celery prerun and postrun (which cannot hold one), and
     nowhere else, and it duplicates state `falcon-correlate` already keeps.
@@ -711,8 +682,7 @@ signals registered at import time, and the submodule-import non-fix (fixed by
 
 - **D6. Retired.** The first draft's logging bootstrap exists on `main`: see
   `Surprises & discoveries`. The composition roots' only new logging work is
-  passing the provider.
-  Date/Author: 2026-12-17.
+  passing the provider. Date/Author: 2026-12-17.
 
 - **D7. The identifier is never a metric label.**
   Rationale: `MetricsPort.increment_counter` takes bounded labels
@@ -722,15 +692,14 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   now: `StructuredLogMetrics` and `StructuredLogTracer`
   (`episodic/observability/_structured.py:92,191`) emit through `log_info`, so
   their records carry `request_correlation_id` in `key_values` from D5, outside
-  the label mapping. State the rule in ADR 0035.
-  Date/Author: 2026-08-23; revised 2026-12-17.
+  the label mapping. State the rule in ADR 0035. Date/Author: 2026-08-23;
+  revised 2026-12-17.
 
 - **D8. The seam owns the default header constant, pinned by a test.**
   Rationale: the upstream default lives on `CorrelationIDConfig.header_name`.
   The seam defines `DEFAULT_CORRELATION_HEADER_NAME = "X-Correlation-ID"` and a
   test asserts it equals the upstream default, so an upstream change is caught
-  at the gate.
-  Date/Author: 2026-08-23; revised 2026-12-17.
+  at the gate. Date/Author: 2026-08-23; revised 2026-12-17.
 
 - **D9. Enforce a hard identifier contract unconditionally at the seam.**
   Rationale: Risk R8, re-verified on 0.2.0. The seam supplies the middleware
@@ -741,39 +710,37 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   Date/Author: 2026-08-23.
 
 - **D10. The adapter correlates the client it owns, and injected clients can be
-  retrofitted.**
-  Rationale: the roadmap says "wrap *owned* `httpx.AsyncClient` instances", and
-  `_owns_client` (`episodic/llm/openai_api/adapter.py:171`) distinguishes them.
-  The owned client is built through `build_correlated_async_client`. An
-  optional `transport` field on `OpenAICompatibleLLMConfig` lets a test drive
-  the **real owned-client path** with `httpx.MockTransport`.
-  `correlate_client(client)` appends a request event hook that sets the header
-  when an identifier is active and no header is already present, so an
-  injecting caller can opt in. 0.2.0 offers `async_request_with_correlation_id`
-  for one-off calls but nothing that retrofits an existing client.
-  **This is an addition beyond the roadmap's literal wording.** Flagged for
-  reviewer acceptance under `Tolerances`.
+  retrofitted.** Rationale: the roadmap says "wrap *owned* `httpx.AsyncClient`
+  instances", and `_owns_client` (`episodic/llm/openai_api/adapter.py:171`)
+  distinguishes them. The owned client is built through
+  `build_correlated_async_client`. An optional `transport` field on
+  `OpenAICompatibleLLMConfig` lets a test drive the **real owned-client path**
+  with `httpx.MockTransport`. `correlate_client(client)` appends a request
+  event hook that sets the header when an identifier is active and no header is
+  already present, so an injecting caller can opt in. 0.2.0 offers
+  `async_request_with_correlation_id` for one-off calls but nothing that
+  retrofits an existing client. **This is an addition beyond the roadmap's
+  literal wording.** Flagged for reviewer acceptance under `Tolerances`.
   Date/Author: 2026-08-23; revised 2026-12-17.
 
 - **D11. Forward upstream selection events to one bounded counter.**
   Rationale: Risk R9. The seam passes a `metrics_recorder` that maps each
   `CorrelationIDSelectionEvent` to
   `metrics.increment_counter("http.request_correlation.selections",
-  labels={"outcome": ..., "trust": ..., "header": ...})`. The label values are
-  closed enums plus a three-value canonical header name, so cardinality is at
-  most 45. `untrusted` climbing to 100% after a deploy is the signal that an
-  ingress range stopped matching; `accepted` stuck at zero is the signal that a
-  CIDR never matched. The recorder must swallow its own sink failures, as
-  `AuthorizationObserver._log_warning` does, so a broken metrics sink cannot
-  fail a request.
-  Date/Author: 2026-08-23; revised 2026-12-17 (was a hand-rolled classifier).
+  labels={"outcome": …, "trust": …, "header": …})`.
+  The label values are closed enums plus a three-value canonical header name,
+  so cardinality is at most 45. `untrusted` climbing to 100% after a deploy is
+  the signal that an ingress range stopped matching; `accepted` stuck at zero
+  is the signal that a CIDR never matched. The recorder must swallow its own
+  sink failures, as `AuthorizationObserver._log_warning` does, so a broken
+  metrics sink cannot fail a request. Date/Author: 2026-08-23; revised
+  2026-12-17 (was a hand-rolled classifier).
 
 - **D12. `build_correlated_async_client` takes explicit parameters and builds
-  its inner transport explicitly.**
-  Rationale: Risk R10 and the typechecker finding. It constructs
+  its inner transport explicitly.** Rationale: Risk R10 and the typechecker
+  finding. It constructs
   `httpx.AsyncHTTPTransport(verify=..., limits=..., proxy=...)` itself before
-  wrapping it in `AsyncCorrelationIDTransport`.
-  Date/Author: 2026-08-23.
+  wrapping it in `AsyncCorrelationIDTransport`. Date/Author: 2026-08-23.
 
 - **D13. Upgrade femtologging to 0.2.0b1 from PyPI, as its own milestone.**
   Rationale: D5 needs `extra=` and `key_values`, which the current pin lacks.
@@ -784,8 +751,8 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   unreleased commit. Doing it alone, before EP-M3b, means any regression is
   attributable to the upgrade rather than to correlation code. Pin exactly,
   `femtologging==0.2.0b1`, because uv does not select pre-releases from a range
-  without an explicit opt-in, and revisit when 0.2.0 final ships.
-  Date/Author: 2026-12-17.
+  without an explicit opt-in, and revisit when 0.2.0 final ships. Date/Author:
+  2026-12-17.
 
 - **D14. Log the request identifier as `request_correlation_id`.**
   Rationale: Risk R12. The HTTP header keeps the conventional name
@@ -797,8 +764,8 @@ signals registered at import time, and the submodule-import non-fix (fixed by
 - **D15. Refuse an `rpc://` result backend unless acknowledged.**
   Rationale: Risk R3. Upstream now handles `rpc://` correctly, which makes it a
   silent opt-out rather than a bug. Making it an explicit opt-out costs one
-  boolean and one branch.
-  Date/Author: 2026-08-23 (as part of R3); recorded separately 2026-12-17.
+  boolean and one branch. Date/Author: 2026-08-23 (as part of R3); recorded
+  separately 2026-12-17.
 
 ## Outcomes & retrospective
 
@@ -826,8 +793,8 @@ The pieces you will touch:
 - **The HTTP service.** `episodic/api/app.py:69` defines
   `create_app(dependencies, *, authorization_observer=None)`, a pure factory.
   Middleware is registered at lines 96-110: `AuthorizationMiddleware` first,
-  then `_GenerationRouteMetricsMiddleware`, then `_ShutdownHooksMiddleware` when
-  shutdown hooks exist. Routes are registered in `episodic/api/routes.py`,
+  then `_GenerationRouteMetricsMiddleware`, then `_ShutdownHooksMiddleware`
+  when shutdown hooks exist. Routes are registered in `episodic/api/routes.py`,
   including the generation-run endpoints at lines 179-227. Health routes are
   outside `/v1/` and are not authorized.
 - **The composition root.** `Dockerfile:46` runs
@@ -853,10 +820,10 @@ The pieces you will touch:
 - **Errors.** `episodic/api/errors.py:111-134` logs unmapped errors once at
   `ERROR` through `log_error`, then returns a `500`.
 - **Logging.** `episodic/logging.py` (361 lines) is the port:
-  `configure_logging` (35-71), `LoggerHandle` (76), `get_logger` (103), `_emit`,
-  the `log_*` wrappers (220-260), `format_log_event` (280), and `log_event`
-  (308). Private protocols live in `episodic/_logging_types.py`. See ADR 0025
-  and `docs/developers-guide.md:3907` onward.
+  `configure_logging` (35-71), `LoggerHandle` (76), `get_logger` (103),
+  `_emit`, the `log_*` wrappers (220-260), `format_log_event` (280), and
+  `log_event` (308). Private protocols live in `episodic/_logging_types.py`.
+  See ADR 0025 and `docs/developers-guide.md:3907` onward.
 - **Observability.** `episodic/observability/` is a package: ports in
   `_ports.py`, structured log sinks in `_structured.py`. `MetricsPort` is at
   `_ports.py:16`.
@@ -867,8 +834,8 @@ The pieces you will touch:
   `create_celery_app` (267-318); and `create_celery_app_from_env` (369), which
   configures logging at line 389.
 - **Generation runs.** `episodic/generation/launcher_scheduling.py:179-194`,
-  `GenerationRunScheduler.launch`, detaches each run with
-  `asyncio.create_task` at line 183. Runs execute in-process, not on Celery.
+  `GenerationRunScheduler.launch`, detaches each run with `asyncio.create_task`
+  at line 183. Runs execute in-process, not on Celery.
 - **The inference adapter.** `episodic/llm/openai_api/adapter.py` defines
   `OpenAICompatibleLLMConfig` (69-118) and `OpenAICompatibleLLMAdapter`, which
   takes `client: httpx.AsyncClient | None = None` (line 159) and builds a bare
@@ -879,12 +846,14 @@ The library being integrated, `falcon-correlate` 0.2.0, exports from
 `falcon_correlate/__init__.py`:
 
 - `CorrelationIDMiddlewareASGI(*, config=None, correlation_id_context_var=...)`.
-  `process_request` selects a trusted and valid incoming value or generates one,
-  and sets `req.context.correlation_id` and `correlation_id_var`.
+  `process_request` selects a trusted and valid incoming value or generates
+  one, and sets `req.context.correlation_id` and `correlation_id_var`.
   `process_response` echoes and resets.
-- `CorrelationIDConfig(header_name="X-Correlation-ID", trusted_sources=(),
-  generator=default_uuid7_generator, validator=None,
-  echo_header_in_response=True, *, metrics_recorder=None)`.
+- `CorrelationIDConfig`, a frozen dataclass with fields `header_name`
+  (default `"X-Correlation-ID"`), `trusted_sources` (default empty),
+  `generator` (default `default_uuid7_generator`), `validator` (default `None`),
+  `echo_header_in_response` (default `True`), and the keyword-only
+  `metrics_recorder` (default `None`).
 - `CorrelationIDSelectionEvent`, `IncomingIDOutcome`, `SourceTrust`,
   `MetricsRecorder`.
 - `correlation_id_var`, `default_uuid7_generator`, `default_uuid_validator`.
@@ -898,8 +867,8 @@ Do **not** use `ContextualLogFilter`, `ContextualLogFormatter`, or
 episodic logs through femtologging behind its own port.
 
 Relevant reading, in priority order: `docs/roadmap.md:698-717`;
-`docs/episodic-podcast-generation-system-design.md:2316-2322` and
-`2378` onward; ADR 0002, ADR 0003, ADR 0014, ADR 0015, ADR 0017, and ADR 0025 in
+`docs/episodic-podcast-generation-system-design.md:2316-2322` and `2378`
+onward; ADR 0002, ADR 0003, ADR 0014, ADR 0015, ADR 0017, and ADR 0025 in
 `docs/adrs/`; `docs/infrastructure-design.md` for the Traefik topology behind
 Risk R2; `docs/developers-guide.md` for `## Linting` (line 276), the Vidai Mock
 pin (634), `## Celery worker runtime` (956), and `## Logging` (3907);
@@ -915,8 +884,8 @@ dead-code findings on test-only parameters.
 
 - Roadmap: `docs/roadmap.md`, item 4.1.3 at lines 698-717, as of `e35f94f7`.
   **RM-4.1.3**, with sub-requirements in roadmap order: **a.** dependency;
-  **b.** middleware before authorization; **c.** runtime configuration;
-  **d.** Celery propagation; **e.** outbound `httpx` wrapping; **f.** Falcon,
+  **b.** middleware before authorization; **c.** runtime configuration; **d.**
+  Celery propagation; **e.** outbound `httpx` wrapping; **f.** Falcon,
   Celery-eager, and `MockTransport` tests; **g.** users' and developers' guide
   documentation.
 - Design: `docs/episodic-podcast-generation-system-design.md:2316-2322` and the
@@ -948,13 +917,13 @@ RM-4.1.3.g -> EP-M7  -> docs/users-guide.md, docs/developers-guide.md, ADR 0035
 
 ### Axioms
 
-Treated as given. Do not verify third-party internals; do verify
-episodic-owned logic against the real interface.
+Treated as given. Do not verify third-party internals; do verify episodic-owned
+logic against the real interface.
 
 - **AXIOM-1.** `CorrelationIDMiddlewareASGI` selects a trusted and valid
   incoming identifier or generates one, sets `req.context.correlation_id` and
-  `correlation_id_var`, echoes and resets in `process_response`, and reports
-  one `CorrelationIDSelectionEvent` per request to `metrics_recorder`.
+  `correlation_id_var`, echoes and resets in `process_response`, and reports one
+  `CorrelationIDSelectionEvent` per request to `metrics_recorder`.
 - **AXIOM-2.** Falcon executes `process_request` in registration order and
   `process_response` in reverse, runs every registered `process_response` even
   when an earlier component sets `resp.complete = True`, and wraps each in its
@@ -966,8 +935,9 @@ episodic-owned logic against the real interface.
   fires `task_prerun` and `task_postrun` around every execution including eager
   execution.
 - **AXIOM-5.** After `configure_celery_correlation(app)`, a publish through
-  `app.send_task` writes the active identifier to `properties["correlation_id"]`
-  unless `app.backend.as_uri()` begins with `rpc://`. Signals are process-global.
+  `app.send_task` writes the active identifier to
+  `properties["correlation_id"]` unless `app.backend.as_uri()` begins with
+  `rpc://`. Signals are process-global.
 - **AXIOM-6.** `httpx.AsyncClient(transport=...)` routes every request through
   the supplied transport; `httpx.MockTransport` observes the fully built
   request; and httpx discards `verify`, `cert`, `proxy`, `limits`, `http1`,
@@ -990,26 +960,27 @@ the identifier; and no identifier violates the hard contract.**
 
 - Obligation: for every request, `req.context.correlation_id` matches
   `^[A-Za-z0-9_-]{1,64}$`; when echoing is enabled the response carries exactly
-  one header of the configured name whose value equals it; and that value equals
-  a caller-supplied header value **only if** `remote_addr` falls inside a
-  configured trusted source *and* the value satisfies the hard contract *and*,
-  when `validate_incoming_ids` is set, the UUID-shape check.
+  one header of the configured name whose value equals it; and that value
+  equals a caller-supplied header value **only if** `remote_addr` falls inside
+  a configured trusted source *and* the value satisfies the hard contract
+  *and*, when `validate_incoming_ids` is set, the UUID-shape check.
 - Method: property test with Hypothesis, plus parameterized boundary tests.
 - Domain: header values drawn from valid UUIDs (hyphenated, hex-only, mixed
-  case), malformed strings, empty and whitespace-only strings, strings of 65 and
-  60,000 characters, strings containing CR, LF, tab, space, `=`, and non-ASCII;
-  remote addresses inside and outside the configured ranges; configurations
-  varying `validate_incoming_ids` and `echo_response_header`.
+  case), malformed strings, empty and whitespace-only strings, strings of 65
+  and 60,000 characters, strings containing CR, LF, tab, space, `=`, and
+  non-ASCII; remote addresses inside and outside the configured ranges;
+  configurations varying `validate_incoming_ids` and `echo_response_header`.
 - Artefact: `tests/test_api_request_correlation_properties.py`, driving
-  `create_app(deps)` through `httpx.ASGITransport(app=..., client=(addr, port))`
-  as `tests/fixtures/api.py:84-107` does, so the remote address is controlled.
+  `create_app(deps)` through
+  `httpx.ASGITransport(app=..., client=(addr, port))` as
+  `tests/fixtures/api.py:84-107` does, so the remote address is controlled.
 - Evidence: `uv run pytest tests/test_api_request_correlation_properties.py`.
 - Non-vacuity: pin one representative of each class (`accepted`, `untrusted`,
   `rejected_invalid`, `missing`) with `@example`, classify inside the body, and
   assert the class-specific postcondition. Set
-  `@settings(max_examples=100, deadline=None)`. The `accepted` anchor must use a
-  real CIDR so a fail-closed trust regression breaks it. The negative control is
-  `trusted_sources=("0.0.0.0/0",)`: the `untrusted` assertion must then fail.
+  `@settings(max_examples=100, deadline=None)`. The `accepted` anchor must use
+  a real CIDR so a fail-closed trust regression breaks it. The negative control
+  is `trusted_sources=("0.0.0.0/0",)`: the `untrusted` assertion must then fail.
 
 **INV-2 — The identifier survives authorization denial.**
 
@@ -1047,8 +1018,8 @@ the rendered line shows it only when present.**
   `tests/test_logging_request_context.py` if `tests/test_logging.py` would pass
   400 lines, and
   `tests/test_api_request_correlation.py::test_denial_log_carries_identifier`.
-- Evidence: `uv run pytest tests/test_logging.py
-  tests/test_logging_request_context.py`.
+- Evidence:
+  `uv run pytest tests/test_logging.py tests/test_logging_request_context.py`.
 - Non-vacuity: the provider-absent case is the witness that attachment is
   conditional. The integration test must capture **real** femtologging output —
   install a capturing callable formatter through `configure_logging` with
@@ -1063,8 +1034,7 @@ the rendered line shows it only when present.**
   Obligation: on a configured, non-eager application with a `memory://` broker
   and no result backend, `app.send_task(...)` with an identifier active sets
   `properties["correlation_id"]` to it; with none active, Celery's task
-  identifier remains.
-  Artefact: `tests/test_worker_request_correlation.py`.
+  identifier remains. Artefact: `tests/test_worker_request_correlation.py`.
   Evidence: `uv run pytest tests/test_worker_request_correlation.py -k publish`.
   Non-vacuity: an application on which `configure_celery_correlation` was not
   called, in a process where no application was configured, must keep the task
@@ -1076,13 +1046,11 @@ the rendered line shows it only when present.**
 - **INV-4b — the worker restores the identifier from the message.**
   Obligation: given a task request carrying `correlation_id`, the worker-side
   handler makes that value visible for the task and restores the previous value
-  afterwards.
-  Method: parameterized unit test driven through one shared
-  `contextvars.Context`.
-  Domain: message identifier present, absent, and non-string; an ambient
-  identifier set to a different value first.
-  Artefact: `tests/test_worker_request_correlation.py`.
-  Non-vacuity: drive one `Context` in sequence:
+  afterwards. Method: parameterized unit test driven through one shared
+  `contextvars.Context`. Domain: message identifier present, absent, and
+  non-string; an ambient identifier set to a different value first. Artefact:
+  `tests/test_worker_request_correlation.py`. Non-vacuity: drive one `Context`
+  in sequence:
 
   ```python
   ctx = contextvars.Context()
@@ -1098,22 +1066,20 @@ the rendered line shows it only when present.**
   test pass vacuously.
 
 - **INV-4c — the `rpc://` interaction is explicit, and eager mode does not
-  pretend.**
-  Obligation: on an `rpc://` application `send_task` leaves the task
+  pretend.** Obligation: on an `rpc://` application `send_task` leaves the task
   identifier in place; `create_celery_app` refuses an `rpc://` backend unless
   `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND` is true, and logs a warning
   when it is; with `task_always_eager=True`, `before_task_publish` does not
-  fire.
-  Domain: backend absent, `cache+memory://`, and `rpc://`; acknowledgement set
-  and unset; eager true.
-  Non-vacuity: INV-4a's non-eager case fires exactly once, so the eager
-  counter is demonstrably capable of being non-zero.
+  fire. Domain: backend absent, `cache+memory://`, and `rpc://`;
+  acknowledgement set and unset; eager true. Non-vacuity: INV-4a's non-eager
+  case fires exactly once, so the eager counter is demonstrably capable of
+  being non-zero.
 
 - **INV-4d — no identifier leaks between sequential tasks in a prefork child.**
   Obligation: three tasks in one shared context — with an identifier, without
-  one, then with a different one — each see only their own value.
-  Non-vacuity: a run with `task_postrun` suppressed must **fail** the no-leak
-  assertion, asserting the observed stale value explicitly.
+  one, then with a different one — each see only their own value. Non-vacuity:
+  a run with `task_postrun` suppressed must **fail** the no-leak assertion,
+  asserting the observed stale value explicitly.
 
 **INV-5 — Outbound provider calls carry the identifier.**
 
@@ -1136,8 +1102,8 @@ the rendered line shows it only when present.**
 
 - Obligation: `CorrelationSettings.__post_init__` rejects an empty header name,
   a malformed IP address or CIDR, a CIDR with host bits set, and the reserved
-  names `traceparent` and `tracestate`, raising
-  `CorrelationConfigurationError` before any application object is built.
+  names `traceparent` and `tracestate`, raising `CorrelationConfigurationError`
+  before any application object is built.
 - Domain: empty and whitespace header names; `traceparent`; `tracestate`;
   `10.0.0.5/24`; `not-an-ip`; a valid mixed IPv4 and IPv6 list; an empty list;
   whitespace and trailing commas; a bare string as `trusted_sources`.
@@ -1178,13 +1144,13 @@ imports neither.**
   under `tests/fixtures/architecture/`, mirroring
   `femtologging_outside_logging_port` (lines 220-240).
 - Non-vacuity: a positive fixture in which the seam itself imports
-  `falcon_correlate` must pass, so the rule is not simply rejecting the
-  package everywhere. Check rule order against Context's first-match warning.
+  `falcon_correlate` must pass, so the rule is not simply rejecting the package
+  everywhere. Check rule order against Context's first-match warning.
 
 **INV-10 — The client factory honours transport-level settings.**
 
-- Obligation: `build_correlated_async_client(verify=..., limits=...,
-  proxy=...)` applies those settings to the inner transport.
+- Obligation: `build_correlated_async_client(verify=…, limits=…, proxy=…)`
+  applies those settings to the inner transport.
 - Artefact: `tests/test_request_correlation_client.py`.
 - Non-vacuity: a naive factory that passes them to `AsyncClient` alongside
   `transport=` must fail the test.
@@ -1231,13 +1197,13 @@ imports neither.**
   restart is failed, not resumed, so no identifier-less resumption occurs today.
 - **`WorkerRuntimeConfig` gains no correlation field.** No worker task builds
   an HTTP client or reads the header name. If one ever does, hoist the new
-  field's validation out of the `try:` at `episodic/worker/runtime.py:237`, or a
-  bad CIDR will be reported as a broker problem.
+  field's validation out of the `try:` at `episodic/worker/runtime.py:237`, or
+  a bad CIDR will be reported as a broker problem.
 - **Logs from a bare thread, a greenlet, or a subinterpreter carry no
   identifier** (Risk R11). Stated in the developers' guide.
 - Behaviour under a real RabbitMQ broker and a real Granian process is not
-  exercised; the Celery obligations use `memory://` and the HTTP obligations use
-  the ASGI transport. This is the existing project convention.
+  exercised; the Celery obligations use `memory://` and the HTTP obligations
+  use the ASGI transport. This is the existing project convention.
 
 ## Plan of work
 
@@ -1307,9 +1273,11 @@ then run the whole gate suite once more.
   ```python
   DEFAULT_CORRELATION_HEADER_NAME: str = "X-Correlation-ID"
   REQUEST_CORRELATION_LOG_FIELD: str = "request_correlation_id"
-  CORRELATION_ID_PATTERN: re.Pattern[str]   # ^[A-Za-z0-9_-]{1,64}$
+  CORRELATION_ID_PATTERN: re.Pattern[str]  # ^[A-Za-z0-9_-]{1,64}$
+
 
   class CorrelationConfigurationError(ValueError): ...
+
 
   @dc.dataclass(frozen=True, slots=True)
   class CorrelationSettings:
@@ -1320,19 +1288,24 @@ then run the whole gate suite once more.
 
       def __post_init__(self) -> None: ...
 
+
   def load_correlation_settings(
       environ: cabc.Mapping[str, str] | None = None,
   ) -> CorrelationSettings: ...
 
+
   def current_request_correlation_id() -> str | None: ...
 
+
   def request_correlation_log_fields() -> cabc.Mapping[str, str]: ...
+
 
   def build_correlation_middleware(
       settings: CorrelationSettings,
       *,
       metrics: MetricsPort,
   ) -> object: ...
+
 
   def build_correlated_async_client(
       *,
@@ -1345,11 +1318,13 @@ then run the whole gate suite once more.
       proxy: httpx.Proxy | str | None = None,
   ) -> httpx.AsyncClient: ...
 
+
   def correlate_client(
       client: httpx.AsyncClient,
       *,
       header_name: str = DEFAULT_CORRELATION_HEADER_NAME,
   ) -> httpx.AsyncClient: ...
+
 
   def configure_celery_correlation(app: Celery) -> Celery: ...
   ```
@@ -1383,12 +1358,12 @@ then run the whole gate suite once more.
     group. Give every public symbol a NumPy-style docstring.
 - **Environment variables:**
 
-  | Variable | Default | Meaning |
-  | --- | --- | --- |
-  | `API_CORRELATION_HEADER_NAME` | `X-Correlation-ID` | Header read inbound and written outbound. |
-  | `API_CORRELATION_TRUSTED_SOURCES` | empty | Ingress or proxy IP addresses and CIDR ranges. Empty trusts nothing. Read Risk R2 before setting. |
-  | `API_CORRELATION_VALIDATE_INCOMING` | `true` | Whether a trusted caller's identifier must additionally be a UUID. Cannot relax the hard contract. |
-  | `API_CORRELATION_ECHO_RESPONSE_HEADER` | `true` | Whether to write the header on responses. |
+  | Variable                               | Default            | Meaning                                                                                            |
+  | -------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------- |
+  | `API_CORRELATION_HEADER_NAME`          | `X-Correlation-ID` | Header read inbound and written outbound.                                                          |
+  | `API_CORRELATION_TRUSTED_SOURCES`      | empty              | Ingress or proxy IP addresses and CIDR ranges. Empty trusts nothing. Read Risk R2 before setting.  |
+  | `API_CORRELATION_VALIDATE_INCOMING`    | `true`             | Whether a trusted caller's identifier must additionally be a UUID. Cannot relax the hard contract. |
+  | `API_CORRELATION_ECHO_RESPONSE_HEADER` | `true`             | Whether to write the header on responses.                                                          |
 
   Parse booleans in the style of `episodic/worker/runtime.py:109`
   (`_parse_bool`). Strip whitespace and ignore empty list entries.
@@ -1446,9 +1421,7 @@ then run the whole gate suite once more.
     ```python
     # Authorization logs its outcomes, so the identifier must exist first.
     app.add_middleware(
-        build_correlation_middleware(
-            dependencies.correlation, metrics=dependencies.metrics
-        )
+        build_correlation_middleware(dependencies.correlation, metrics=dependencies.metrics)
     )
     ```
 
@@ -1483,8 +1456,8 @@ then run the whole gate suite once more.
   passes on the current pin; it is the guard that EP-M3b's formatter must keep
   passing.
 - **Edits:** `pyproject.toml:15`: replace the Git pin with
-  `"femtologging==0.2.0b1"`. Run `make build` and commit `uv.lock`; confirm
-  the lock now records a PyPI wheel rather than a Git source.
+  `"femtologging==0.2.0b1"`. Run `make build` and commit `uv.lock`; confirm the
+  lock now records a PyPI wheel rather than a Git source.
 - **Watch for:** changed default output; `basicConfig` signature drift; the
   `reset_manager` behaviour that test fixtures rely on; flush timing in tests
   that read output immediately; level filtering
@@ -1532,10 +1505,15 @@ then run the whole gate suite once more.
   `FormatterBuilder` alternative.
 - **Red tests:** INV-3's unit tests, and the integration test in
   `tests/test_api_request_correlation.py`.
-- **Acceptance evidence:** `uv run pytest tests/test_logging.py
-  tests/test_logging_output_format.py tests/test_api_request_correlation.py -v`,
-  then run the service and confirm a denial produces the `Purpose` transcript on
-  standard error.
+- **Acceptance evidence:** run
+
+  ```bash
+  uv run pytest tests/test_logging.py tests/test_logging_output_format.py \
+    tests/test_api_request_correlation.py -v
+  ```
+
+  then run the service and confirm a denial produces the `Purpose` transcript
+  on standard error.
 - **Conformance check:** `make check-architecture` passes with `logging_port`'s
   `allowed` list unchanged.
 - **Recovery:** revert the port changes and call sites.
@@ -1652,10 +1630,10 @@ then run the whole gate suite once more.
   ```
 
 - **New file:** `tests/steps/test_request_correlation_steps.py`. Drive the app
-  through `httpx.ASGITransport(app=create_app(dependencies), client=(addr,
-  port))` with `base_url="http://testserver"`, following
-  `tests/fixtures/api.py:84-107`. Use `("203.0.113.9", 5000)` for the untrusted
-  peer.
+  through
+  `httpx.ASGITransport(app=create_app(dependencies), client=(addr, port))` with
+  `base_url="http://testserver"`, following `tests/fixtures/api.py:84-107`. Use
+  `("203.0.113.9", 5000)` for the untrusted peer.
 - **Acceptance evidence:**
 
   ```bash
@@ -1673,8 +1651,8 @@ then run the whole gate suite once more.
 - **New files:** `tests/features/request_correlation_provider.feature` with one
   scenario, and `tests/steps/test_request_correlation_provider_steps.py`. Reuse
   `find_free_port` (`tests/steps/vidaimock_harness.py:217`) and
-  `start_vidaimock_process` (`tests/steps/vidaimock_harness.py:367`); they moved
-  out of `generation_orchestration_vidaimock.py`.
+  `start_vidaimock_process` (`tests/steps/vidaimock_harness.py:367`); they
+  moved out of `generation_orchestration_vidaimock.py`.
 - **Four constraints established by probing Vidai Mock:**
   1. The template engine is **Tera**. Header keys are lowercased; use bracket
      syntax: `{{ headers['x-correlation-id'] | default(value='ABSENT') }}`.
@@ -1874,6 +1852,7 @@ falcon-correlate[celery,httpx]>=0.2.0,<0.3.0     (new)
 femtologging==0.2.0b1                            (replaces the Git commit pin)
 ```
 
-No port protocol changes: `episodic/canonical/ports.py`, `episodic/llm/ports.py`,
-`episodic/cost/ports.py`, `episodic/observability/_ports.py`, and
-`episodic/metrics_ports.py` are untouched.
+No port protocol changes: `episodic/canonical/ports.py`,
+`episodic/llm/ports.py`, `episodic/cost/ports.py`,
+`episodic/observability/_ports.py`, and `episodic/metrics_ports.py` are
+untouched.
