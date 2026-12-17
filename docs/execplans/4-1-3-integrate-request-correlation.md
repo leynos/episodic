@@ -852,7 +852,7 @@ The pieces you will touch:
   `episodic.worker.runtime:create_celery_app_from_env`
   (`docs/developers-guide.md:434-444`).
 - **The inference adapter.** `episodic/llm/openai_api/adapter.py` defines
-  `OpenAICompatibleLLMAdapter`, a hand-written `httpx` client for
+  `OpenAICompatibleLLMAdapter`, a handwritten `httpx` client for
   OpenAI-compatible endpoints. It does **not** use the `openai` SDK. It accepts
   an optional `client` and tracks ownership in `_owns_client` at line 136.
 - **Logging.** `episodic/logging.py` wraps `femtologging`, exposing
