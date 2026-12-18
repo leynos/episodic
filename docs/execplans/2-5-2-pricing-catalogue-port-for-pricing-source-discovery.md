@@ -5,8 +5,8 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (runtime discovery in scope per the user, 2026-11-30; design
-panel findings applied; awaiting user approval)
+Status: APPROVED (runtime discovery in scope per the user, 2026-11-30; design
+panel findings applied; approved 2026-12-18)
 
 Branch: `2-5-2-pricing-catalogue-port-for-pricing-source-discovery`
 
@@ -366,7 +366,7 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   a cluster-wide churn breaker, a patchable pricing runtime module, named test
   changes, an independent selection oracle, and vertical milestones instead of
   temporary Skylos rules.
-- [ ] Plan approved by the user.
+- [x] Plan approved by the user (2026-12-18).
 - [ ] `EP-M1` Shared amount and selection helpers, behaviour preserved.
 - [ ] `EP-M2` Discovering catalogue, revision ledger, and supervised refresher.
 - [ ] `EP-M3` A working discovery path for a metered plan.
