@@ -277,7 +277,8 @@ documents). Each is coherent on its own.
   cost recording, cancellation, eligibility, observability contracts, Sentry,
   and Kubernetes; plan revised (see `Revision note`).
 - [x] (2026-12-18) Plan approved by the user.
-- [ ] `EP-M0` feasibility probes.
+- [x] (2026-12-18) `EP-M0` feasibility probes: all five hold; transcripts under
+  `Artefacts and notes`.
 - [ ] `EP-M1` a lease bounds the work it covers, and costs survive failure.
 - [ ] `EP-M2` reclamation is safe to run unattended.
 - [ ] `EP-M3` one command sweeps, reports, and remedies.
@@ -1715,6 +1716,53 @@ clock fault, or a release without the execution deadline. Only then run
 `episodic-run-recovery sweep --max-reclaim <n>` once by hand.
 
 ## Artefacts and notes
+
+### `EP-M0` feasibility probes (2026-12-18)
+
+Run with the repository virtualenv's CPython 3.14.7, from a scratch directory
+under `/tmp`; scratch files were deleted afterwards.
+
+1. `asyncio.timeout(0.05)` around
+   `LangGraphContentGenerationGraph.run` with a step port sleeping for one
+   second: `TimeoutError expired= True`, the sleeping step recorded
+   `generate_draft-cancelled`, and `asyncio.all_tasks()` held no graph or node
+   task afterwards. External `task.cancel()` produced `CancelledError` with the
+   same drain. Go.
+2. A child CPython process connected to a running py-pglite Unix-socket server
+   and returned `select 1` as `1` (exit 0). A child that calls
+   `configure_logging("INFO")`, logs one line, and exits immediately wrote the
+   record to standard error (48 bytes). Both the subprocess test in `EP-M5` and
+   the logging assumption hold.
+3. Sentry HTTP protocol confirmed against the published documentation
+   (checked 2026-12-18):
+   - Check-in: `POST <base>/api/<project id>/cron/<monitor slug>/<public key>/`
+     with query parameters `status`, `check_in_id`, and `environment`; a JSON
+     body may carry `monitor_config` and `status` for upsert. `checkin_margin`
+     and `max_runtime` are in minutes; the schedule is `crontab` with a value.
+   - Envelope: `POST <base>/api/<project id>/envelope/`, content type
+     `application/x-sentry-envelope`, `X-Sentry-Auth: Sentry sentry_version=7,
+     sentry_client=<name>/<version>, sentry_key=<public key>`. The body is
+     newline-delimited: envelope header JSON (`event_id`, `sent_at`), item
+     header JSON (`type: event`, `length`, `content_type`), then the event JSON.
+   - Both requests were sent with `httpx` to a loopback `http.server`, which
+     answered 200 and echoed the exact bytes captured for the test fixtures.
+     The plan's description matches; no tolerance applies.
+4. PostgreSQL 17 (`docker.io/library/postgres:17-alpine`), schema from the
+   current Alembic head, seeded with 1,000 non-terminal runs (500 pending, 300
+   running with future leases, 200 running with expired leases) and 100,000
+   terminal runs, `ANALYZE`d. The observation page query
+   (`status IN ('pending','running','paused')`, `id > :after`, ordered by `id`,
+   with a correlated `min(created_at)` over open review checkpoints) planned as
+   an index scan on `ix_generation_runs_status` (filter on `id`), a sort on
+   `id`, and a per-row aggregate subplan over `review_checkpoints`; no
+   sequential scan of `generation_events`. A full pass over all non-terminal
+   runs took 23 ms in 3 pages of 500 (including the empty last page), well
+   within the five-second tolerance. No index is needed.
+5. `_cost_recorder` in `episodic/api/runtime.py` constructs `CostRecorder` from
+   `uow.cost_ledger`, `uow.pricing_snapshots`, a `FilePricingCatalogue` over
+   `PRICING_SNAPSHOT_DIRECTORY`, and `PricingEngine()`. A second composition
+   root holding the same session factory and `UnitOfWorkRuntime` can build the
+   identical recorder; no API-process state is involved.
 
 Planning probes, run on 2026-11-25. The scratch code was not retained; `EP-M0`
 repeats probe A against the real graph.
