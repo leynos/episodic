@@ -50,6 +50,7 @@ if typ.TYPE_CHECKING:
         DraftScriptGenerator,
         DraftScriptResult,
     )
+    from episodic.generation.launcher_deadline import LeaseSettings
     from episodic.observability import MonotonicClockPort, ValueMetricsPort
 from episodic.generation.launcher_support import (
     DraftIdFactoryFactory,
@@ -102,8 +103,8 @@ class ClaimerRuntime(typ.Protocol):
         """Factory for the per-request TEI identifier generator."""
 
     @property
-    def lease_seconds(self) -> int:
-        """Claim lease duration recorded with the started run."""
+    def lease(self) -> LeaseSettings:
+        """Lease settings used for the started run's claim."""
 
     @property
     def reconcile_timeout_seconds(self) -> float:
@@ -248,7 +249,7 @@ class GenerationRunClaimer:
                     current_node="draft",
                     started_at=started_at,
                     lease_expires_at=started_at
-                    + dt.timedelta(seconds=self.runtime.lease_seconds),
+                    + dt.timedelta(seconds=self.runtime.lease.lease_seconds),
                     claim_token=claim.proof,
                 ),
             )

@@ -1,0 +1,109 @@
+"""Bound generation-run execution inside the lease that covers it.
+
+A run holds an execution lease for :attr:`LeaseSettings.lease_seconds`. The
+launcher requests cancellation of the work once
+:attr:`LeaseSettings.execution_seconds` have elapsed, keeping
+``margin_seconds`` between the deadline and lease expiry. An expired lease
+therefore implies that no correctly functioning worker still holds the run.
+
+Examples
+--------
+>>> LeaseSettings(lease_seconds=900, margin_seconds=60).execution_seconds
+840.0
+"""
+
+import asyncio
+import dataclasses as dc
+import math
+import typing as typ
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+
+@dc.dataclass(frozen=True, slots=True)
+class LeaseSettings:
+    """Lease length and the margin kept between deadline and expiry.
+
+    Attributes
+    ----------
+    lease_seconds : float
+        Duration written to ``lease_expires_at`` at claim time.
+    margin_seconds : float
+        Time kept between the execution deadline and lease expiry so that a
+        stop request always precedes expiry on the worker's clock.
+
+    Raises
+    ------
+    ValueError
+        If either setting is not finite, the margin is not positive, or the
+        margin leaves no positive execution window.
+    """
+
+    lease_seconds: float = 900.0
+    margin_seconds: float = 60.0
+
+    def __post_init__(self) -> None:
+        """Reject settings that leave no positive execution window."""
+        if not (
+            math.isfinite(self.lease_seconds) and math.isfinite(self.margin_seconds)
+        ):
+            msg = "lease_seconds and margin_seconds must be finite."
+            raise ValueError(msg)
+        if self.margin_seconds <= 0:
+            msg = "margin_seconds must be positive."
+            raise ValueError(msg)
+        if self.margin_seconds >= self.lease_seconds:
+            msg = "margin_seconds must be less than lease_seconds."
+            raise ValueError(msg)
+
+    @property
+    def execution_seconds(self) -> float:
+        """Time a run may execute, excluding the safety margin.
+
+        Returns
+        -------
+        float
+            ``lease_seconds - margin_seconds``.
+        """
+        return self.lease_seconds - self.margin_seconds
+
+
+class GenerationExecutionTimeoutError(RuntimeError):
+    """Raised when a run exceeds the execution deadline derived from its lease."""
+
+
+async def run_within_lease[T](
+    work: cabc.Awaitable[T],
+    settings: LeaseSettings,
+) -> T:
+    """Await *work* under the execution deadline derived from *settings*.
+
+    Parameters
+    ----------
+    work : collections.abc.Awaitable[T]
+        The run's execution work to bound.
+    settings : LeaseSettings
+        Lease and margin that determine the execution deadline.
+
+    Returns
+    -------
+    T
+        The value *work* produced when it finished before the deadline.
+
+    Raises
+    ------
+    GenerationExecutionTimeoutError
+        If the enclosing timeout scope expired and the deadline passed.
+    TimeoutError
+        If *work* raised its own ``TimeoutError`` while the scope had not
+        expired; such an inner timeout is not the lease deadline.
+    """
+    try:
+        async with asyncio.timeout(settings.execution_seconds) as scope:
+            return await work
+    except TimeoutError as exc:
+        if scope.expired():
+            msg = "Generation run exceeded its execution deadline."
+            raise GenerationExecutionTimeoutError(msg) from exc
+        raise
