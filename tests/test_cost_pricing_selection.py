@@ -59,7 +59,7 @@ def test_effective_snapshot_at_the_boundary_is_selected() -> None:
 
     selected = select_effective_snapshot((snapshot,), _SUBJECT, instant)
 
-    assert selected is snapshot
+    assert selected is snapshot, "snapshot effective at the query instant must win"
 
 
 def test_unset_effective_from_applies_to_the_earliest_instant() -> None:
@@ -67,7 +67,9 @@ def test_unset_effective_from_applies_to_the_earliest_instant() -> None:
     snapshot = _snapshot()
     earliest = dt.datetime(1, 1, 2, tzinfo=dt.UTC)
 
-    assert select_effective_snapshot((snapshot,), _SUBJECT, earliest) is snapshot
+    assert select_effective_snapshot((snapshot,), _SUBJECT, earliest) is snapshot, (
+        "unset effective_from must apply to the earliest instant"
+    )
 
 
 def test_later_effective_snapshot_wins() -> None:
@@ -87,7 +89,7 @@ def test_later_effective_snapshot_wins() -> None:
         dt.datetime(2026, 6, 1, tzinfo=dt.UTC),
     )
 
-    assert selected is new
+    assert selected is new, "the later effective snapshot must win"
 
 
 def test_missing_subject_raises_lookup_error() -> None:
@@ -118,7 +120,7 @@ def test_find_ambiguous_pair_returns_the_first_conflict() -> None:
         ),
     )
 
-    assert pair == ("a.yaml", "c.yaml")
+    assert pair == ("a.yaml", "c.yaml"), "the first conflicting pair must win"
 
 
 def test_find_ambiguous_pair_returns_none_when_unique() -> None:
@@ -130,4 +132,4 @@ def test_find_ambiguous_pair_returns_none_when_unique() -> None:
         ("c.yaml", _snapshot(subject=_OTHER_SUBJECT, effective_from=instant)),
     ))
 
-    assert pair is None
+    assert pair is None, "distinct subjects and effective instants must not conflict"

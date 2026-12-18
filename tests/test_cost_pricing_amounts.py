@@ -24,7 +24,9 @@ def test_decimal_fraction_returns_the_exact_reduced_fraction(
     expected: tuple[int, int],
 ) -> None:
     """Plain and exponent notation both convert without binary rounding."""
-    assert decimal_fraction(decimal.Decimal(text)) == expected
+    assert decimal_fraction(decimal.Decimal(text)) == expected, (
+        f"{text!r} must convert to {expected!r}"
+    )
 
 
 @pytest.mark.parametrize("text", ["NaN", "sNaN", "Infinity", "-Infinity"])

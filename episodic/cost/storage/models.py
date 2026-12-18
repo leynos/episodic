@@ -25,6 +25,15 @@ class PricingSnapshotRecord(Base):
             "content_hash",
             name="uq_pricing_snapshots_content_hash",
         ),
+        sa.Index(
+            "ix_pricing_snapshots_subject_effective",
+            "service_kind",
+            "provider_name",
+            "model",
+            "operation",
+            "effective_from",
+            "retrieved_at",
+        ),
         sa.CheckConstraint(
             "schema_version = 1",
             name="ck_pricing_snapshots_schema_version",

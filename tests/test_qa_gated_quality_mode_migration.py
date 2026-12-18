@@ -148,10 +148,11 @@ async def test_downgrade_refuses_while_new_labels_are_in_use(
 
     async with migrated_engine.connect() as connection:
         revision_statement = sa.text("SELECT version_num FROM alembic_version")
+        revision_before = await connection.scalar(revision_statement)
         with pytest.raises(CommandError, match="Cannot downgrade"):
             async with connection.begin_nested():
                 await connection.run_sync(_migrate, "downgrade", _PREVIOUS_REVISION)
-        assert await connection.scalar(revision_statement) == _HEAD_REVISION, (
+        assert await connection.scalar(revision_statement) == revision_before, (
             "a refused downgrade must not move the Alembic revision"
         )
     async with migrated_engine.connect() as connection:

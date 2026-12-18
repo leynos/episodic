@@ -24,7 +24,6 @@ from episodic.canonical.storage import (
 from episodic.canonical.storage.database_url import normalize_database_urls
 from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.cost.engine import PricingEngine
-from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.cost.recorder import CostRecorder
 from episodic.generation import (
     InProcessGenerationRunLauncher,
@@ -50,7 +49,8 @@ from episodic.request_correlation import request_correlation_log_fields
 
 from . import create_app
 from .authorization import StaticBearerTokenAuthorization
-from .dependencies import ApiDependencies, ReadinessProbe, ShutdownHook
+from .dependencies import ApiDependencies, ReadinessProbe, ShutdownHook, StartupHook
+from .pricing_runtime import _build_pricing_runtime
 from .runtime_config import (
     RuntimeConfig,
     _load_runtime_config,
@@ -71,6 +71,7 @@ if typ.TYPE_CHECKING:
     )
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from episodic.cost.ports import PricingCataloguePort
     from episodic.llm import LLMPort
     from episodic.observability import MetricsPort, TracerPort, ValueMetricsPort
     from episodic.request_correlation import CorrelationSettings
@@ -85,6 +86,7 @@ class _GenerationLauncherRuntime:
     metrics: ValueMetricsPort
     tracer: TracerPort
     content_graph: ContentGenerationGraphPort
+    pricing_catalogue: PricingCataloguePort
     object_store: ObjectStorePort | None = None
     on_run_task_done: cabc.Callable[[uuid.UUID], None] | None = None
 
@@ -157,8 +159,13 @@ def _build_database_probe(
     *,
     metrics: MetricsPort | None = None,
     tracer: TracerPort | None = None,
-) -> tuple[ReadinessProbe, UowFactory, ShutdownHook]:
-    """Build the database readiness probe and unit-of-work factory."""
+) -> tuple[
+    ReadinessProbe,
+    UowFactory,
+    async_sessionmaker[AsyncSession],
+    ShutdownHook,
+]:
+    """Build the database probe, unit-of-work factory, and session factory."""
     async_database_url, probe_connection_kwargs = normalize_database_urls(database_url)
     engine = create_async_engine(async_database_url, pool_pre_ping=True)
     session_factory = async_sessionmaker(
@@ -200,6 +207,7 @@ def _build_database_probe(
     return (
         ReadinessProbe(name="database", check=check_database),
         uow_factory,
+        session_factory,
         engine.dispose,
     )
 
@@ -212,16 +220,13 @@ def _build_generation_launcher(
     config: RuntimeConfig,
 ) -> InProcessGenerationRunLauncher:
     """Build the no-QA generation-run launcher from configured runtime inputs."""
-    # Constructing the catalogue parses every card, so a malformed or ambiguous
-    # catalogue fails at startup rather than mid-run.
-    pricing_catalogue = FilePricingCatalogue(config.pricing_snapshot_directory)
 
     def _cost_recorder(uow: CanonicalUnitOfWork) -> CostRecorder:
         """Build a cost recorder over the unit of work's cost stores."""
         return CostRecorder(
             ledger=uow.cost_ledger,
             snapshots=uow.pricing_snapshots,
-            pricing_catalogue=pricing_catalogue,
+            pricing_catalogue=runtime.pricing_catalogue,
             pricing_engine=PricingEngine(),
         )
 
@@ -319,7 +324,7 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
     monotonic_clock = PerfCounterClock()
     config = _load_runtime_config()
     _warn_on_risky_trusted_sources(config.correlation)
-    database_probe, uow_factory, shutdown_hook = _build_database_probe(
+    database_probe, uow_factory, session_factory, shutdown_hook = _build_database_probe(
         config.database_url,
         metrics=metrics,
         tracer=tracer,
@@ -332,23 +337,45 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
         monotonic_clock=monotonic_clock,
     )
     offers = RunOfferRegistry()
-    runtime_inputs = _GenerationLauncherRuntime(
-        metrics=metrics,
-        tracer=tracer,
-        content_graph=content_graph,
-        object_store=object_store,
-        on_run_task_done=offers.release,
-    )
-    launcher = _build_configured_launcher(uow_factory, llm_port, runtime_inputs, config)
-    launcher, shutdown_hooks = _with_launcher_shutdown(
-        launcher, llm_port, shutdown_hook
-    )
+    if llm_port is None:
+        launcher = None
+        startup_hooks: tuple[StartupHook, ...] = ()
+        shutdown_hooks = (shutdown_hook,)
+    else:
+        pricing_runtime = _build_pricing_runtime(
+            config,
+            session_factory,
+            metrics,
+            tracer,
+        )
+        runtime_inputs = _GenerationLauncherRuntime(
+            metrics=metrics,
+            tracer=tracer,
+            content_graph=content_graph,
+            pricing_catalogue=pricing_runtime.catalogue,
+            object_store=object_store,
+            on_run_task_done=offers.release,
+        )
+        launcher = _build_configured_launcher(
+            uow_factory,
+            llm_port,
+            runtime_inputs,
+            config,
+        )
+        launcher, shutdown_hooks = _with_launcher_shutdown(
+            launcher,
+            llm_port,
+            shutdown_hook,
+        )
+        startup_hooks = pricing_runtime.startup_hooks
+        shutdown_hooks = (*pricing_runtime.shutdown_hooks, *shutdown_hooks)
     return create_app(
         ApiDependencies(
             uow_factory=uow_factory,
             object_store=object_store,
             readiness_probes=(database_probe,),
             shutdown_hooks=shutdown_hooks,
+            startup_hooks=startup_hooks,
             llm_port=llm_port,
             launcher=launcher,
             offers=offers,
