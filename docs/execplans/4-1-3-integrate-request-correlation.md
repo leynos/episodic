@@ -406,7 +406,8 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   and D10 (`correlate_client`). Raised falcon-correlate#335, #336, and #337 for
   the upstream gaps behind D9, D11, D10, and D12.
 - [x] 2026-12-18 EP-M0 Add `falcon-correlate[celery,httpx]` 0.2.0 from PyPI.
-- [ ] EP-M1 Correlation seam, hard contract, configuration, hecate group.
+- [x] 2026-12-18 EP-M1 Correlation seam, hard contract, configuration, hecate
+  group.
 - [ ] EP-M2 Falcon ASGI middleware ahead of authorization, plus selection
   metric.
 - [ ] EP-M3a Upgrade femtologging to 0.2.0b1, alone.
@@ -1862,13 +1863,34 @@ femtologging 0.2.0b1: basicConfig default -> "episodic.x [INFO] default fmt" (no
 
 Milestone transcripts to be added during implementation.
 
-EP-M0, 2026-12-18: `uv add`-equivalent edit to `pyproject.toml`; `UV_PYTHON=3.14
-make build` added only `falcon-correlate` 0.2.0 (plus its `celery` and `httpx`
-extras) to `uv.lock`. `uuid-utils` was already locked via `langchain_core` and
-`langsmith`, so the dependency diff adds none. `import falcon_correlate` loads
-none of `celery`, `falcon`, or `httpx`; `tests/test_request_correlation_settings.py::test_default_header_matches_upstream`
+EP-M0, 2026-12-18: `uv add`-equivalent edit to `pyproject.toml`;
+`UV_PYTHON=3.14 make build` added only `falcon-correlate` 0.2.0 (plus its
+`celery` and `httpx` extras) to `uv.lock`. `uuid-utils` was already locked via
+`langchain_core` and `langsmith`, so the dependency diff adds none.
+`import falcon_correlate` loads none of `celery`, `falcon`, or `httpx`;
+`tests/test_request_correlation_settings.py::test_default_header_matches_upstream`
 pins the upstream default `X-Correlation-ID`. Full gates green: 3088 passed,
 11 skipped.
+
+EP-M1, 2026-12-18: the seam splits across `episodic/request_correlation.py`
+(settings, contract, loader, ambient read, log fields, middleware factory,
+Celery alias) and `episodic/request_correlation_http.py` (outbound `httpx`
+factories) to stay under the 400-line limit (C8); both sit in the single
+`request_correlation` hecate group. `RuntimeConfig` gains the trailing
+`correlation` field, validated at load time by `_correlation_settings`.
+`pyproject.toml` gains the two hecate groups, the skylos entry-point rule for
+`_is_valid_identifier`, and three reasoned duplication allowances: the
+`_parse_bool` pair (each parser raises its own error type), the annotation
+TYPE_CHECKING import family (rebuilt around the 50-member entry so one entry
+covers all 55), and `episodic/request_correlation.py` in the matching family.
+`configure_celery_correlation` adapts upstream's generic signature by calling
+and returning the app, avoiding the trivial-alias-wrapper lint. Focused tests:
+`tests/test_request_correlation_settings.py`,
+`tests/test_request_correlation_client.py`,
+`tests/test_runtime_configuration.py`,
+`tests/test_architecture_enforcement.py`, and
+`tests/test_architecture_request_correlation.py` (29 passed, 3 snapshots).
+`make lint`, `make typecheck`, `make check-fmt` green.
 
 ## Interfaces and dependencies
 
