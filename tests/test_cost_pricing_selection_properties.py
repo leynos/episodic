@@ -151,7 +151,7 @@ def test_named_selection_cases_cover_each_outcome(
             select_effective_snapshot((card,), _SUBJECT, at)
         return
     selected = select_effective_snapshot((card,), _SUBJECT, at)
-    assert selected is expected
+    assert selected is expected, "named case must select the oracle's snapshot"
     actual_event = (
         "boundary-equal"
         if effective_from is not None and at == effective_from
@@ -159,7 +159,9 @@ def test_named_selection_cases_cover_each_outcome(
         if effective_from is None
         else "hit"
     )
-    assert actual_event == expected_event
+    assert actual_event == expected_event, (
+        f"classification {actual_event!r} must match {expected_event!r}"
+    )
 
 
 @example(
@@ -204,7 +206,9 @@ def test_selection_matches_the_frozen_algorithm(
         event("boundary-equal")
     else:
         event("hit")
-    assert selected.effective_from == expected.effective_from
+    assert selected.effective_from == expected.effective_from, (
+        "selected snapshot must carry the oracle's effective instant"
+    )
 
 
 def test_boundary_mutation_would_fail() -> None:
@@ -212,10 +216,12 @@ def test_boundary_mutation_would_fail() -> None:
     instant = dt.datetime(2026, 5, 1, tzinfo=dt.UTC)
     card = _snapshot(subject=_SUBJECT, effective_from=instant)
 
-    assert select_effective_snapshot((card,), _SUBJECT, instant) is card
+    assert select_effective_snapshot((card,), _SUBJECT, instant) is card, (
+        "a snapshot effective at the query instant must be selected"
+    )
     mutant_candidates = [
         candidate
         for candidate in (card,)
         if candidate.effective_from is not None and candidate.effective_from < instant
     ]
-    assert mutant_candidates == []
+    assert mutant_candidates == [], "the strict-< mutation must find no candidate"

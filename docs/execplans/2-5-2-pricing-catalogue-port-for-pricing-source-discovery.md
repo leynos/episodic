@@ -367,8 +367,13 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   changes, an independent selection oracle, and vertical milestones instead of
   temporary Skylos rules.
 - [x] Plan approved by the user (2026-12-18).
-- [ ] `EP-M1` Shared amount and selection helpers, behaviour preserved.
-- [ ] `EP-M2` Discovering catalogue, revision ledger, and supervised refresher.
+- [x] `EP-M1` Shared amount and selection helpers, behaviour preserved
+  (committed `88dc78a6`, 63 focused tests plus the existing catalogue and hash
+  suites passing, lint and formatting clean).
+- [x] `EP-M2` Discovering catalogue, revision ledger, and supervised refresher
+  (check-fmt, typecheck, lint, check-migrations clean; full `make test` 3141
+  passed, 11 skipped, with one known load-sensitive telemetry flake passing on
+  isolated re-run).
 - [ ] `EP-M3` A working discovery path for a metered plan.
 - [ ] `EP-M4` Complete SLA4OAI ingestion rules.
 - [ ] `EP-M5` Fetch hardening.

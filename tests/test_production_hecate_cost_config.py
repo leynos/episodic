@@ -5,13 +5,18 @@ import typing as typ
 from pathlib import Path
 
 EXPECTED_PRODUCTION_COST_GROUPS = {
+    "episodic.cost.discovering_catalogue": "application",
     "episodic.cost.engine": "domain_ports",
     "episodic.cost.ports": "domain_ports",
+    "episodic.cost.pricing_amounts": "domain_ports",
     "episodic.cost.pricing_catalogue": "outbound_adapter",
     "episodic.cost.pricing_catalogue._document": "outbound_adapter",
     "episodic.cost.pricing_catalogue._errors": "outbound_adapter",
     "episodic.cost.pricing_catalogue._yaml_loader": "outbound_adapter",
     "episodic.cost.pricing_catalogue.file_loader": "outbound_adapter",
+    "episodic.cost.pricing_discovery_ports": "domain_ports",
+    "episodic.cost.pricing_refresher": "application",
+    "episodic.cost.pricing_selection": "domain_ports",
     "episodic.cost.pricing_snapshot": "domain_ports",
     "episodic.cost.pricing_snapshot_hash": "domain_ports",
     "episodic.cost.pricing_snapshot_ports": "domain_ports",
@@ -22,6 +27,7 @@ EXPECTED_PRODUCTION_COST_GROUPS = {
     "episodic.cost.storage.adapters": "outbound_adapter",
     "episodic.cost.storage.metering": "outbound_adapter",
     "episodic.cost.storage.models": "outbound_adapter",
+    "episodic.cost.storage.pricing_revision_ledger": "outbound_adapter",
     "episodic.cost.storage.pricing_snapshot_store": "outbound_adapter",
     "episodic.cost.storage.pricing_snapshot_telemetry": "outbound_adapter",
 }

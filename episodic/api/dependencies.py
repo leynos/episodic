@@ -30,6 +30,7 @@ if typ.TYPE_CHECKING:
 
 type ReadinessCheck = cabc.Callable[[], cabc.Coroutine[None, None, bool]]
 type ShutdownHook = cabc.Callable[[], cabc.Coroutine[None, None, None]]
+type StartupHook = cabc.Callable[[], cabc.Coroutine[None, None, None]]
 
 
 class UnmappedErrorEmitter(typ.Protocol):
@@ -108,12 +109,18 @@ def _normalize_and_validate_hooks(dependencies: ApiDependencies) -> None:
     object.__setattr__(
         dependencies, "shutdown_hooks", tuple(dependencies.shutdown_hooks)
     )
+    object.__setattr__(dependencies, "startup_hooks", tuple(dependencies.startup_hooks))
     for probe in dependencies.readiness_probes:
         _validate_readiness_probe(probe)
     for shutdown_hook in dependencies.shutdown_hooks:
         validate_async_callable(
             shutdown_hook,
             "ApiDependencies.shutdown_hooks entries",
+        )
+    for startup_hook in dependencies.startup_hooks:
+        validate_async_callable(
+            startup_hook,
+            "ApiDependencies.startup_hooks entries",
         )
 
 
@@ -149,6 +156,7 @@ class ApiDependencies:
     readiness_probes: tuple[ReadinessProbe, ...] = ()
     health_observer: HealthObserver | None = None
     shutdown_hooks: tuple[ShutdownHook, ...] = ()
+    startup_hooks: tuple[StartupHook, ...] = ()
     llm_port: LLMPort | None = None
     launcher: GenerationRunLauncher | None = None
     generation_source_limits: GenerationSourceLimits | None = None

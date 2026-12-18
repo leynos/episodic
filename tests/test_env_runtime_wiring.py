@@ -104,6 +104,7 @@ async def test_build_generation_launcher_wires_cost_recorder(
     )
     from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
     from episodic.canonical.storage import SqlAlchemyUnitOfWork
+    from episodic.cost.pricing_catalogue import FilePricingCatalogue
     from episodic.cost.recorder import CostRecorder
     from episodic.generation import (
         GenerationSourceLimits,
@@ -112,6 +113,17 @@ async def test_build_generation_launcher_wires_cost_recorder(
     from episodic.observability import StructuredLogMetrics, StructuredLogTracer
     from episodic.orchestration import LangGraphContentGenerationGraph
 
+    config = RuntimeConfig(
+        database_url="postgresql+psycopg://unused",
+        source_intake_object_store_root=tmp_path,
+        llm_base_url=None,
+        llm_api_key=None,
+        draft_model="draft-model",
+        pricing_snapshot_directory=pathlib.Path("config/pricing-snapshots"),
+        authorization_bearer_token=os.environ["API_AUTHORIZATION_BEARER_TOKEN"],
+        authorization_principal_id="runtime-test-principal",
+        generation_source_limits=GenerationSourceLimits(),
+    )
     launcher = _build_generation_launcher(
         lambda: SqlAlchemyUnitOfWork(session_factory),
         _UnusedLLMPort(),
@@ -123,18 +135,9 @@ async def test_build_generation_launcher_wires_cost_recorder(
                 metrics=NoopValueMetrics(),
                 monotonic_clock=PerfCounterClock(),
             ),
+            pricing_catalogue=FilePricingCatalogue(config.pricing_snapshot_directory),
         ),
-        config=RuntimeConfig(
-            database_url="postgresql+psycopg://unused",
-            source_intake_object_store_root=tmp_path,
-            llm_base_url=None,
-            llm_api_key=None,
-            draft_model="draft-model",
-            pricing_snapshot_directory=pathlib.Path("config/pricing-snapshots"),
-            authorization_bearer_token=os.environ["API_AUTHORIZATION_BEARER_TOKEN"],
-            authorization_principal_id="runtime-test-principal",
-            generation_source_limits=GenerationSourceLimits(),
-        ),
+        config=config,
     )
 
     assert isinstance(launcher, InProcessGenerationRunLauncher), (
@@ -213,7 +216,12 @@ async def test_create_app_from_env_wires_configured_llm_launcher(
         mock.patch.object(
             runtime_module,
             "_build_database_probe",
-            return_value=(probe, unit_of_work_factory, shutdown_database),
+            return_value=(
+                probe,
+                unit_of_work_factory,
+                object,
+                shutdown_database,
+            ),
         ),
         mock.patch.object(
             runtime_module,
@@ -231,10 +239,15 @@ async def test_create_app_from_env_wires_configured_llm_launcher(
         "expected in-process launcher, got "
         f"{type(captured_dependencies.launcher).__name__}"
     )
-    assert len(captured_dependencies.shutdown_hooks) == 2, (
-        f"expected two shutdown hooks, got {len(captured_dependencies.shutdown_hooks)}"
+    assert len(captured_dependencies.shutdown_hooks) == 3, (
+        f"expected three shutdown hooks, got "
+        f"{len(captured_dependencies.shutdown_hooks)}"
     )
-    await captured_dependencies.shutdown_hooks[0]()
+    assert captured_dependencies.startup_hooks, (
+        "expected the pricing refresher startup hook"
+    )
+    for shutdown_hook in captured_dependencies.shutdown_hooks:
+        await shutdown_hook()
 
 
 @pytest.mark.asyncio
@@ -323,9 +336,9 @@ async def test_create_app_from_env_runs_shutdown_hooks_during_lifespan(
         Returns
         -------
         tuple[object, ...]
-            The probe, unit-of-work factory and wrapped shutdown hook.
+            The probe, unit-of-work factory, session factory and wrapped hook.
         """
-        probe, uow, original_hook = original_build(
+        probe, uow, session_factory, original_hook = original_build(
             database_url, metrics=metrics, tracer=tracer
         )
 
@@ -335,7 +348,7 @@ async def test_create_app_from_env_runs_shutdown_hooks_during_lifespan(
             shutdown_hook_called = True
             await original_hook()
 
-        return probe, uow, _tracked_hook
+        return probe, uow, session_factory, _tracked_hook
 
     with mock.patch.object(
         runtime_module,
