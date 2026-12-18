@@ -24,14 +24,25 @@ from pathlib import Path
 from architecture_hecate_config_templates import (
     render_default_fixture_config,
     render_external_logging_fixture_config,
+    render_request_correlation_fixture_config,
 )
 
 FIXTURE_ROOT: Path = Path(__file__).resolve().parent / "fixtures" / "architecture"
 REPO_ROOT: Path = Path(__file__).resolve().parents[1]
 BARREL_OUTBOUND_FIXTURE = "api_imports_star_reexported_outbound_adapter"
 LOGGING_PORT_FIXTURE = "femtologging_outside_logging_port"
+REQUEST_CORRELATION_SEAM_FIXTURE = "request_correlation_seam_imports_backend"
+REQUEST_CORRELATION_OUTSIDE_SEAM_FIXTURE = "request_correlation_outside_seam"
+_REQUEST_CORRELATION_FIXTURES = frozenset({
+    REQUEST_CORRELATION_SEAM_FIXTURE,
+    REQUEST_CORRELATION_OUTSIDE_SEAM_FIXTURE,
+})
 HECATE_TIMEOUT_SECONDS = 60
-type FixturePolicyVariant = typ.Literal["default", "external_logging"]
+type FixturePolicyVariant = typ.Literal[
+    "default",
+    "external_logging",
+    "request_correlation",
+]
 
 
 class HecateInvocationError(RuntimeError):
@@ -106,9 +117,12 @@ def write_fixture_config(
     package = f"tests.fixtures.architecture.{package_name}"
     selected_policy = policy_variant
     if selected_policy is None:
-        selected_policy = (
-            "external_logging" if package_name == LOGGING_PORT_FIXTURE else "default"
-        )
+        if package_name == LOGGING_PORT_FIXTURE:
+            selected_policy = "external_logging"
+        elif package_name in _REQUEST_CORRELATION_FIXTURES:
+            selected_policy = "request_correlation"
+        else:
+            selected_policy = "default"
     config_path = tmp_path / f"{package_name}-hecate.toml"
     config_path.write_text(
         _fixture_config(
@@ -245,6 +259,8 @@ def _fixture_config(
     """Select one explicit fixture policy and render its TOML."""
     if policy_variant == "external_logging":
         return render_external_logging_fixture_config(package)
+    if policy_variant == "request_correlation":
+        return render_request_correlation_fixture_config(package)
     return render_default_fixture_config(
         package,
         treats_package_barrel_as_outbound=treats_package_barrel_as_outbound,

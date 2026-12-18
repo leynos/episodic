@@ -1,0 +1,28 @@
+# serializer version: 1
+# name: test_correlation_settings_environment_snapshot
+  dict({
+    'empty': dict({
+      'echo_response_header': True,
+      'header_name': 'X-Correlation-ID',
+      'trusted_sources': list([
+      ]),
+      'validate_incoming_ids': True,
+    }),
+    'header_override': dict({
+      'echo_response_header': True,
+      'header_name': 'X-Request-ID',
+      'trusted_sources': list([
+      ]),
+      'validate_incoming_ids': True,
+    }),
+    'production': dict({
+      'echo_response_header': True,
+      'header_name': 'X-Correlation-ID',
+      'trusted_sources': list([
+        '10.0.0.0/8',
+        '192.168.0.0/16',
+      ]),
+      'validate_incoming_ids': True,
+    }),
+  })
+# ---
