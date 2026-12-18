@@ -405,7 +405,7 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
 - [x] 2026-12-18 Reviewer accepted D13 (femtologging 0.2.0b1 in production)
   and D10 (`correlate_client`). Raised falcon-correlate#335, #336, and #337 for
   the upstream gaps behind D9, D11, D10, and D12.
-- [ ] EP-M0 Add `falcon-correlate[celery,httpx]` 0.2.0 from PyPI.
+- [x] 2026-12-18 EP-M0 Add `falcon-correlate[celery,httpx]` 0.2.0 from PyPI.
 - [ ] EP-M1 Correlation seam, hard contract, configuration, hecate group.
 - [ ] EP-M2 Falcon ASGI middleware ahead of authorization, plus selection
   metric.
@@ -1861,6 +1861,14 @@ femtologging 0.2.0b1: basicConfig default -> "episodic.x [INFO] default fmt" (no
 ```
 
 Milestone transcripts to be added during implementation.
+
+EP-M0, 2026-12-18: `uv add`-equivalent edit to `pyproject.toml`; `UV_PYTHON=3.14
+make build` added only `falcon-correlate` 0.2.0 (plus its `celery` and `httpx`
+extras) to `uv.lock`. `uuid-utils` was already locked via `langchain_core` and
+`langsmith`, so the dependency diff adds none. `import falcon_correlate` loads
+none of `celery`, `falcon`, or `httpx`; `tests/test_request_correlation_settings.py::test_default_header_matches_upstream`
+pins the upstream default `X-Correlation-ID`. Full gates green: 3088 passed,
+11 skipped.
 
 ## Interfaces and dependencies
 

@@ -407,6 +407,7 @@ dependencies = [
     { name = "cyclopts" },
     { name = "eventlet" },
     { name = "falcon" },
+    { name = "falcon-correlate", extra = ["celery", "httpx"] },
     { name = "femtologging" },
     { name = "gevent" },
     { name = "granian" },
@@ -447,6 +448,7 @@ requires-dist = [
     { name = "cyclopts", specifier = ">=4.25.2,<5" },
     { name = "eventlet", specifier = ">=0.41.2,<0.42" },
     { name = "falcon", specifier = ">=4.3.1,<5.0" },
+    { name = "falcon-correlate", extras = ["celery", "httpx"], specifier = ">=0.2.0,<0.3.0" },
     { name = "femtologging", git = "https://github.com/leynos/femtologging?rev=691a73962df8f99308a82348d99c4f707c245e63" },
     { name = "gevent", specifier = ">=26.8.0,<27.0" },
     { name = "granian", specifier = ">=2.7.9,<3.0" },
@@ -519,6 +521,26 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/30/f3/41a4c8fe25af0f7f84b437b87d2b654387bc2a1efcae8076c33079651a7d/falcon-4.3.1-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:9c78fdd7fa7c39f9e179c494716efb5c75b476938078e83a7ff6b247d461b64a", size = 960935, upload-time = "2026-06-16T05:42:57.346Z" },
     { url = "https://files.pythonhosted.org/packages/59/da/99632e285b4622aa9687bac3e682270b09f9f857309158b9668582d71297/falcon-4.3.1-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:2bb8cb5c4e5cfb7819169f3bd11683ca9ef57e0169f9fee0189d0a1b71af6b77", size = 965542, upload-time = "2026-06-16T05:42:58.991Z" },
     { url = "https://files.pythonhosted.org/packages/da/ef/5790e74a7b39d2c085554f347be22a1882649a29a7a65e9c81bfaf9e8fc6/falcon-4.3.1-py3-none-any.whl", hash = "sha256:5402602d14bc426afc01c388538f2ad402ac4c8c2477415dfe972a2deee17248", size = 332719, upload-time = "2026-06-16T05:31:23.373Z" },
+]
+
+[[package]]
+name = "falcon-correlate"
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "falcon" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/5e/d0/7bcdee7adc37c1db96c8537048fa276021f0977c06037d6f95bc1baf44a0/falcon_correlate-0.2.0.tar.gz", hash = "sha256:18c4625a59b292a6e5d5539bdef349f69af85e1d20d59f4a93590e057d2d30e8", size = 143218, upload-time = "2026-12-05T20:30:34.381Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2b/06/6d2e494f4247fc4b9152ad111c76a25a2fbeeeb7a98c1392b1611d956a3c/falcon_correlate-0.2.0-py3-none-any.whl", hash = "sha256:a11ac8a636e5cc56a3434added96b8889fc55eb19e96cae65d14befc5b556ed3", size = 187233, upload-time = "2026-12-05T20:30:32.923Z" },
+]
+
+[package.optional-dependencies]
+celery = [
+    { name = "celery" },
+]
+httpx = [
+    { name = "httpx" },
 ]
 
 [[package]]
