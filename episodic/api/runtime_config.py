@@ -14,6 +14,7 @@ import pathlib
 import typing as typ
 
 from episodic.generation import GenerationSourceLimits
+from episodic.generation.launcher_deadline import LeaseSettings
 from episodic.logging import get_logger, log_info, log_warning
 
 if typ.TYPE_CHECKING:
@@ -21,6 +22,11 @@ if typ.TYPE_CHECKING:
 
 _DEFAULT_DRAFT_MODEL = "gpt-4o-mini"
 _DEFAULT_LLM_TIMEOUT_SECONDS = 30.0
+# Matches ``OpenAICompatibleLLMConfig.max_attempts``; runtime wiring leaves the
+# adapter at its default, so the full retry schedule is that many timeouts.
+_DEFAULT_PROVIDER_MAX_ATTEMPTS = 3
+_DEFAULT_GENERATION_RUN_LEASE_SECONDS = 900.0
+_DEFAULT_GENERATION_RUN_LEASE_MARGIN_SECONDS = 60.0
 _DEFAULT_GENERATION_MAX_OUTPUT_TOKENS = 4_096
 _DEFAULT_GENERATION_MAX_RESPONSE_BYTES = 1_048_576
 _REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -73,6 +79,10 @@ class RuntimeConfig:
     llm_timeout_seconds : float
         Positive HTTP timeout, in seconds, applied to provider requests,
         read from ``OPENAI_TIMEOUT_SECONDS``. Defaults to 30.0.
+    generation_run_lease : LeaseSettings
+        Lease length and the margin kept between execution deadline and lease
+        expiry, read from ``GENERATION_RUN_LEASE_SECONDS`` and
+        ``GENERATION_RUN_LEASE_MARGIN_SECONDS``.
 
     Examples
     --------
@@ -94,6 +104,7 @@ class RuntimeConfig:
     llm_service_tier: str | None = None
     llm_token_limit_param: str = "max_tokens"  # ruff: ignore[hardcoded-password-string] - parameter name, not a secret.
     llm_timeout_seconds: float = _DEFAULT_LLM_TIMEOUT_SECONDS
+    generation_run_lease: LeaseSettings = dc.field(default_factory=LeaseSettings)
 
 
 class RuntimeConfigurationError(RuntimeError):
@@ -278,6 +289,74 @@ def _llm_timeout_seconds(environment: cabc.Mapping[str, str]) -> float:
     return value
 
 
+def _optional_positive_float(
+    environment: cabc.Mapping[str, str],
+    name: str,
+    default: float,
+) -> float:
+    """Return an optional positive finite number setting or its default."""
+    raw = environment.get(name)
+    if raw is None:
+        return default
+    stripped = raw.strip()
+    if not stripped:
+        return default
+    try:
+        value = float(stripped)
+    except ValueError as exc:
+        msg = f"{name} must be a positive number."
+        raise RuntimeConfigurationError(msg) from exc
+    if not math.isfinite(value) or value <= 0:
+        msg = f"{name} must be a positive number."
+        raise RuntimeConfigurationError(msg)
+    return value
+
+
+def _generation_run_lease(environment: cabc.Mapping[str, str]) -> LeaseSettings:
+    """Read and validate the generation-run lease settings."""
+    try:
+        return LeaseSettings(
+            lease_seconds=_optional_positive_float(
+                environment,
+                "GENERATION_RUN_LEASE_SECONDS",
+                _DEFAULT_GENERATION_RUN_LEASE_SECONDS,
+            ),
+            margin_seconds=_optional_positive_float(
+                environment,
+                "GENERATION_RUN_LEASE_MARGIN_SECONDS",
+                _DEFAULT_GENERATION_RUN_LEASE_MARGIN_SECONDS,
+            ),
+        )
+    except ValueError as exc:
+        msg = (
+            "GENERATION_RUN_LEASE_SECONDS and GENERATION_RUN_LEASE_MARGIN_SECONDS "
+            f"must define a positive execution window: {exc}"
+        )
+        raise RuntimeConfigurationError(msg) from exc
+
+
+def _validate_lease_admits_provider(
+    lease: LeaseSettings,
+    llm_timeout_seconds: float,
+) -> None:
+    """Enforce L-CONFIG and warn when the retry schedule will not fit."""
+    if llm_timeout_seconds > lease.execution_seconds:
+        msg = (
+            "OPENAI_TIMEOUT_SECONDS must not exceed "
+            "GENERATION_RUN_LEASE_SECONDS minus GENERATION_RUN_LEASE_MARGIN_SECONDS."
+        )
+        raise RuntimeConfigurationError(msg)
+    if llm_timeout_seconds * _DEFAULT_PROVIDER_MAX_ATTEMPTS > lease.execution_seconds:
+        log_warning(
+            logger,
+            "runtime_config_provider_retry_schedule_exceeds_lease "
+            "provider_attempts=%s timeout_seconds=%s execution_seconds=%s",
+            _DEFAULT_PROVIDER_MAX_ATTEMPTS,
+            llm_timeout_seconds,
+            lease.execution_seconds,
+        )
+
+
 def _pricing_snapshot_directory(
     environment: cabc.Mapping[str, str],
 ) -> pathlib.Path:
@@ -302,6 +381,9 @@ def _load_runtime_config(
     pricing_snapshot_directory = _pricing_snapshot_directory(environment)
     authorization = _authorization_settings(environment)
     output_limits = _generation_output_limits(environment)
+    llm_timeout_seconds = _llm_timeout_seconds(environment)
+    generation_run_lease = _generation_run_lease(environment)
+    _validate_lease_admits_provider(generation_run_lease, llm_timeout_seconds)
     config = RuntimeConfig(
         database_url=_required_setting(
             environment,
@@ -314,7 +396,8 @@ def _load_runtime_config(
         llm_reasoning_effort=llm_request_options[0],
         llm_service_tier=llm_request_options[1],
         llm_token_limit_param=llm_request_options[2],
-        llm_timeout_seconds=_llm_timeout_seconds(environment),
+        llm_timeout_seconds=llm_timeout_seconds,
+        generation_run_lease=generation_run_lease,
         draft_model=_draft_model(environment),
         pricing_snapshot_directory=pricing_snapshot_directory,
         authorization_bearer_token=authorization[0],

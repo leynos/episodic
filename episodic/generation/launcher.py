@@ -49,9 +49,13 @@ from episodic.canonical.generation_routing import (
     terminal_outcome,
 )
 from episodic.generation.launcher_claim import (
-    DEFAULT_LEASE_SECONDS,
     DEFAULT_RECONCILE_TIMEOUT_SECONDS,
     GenerationRunClaimer,
+)
+from episodic.generation.launcher_deadline import (
+    GenerationExecutionTimeoutError,
+    LeaseSettings,
+    run_within_lease,
 )
 from episodic.generation.launcher_failure import GenerationRunFailurePersistence
 from episodic.generation.launcher_observations import record_run_observations
@@ -114,6 +118,8 @@ __all__ = [
     "GenerationRunLauncher",
     "InProcessGenerationRunLauncher",
 ]
+
+_METRIC_EXECUTION_TIMEOUTS = "generation_run_execution_timeouts_total"
 
 
 class GenerationRunLauncher(typ.Protocol):
@@ -184,8 +190,9 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     reconcile_timeout_seconds : float
         Maximum time a cancelled claim waits for its shielded reconciliation.
         A missed wait leaves the claim unverified and therefore unadopted.
-    lease_seconds : int
-        Claim lease duration recorded with each started run.
+    lease : LeaseSettings
+        Lease length and margin used for each started run's claim and
+        execution deadline.
     source_limits : GenerationSourceLimits
         Count and byte bounds applied to each run's source bundle.
     metrics : ValueMetricsPort
@@ -219,7 +226,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         DEFAULT_CANCELLATION_WRITE_TIMEOUT_SECONDS
     )
     reconcile_timeout_seconds: float = DEFAULT_RECONCILE_TIMEOUT_SECONDS
-    lease_seconds: int = DEFAULT_LEASE_SECONDS
+    lease: LeaseSettings = dc.field(default_factory=LeaseSettings)
     source_limits: GenerationSourceLimits = dc.field(
         default_factory=GenerationSourceLimits
     )
@@ -295,9 +302,15 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             quality_mode = await self._read_quality_mode(run_id)
             if quality_mode is None:
                 return ExecutionOutcome(outcome="not_claimed")
-            terminal = await self.content_graph.run(
-                ContentGenerationRequest(run_id=run_id, quality_mode=quality_mode),
-                steps=session,
+            terminal = await run_within_lease(
+                self.content_graph.run(
+                    ContentGenerationRequest(
+                        run_id=run_id,
+                        quality_mode=quality_mode,
+                    ),
+                    steps=session,
+                ),
+                self.lease,
             )
         except RunNotClaimedError:
             return ExecutionOutcome(outcome="not_claimed")
@@ -311,6 +324,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             await self._scheduler.record_cancellation_owned(run_id, claim)
             raise
         except Exception as exc:  # ruff: ignore[blind-except]  # Task boundary must persist unexpected failures.
+            self._record_timeout_cause(exc)
             failure = classify_failure(exc)
             result = await failures.record_failure(run_id, failure, claim=claim)
             if not result.written:
@@ -332,6 +346,14 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             # Recording here, not in the session, keeps metric names and the
             # sink out of the step port.
             record_run_observations(self.metrics, session.observations)
+
+    def _record_timeout_cause(self, exc: BaseException) -> None:
+        """Record the execution-timeout metric when *exc* names a timeout cause."""
+        if isinstance(exc, GenerationExecutionTimeoutError):
+            self.metrics.increment_counter(
+                _METRIC_EXECUTION_TIMEOUTS,
+                labels={"cause": "deadline"},
+            )
 
     async def _read_quality_mode(self, run_id: uuid.UUID) -> QualityMode | None:
         """Read a run's requested quality mode before the graph forks on it."""

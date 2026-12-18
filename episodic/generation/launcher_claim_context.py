@@ -11,9 +11,9 @@ import datetime as dt
 import typing as typ
 
 from episodic.generation.launcher_claim_defaults import (
-    DEFAULT_LEASE_SECONDS,
     DEFAULT_RECONCILE_TIMEOUT_SECONDS,
 )
+from episodic.generation.launcher_deadline import LeaseSettings
 from episodic.generation.launcher_support import (
     Clock,
     GenerationSourceLimits,
@@ -59,8 +59,8 @@ class ClaimerContext:
         Clock used to measure draft-generation latency.
     draft_id_factory_factory : DraftIdFactoryFactory
         Factory for the per-request TEI identifier generator.
-    lease_seconds : int
-        Claim lease duration recorded with the started run.
+    lease : LeaseSettings
+        Lease length and margin used for the started run's claim and deadline.
     """
 
     uow_factory: cabc.Callable[[], CanonicalUnitOfWork]
@@ -73,5 +73,5 @@ class ClaimerContext:
     metrics: ValueMetricsPort = dc.field(default_factory=NoopValueMetrics)
     monotonic_clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
     draft_id_factory_factory: DraftIdFactoryFactory = SequentialDraftIds
-    lease_seconds: int = DEFAULT_LEASE_SECONDS
+    lease: LeaseSettings = dc.field(default_factory=LeaseSettings)
     reconcile_timeout_seconds: float = DEFAULT_RECONCILE_TIMEOUT_SECONDS

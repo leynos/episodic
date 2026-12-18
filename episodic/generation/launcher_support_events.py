@@ -44,6 +44,7 @@ from episodic.generation.draft_script import (
     DraftScriptTokenBudgetError,
     DraftScriptTransientProviderError,
 )
+from episodic.generation.launcher_deadline import GenerationExecutionTimeoutError
 from episodic.generation.launcher_support_sources import GenerationSourceLimitError
 
 if typ.TYPE_CHECKING:
@@ -174,6 +175,7 @@ _FAILURE_CATEGORIES: tuple[
     ...,
 ] = (
     (QualityEvaluationUnavailableError, "qa.unavailable", False, False),
+    (GenerationExecutionTimeoutError, "launcher.execution_timeout", False, False),
     (ContentGenerationGraphError, "orchestration.incomplete", False, False),
     (EpisodeRevisionConflictError, "episode.persistence_conflict", False, True),
     (EpisodeNotFoundError, "episode.not_found", False, True),

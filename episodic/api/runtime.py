@@ -211,6 +211,7 @@ def _build_generation_launcher(
         provider_operation=LLMProviderOperation.CHAT_COMPLETIONS.value,
         metrics=runtime.metrics,
         tracer=runtime.tracer,
+        lease=config.generation_run_lease,
         source_limits=config.generation_source_limits,
         on_run_task_done=runtime.on_run_task_done,
     )
