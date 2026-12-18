@@ -33,6 +33,12 @@ if typ.TYPE_CHECKING:
 
 _TOTAL = "generation_api_request_total"
 _LATENCY = "generation_api_request_latency_ms"
+_SELECTION_TOTAL = "http.request_correlation.selections"
+_SELECTION_LABELS = {
+    "outcome": "missing",
+    "trust": "not_evaluated",
+    "header": "X-Correlation-ID",
+}
 _HEADERS = {"Authorization": "Bearer principal-a"}
 
 
@@ -94,7 +100,10 @@ def _assert_observations(
 ) -> None:
     """Assert exactly one counter and latency observation for ``operation``."""
     labels = {"operation": operation, "outcome": "success"}
-    assert metrics.counters == [(_TOTAL, labels)], metrics.counters
+    assert metrics.counters == [
+        (_SELECTION_TOTAL, _SELECTION_LABELS),
+        (_TOTAL, labels),
+    ], metrics.counters
     assert len(metrics.latencies) == 1, metrics.latencies
     name, _, observed = metrics.latencies[0]
     assert name == _LATENCY, metrics.latencies
@@ -199,7 +208,10 @@ async def test_episode_collection_not_found_records_rejected(
         "operation": "generation_run.episode_collection",
         "outcome": "rejected",
     }
-    assert metrics.counters == [(_TOTAL, labels)], metrics.counters
+    assert metrics.counters == [
+        (_SELECTION_TOTAL, _SELECTION_LABELS),
+        (_TOTAL, labels),
+    ], metrics.counters
     assert metrics.latencies == [(_LATENCY, metrics.latencies[0][1], labels)], (
         metrics.latencies
     )

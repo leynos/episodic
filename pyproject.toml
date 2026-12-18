@@ -877,6 +877,8 @@ reason = "Granian imports the application factory by string, and create_task_in_
 type = "function"
 full_name = [
     "episodic.api.runtime._load_runtime_config",
+    "episodic.api.runtime._risky_trusted_source_reason",
+    "episodic.api.runtime._warn_on_risky_trusted_sources",
     "episodic.api.runtime._build_database_probe",
     "episodic.api.runtime._build_database_probe.check_database",
     "episodic.api.runtime._build_database_probe.uow_factory",
@@ -1383,7 +1385,7 @@ reason = "The same shared validator called on different fields."
 members = ["episodic/runtime_providers.py::utc_now", "episodic/cost/pricing_catalogue/file_loader.py::_default_now"]
 reason = "Two one-line clock defaults at different layers: the service-runtime providers expose the production clock for injected collaborators, and the file catalogue keeps a local default so it can be constructed without a runtime composition root."
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/runtime.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/repositories.py", "episodic/canonical/storage/source_intake_repositories.py"]
+members = ["episodic/api/runtime.py", "episodic/generation/launcher.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/repositories.py", "episodic/canonical/storage/source_intake_repositories.py"]
 reason = "Annotation-only TYPE_CHECKING import blocks: each module names the domain, port and observability types its own signatures use; an import list cannot be factored into a shared helper."
 
 [[tool.duplication_gate.allow]]

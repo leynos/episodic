@@ -29,6 +29,12 @@ if typ.TYPE_CHECKING:
 
 _REQUEST_TOTAL = "generation_api_request_total"
 _REQUEST_LATENCY = "generation_api_request_latency_ms"
+_SELECTION_TOTAL = "http.request_correlation.selections"
+_SELECTION_LABELS = {
+    "outcome": "missing",
+    "trust": "not_evaluated",
+    "header": "X-Correlation-ID",
+}
 
 
 class _RecordingMetrics:
@@ -78,6 +84,16 @@ def _metric_labels(operation: str, outcome: str) -> dict[str, str]:
     return {"operation": operation, "outcome": outcome}
 
 
+def _expected_counters(
+    route_labels: dict[str, str],
+) -> list[tuple[str, dict[str, str]]]:
+    """Return the selection and route counters expected for one request."""
+    return [
+        (_SELECTION_TOTAL, _SELECTION_LABELS),
+        (_REQUEST_TOTAL, route_labels),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_list_route_records_rejected_span_and_bounded_metric(
     session_factory: async_sessionmaker[AsyncSession],
@@ -97,9 +113,9 @@ async def test_list_route_records_rejected_span_and_bounded_metric(
         "outcome": "rejected",
         "failure_category": "invalid_input",
     }, tracer.spans
-    assert metrics.counters == [
-        (_REQUEST_TOTAL, _metric_labels("qa_evaluations.list", "rejected"))
-    ], metrics.counters
+    assert metrics.counters == _expected_counters(
+        _metric_labels("qa_evaluations.list", "rejected")
+    ), metrics.counters
     assert metrics.latencies[0][0] == _REQUEST_LATENCY, metrics.latencies
     assert metrics.latencies[0][2] == _metric_labels(
         "qa_evaluations.list", "rejected"
@@ -125,9 +141,9 @@ async def test_detail_route_records_not_found_span(
         "outcome": "not_found",
         "failure_category": "evaluation.not_found",
     }, tracer.spans
-    assert metrics.counters == [
-        (_REQUEST_TOTAL, _metric_labels("qa_evaluation.read", "rejected"))
-    ], metrics.counters
+    assert metrics.counters == _expected_counters(
+        _metric_labels("qa_evaluation.read", "rejected")
+    ), metrics.counters
 
 
 @pytest.mark.asyncio
@@ -154,6 +170,6 @@ async def test_list_route_records_success_span_with_pagination(
         "pagination": "offset",
         "outcome": "success",
     }, tracer.spans
-    assert metrics.counters == [
-        (_REQUEST_TOTAL, _metric_labels("qa_evaluations.list", "success"))
-    ], metrics.counters
+    assert metrics.counters == _expected_counters(
+        _metric_labels("qa_evaluations.list", "success")
+    ), metrics.counters

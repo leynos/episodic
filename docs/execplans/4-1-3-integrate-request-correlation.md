@@ -408,8 +408,8 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
 - [x] 2026-12-18 EP-M0 Add `falcon-correlate[celery,httpx]` 0.2.0 from PyPI.
 - [x] 2026-12-18 EP-M1 Correlation seam, hard contract, configuration, hecate
   group.
-- [ ] EP-M2 Falcon ASGI middleware ahead of authorization, plus selection
-  metric.
+- [x] 2026-12-18 EP-M2 Falcon ASGI middleware ahead of authorization, plus
+  selection metric.
 - [ ] EP-M3a Upgrade femtologging to 0.2.0b1, alone.
 - [ ] EP-M3b Attach the identifier at the logging port.
 - [ ] EP-M4 Celery publish and worker propagation, and the `rpc://` guard.
@@ -1891,6 +1891,33 @@ and returning the app, avoiding the trivial-alias-wrapper lint. Focused tests:
 `tests/test_architecture_enforcement.py`, and
 `tests/test_architecture_request_correlation.py` (29 passed, 3 snapshots).
 `make lint`, `make typecheck`, `make check-fmt` green.
+
+EP-M2, 2026-12-18: `ApiDependencies` gains a trailing `correlation` field;
+`create_app` registers the seam's Falcon ASGI middleware before
+`AuthorizationMiddleware`, so authorization decisions and denials observe the
+selected identifier; and `create_app_from_env` forwards the validated settings
+and warns through the logging port for loopback or wider-than-`/16` trusted
+sources (Risk R2). `pyproject.toml` gains skylos entry-point rules for the two
+runtime warning helpers because Skylos does not follow calls made from the
+`create_app_from_env` entry point, and extends the annotation-only
+TYPE_CHECKING duplication allowance to include the family shared with
+`episodic/generation/launcher.py`. Red: the new integration, property and
+runtime tests failed with
+`ApiDependencies.__init__() got an unexpected keyword argument 'correlation'`
+and a missing `_warn_on_risky_trusted_sources`; green: the focused run passed
+36 tests in 5.82s. The Hypothesis property suite runs 100 examples with pinned
+examples for `accepted`, `untrusted`, `rejected_invalid` and `missing`, plus the
+`0.0.0.0/0` negative control; the selection counter test asserts closed label
+sets and that a raising metrics sink still returns 200 with a header. Existing
+authorization-observer tests were narrowed to the
+`authorization_adapter_failure_total` call because every request now also
+increments the selection counter, and the three route-metric suites include the
+selection counter in their exact counter lists; those six focused files passed
+76 tests. `make check-fmt`, `make typecheck` and `make lint` green. Full
+`make test`: 3163 passed, 11 skipped in 1317.73s (the untracked EP-M3a
+characterization test was already present in the working tree and passes on the
+current pin). An earlier full run hit shared-host py-pglite timeouts; the
+re-run alone on this worktree passed with no timeouts.
 
 ## Interfaces and dependencies
 
