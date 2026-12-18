@@ -1129,9 +1129,7 @@ class RunObservationPage:
 
 
 class GenerationRunLivenessPort(typ.Protocol):
-    async def observe_non_terminal_runs(
-        self, *, limit: int
-    ) -> RunObservationPage: ...
+    async def observe_non_terminal_runs(self, *, limit: int) -> RunObservationPage: ...
 ```
 
 In `episodic/generation/run_recovery.py` (group `application`):
