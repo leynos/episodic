@@ -410,7 +410,7 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   group.
 - [x] 2026-12-18 EP-M2 Falcon ASGI middleware ahead of authorization, plus
   selection metric.
-- [ ] EP-M3a Upgrade femtologging to 0.2.0b1, alone.
+- [x] 2026-12-18 EP-M3a Upgrade femtologging to 0.2.0b1, alone.
 - [ ] EP-M3b Attach the identifier at the logging port.
 - [ ] EP-M4 Celery publish and worker propagation, and the `rpc://` guard.
 - [ ] EP-M5 Outbound provider-call correlation.
@@ -1918,6 +1918,21 @@ selection counter in their exact counter lists; those six focused files passed
 characterization test was already present in the working tree and passes on the
 current pin). An earlier full run hit shared-host py-pglite timeouts; the
 re-run alone on this worktree passed with no timeouts.
+
+EP-M3a, 2026-12-18: `tests/test_logging_output_format.py` was added first and
+passed on the old Git pin (`1 passed in 0.58s`), pinning the stderr lines
+`episodic.format.probe [DEBUG] debug 1`, `[INFO] info 2`, `[WARN] warning 3` and
+`[ERROR] error 4`. `pyproject.toml` now pins `femtologging==0.2.0b1`;
+`make build` rewrote `uv.lock` from the Git source 0.1.0 to the PyPI wheel
+0.2.0b1, and `importlib.metadata.version("femtologging")` prints `0.2.0b1`. The
+logging test modules passed 45 tests and 3 snapshots on the new pin, so the
+default rendered format is unchanged. `make check-fmt`, `make typecheck` and
+`make lint` green; full `make test` reported 3162 passed, 11 skipped and one
+`pytest-timeout` failure on
+`tests/steps/test_http_service_scaffold_steps.py::test_granian_serves_health_endpoints`
+under shared-host load; that test passed alone in 8.09s on an immediate
+re-run, confirming the failure was contention rather than the dependency
+upgrade.
 
 ## Interfaces and dependencies
 
