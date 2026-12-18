@@ -1,0 +1,133 @@
+"""Unit tests for shared pricing catalogue selection helpers."""
+
+import datetime as dt
+
+import pytest
+
+from episodic.cost.pricing_selection import (
+    find_ambiguous_pair,
+    select_effective_snapshot,
+)
+from episodic.cost.pricing_snapshot import (
+    MeteredRate,
+    PricedService,
+    PricingSnapshot,
+    PricingSubject,
+    UsageUnit,
+)
+from episodic.cost.primitives import CurrencyCode, PricingSourceKind
+
+_SUBJECT = PricingSubject(
+    service_kind=PricedService.LLM,
+    provider_name="openai",
+    model="gpt-4o-mini",
+    operation="chat_completions",
+)
+_OTHER_SUBJECT = PricingSubject(
+    service_kind=PricedService.LLM,
+    provider_name="anthropic",
+    model="claude-haiku",
+    operation="chat_completions",
+)
+
+
+def _snapshot(
+    *,
+    subject: PricingSubject = _SUBJECT,
+    effective_from: dt.datetime | None = None,
+    retrieved_at: dt.datetime = dt.datetime(2026, 5, 1, tzinfo=dt.UTC),
+    amount: int = 15,
+) -> PricingSnapshot:
+    """Build a valid rate-card snapshot for selection tests."""
+    return PricingSnapshot(
+        service_kind=subject.service_kind,
+        provider_name=subject.provider_name,
+        model=subject.model,
+        operation=subject.operation,
+        source_kind=PricingSourceKind.PROVIDER_RATE_CARD,
+        currency=CurrencyCode("USD"),
+        rates={"input_tokens": MeteredRate.reduced(amount, 1_000_000, UsageUnit.TOKEN)},
+        retrieved_at=retrieved_at,
+        effective_from=effective_from,
+    )
+
+
+def test_effective_snapshot_at_the_boundary_is_selected() -> None:
+    """A snapshot effective exactly at the instant is already effective."""
+    instant = dt.datetime(2026, 5, 1, tzinfo=dt.UTC)
+    snapshot = _snapshot(effective_from=instant)
+
+    selected = select_effective_snapshot((snapshot,), _SUBJECT, instant)
+
+    assert selected is snapshot
+
+
+def test_unset_effective_from_applies_to_the_earliest_instant() -> None:
+    """A snapshot without an effective instant prices every instant."""
+    snapshot = _snapshot()
+    earliest = dt.datetime(1, 1, 2, tzinfo=dt.UTC)
+
+    assert select_effective_snapshot((snapshot,), _SUBJECT, earliest) is snapshot
+
+
+def test_later_effective_snapshot_wins() -> None:
+    """The greatest effective instant not after the query wins."""
+    old = _snapshot(
+        effective_from=dt.datetime(2026, 5, 1, tzinfo=dt.UTC),
+        amount=10,
+    )
+    new = _snapshot(
+        effective_from=dt.datetime(2026, 5, 15, tzinfo=dt.UTC),
+        amount=20,
+    )
+
+    selected = select_effective_snapshot(
+        (old, new),
+        _SUBJECT,
+        dt.datetime(2026, 6, 1, tzinfo=dt.UTC),
+    )
+
+    assert selected is new
+
+
+def test_missing_subject_raises_lookup_error() -> None:
+    """No applicable snapshot raises a LookupError naming the subject."""
+    with pytest.raises(LookupError, match="No pricing snapshot found for llm/openai"):
+        select_effective_snapshot((), _SUBJECT, dt.datetime(2026, 5, 1, tzinfo=dt.UTC))
+
+
+def test_naive_instant_is_rejected() -> None:
+    """A naive instant cannot be ordered against effective dates."""
+    naive = dt.datetime(2026, 5, 1)  # ruff: ignore[call-datetime-without-tzinfo]  # Naive on purpose.
+    with pytest.raises(ValueError, match="timezone"):
+        select_effective_snapshot((), _SUBJECT, naive)
+
+
+def test_find_ambiguous_pair_returns_the_first_conflict() -> None:
+    """Two labels sharing subject and effective instant are reported in order."""
+    instant = dt.datetime(2026, 5, 1, tzinfo=dt.UTC)
+    first = _snapshot(effective_from=instant)
+    second = _snapshot(effective_from=instant)
+    unrelated = _snapshot(subject=_OTHER_SUBJECT, effective_from=instant)
+
+    pair = find_ambiguous_pair(
+        (
+            ("a.yaml", first),
+            ("b.yaml", unrelated),
+            ("c.yaml", second),
+        ),
+    )
+
+    assert pair == ("a.yaml", "c.yaml")
+
+
+def test_find_ambiguous_pair_returns_none_when_unique() -> None:
+    """Distinct subjects or effective instants are not ambiguous."""
+    instant = dt.datetime(2026, 5, 1, tzinfo=dt.UTC)
+    pair = find_ambiguous_pair((
+        ("a.yaml", _snapshot(effective_from=instant)),
+        ("b.yaml", _snapshot(effective_from=None)),
+        ("c.yaml", _snapshot(subject=_OTHER_SUBJECT, effective_from=instant)),
+    ))
+
+    assert pair is None
