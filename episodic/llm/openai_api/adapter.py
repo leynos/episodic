@@ -46,6 +46,7 @@ from episodic.llm.openai_api.utils import (
 )
 from episodic.llm.openai_validation import OpenAIUsageDetailError
 from episodic.llm.ports import (
+    LLMDeadlineExceededError,
     LLMPort,
     LLMProviderOperation,
     LLMProviderResponseError,
@@ -64,6 +65,8 @@ from episodic.observability import (
 
 if typ.TYPE_CHECKING:
     from types import TracebackType
+
+    from episodic.canonical.execution_deadline import ExecutionDeadline
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -251,6 +254,7 @@ class OpenAICompatibleLLMAdapter(LLMPort):
             path=_path_for_operation(operation),
             payload=_build_payload(request, operation, options=self._payload_options),
             operation_value=operation.value,
+            deadline=request.deadline,
         )
         with self._tracer.start_span(
             "llm.provider_response_validation",
@@ -289,8 +293,10 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         path: str,
         payload: dict[str, object],
         operation_value: str,
+        deadline: ExecutionDeadline | None = None,
     ) -> dict[str, object]:
         """Send a provider request with retry handling for transient failures."""
+        last_error: BaseException | None = None
         try:
             async for attempt in AsyncRetrying(
                 stop=stop_after_attempt(self._max_attempts),
@@ -305,11 +311,23 @@ class OpenAICompatibleLLMAdapter(LLMPort):
                 reraise=False,
             ):
                 with attempt:
-                    return await self._send_once(
-                        path=path,
-                        payload=payload,
-                        operation_value=operation_value,
-                    )
+                    if deadline is not None and not deadline.admits(
+                        self._timeout_seconds
+                    ):
+                        msg = (
+                            "Provider attempt cannot finish before the run's "
+                            "execution deadline."
+                        )
+                        raise LLMDeadlineExceededError(msg) from last_error
+                    try:
+                        return await self._send_once(
+                            path=path,
+                            payload=payload,
+                            operation_value=operation_value,
+                        )
+                    except (httpx.TransportError, LLMTransientProviderError) as exc:
+                        last_error = exc
+                        raise
         except RetryError as exc:
             last = exc.last_attempt.exception()
             _log_error_event(

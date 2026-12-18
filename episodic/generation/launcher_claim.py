@@ -45,6 +45,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
+    from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import (
         DraftScriptGenerator,
@@ -181,7 +182,12 @@ class GenerationRunClaimer:
             token=result.token,
         )
 
-    async def generate(self, claimed: ClaimedRun) -> DraftScriptResult:
+    async def generate(
+        self,
+        claimed: ClaimedRun,
+        *,
+        deadline: ExecutionDeadline | None = None,
+    ) -> DraftScriptResult:
         """Generate one draft and record latency metrics.
 
         Draft latency is observed from the injected monotonic clock on both
@@ -194,6 +200,9 @@ class GenerationRunClaimer:
         claimed : ClaimedRun
             Claimed run, episode, sources, and presenter profiles to generate
             from.
+        deadline : ExecutionDeadline | None
+            Execution deadline the draft request carries when present, so the
+            provider adapter can decline an attempt that cannot finish in time.
 
         Returns
         -------
@@ -207,6 +216,7 @@ class GenerationRunClaimer:
                     claimed=claimed,
                     clock=self.runtime.clock,
                     id_factory_factory=self.runtime.draft_id_factory_factory,
+                    deadline=deadline,
                 )
             )
         finally:

@@ -39,6 +39,7 @@ import dataclasses as dc
 import datetime as dt
 import typing as typ
 
+from episodic.canonical.execution_deadline import ExecutionDeadline
 from episodic.canonical.generation_graph_ports import (
     ContentGenerationGraphPort,
     ContentGenerationRequest,
@@ -92,6 +93,7 @@ from episodic.generation.launcher_support import (
     classify_failure,
     source_from_document,
 )
+from episodic.llm.ports import LLMDeadlineExceededError
 from episodic.observability import (
     MonotonicClockPort,
     NoopTracer,
@@ -289,6 +291,12 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     ) -> ExecutionOutcome:
         """Execute one generation run through the content-generation graph."""
         claimer, persistence, failures = self._components
+        deadline = ExecutionDeadline(
+            expires_at=(
+                self.monotonic_clock.monotonic_seconds() + self.lease.execution_seconds
+            ),
+            clock=self.monotonic_clock,
+        )
         session = _LauncherRunSession(
             claimer=claimer,
             persistence=persistence,
@@ -297,6 +305,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             clock=self.clock,
             run_id=run_id,
             claim=claim,
+            deadline=deadline,
         )
         try:
             quality_mode = await self._read_quality_mode(run_id)
@@ -307,6 +316,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                     ContentGenerationRequest(
                         run_id=run_id,
                         quality_mode=quality_mode,
+                        deadline=deadline,
                     ),
                     steps=session,
                 ),
@@ -353,6 +363,11 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             self.metrics.increment_counter(
                 _METRIC_EXECUTION_TIMEOUTS,
                 labels={"cause": "deadline"},
+            )
+        elif isinstance(exc, LLMDeadlineExceededError):
+            self.metrics.increment_counter(
+                _METRIC_EXECUTION_TIMEOUTS,
+                labels={"cause": "provider_start_refused"},
             )
 
     async def _read_quality_mode(self, run_id: uuid.UUID) -> QualityMode | None:

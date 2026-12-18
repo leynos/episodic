@@ -46,6 +46,7 @@ from episodic.generation.draft_script import (
 )
 from episodic.generation.launcher_deadline import GenerationExecutionTimeoutError
 from episodic.generation.launcher_support_sources import GenerationSourceLimitError
+from episodic.llm.ports import LLMDeadlineExceededError
 
 if typ.TYPE_CHECKING:
     import datetime as dt
@@ -176,6 +177,7 @@ _FAILURE_CATEGORIES: tuple[
 ] = (
     (QualityEvaluationUnavailableError, "qa.unavailable", False, False),
     (GenerationExecutionTimeoutError, "launcher.execution_timeout", False, False),
+    (LLMDeadlineExceededError, "launcher.execution_timeout", False, False),
     (ContentGenerationGraphError, "orchestration.incomplete", False, False),
     (EpisodeRevisionConflictError, "episode.persistence_conflict", False, True),
     (EpisodeNotFoundError, "episode.not_found", False, True),

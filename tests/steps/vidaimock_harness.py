@@ -115,12 +115,16 @@ class VidaiMockLaunch:
         Scenario label naming this server in failure messages.
     host : str
         Interface the child binds and the readiness probe targets.
+    latency_ms : int | None
+        Optional artificial response delay in milliseconds, passed to the
+        child's ``--latency`` flag.
     """
 
     executable: str
     config_dir: Path
     label: str
     host: str = "127.0.0.1"
+    latency_ms: int | None = None
 
 
 @dc.dataclass(slots=True)
@@ -270,17 +274,20 @@ def _start_once(
     stderr_file: typ.TextIO,
 ) -> subprocess.Popen[str]:
     """Start one Vidai Mock child over the given port with isolation enabled."""
+    arguments = [
+        launch.executable,
+        "--host",
+        launch.host,
+        "--port",
+        str(port),
+        "--config-dir",
+        str(launch.config_dir),
+        "--isolated",
+    ]
+    if launch.latency_ms is not None:
+        arguments += ["--latency", str(launch.latency_ms)]
     return subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed trusted local binary.  # pylint: disable=consider-using-with
-        [
-            launch.executable,
-            "--host",
-            launch.host,
-            "--port",
-            str(port),
-            "--config-dir",
-            str(launch.config_dir),
-            "--isolated",
-        ],
+        arguments,
         stdout=subprocess.DEVNULL,
         stderr=stderr_file,
         text=True,

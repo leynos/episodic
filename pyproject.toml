@@ -1552,6 +1552,7 @@ prefixes = [
     "episodic.canonical.ingestion_ports",
     "episodic.canonical.entity_protocols",
     "episodic.canonical.episode_errors",
+    "episodic.canonical.execution_deadline",
     "episodic.canonical.generation_checkpoint_ports",
     "episodic.canonical.generation_graph_ports",
     "episodic.canonical.generation_quality",
