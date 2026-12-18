@@ -5,8 +5,9 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & Retrospective`, `Conformance Basis`, and `Verification Plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT — re-baselined on 2026-12-17 against `main` at `e35f94f7`, after
-a six-lens design review of the first draft. See `Design review outcomes`.
+Status: APPROVED — approved for implementation on 2026-12-18; re-baselined on
+2026-12-17 against `main` at `e35f94f7`, after a six-lens design review of the
+first draft. See `Design review outcomes`.
 
 ## Purpose / big picture
 
