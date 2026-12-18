@@ -5,8 +5,7 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (maintainer decisions accepted; second design revision applied;
-awaiting approval to implement)
+Status: APPROVED (approved for implementation 2026-12-18)
 
 Branch: `3-1-1-tts-port-request-and-result-contracts`
 
@@ -361,7 +360,7 @@ and must be cut or split, not that the limit should move.
 - [x] (2026-12-17) Second design revision applied for six review concerns:
   artefact ownership, queued-job recovery, render reuse, billing safety, branch
   drift, and validation rules; see `Revision note`.
-- [ ] Plan approved for implementation by the user.
+- [x] (2026-12-18) Plan approved for implementation by the user.
 - [ ] `EP-M1` request-side contracts, digests, and gate wiring.
 - [ ] `EP-M2` result-side contracts, failures, port, and conformance policy.
 - [ ] `EP-M3` shared contract suite, behavioural scenarios, and the Vidai Mock
