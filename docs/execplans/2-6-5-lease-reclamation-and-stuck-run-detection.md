@@ -5,7 +5,8 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (design review applied; awaiting user approval)
+Status: DRAFT (second revision, 2026-12-18: D2, D3, and D10 accepted; six
+review concerns and the alerting port applied; awaiting approval to implement)
 
 Branch: `2-6-5-lease-reclamation-and-stuck-run-detection`
 
@@ -37,18 +38,33 @@ attempts. A timer would fail such a run while it was still doing paid work.
 
 After this change:
 
-- Every run executes under a hard deadline that is shorter than its lease. A
-  healthy worker stops its own run before the lease can lapse, so an expired
-  lease means that no correctly functioning worker still holds the run.
+- Every run executes under a deadline that is shorter than its lease. The
+  provider adapter reads that deadline itself and refuses to start a request
+  that could not finish before it. So an expired lease means that no correctly
+  functioning worker still holds the run, and even a worker that ignores
+  cancellation cannot begin new paid work.
+- A run that ends after its provider call returned keeps the cost of that
+  call, whether the run then succeeds, fails, times out, is cancelled, or is
+  reclaimed.
 - A scheduled _recovery sweep_ fails every run whose lease has expired. Each
   such run receives exactly one `run.failed` event and one terminal transition,
   however many sweeps overlap, crash, or repeat.
-- The same sweep reports every run that is stuck but not reclaimable, under one
-  of four named reasons, and never alters those runs.
-- Each deployment that enables the sweep must name the operational owner who
-  receives its findings. The Helm chart refuses to render without one.
+- The same sweep examines every non-terminal run, not a first page of them,
+  and reports each one that is stuck but not reclaimable under one of three
+  named reasons. It never alters those runs.
+- One rule decides which runs are reclaimable. The report and the SQL that
+  acts on it are tested against each other.
+- The sweep publishes what it found as _operational findings_ through a
+  provider-neutral alerting port, and marks each run of the schedule with a
+  heartbeat. Sentry is the provisional first provider. A failure to deliver an
+  alert never undoes or prevents a reclamation.
+- Each deployment that enables the sweep must name the operational owner. To
+  let the sweep change anything, it must also record the date on which that
+  owner acknowledged a test alert.
 - The owner has one audited remedy for the commonest stuck state: a command
   that fails a single abandoned pending run.
+- An operator can stop a sweep that is already running, and a sweep that finds
+  implausibly many expired leases refuses to act.
 
 A client polling `GET /v1/generation-runs/{run_id}` for a run whose worker was
 killed now observes `status: failed` with
@@ -57,15 +73,20 @@ the claim: fifteen for the lease and up to five for the schedule. An operator
 can run `episodic-run-recovery sweep --observe-only` at any time and read a
 one-line JSON report of what is stuck and why.
 
-Two limits are deliberate. A reclaimed run is failed, not retried; the client
+Three limits are deliberate. A reclaimed run is failed, not retried; the client
 starts a new one. A run that was never claimed stays `pending` and is reported,
-not failed, until the owner acts.
+not failed, until the owner acts. And a provider may go on generating, and
+charging, after this system has closed the connection: no client can prevent
+that, so the plan bounds it and counts it instead of claiming to stop it.
 
 Existing behaviour is preserved except where stated. The stored failure message
 changes from "Generation lease expired; failed manually." to a statement that
 is true of an automatic failure. One new failure category,
-`launcher.execution_timeout`, appears when a worker stops its own run. Start-up
-now rejects a configuration whose provider timeouts cannot fit inside the lease.
+`launcher.execution_timeout`, appears when a worker stops its own run or
+declines a provider request that cannot fit. Start-up now rejects a
+configuration whose provider timeout cannot fit inside the lease. Failures and
+cancellations after a draft now write cost-ledger entries that were previously
+omitted.
 
 ## Constraints
 
@@ -86,12 +107,24 @@ now rejects a configuration whose provider timeouts cannot fit inside the lease.
 - **Claim fencing.** The `claim_token` rule delivered by roadmap item 4.4.1
   stays as it is: a terminal write must name the stored claim.
 - **No schema change.** No Alembic revision, enum label, or column is added.
-- **No new dependency.** Celery beat, APScheduler, and `pg_cron` are excluded.
+- **No new dependency.** Celery beat, APScheduler, `pg_cron`, and `sentry-sdk`
+  are excluded. The Sentry adapter uses `httpx`, already a dependency (D17).
+- **Observability contracts.** `MetricsPort`, `ValueMetricsPort`, `TracerPort`,
+  the span attribute allow-list, and the logging port in `episodic/logging.py`
+  keep their signatures and semantics. Alerting is a new, separate port; it is
+  not a metrics sink, a log handler, or a span exporter, and none of those
+  feeds it.
+- **Alerting never gates recovery.** No reclamation, observation, or report
+  depends on an alert or heartbeat being delivered.
 - **Public HTTP surface.** No route, field, or status code changes. Lease
   fields stay out of the serialized run.
 - **Out of scope.** Lease renewal; retrying or reassigning a reclaimed run;
   relaunching pending runs at start-up; checkpoint expiry (2.6.6); the general
-  real-PostgreSQL test tier (2.6.7); deploying an alerting backend.
+  real-PostgreSQL test tier (2.6.7); provisioning a Sentry project, its alert
+  rules, or its integrations; alerting from the API process; recording usage
+  for evaluator calls, which no production evaluator yet makes; and the cluster
+  alerts of roadmap items 6.3.2 and 6.3.4, which this plan specifies but does
+  not build.
 - **File size.** No code file may exceed 400 lines (Pylint `too-many-lines`).
   Functions take at most four arguments.
 - **Language.** Python 3.14. Unparenthesized `except A, B:` is valid here.
@@ -117,11 +150,12 @@ git diff --numstat "$BASE" -- docs charts/episodic/README.md \
   ':!docs/execplans'                                                # docs
 ```
 
-- **Files:** more than 65 non-ExecPlan files.
-- **Code:** more than 6,000 net lines in total, or more than these by
-  milestone: `EP-M1` 1,300; `EP-M2` 1,000; `EP-M3` 2,600; `EP-M4` 1,100.
-- **Configuration:** more than 300 net lines.
-- **Documentation:** more than 800 net lines.
+- **Files:** more than 95 non-ExecPlan files.
+- **Code:** more than 8,800 net lines in total, or more than these by
+  milestone: `EP-M1` 1,900; `EP-M2` 1,000; `EP-M3` 3,000; `EP-M4` 1,600;
+  `EP-M5` 1,100.
+- **Configuration:** more than 350 net lines.
+- **Documentation:** more than 1,100 net lines.
 - **Interface:** any change to a port, or any new public symbol, beyond those
   in `Interfaces and dependencies`.
 - **Dependencies:** any new package or version change.
@@ -130,40 +164,85 @@ git diff --numstat "$BASE" -- docs charts/episodic/README.md \
 - **Performance:** the observation query takes a sequential scan of
   `generation_events` on PostgreSQL 17 with seeded, analysed tables, or the
   sweep exceeds five seconds with 1,000 non-terminal and 100,000 terminal runs.
+  No index serves "non-terminal runs in key order" today; if one is needed,
+  that is the persistence trigger above.
+- **Cost wiring:** recording a reclaimed run's cost needs configuration beyond
+  what `_cost_recorder` in `episodic/api/runtime.py` already reads. Fall back
+  to reporting the count of unledgered drafts and escalate.
+- **Provider protocol:** the Sentry envelope or check-in endpoint differs from
+  the description in `Artefacts and notes` when `EP-M0` checks it.
 - **Iterations:** a milestone's gates still fail after three focused attempts.
 - **Ambiguity:** an unsettled choice would change observable behaviour.
 
-The basis for these numbers is in `Context and orientation`. Deliver as two
-stacked pull requests: `EP-M0` to `EP-M2` (leases that mean something, and safe
-reclamation), then `EP-M3` to `EP-M5` (detection, command, schedule, and
+The basis for these numbers is in `Context and orientation`. Deliver as three
+stacked pull requests: `EP-M0` to `EP-M2` (leases that mean something, costs
+that survive failure, and safe reclamation); `EP-M3` and `EP-M4` (detection,
+command, and alerting); then `EP-M5` and `EP-M6` (schedule, ownership, and
 documents). Each is coherent on its own.
 
 ## Risks
 
 - Risk: the sweep is enabled while API pods without the execution deadline are
-  still running. Severity: high. Likelihood: medium. Mitigation: the two pull
+  still running. Severity: high. Likelihood: medium. Mitigation: the pull
   requests deploy in order; the chart defaults to disabled and to observe-only;
   the runbook requires an observation period after the rollout completes.
+- Risk: a provider keeps generating, and charging, after the client times out
+  or disconnects. Severity: medium. Likelihood: high, and already true of every
+  timeout today. Mitigation: none is possible at the client. D13 removes the
+  one cause this plan would have added, a deadline that cuts a request short,
+  by never starting a request that cannot finish. What remains is counted by
+  the adapter's existing outcome telemetry and stated in the users' guide. See
+  `AXIOM-PROVIDER`.
 - Risk: cancellation at the deadline is slow or swallowed. A design-review
   probe showed a database call against a paused server taking eleven seconds to
-  unwind, and an evaluator adapter can swallow a cancellation and return.
-  Severity: medium. Likelihood: low. Mitigation: the deadline bounds when
-  cancellation is _requested_; the 60-second margin absorbs the unwinding;
-  beyond that, the row lock, terminal guard, and claim token refuse the late
-  write. Only the worker's effort is lost, never correctness.
-- Risk: clocks differ between the API pod, the database, and the sweep.
-  Severity: medium. Likelihood: low. Mitigation: the sweep compares its clock
-  with the database's and refuses to reclaim beyond 15 seconds of skew; the
-  margin covers the rest. See AXIOM-CLOCK.
+  unwind, and the evaluator wrapper turns some cancellations into verdicts.
+  Severity: medium. Likelihood: low. Mitigation: the deadline check inside the
+  adapter does not depend on cancellation; the 60-second margin absorbs the
+  unwinding; beyond that, the row lock, terminal guard, and claim token refuse
+  the late write. Only the worker's effort is lost, never correctness.
+- Risk: clocks differ between the API pod and the database. Severity: medium.
+  Likelihood: low. Mitigation: the sweep decides on the database's clock alone,
+  which removes its own pod from the question; the margin covers the API pod.
+  The sweep reports its own offset as a finding, a proxy for node clock health.
+  See `AXIOM-CLOCK`.
 - Risk: one unreadable candidate row aborts every batch that selects it.
   Severity: medium. Likelihood: low. Mitigation: accepted; the Job fails
-  visibly, observation still runs first, and the backlog is reported as
-  `lease_unreclaimed`. See D9.
-- Risk: no alerting backend exists in this repository, so a named owner may
-  still not be paged. Severity: high. Likelihood: medium. Mitigation: deliver
-  the alert conditions as a written contract with queries, a Job that fails
-  visibly, and an explicit open item against the infrastructure design.
-  `REQ-owner` is recorded as partly discharged until routing exists. See D10.
+  visibly, observation still runs first, and the backlog is a finding. See D9.
+- Risk: a named owner is never reached. Naming somebody does not route an
+  alert to them, and the route from the provider to a person lives in the
+  provider's configuration, which this repository cannot see. Severity: high.
+  Likelihood: medium. Mitigation: D16 to D18. Findings and a heartbeat reach
+  the provider; a test alert must be acknowledged, and the date recorded,
+  before the chart will render a sweep that changes anything; and the plan
+  lists the alerts that must be evaluated outside the provider. `REQ-owner` is
+  discharged as far as the provider's acceptance of an event and no further.
+- Risk: the alert provider is down, over quota, or misconfigured, and says
+  nothing. Severity: high. Likelihood: medium. Sentry drops events over quota,
+  deactivates unfunded monitors at a billing boundary, and suppresses
+  missed-check-in issues during its own incidents. Mitigation: the sweep's exit
+  status turns non-zero when delivery fails, so the Job fails on a channel that
+  does not pass through the provider; the cluster alerts in
+  `Independent infrastructure alerts` are stated as still owed.
+- Risk: alert delivery delays or breaks the sweep. Severity: high. Likelihood:
+  low. Mitigation: `INV-ALERT-ISOLATED`. Alerts are sent after every
+  reclamation has committed, inside their own time budget, and the adapter
+  returns a receipt instead of raising.
+- Risk: an alert payload carries something it should not to a third party.
+  Severity: high. Likelihood: low. Mitigation: `INV-ALERT-CLOSED`. A finding
+  has no free-text field fed by data, and the adapter builds its payload from
+  an allow-list. Using `httpx` directly means nothing is collected implicitly.
+- Risk: the handwritten Sentry client drifts from the protocol. Severity:
+  medium. Likelihood: low. Mitigation: two documented endpoints, a narrow
+  payload, an `EP-M0` check against the published specification, and the
+  `alert-test` command, which exercises the real service at every rollout.
+- Risk: state findings repeat every five minutes and use provider quota, or
+  train the owner to ignore them. Severity: medium. Likelihood: medium.
+  Mitigation: one issue per identity through a fixed fingerprint; severities
+  and throttling are set in the runbook; the catalogue is short.
+- Risk: the mass-expiry guard refuses a legitimate backlog after a long
+  outage. Severity: low. Likelihood: low. Mitigation: the refusal is a critical
+  finding with a runbook entry, and the owner raises the limit by hand for one
+  run.
 - Risk: the structured metrics sink is silent above `INFO`. Severity: medium.
   Likelihood: medium. Mitigation: the authoritative report is a line of JSON on
   standard output, independent of log level; the command defaults to `INFO`.
@@ -191,13 +270,19 @@ documents). Each is coherent on its own.
   completed; verdicts were three "proceed with conditions" and one "revise".
 - [x] (2026-12-11) Rebased onto `main` after #405 (4.4.1) and #425 (2.6.3)
   merged; facts re-verified; review findings applied (see `Revision note`).
+- [x] (2026-12-18) Rebased onto `main` at `e35f94f7`. The user accepted D2,
+  D3, and D10, raised six concerns, and asked for a provider-neutral alerting
+  port with Sentry first. Reconnaissance and Firecrawl research repeated for
+  cost recording, cancellation, eligibility, observability contracts, Sentry,
+  and Kubernetes; plan revised (see `Revision note`).
 - [ ] Plan approved by the user.
 - [ ] `EP-M0` feasibility probes.
-- [ ] `EP-M1` a lease bounds the work it covers.
+- [ ] `EP-M1` a lease bounds the work it covers, and costs survive failure.
 - [ ] `EP-M2` reclamation is safe to run unattended.
 - [ ] `EP-M3` one command sweeps, reports, and remedies.
-- [ ] `EP-M4` the sweep is scheduled and owned.
-- [ ] `EP-M5` documentation and delivery closure.
+- [ ] `EP-M4` findings and a heartbeat reach an alert provider.
+- [ ] `EP-M5` the sweep is scheduled, owned, and stoppable.
+- [ ] `EP-M6` documentation and delivery closure.
 
 ## Surprises & discoveries
 
@@ -230,6 +315,45 @@ documents). Each is coherent on its own.
 - Observation: a Kubernetes label cannot hold an email address or a space.
   Evidence: a reviewer rendered both through `helm template`; the API server
   would reject them. Impact: the owner is an annotation.
+- Observation: a failure after a draft writes no cost-ledger entry today.
+  Evidence: `_execute_run` in `episodic/generation/launcher.py` calls
+  `record_failure(run_id, failure, claim=claim)` with no draft, and
+  `_write_failure` in `launcher_failure.py` records costs only when a draft is
+  passed; only `escalate` passes one. The usage survives in the
+  `draft.generated` event alone. Impact: the first revision's test case "cost
+  of a finished draft retained" would have failed, and not only for timeouts.
+  D14 fixes every path.
+- Observation: no evaluator runs in production. Evidence:
+  `episodic/api/runtime.py` builds `QualityEvaluatorSet(())`, and
+  `QualityEvaluation` has no usage field. Impact: "evaluation times out" is
+  reachable only in tests today; the deadline rule is written for the first
+  real evaluator, and evaluator usage is out of scope.
+- Observation: the provider adapter's timeout and retries are independent of
+  the run. Evidence: `episodic/llm/openai_api/adapter.py` sets a per-request
+  timeout (30 seconds by default) on a non-streaming `httpx` call and retries
+  up to three times with tenacity; `LLMRequest` has no deadline field. Impact:
+  a deadline imposed only from outside would cut a paid request short (D13).
+- Observation: Table 2 and the SQL disagreed. Evidence: the candidate query
+  requires `status = 'running'`, so a `paused` run with an expired lease was
+  "reclaimable" in the table and invisible to the query; and the table called a
+  lease expired for fifteen minutes "stuck" while the query went on to fail it.
+  The table also took its instant from the sweep's clock and the query from the
+  caller. Impact: D15.
+- Observation: `kubectl` suspension does not stop a running Job. Evidence: the
+  Kubernetes CronJob documentation: "This setting does _not_ affect Jobs that
+  the CronJob has already started." Deleting the CronJob does remove its Jobs
+  and Pods. Impact: D19.
+- Observation: Sentry's Python SDK gives the caller no delivery receipt.
+  Evidence: its transport queues envelopes in memory on a daemon thread, drops
+  on a full queue or a flush timeout, and on HTTP 429 backs off and drops
+  without retrying. Impact: the adapter calls the HTTP endpoints itself (D17).
+- Observation: a Sentry DSN cannot resolve an issue. Evidence: resolution is a
+  `PUT` to the issues API with a bearer token; auto-resolve works in whole
+  hours. Monitor issues are the exception: Sentry resolves those itself after
+  `recovery_threshold` good check-ins. Impact: recovery of state findings is
+  delayed on Sentry and is stated as a limit.
+- Observation: `main` gained ADR-0034 for source-intake cancellation. Impact:
+  this plan's ADRs take 0035 and 0036, or the next free numbers.
 - Observation: 4.4.1 budgeted 65 files and 3,500 lines and merged at roughly
   120 files and 13,000 net lines. Impact: budgets here are set per milestone
   with the measured test-to-production ratio.
@@ -253,7 +377,7 @@ documents). Each is coherent on its own.
   itself requires exactly one scheduler. `pg_cron` was rejected because it
   moves domain transitions into SQL. The sweep is an application service, so a
   Celery task can call it unchanged once Celery owns execution. Date/Author:
-  2026-11-25, planning agent.
+  2026-11-25, planning agent. Accepted by the user, 2026-12-18.
 - D3. Decision: bound each run by a hard execution deadline derived from its
   lease; do not renew leases. Rationale: the deadline is `lease - margin`,
   enforced with `asyncio.timeout` around the run. The first draft chose renewal
@@ -266,7 +390,8 @@ documents). Each is coherent on its own.
   deployment with long provider timeouts must lengthen the lease. Renewal can
   be added later, with an absolute cap, if iterative redrafting (4.4.3) makes
   one lease too coarse. Date/Author: 2026-12-11, planning agent, from design
-  review.
+  review. Accepted by the user, 2026-12-18, with the concern that cancellation
+  is only a request; D13 answers it.
 - D4. Decision: add `SKIP LOCKED` to the candidate query.
   Rationale: a run row locked by somebody else is either being worked on or
   being reclaimed already; both mean "not mine". 2.6.2 omitted the clause
@@ -291,11 +416,20 @@ documents). Each is coherent on its own.
   a query with its own shape (run, oldest open checkpoint, database time) and
   no place in a unit of work. Adding it to the composite would oblige the
   in-memory adapter to fake a join. Date/Author: 2026-11-25, planning agent.
-- D8. Decision: read all non-terminal runs, bounded and oldest first, and
-  classify them in Python. Rationale: the set is small, the rule stays in one
-  pure function, and there is no SQL prefilter whose completeness would need
-  its own proof. The reader also returns the total count, so truncation cannot
-  hide newer stuck runs. Date/Author: 2026-11-25, planning agent.
+- D8. Decision: read every non-terminal run and classify it in Python.
+  Rationale: the rule stays in one pure function, and there is no SQL prefilter
+  whose completeness would need its own proof. The first two drafts read one
+  bounded page, oldest first, and returned a total. The user pointed out that
+  this conceals: five hundred old but healthy runs, such as long reviews, fill
+  the page for as long as they exist, and a newer stuck run behind them is
+  counted in the total and never classified. The reader now pages by key
+  through the whole set inside one read-only snapshot, and the service keeps
+  only counts, the oldest instant per reason, and a few sample identifiers, so
+  memory does not grow with the set. A ceiling of 200 pages of 500 remains as a
+  guard against a runaway table; reaching it makes the sweep `incomplete`,
+  which is a finding at `error` severity and fails the heartbeat, not a quiet
+  truncation. Date/Author: 2026-11-25, planning agent; revised 2026-12-18 on
+  the user's review.
 - D9. Decision: do not isolate candidates with savepoints.
   Rationale: the first draft did. Review showed that rows which fail to load
   raise before any savepoint, that swallowing `RunAlreadyTerminal` under the
@@ -309,17 +443,124 @@ documents). Each is coherent on its own.
   owner". The value is free text (a team, rota, or address), rendered as an
   annotation and printed in every report. Who that is, and how alerts reach
   them, is the deploying environment's to settle. Date/Author: 2026-11-25,
-  planning agent. Requires user confirmation.
+  planning agent. Accepted by the user, 2026-12-18, with the concern that a
+  name does not prove an alert arrives; D16 to D18 and D20 answer it.
 - D11. Decision: findings do not change the exit status.
   Rationale: exit status reports whether the sweep ran. If findings failed the
   Job, a single long human review would raise a permanent alarm and hide a
-  genuine outage. Date/Author: 2026-11-25, planning agent.
+  genuine outage. A failure to deliver alerts is different: it is a fault in
+  the sweep's own machinery, and D18 gives it an exit status of its own.
+  Date/Author: 2026-11-25, planning agent; amended 2026-12-18.
 - D12. Decision: give the owner a command that fails one abandoned pending run.
   Rationale: review found that the runbook pointed at SQL that does not exist;
   the documented manual procedure requires a `running` row. A command that
   reuses the launcher's own claim-then-fail transaction is smaller and safer
   than new handwritten SQL, and it leaves an event. Date/Author: 2026-12-11,
   planning agent, from design review.
+- D13. Decision: carry the run's deadline to the provider adapter, and start a
+  provider attempt only if its whole timeout fits before that deadline.
+  Rationale: the user's concern is exact. `asyncio.timeout` asks a task to
+  stop; it cannot make it stop, and it cannot stop a provider. Two things
+  follow. First, the control that matters must not depend on cancellation, so
+  it sits where requests are sent: the adapter compares the remaining time with
+  its own per-attempt timeout before each attempt and raises
+  `LLMDeadlineExceededError` if the attempt would not fit. A task that swallows
+  every cancellation still cannot begin a paid request after the deadline.
+  Second, with that rule a deadline never interrupts a request in flight: each
+  one ends, by answer or by the HTTP client's own timeout, before the deadline.
+  The outer `asyncio.timeout` of D3 stays as the backstop for everything that
+  is not a provider call. Capping a late attempt's timeout to the time
+  remaining was rejected: it starts paid work that is likely to be cut off.
+  What no client can do is stop a provider that continues after the connection
+  closes. That exists today at every timeout; this plan adds no new instance of
+  it, counts it, and says so. The same rule applies to evaluators: one starts
+  only if its timeout fits. Date/Author: 2026-12-18, planning agent, on the
+  user's review.
+- D14. Decision: record a draft's cost in the transaction that ends its run,
+  on every path. Rationale: the ledger is written today only on success and on
+  escalation. A session will remember the draft from the moment its usage is
+  durable in `draft.generated`, before validation, and the failure and
+  cancellation writers will take it. A reclaimed run has no session, so the
+  sweep reads the usage back from the run's `draft.generated` events and
+  records it in the reclaiming transaction. Each path is atomic with the one
+  terminal transition a run can have, so the cost is recorded exactly once.
+  Writing the ledger immediately after the provider call was rejected: it would
+  split cost from outcome across two transactions and need its own idempotency.
+  Date/Author: 2026-12-18, planning agent, on the user's review.
+- D15. Decision: define reclaimability once, in the domain, and test the SQL
+  against it. Rationale: two statements of one rule had already drifted (see
+  `Surprises`). `is_reclaimable` states the rule: status `running`, a lease
+  that is not null and is at or before the instant, and no checkpoint in
+  `created`. The classifier calls it; a property test requires the SQL
+  candidate query to select exactly the runs it accepts. Both take the same
+  instant, the database's `now()` read in the observation snapshot, so the
+  sweep's own clock decides nothing. How long a lease has been expired no
+  longer changes a run's verdict: it is reclaimable either way. A reclaimable
+  run that the sweep did not reclaim is a finding about the sweep,
+  `reclaim.backlog`, and is computed after reclamation from the identifiers
+  actually failed. Date/Author: 2026-12-18, planning agent, on the user's
+  review.
+- D16. Decision: add an operational alerting port whose unit is the finding.
+  Rationale: the user asked for a provider-neutral contract. A finding is a
+  condition somebody must act on, identified independently of any run and of
+  any provider. The contract is level-triggered: each sweep publishes one
+  snapshot that says, for every condition in a fixed catalogue, whether it is
+  active or clear. A stateless process cannot remember what it sent, and it
+  does not need to: a lost snapshot is repaired by the next, a repeated one is
+  the same statement, and a condition that clears is stated as clear, not
+  inferred from silence. Things that happen once, such as a reclamation, are
+  occurrences with their own identifier, so that a retry does not duplicate
+  them. A heartbeat is a second, separate port, because "the sweep did not run"
+  is the one finding the sweep cannot publish. Delivery returns a receipt and
+  does not raise. Alerting is kept apart from metrics, logs, and spans, which
+  stay exactly as they are; the default adapter writes findings through the
+  existing logging port. The full contract is in `Interfaces and dependencies`.
+  Date/Author: 2026-12-18, planning agent, on the user's instruction.
+- D17. Decision: Sentry is the provisional first provider, reached over HTTP
+  with `httpx`, not through `sentry-sdk`. Rationale: the port's contract needs
+  a receipt for each delivery, and the SDK cannot give one (see `Surprises`). A
+  short-lived Job is the SDK's worst case: whatever is still queued at exit is
+  lost unless a flush wins a race. Two documented endpoints suffice: the cron
+  check-in URL and the envelope endpoint. Calling them directly yields an HTTP
+  status per request, a payload that contains only what the adapter wrote, and
+  no new dependency. The cost is a small handwritten client, which `EP-M0`
+  checks against the published protocol. Adopt the SDK instead if the
+  application later takes Sentry for error tracking generally. Sentry's
+  suitability is qualified in `Sentry qualification`; in short, it fits the
+  heartbeat well, notifies adequately on a new finding, and is weak on recovery
+  and on assured delivery. "Provisional" means that the port, the catalogue,
+  and the log adapter are the commitment, and the Sentry adapter is replaceable
+  without touching them. Date/Author: 2026-12-18, planning agent.
+- D18. Decision: make reachability a recorded act, and make delivery failure
+  visible outside the provider. Rationale: no code in this repository can
+  observe whether a person was notified. Three measures narrow the gap. The
+  command `episodic-run-recovery alert-test` sends a marked test finding and
+  heartbeat through the configured provider and reports the receipt. The chart
+  refuses to render a sweep that reclaims unless `alertRouteVerifiedOn` holds
+  the date on which the owner acknowledged such a test; it is an attestation,
+  deliberately awkward to supply without doing the test. And a sweep whose
+  alerts were not delivered exits with status 3 after reporting, so the Job
+  fails where kube-state-metrics, not Sentry, can see it. Date/Author:
+  2026-12-18, planning agent, on the user's review.
+- D19. Decision: give the sweep a real stop, and a refusal to act on
+  implausible input. Rationale: suspension stops the next Job, not the current
+  one. The stop procedure therefore deletes the running Jobs as well, and the
+  command handles `SIGTERM` by cancelling the sweep: the open batch rolls back,
+  committed batches stand, and a report with outcome `interrupted` is printed.
+  Because each batch is one transaction, a kill at any instant leaves no
+  half-reclaimed run. Separately, one API pod can orphan at most four runs per
+  crash, so a sweep that finds more than twenty expired leases is more likely
+  looking at a clock fault or a bad release than at five dead pods. It refuses
+  to reclaim any of them, raises a critical finding, and leaves the decision to
+  the owner, who can rerun by hand with a higher `--max-reclaim`. A reclamation
+  that has committed cannot be undone, and the runbook says so. Date/Author:
+  2026-12-18, planning agent, on the user's review.
+- D20. Decision: state which alerts must still be evaluated independently, and
+  hand them to the infrastructure roadmap. Rationale: an alert path cannot
+  report its own failure, and several faults occur where this process is not
+  running. `Independent infrastructure alerts` lists them. Roadmap items 6.3.2
+  and 6.3.4 gain a line each that names this list. Date/Author: 2026-12-18,
+  planning agent.
 
 ## Outcomes & retrospective
 
@@ -327,7 +568,7 @@ Not started. Complete this at each milestone and at closure.
 
 ## Context and orientation
 
-Inspected revision: `bfa9cca4` on `main` (2026-12-11).
+Inspected revision: `e35f94f7` on `main` (2026-12-18).
 
 ### How a run executes
 
@@ -350,6 +591,15 @@ draft, optionally evaluates it, and persists the outcome. Any exception reaches
 the `except Exception` branch of `_execute_run`, where `classify_failure`
 (`episodic/generation/launcher_support_events.py`) maps it to a stable category
 and `GenerationRunFailurePersistence.record_failure` writes the terminal state.
+
+The provider call is made by `OpenAICompatibleLLMAdapter` in
+`episodic/llm/openai_api/adapter.py`: a non-streaming `httpx` request with a
+per-request timeout, retried by tenacity on transport and transient provider
+errors. The session then commits a `draft.generated` event whose payload holds
+the model and token usage (`draft_generated_payload` in
+`launcher_support_events.py`). Cost-ledger entries are written by
+`record_costs` in `launcher_persistence.py`, inside the terminal transaction,
+and only on success or escalation.
 
 If the process stops gracefully, the launcher fails outstanding runs with
 `launcher.shutdown`. If it does not, the run is orphaned.
@@ -379,8 +629,19 @@ where `status = 'running'` already supports it.
 ### Deployment
 
 The chart in `charts/episodic` deploys one API `Deployment` with one replica.
-No worker, beat, `CronJob`, or alert rule exists in the repository. Application
-metrics leave the process as structured log lines.
+No worker, beat, `CronJob`, or alert rule exists in the repository.
+
+### Observability as it stands
+
+`episodic/observability` defines `MetricsPort`, `ValueMetricsPort`, and
+`TracerPort`, with no-op defaults and structured-log implementations chosen by
+`configure_structured_observability` from `EPISODIC_LOG_LEVEL`. Metrics and
+spans leave the process as JSON log lines through the logging port
+([ADR-0025](../adrs/adr-0025-central-logging-port.md)); span attributes pass
+an allow-list that excludes run identifiers. There is no metrics or tracing
+backend, no OpenTelemetry, and no alerting code. The developers' guide states
+alert conditions for uploads in prose; roadmap section 6.3 holds the cluster
+work (Loki, Prometheus, Tempo, alert routing), all open.
 `tests/test_helm_chart_contract.py` shells out to `helm template` and asserts
 the exact ordered tuple of kinds that the local values render.
 
@@ -412,12 +673,12 @@ lines that wrap the graph run.
 
 ### Budget survey
 
-| Plan  | Budget                | Outcome                                            |
-| ----- | --------------------- | -------------------------------------------------- |
-| 2-6-1 | 18 files, 1,400 lines | Within; property test trimmed at 400 lines.        |
-| 2-6-2 | 32 files, 2,200 lines | Raised once to match the enumerated file count.    |
-| 2-2-7 | 50 files, 3,200 lines | Split trigger passed and recorded; a module split. |
-| 4-4-1 | 65 files, 3,500 lines | Exceeded: about 120 files and 13,000 lines (D17).  |
+| Plan  | Budget                | Outcome                                               |
+| ----- | --------------------- | ----------------------------------------------------- |
+| 2-6-1 | 18 files, 1,400 lines | Within; property test trimmed at 400 lines.           |
+| 2-6-2 | 32 files, 2,200 lines | Raised once to match the enumerated file count.       |
+| 2-2-7 | 50 files, 3,200 lines | Split trigger passed and recorded; a module split.    |
+| 4-4-1 | 65 files, 3,500 lines | Exceeded: about 120 files and 13,000 lines (its D17). |
 
 _Table 1: Size budgets and outcomes of comparable ExecPlans._
 
@@ -435,7 +696,10 @@ tests at the measured ratio; 6,000 leaves 40% contingency.
 - `docs/episodic-tui-api-design.md`: run, event, and checkpoint contracts.
 - `docs/developers-guide.md`: "Manual recovery of expired generation-run
   leases" and "Reclaiming expired leases through the port".
-- ADR-0017, ADR-0024, ADR-0027, ADR-0029, ADR-0031, and ADR-0033.
+- ADR-0017, ADR-0024, ADR-0027, ADR-0029, ADR-0031, and ADR-0033; ADR-0025
+  (logging port) and ADR-0032 (cost accounting ports) for `EP-M1` and `EP-M4`.
+- `docs/developers-guide.md`: "Observability port abstractions", "Structured
+  orchestration metrics", and "Logging".
 - `docs/async-sqlalchemy-with-pg-and-falcon.md`,
   `docs/testing-sqlalchemy-with-pytest-and-py-pglite.md`, and
   `docs/testing-async-falcon-endpoints.md`.
@@ -468,6 +732,9 @@ idempotent Jobs. PostgreSQL documents that, under Read Committed,
 `WHERE` clause on the updated row. Kleppmann's argument on distributed locks is
 the reason expiry is never trusted without a fence at the resource.
 
+Research for the second revision is summarized under `Sentry qualification` and
+`Artefacts and notes`, with its sources.
+
 Sources: <https://riverqueue.com/docs/maintenance-services>,
 <https://hexdocs.pm/oban/2.9.1/lifeline.html>,
 <https://docs.celeryq.dev/en/stable/userguide/periodic-tasks.html>,
@@ -478,15 +745,18 @@ Sources: <https://riverqueue.com/docs/maintenance-services>,
 ## Conformance basis
 
 There is no Terms of Reference for this item. Upstream artefacts, at revision
-`bfa9cca4`:
+`e35f94f7`:
 
 - `docs/roadmap.md`, item `2.6.5`.
 - `docs/episodic-podcast-generation-system-design.md`, "Hexagonal architecture
   enforcement", which names scheduler entry points as inbound adapters, and
   "Source-to-script vertical slice".
 - ADR-0017, which defers automatic recovery; ADR-0024, which defers scheduling
-  to this item; ADR-0027; ADR-0031; and ADR-0029, whose negative consequences
-  record that reclamation must not act on a stale lease during evaluation.
+  to this item; ADR-0027; ADR-0031; ADR-0032; and ADR-0029, whose negative
+  consequences record that reclamation must not act on a stale lease during
+  evaluation.
+- The user's review of 2026-12-18, which is the source of `REQ-alert` and of
+  the six gaps marked "review" below.
 
 Requirements derived from them:
 
@@ -495,6 +765,9 @@ Requirements derived from them:
 - `REQ-stuck`: a run that is stuck, rather than expired, is detected.
 - `REQ-owner`: resulting failures have a named operational owner.
 - `REQ-hex`: policy, ports, and adapters stay separate.
+- `REQ-alert`: findings reach an alert provider through a provider-neutral
+  port, with Sentry first; logging, metrics, and tracing contracts are
+  preserved; delivery cannot compromise reclamation or detection.
 
 Gaps:
 
@@ -503,19 +776,35 @@ Gaps:
 - `GAP-blocked-sweep`: one locked row blocks a whole batch.
 - `GAP-pending`: unclaimed runs are invisible and have no remedy.
 - `GAP-no-owner`: nobody is responsible for reclaimed or stuck runs.
+- `GAP-paid-overrun` (review): cancellation does not guarantee that paid work
+  stops before the lease expires.
+- `GAP-cost` (review): a draft's cost is lost when its run fails later.
+- `GAP-hidden` (review): a bounded page can conceal newer stuck runs.
+- `GAP-disagree` (review): classification and SQL selection differ.
+- `GAP-unrouted` (review): naming an owner does not show alerts reach them.
+- `GAP-running-job` (review): suspension does not stop a running Job.
 
 Trace:
 
 ```plaintext
-GAP-unbounded     -> D3        -> EP-M1 -> INV-BOUND
-REQ-once          -> D4,D5     -> EP-M2 -> INV-ONCE, INV-FENCE
-GAP-blocked-sweep -> D4        -> EP-M2 -> INV-SKIP
-REQ-stuck         -> D6,D7,D8  -> EP-M3 -> INV-TOTAL, INV-READONLY
-GAP-pending       -> D6,D12    -> EP-M3 -> scenario "a lost pending run"
-REQ-schedule      -> D2,D11    -> EP-M3, EP-M4 -> end-to-end command test
-GAP-no-timer      -> D2        -> EP-M4 -> Helm contract tests
-REQ-owner         -> D10       -> EP-M4 -> Helm refusal test (routing open)
-REQ-hex           -> D7        -> every milestone -> make lint (Hecate)
+GAP-unbounded     -> D3,D13     -> EP-M1 -> INV-BOUND
+GAP-paid-overrun  -> D13        -> EP-M1 -> INV-NOSTART (residue: AXIOM-PROVIDER)
+GAP-cost          -> D14        -> EP-M1, EP-M3 -> INV-COST
+REQ-once          -> D4,D5      -> EP-M2 -> INV-ONCE, INV-FENCE
+GAP-blocked-sweep -> D4         -> EP-M2 -> INV-SKIP
+REQ-stuck         -> D6,D7,D8   -> EP-M3 -> INV-TOTAL, INV-READONLY
+GAP-hidden        -> D8         -> EP-M3 -> INV-COMPLETE
+GAP-disagree      -> D15        -> EP-M3 -> INV-AGREE
+GAP-pending       -> D6,D12     -> EP-M3 -> scenario "a lost pending run"
+REQ-alert         -> D16,D17    -> EP-M4 -> INV-ALERT-ISOLATED, INV-ALERT-CLOSED,
+                                            INV-SNAPSHOT
+REQ-schedule      -> D2,D11     -> EP-M3, EP-M5 -> end-to-end command test
+GAP-no-timer      -> D2         -> EP-M5 -> Helm contract tests
+REQ-owner         -> D10        -> EP-M5 -> Helm refusal test
+GAP-unrouted      -> D16,D18,D20 -> EP-M4, EP-M5 -> alert-test, attestation test
+                                            (route beyond the provider: open)
+GAP-running-job   -> D19        -> EP-M3, EP-M5 -> INV-STOP, mass-expiry test
+REQ-hex           -> D7,D16     -> every milestone -> make lint (Hecate)
 ```
 
 ## Verification plan
@@ -531,9 +820,13 @@ Resolving a checkpoint updates only the checkpoint; it is safe because the
 sweep rechecks checkpoints after taking the run lock. Sweeps act on many runs
 but affect each one independently.
 
-A sweep takes one instant `now`. Preconditions are a timezone-aware `now`, a
-positive batch size, and a positive batch count; violations raise `ValueError`
-before any query. A missing or mistyped setting fails the command with status 2.
+A sweep takes one instant `now`: the database's clock, read in the observation
+snapshot. Preconditions are a positive batch size and a positive reclaim limit;
+violations raise `ValueError` before any query. A missing or mistyped setting
+fails the command with status 2.
+
+A sweep then has four phases in a fixed order: observe, reclaim, report, and
+alert. Each phase can fail without undoing an earlier one.
 
 ### Invariants and lemmas
 
@@ -545,19 +838,47 @@ before any query. A missing or mistyped setting fails the command with status 2.
 - `INV-BOUND` (`GAP-unbounded`): the launcher requests cancellation of a run no
   later than `lease - margin` after it began executing, and the claim instant
   is never earlier than that beginning. So the request precedes lease expiry by
-  at least the margin on the worker's clock.
+  at least the margin on the worker's clock. This bounds a request to stop, not
+  the stopping.
+- `INV-NOSTART` (`GAP-paid-overrun`): for a request that carries a deadline,
+  the adapter begins an HTTP attempt only if the time remaining is at least its
+  per-attempt timeout. So no attempt begins after the deadline, and none is
+  still awaited at it, whether or not any task honours cancellation.
+- `INV-COST` (`GAP-cost`): for each `draft.generated` event of a run that has
+  reached a terminal status, the cost ledger holds exactly one set of entries,
+  committed in the transaction that made the run terminal. This holds for
+  success, escalation, failure, deadline, cancellation, and reclamation.
 - `INV-REVIEW`: a run with an open checkpoint is never reclaimed.
 - `INV-SKIP` (`GAP-blocked-sweep`): a candidate whose row another transaction
   has locked does not delay or prevent reclamation of the other candidates.
 - `INV-TOTAL` (`REQ-stuck`): every non-terminal observation maps to exactly one
   of healthy, reclaimable, or stuck with one reason, and no observation with
   missing optional fields raises.
+- `INV-AGREE` (`GAP-disagree`): for any set of runs and any instant, with no
+  row locked, the runs that `fail_expired_leases` fails are exactly those that
+  `is_reclaimable` accepts.
+- `INV-COMPLETE` (`GAP-hidden`): a sweep whose report says
+  `"observation_complete": true` classified every run that was non-terminal in
+  its snapshot. Otherwise the outcome is `incomplete` and says so.
 - `INV-READONLY`: observing changes no row.
-- `L-BOUND`: a sweep issues one observation query and at most `max_batches`
-  reclamation transactions.
+- `INV-SNAPSHOT` (`REQ-alert`): a published snapshot names every state
+  condition in the catalogue exactly once, as active or clear, and is a pure
+  function of the sweep's report.
+- `INV-ALERT-ISOLATED` (`REQ-alert`): the rows a sweep commits, and the report
+  it prints, are the same whether the alert and heartbeat adapters succeed,
+  fail, raise, or hang. Alerting takes at most its time budget.
+- `INV-ALERT-CLOSED` (`REQ-alert`): a provider payload contains only keys from
+  the adapter's allow-list and values drawn from the catalogue, from counts,
+  from instants, or from deployment configuration. No run, episode, or tenant
+  identifier, no stored text, and no exception message can appear in one.
+- `INV-STOP` (`GAP-running-job`): a sweep interrupted at any await leaves each
+  run either reclaimed in full, with its event and cost, or untouched.
+- `L-BOUND`: a sweep issues at most 200 observation queries, reclaims at most
+  `max_reclaim` runs, and reclaims none if more than that are reclaimable.
 - `L-INSTANT`: every timestamp one sweep writes equals that sweep's `now`.
-- `L-CONFIG`: start-up accepts a configuration only if
-  `provider timeout x attempts <= lease - margin`.
+- `L-CONFIG`: start-up accepts a configuration only if one provider attempt
+  fits: `provider timeout <= lease - margin`. It logs a warning when the full
+  retry schedule does not fit, because `INV-NOSTART` will then decline a retry.
 
 ### Axioms (trusted, not verified here)
 
@@ -566,11 +887,11 @@ before any query. A missing or mistyped setting fails the command with status 2.
   13.2. Boundary: the candidate query. Exercised by real-PostgreSQL tests.
 - `AXIOM-PGLITE`: py-pglite serializes sessions, so it cannot exhibit
   contention.
-- `AXIOM-CLOCK`: the sum of clock skew between pods, event-loop stall, and
-  cancellation unwinding stays below the margin (60 seconds). The loop's
-  monotonic clock advances at wall-clock rate; a suspended virtual machine
-  breaks this. If the axiom fails, `INV-FENCE` still holds and only a worker's
-  effort is lost.
+- `AXIOM-CLOCK`: the sum of clock skew between an API pod and the database,
+  event-loop stall, and cancellation unwinding stays below the margin (60
+  seconds). The sweep's pod is not part of it. The loop's monotonic clock
+  advances at wall-clock rate; a suspended virtual machine breaks this. If the
+  axiom fails, `INV-FENCE` still holds and only a worker's effort is lost.
 - `AXIOM-TIMEOUT`: `asyncio.timeout` cancels the enclosing task at its
   deadline, converts only its own cancellation to `TimeoutError`, and leaves an
   external cancellation intact. Source: CPython documentation; probe A.
@@ -578,6 +899,21 @@ before any query. A missing or mistyped setting fails the command with status 2.
   `CancelledError`, and reports a node's self-raised one as
   `NodeCancelledError`. Probe A, LangGraph 1.2.24.
 - `AXIOM-CRON`: a CronJob may run a Job zero, one, or more times per tick.
+- `AXIOM-HTTPX`: `httpx` ends a request no later than its configured timeout.
+  Boundary: the adapter's `client.post`. If it fails, `INV-BOUND` closes the
+  connection at the deadline.
+- `AXIOM-PROVIDER`: a provider may complete and charge for a request after the
+  client has timed out or disconnected, and a non-streaming client then learns
+  no usage. Nothing here verifies or prevents it. Its extent is bounded by
+  `INV-NOSTART` to requests that were started in time and then exceeded their
+  own timeout, and it is counted by the adapter's outcome telemetry.
+- `AXIOM-KUBE`: deleting a Job terminates its Pods with `SIGTERM`, a grace
+  period, and then `SIGKILL`; suspending a CronJob does not affect a Job that
+  has started. Source: Kubernetes documentation.
+- `AXIOM-SENTRY`: Sentry accepts the check-in and envelope requests described
+  in `Artefacts and notes`, groups events that share a fingerprint, and raises
+  and resolves monitor issues by its thresholds. Checked once in `EP-M0` and at
+  each rollout by `alert-test`; not exercised in CI.
 
 ### Methods per obligation
 
@@ -611,18 +947,80 @@ before any query. A missing or mistyped setting fails the command with status 2.
   clock cannot drive `asyncio.timeout`, so tests use deadlines of tens of
   milliseconds. Artefacts: `tests/test_generation_run_deadline.py` and
   `tests/test_runtime_config_lease.py`. Cases: work finishes in time; deadline
-  fires (category `launcher.execution_timeout`, run failed, cost of a finished
-  draft retained); shutdown cancellation arrives first (stays
-  `launcher.shutdown`); inner `TimeoutError` from the work itself (not
-  reclassified); deadline and shutdown coincide. Negative controls: convert on
-  `scope.expired()` alone instead of on a caught `TimeoutError`; compute the
-  deadline as the full lease.
+  fires (category `launcher.execution_timeout`, run failed); shutdown
+  cancellation arrives first (stays `launcher.shutdown`); inner `TimeoutError`
+  from the work itself (not reclassified); deadline and shutdown coincide.
+  Negative controls: convert on `scope.expired()` alone instead of on a caught
+  `TimeoutError`; compute the deadline as the full lease.
+- Obligation: `INV-NOSTART`. Method: unit tests of the adapter with an
+  `httpx.MockTransport` that counts requests and a fake monotonic clock, plus a
+  Hypothesis property over timeout, attempt count, and time already spent, and
+  one behavioural scenario with Vidai Mock. Artefact:
+  `tests/test_openai_adapter_deadline.py`. Oracle: the number of requests the
+  transport saw must equal the number of attempts whose start time satisfies
+  `remaining >= timeout`. Cases: no deadline (behaviour unchanged, the
+  characterization case); first attempt does not fit (zero requests); a retry
+  does not fit (one request, then `LLMDeadlineExceededError` chained from the
+  transient error); the decisive case, a caller that catches and ignores
+  `CancelledError` and calls again after the deadline (zero further requests).
+  Negative controls: compare against zero instead of the timeout; check once
+  before the retry loop instead of before each attempt.
+- Obligation: `INV-COST`. Method: a parameterized test over the six ways a run
+  can end after a draft, each asserting the ledger rows for the run and that
+  they share a transaction with the terminal status, by failing the status
+  write and observing no ledger row. Artefacts:
+  `tests/test_generation_run_failure_costs.py` and, for reclamation,
+  `tests/canonical_storage/test_generation_run_recovery_costs.py`. The cases
+  for failure, deadline, and cancellation are red on `main` today, which is the
+  evidence that the gap is real. Also: an invalid-TEI draft is still costed; a
+  run with no draft writes no entry; a second failure write after escalation
+  writes nothing more. Negative control: pass `session.draft` (set after
+  validation) instead of the billable draft.
 - Obligation: `INV-TOTAL`. Method: Hypothesis over observations, policies, and
   instants, with a parameterized table for each boundary (one second below, at,
   and above each threshold) and for each nullable field. Artefact:
   `tests/test_generation_run_liveness.py`. Oracle: a handwritten decision
   table, not the function's own branches. Non-vacuity: `event` per reason, and
   a pinned witness per reason. Negative control: swap two precedence rules.
+- Obligation: `INV-AGREE`. Method: a Hypothesis property on py-pglite. Generate
+  up to eight runs over every status, a lease that is null, before, equal to,
+  or after the instant, and checkpoints in every checkpoint status; classify
+  each from the reader's observation, then call `fail_expired_leases` with the
+  same instant and a limit above the count. The two sets of identifiers must be
+  equal. One connection suffices, because the claim excludes locked rows.
+  Artefact:
+  `tests/canonical_storage/test_generation_run_eligibility_agreement.py`.
+  Non-vacuity: `event` must show non-empty agreement and each excluded shape
+  (`paused` with an expired lease, lease equal to the instant, open
+  checkpoint). Negative controls: change `<=` to `<` in the predicate; drop the
+  status test from `is_reclaimable`.
+- Obligation: `INV-COMPLETE`. Method: a reader test that seeds more runs than
+  one page with the only stuck run last in key order and a page size of two,
+  and asserts that it is reported; a service test in which the ceiling is
+  reached and the outcome is `incomplete`. Artefact:
+  `tests/canonical_storage/test_generation_run_liveness_reader.py`. Negative
+  control: stop after the first page.
+- Obligation: `INV-SNAPSHOT`, `INV-ALERT-CLOSED`. Method: Hypothesis over
+  reports, asserting that the snapshot names each catalogue condition once and
+  that the Sentry adapter's request bodies, captured by `httpx.MockTransport`,
+  contain only allow-listed keys and no string matching a UUID, the seeded
+  owner, the database URL, or the seeded exception text. Syrupy snapshots pin
+  one envelope and one check-in. Artefacts:
+  `tests/test_operational_findings.py` and
+  `tests/test_sentry_alert_adapter.py`. Negative control: add the sample run
+  identifiers to the finding's attributes.
+- Obligation: `INV-ALERT-ISOLATED`. Method: a service test parameterized over
+  alert and heartbeat adapters that succeed, return a failed receipt, raise,
+  and never return. In every case the recording ports must show the same
+  reclamation calls and commits, the report must be printed, and elapsed time
+  must stay within the budget; the exit status is 0 only in the first. Artefact:
+  `tests/test_generation_run_recovery_service.py`. Negative control: publish
+  before the reclamation commits.
+- Obligation: `INV-STOP`. Method: an in-process test that cancels the sweep at
+  each await of a recording unit of work and asserts no commit of a partial
+  batch, and a subprocess test that sends `SIGTERM` during a batch held open by
+  a second connection, on real PostgreSQL. Artefact:
+  `tests/test_run_recovery_command.py`.
 - Obligation: `INV-READONLY`, `L-BOUND`. Method: a unit test with recording
   ports, and a SQL test asserting equal table digests before and after
   observation. Artefacts: `tests/test_generation_run_recovery_service.py` and
@@ -666,6 +1064,19 @@ Feature: Generation-run recovery
     Then the run is failed with category "launcher.execution_timeout"
     And the recovery report counts no reclaimed runs
 
+  Scenario: A retry that cannot finish in time is never sent
+    Given a provider that fails once and then answers slowly
+    And an execution deadline shorter than two provider timeouts
+    When the launcher executes the run
+    Then the provider received exactly one request
+    And the run is failed with category "launcher.execution_timeout"
+
+  Scenario: A draft's cost survives a later failure
+    Given a run whose draft is generated and whose evaluation never returns
+    When the execution deadline passes
+    Then the run is failed with category "launcher.execution_timeout"
+    And the cost ledger holds the draft's provider call
+
   Scenario: A lost pending run is reported and left alone
     Given a pending run older than the pending threshold
     When the recovery sweep runs
@@ -687,17 +1098,42 @@ Feature: Generation-run recovery
     When the recovery sweep runs in observe-only mode
     Then the report counts one reclaimable run
     And the run is still running
+
+  Scenario: A stuck run behind many healthy ones is still reported
+    Given more healthy non-terminal runs than one observation page holds
+    And a newer pending run older than the pending threshold
+    When the recovery sweep runs
+    Then the report names it as "pending_unclaimed"
+
+  Scenario: An unreachable alert provider does not stop reclamation
+    Given an abandoned run whose lease has lapsed
+    And an alert provider that refuses every request
+    When the recovery sweep runs
+    Then the run is failed with category "launcher.lease_expired"
+    And the report records that alert delivery failed
+    And the command exits with status 3
+
+  Scenario: Implausibly many expired leases are left alone
+    Given more abandoned runs than the reclaim limit
+    When the recovery sweep runs
+    Then every one of those runs is still running
+    And the finding "reclaim.refused_mass_expiry" is active
 ```
 
-Trace: scenarios 1 and 2 to `REQ-once`; 3 to `GAP-unbounded`; 4 and 5 to
-`GAP-pending`; 6 to the review guard; 7 to D6. All are completed in `EP-M4`.
+Trace: scenarios 1 and 2 to `REQ-once`; 3 to `GAP-unbounded`; 4 to
+`GAP-paid-overrun`; 5 to `GAP-cost`; 6 and 7 to `GAP-pending`; 8 to the review
+guard; 9 to D6; 10 to `GAP-hidden`; 11 to `REQ-alert`; 12 to `GAP-running-job`.
+Scenarios 3 to 5 are written in `EP-M1`, where the step that reads a report is
+pending until `EP-M3`; the rest are completed by `EP-M5`. Scenario 5 uses a
+test evaluator, because production wires none; scenario 11 uses a loopback HTTP
+server in place of Sentry.
 
 ## Plan of work
 
 ### `EP-M0` feasibility probes
 
-Answer two questions with scratch code in a new directory under `/tmp`, run with
-`python -I` and deleted afterwards. Record the transcripts in
+Answer five questions with scratch code in a new directory under `/tmp`, run
+with `python -I` and deleted afterwards. Record the transcripts in
 `Artefacts and notes`.
 
 1. Wrap `ContentGenerationGraph.run`
@@ -709,23 +1145,36 @@ Answer two questions with scratch code in a new directory under `/tmp`, run with
    that connects to it and queries. Expect either success or a clear failure.
    Also emit one femtologging record from a child process that exits at once,
    and note whether it reaches standard error.
+3. Read the Sentry envelope specification and the HTTP check-in page (sources
+   in `Artefacts and notes`). Confirm the URL shapes, the authentication
+   header, and the minimal event item. Send both requests with `httpx` to a
+   loopback `http.server` and keep the captured bytes as the first test
+   fixtures. Do not contact Sentry from the build.
+4. On PostgreSQL 17 with 1,000 non-terminal and 100,000 terminal runs,
+   analysed, run `EXPLAIN (ANALYZE)` on the observation page query. Record the
+   plan and the time for a full pass.
+5. Read how `_cost_recorder` in `episodic/api/runtime.py` is built and confirm
+   that a second composition root can build the same recorder from the database
+   session alone.
 
 Go if (1) holds. If (1) fails, stop and escalate: D3 needs another mechanism.
-If (2) fails, the end-to-end process test in `EP-M4` runs only against
+If (2) fails, the end-to-end process test in `EP-M5` runs only against
 `EPISODIC_TEST_POSTGRES_DSN`, and the in-process test of the command's `main`
-function carries the default coverage.
+function carries the default coverage. If (3), (4), or (5) contradicts the
+plan, the matching tolerance applies.
 
-### `EP-M1` a lease bounds the work it covers
+### `EP-M1` a lease bounds the work it covers, and costs survive failure
 
-Discharges `GAP-unbounded`. Red: write the deadline tests and configuration
-tests first, marked `@pytest.mark.xfail(strict=True)`.
+Discharges `GAP-unbounded`, `GAP-paid-overrun`, and the in-process half of
+`GAP-cost`. Three commits, each red first with
+`@pytest.mark.xfail(strict=True)`.
 
-Add `episodic/generation/launcher_deadline.py` with `LeaseSettings`,
-`GenerationExecutionTimeoutError`, and `run_within_lease`. The last awaits a
-coroutine inside `asyncio.timeout(settings.execution_seconds)`. It converts a
-caught `TimeoutError` to `GenerationExecutionTimeoutError` only when the scope
-reports `expired()`; any other exception, including `CancelledError`, passes
-through untouched.
+**The outer deadline.** Add `episodic/generation/launcher_deadline.py` with
+`LeaseSettings`, `GenerationExecutionTimeoutError`, and `run_within_lease`. The
+last awaits a coroutine inside `asyncio.timeout(settings.execution_seconds)`.
+It converts a caught `TimeoutError` to `GenerationExecutionTimeoutError` only
+when the scope reports `expired()`; any other exception, including
+`CancelledError`, passes through untouched.
 
 In `_execute_run`, wrap only the `content_graph.run(...)` call. The existing
 `except Exception` branch then records the failure with the session's claim.
@@ -740,12 +1189,45 @@ Replace `lease_seconds: int` with `lease: LeaseSettings` on
 the fixture in `tests/canonical_storage/_postgres_claim_race_support.py`. All
 callers change in the same commit; this is an internal, pre-1.0 interface.
 
+**The deadline at the provider (D13).** Add
+`episodic/canonical/execution_deadline.py` with `ExecutionDeadline`, a frozen
+value holding an expiry reading and the `MonotonicClockPort` it was read from.
+`_execute_run` creates one when execution begins, from the same
+`execution_seconds`, and hands it to the session and to
+`ContentGenerationRequest`. Three consumers honour it:
+
+- `LLMRequest` gains an optional `deadline`. The claimer sets it on the draft
+  request. In the adapter, immediately before each attempt inside the retry
+  loop, a request with a deadline that does not admit `timeout_seconds` raises
+  `LLMDeadlineExceededError`, chained from the previous attempt's error if
+  there was one. Tenacity must not retry it. A request without a deadline
+  behaves exactly as today.
+- `_invoke_evaluator` in `episodic/orchestration/_content_graph_nodes.py`
+  starts an evaluator only if the deadline admits that evaluator's timeout;
+  otherwise it raises the same error instead of returning a verdict.
+  `EvaluationSubject` carries the deadline, so that the first real evaluator
+  must pass it to its own provider requests.
+- `classify_failure` maps `LLMDeadlineExceededError` to
+  `launcher.execution_timeout`.
+
 In `episodic/api/runtime_config.py`, read `GENERATION_RUN_LEASE_SECONDS`
 (default 900) and `GENERATION_RUN_LEASE_MARGIN_SECONDS` (default 60), and
-enforce `L-CONFIG` using the adapter's attempt count. Set
-`GENERATION_RUN_LEASE_SECONDS: "2100"` in `charts/episodic/values.local.yaml`,
-which the rule would otherwise reject. Record
-`generation_run_execution_timeouts_total` when the deadline fires.
+enforce `L-CONFIG`. Set `GENERATION_RUN_LEASE_SECONDS: "2100"` in
+`charts/episodic/values.local.yaml`, so that the preview's three 600-second
+attempts still fit and its retries are not declined. Record
+`generation_run_execution_timeouts_total{cause}` with `cause` of `deadline` or
+`provider_start_refused`.
+
+**Costs on every in-process path (D14).** In
+`episodic/generation/launcher_session.py`, set a new attribute `billable_draft`
+as soon as `record_draft_generated` has committed, before TEI validation;
+`draft` keeps its present meaning. Add `provider_name` and `provider_operation`
+to `draft_generated_payload`, so that the event alone is enough to cost the
+call later. In `_execute_run`, pass `draft=session.billable_draft` to
+`record_failure`. Extend the cancellation writer reached through
+`record_cancellation_owned` to take the same draft and call `record_costs` in
+its transaction. `_write_failure` already refuses to write twice for one run,
+so a failure raised after an escalation adds nothing.
 
 Green, then refactor. Run the gates. This milestone changes no scheduling and
 is safe to deploy alone.
@@ -766,13 +1248,16 @@ concurrency module listed above. Run the concurrency module against PostgreSQL
 
 ### `EP-M3` one command sweeps, reports, and remedies
 
-Discharges `REQ-stuck`, `GAP-pending`, and the application half of
-`REQ-schedule`. Policy, reader, service, and command land together so that no
-symbol is left without a caller.
+Discharges `REQ-stuck`, `GAP-pending`, `GAP-hidden`, `GAP-disagree`, the
+reclamation half of `GAP-cost`, and the application half of `REQ-schedule`.
+Policy, reader, service, and command land together so that no symbol is left
+without a caller.
 
 Add `episodic/canonical/generation_run_liveness.py`, a pure module, and
-`episodic/canonical/generation_run_liveness_ports.py`. Table 2 gives the rule;
-the first matching row wins, and "at least" is inclusive.
+`episodic/canonical/generation_run_liveness_ports.py`. The module defines
+`is_reclaimable`, the single statement of eligibility (D15), and the
+classifier. Table 2 gives the rule; the first matching row wins, "at least" is
+inclusive, and "open checkpoint" means a checkpoint in `created`, as in the SQL.
 
 | Order | Condition                                             | Verdict                    | Default    |
 | ----- | ----------------------------------------------------- | -------------------------- | ---------- |
@@ -780,44 +1265,62 @@ the first matching row wins, and "at least" is inclusive.
 | 2     | `pending`                                             | healthy                    |            |
 | 3     | open checkpoint, oldest opened at least this long ago | stuck: `review_overdue`    | 72 hours   |
 | 4     | open checkpoint                                       | healthy                    |            |
-| 5     | no lease (including `paused`), at least this long     | stuck: `unleased`          | 15 minutes |
-| 6     | no lease                                              | healthy                    |            |
-| 7     | lease expired at least this long ago                  | stuck: `lease_unreclaimed` | 15 minutes |
-| 8     | lease expired                                         | reclaimable                |            |
-| 9     | lease live                                            | healthy                    |            |
+| 5     | `is_reclaimable`: `running`, lease at or before `now` | reclaimable                |            |
+| 6     | `running`, lease after `now`                          | healthy                    |            |
+| 7     | anything else, in that state at least this long       | stuck: `unleased`          | 15 minutes |
+| 8     | anything else                                         | healthy                    |            |
 
 _Table 2: Liveness rule for non-terminal runs._
 
-Row 5 measures from `started_at`, falling back to `updated_at` and then
-`created_at` when a field is null. The pending default is four hours because
-sixteen waiting runs behind four slots can legitimately wait for four full
-leases, which is one hour by default and over two with the local preview's
-lease; four hours leaves headroom. Roadmap item 2.6.6 will replace row 3's age
-threshold with the checkpoint's own deadline. A terminal observation raises
-`ValueError`.
+Rows 7 and 8 cover a `running` run with no lease and any `paused` run, whatever
+its lease; no production code writes either today. Row 7 measures from
+`started_at`, falling back to `updated_at` and then `created_at` when a field
+is null. A reclaimable verdict also records whether the lease expired at least
+fifteen minutes ago; that marks it overdue for the backlog finding and does not
+change the verdict. The pending default is four hours because sixteen waiting
+runs behind four slots can legitimately wait for four full leases, which is one
+hour by default and over two with the local preview's lease; four hours leaves
+headroom. Roadmap item 2.6.6 will replace row 3's age threshold with the
+checkpoint's own deadline. A terminal observation raises `ValueError`.
 
 Implement the reader in `episodic/canonical/storage/generation_run_liveness.py`
-over a session factory. One read-only transaction selects non-terminal runs by
-`(created_at, id)` with a correlated subquery for the oldest open checkpoint,
-limited to the bound, plus the total count of non-terminal runs and the
-database's `now()`.
+over a session factory. It opens one read-only, repeatable-read transaction,
+reads the database's `now()`, and yields pages of non-terminal runs in `id`
+order, each fetched by `id > :after` with a correlated subquery for the oldest
+open checkpoint. Order carries no meaning; it only makes the pass resumable and
+complete (D8).
 
 Add `episodic/generation/run_recovery.py` with `RunRecoveryService`:
 
-- `sweep()` observes and classifies first. It then compares its clock with the
-  database's; beyond 15 seconds of skew it skips reclamation and reports
-  `outcome: "clock_skew"`. Otherwise, unless observing only, it calls
-  `fail_expired_leases` in a fresh unit of work per batch and commits, until a
-  batch comes back empty or `max_batches` is reached. It never treats a short
-  batch as proof of exhaustion; the next tick continues. Metrics are recorded
-  after each commit, so a crash loses a metric and never double-counts. If
-  reclamation raises, the report built so far is still emitted before the error
-  propagates.
+- `sweep()` runs the four phases.
+  1. Observe. Consume every page, classify with `now` set to the database's
+     instant, and keep counts, the oldest instant per reason, up to five sample
+     identifiers per reason, and the identifiers of reclaimable runs. Stop at
+     the ceiling with outcome `incomplete`.
+  2. Reclaim, unless observing only, incomplete, or refusing. If more runs are
+     reclaimable than `max_reclaim`, reclaim none and set outcome `refused`.
+     Otherwise call `fail_expired_leases(now, batch_size)` in a fresh unit of
+     work per batch. Before each commit, for every run the batch failed, read
+     its `draft.generated` events and record their costs through the shared
+     recorder (D14); an event without provider fields, written before
+     `EP-M1`, is counted as `unledgered_drafts` instead. Repeat until a batch
+     is empty or `max_reclaim` runs are done. Metrics are recorded after each
+     commit, so a crash loses a metric and never double-counts.
+  3. Report. Compute the backlog as reclaimable identifiers minus those
+     failed. Build the report; if reclamation raised, build it from what
+     committed, with outcome `error`.
+  4. Alert, described in `EP-M4`. In this milestone the phase is a call to a
+     port whose only adapter logs.
 - `fail_pending_run(run_id, minimum_age)` claims the run without a lease,
   appends `run.failed`, and applies the terminal status with the claim's token,
   in one transaction, as `GenerationRunClaimer.claim_for_failure` already does.
   It refuses a run that is not `pending` or is younger than `minimum_age`. The
   category is `operator.abandoned`.
+
+To share cost recording between launcher and sweep, move the body of
+`record_costs` into `episodic/generation/draft_cost_recording.py` as a function
+of a recorder and a small value (run, model, usage, provider name and
+operation, instant), in a refactoring commit of its own.
 
 Extract `_normalize_database_urls` and its helpers from
 `episodic/api/runtime.py` to `episodic/canonical/storage/database_url.py` in a
@@ -827,28 +1330,125 @@ Update the two imports in `tests/test_env_runtime_wiring.py`.
 Add the package `episodic/maintenance` with `run_recovery.py`, a composition
 root built with Cyclopts, and the console script `episodic-run-recovery`:
 
-- `episodic-run-recovery sweep [--observe-only] [--batch-size 100]
-  [--max-batches 10] [--observe-limit 500]`
+- `episodic-run-recovery sweep [--observe-only] [--batch-size 20]
+  [--max-reclaim 20]`
 - `episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]`
 
 It reads `DATABASE_URL`, `EPISODIC_LOG_LEVEL` (default `INFO`), and
 `GENERATION_RUN_RECOVERY_OWNER` (optional; reported as `null` when unset). It
-needs no provider or authorization secret. The whole sweep runs inside
-`asyncio.timeout(120)`. It prints exactly one line of JSON to standard output
-and exits 0 when the action completed, 1 when it failed, and 2 when arguments
-or settings are invalid. Failures print
-`{"schema": 1, "outcome": "error", "error_type": …}` and never a credential.
+needs no provider or authorization secret. Observation and reclamation run
+inside `asyncio.timeout(120)`. A handler for `SIGTERM` and `SIGINT` cancels the
+sweep task; the open unit of work rolls back and the report phase still runs,
+with outcome `interrupted` (D19). The command prints exactly one line of JSON
+to standard output, in a `finally` block, and exits:
+
+- 0 when the sweep completed, whatever it found, including a refusal;
+- 1 when it did not complete (`error`, `incomplete`, `interrupted`);
+- 2 when arguments or settings are invalid;
+- 3 when it completed but alerts or the heartbeat were not delivered.
+
+Failures print `{"schema": 1, "outcome": "error", "error_type": …}` and never a
+message or a credential.
 
 Register every new module in its Hecate group, following the explicit map in
-`tests/test_production_hecate_cost_config.py`: the liveness modules in
-`domain_ports`, `episodic.maintenance` in `composition_root`.
+`tests/test_production_hecate_cost_config.py`: the liveness modules and
+`execution_deadline` in `domain_ports`, `episodic.maintenance` in
+`composition_root`.
 
 Snapshot the report JSON with Syrupy for an empty, a reclaiming, an
-observe-only, a fully stuck, a truncated, and a skewed sweep.
+observe-only, a fully stuck, an incomplete, a refused, an interrupted, and a
+backlogged sweep.
 
-### `EP-M4` the sweep is scheduled and owned
+### `EP-M4` findings and a heartbeat reach an alert provider
 
-Discharges `GAP-no-timer` and `REQ-owner`. Add
+Discharges `REQ-alert` and the deliverable part of `GAP-unrouted`. The contract
+is in `Interfaces and dependencies`; this section says how it is built.
+
+Add the package `episodic/alerting`:
+
+- `ports.py` (group `domain_ports`): `OperationalFinding`, `FindingIdentity`,
+  `FindingSeverity`, `FindingSnapshot`, `DeliveryReceipt`,
+  `OperationalAlertPort`, and `HeartbeatPort`.
+- `structured_log.py` (group `domain_ports`, beside the structured metrics
+  sink it resembles): adapters for both ports that write `alert_finding` and
+  `alert_heartbeat` events through `log_event`. This is the default and is
+  always installed, so a finding is in the logs whatever else happens.
+- `sentry.py` (group `outbound_adapter`): adapters for both ports over an
+  injected `httpx.AsyncClient`.
+- `fanout.py` (group `domain_ports`): publishes to several adapters and
+  combines their receipts, so that the log adapter and a provider both receive
+  every snapshot.
+
+Add `episodic/generation/run_recovery_findings.py` (group `application`): the
+pure function from a `RecoveryReport` to a `FindingSnapshot`, and Table 3, the
+catalogue, as data. Nothing else may construct a recovery finding.
+
+| Condition                      | Kind       | Severity | Active when                                          |
+| ------------------------------ | ---------- | -------- | ---------------------------------------------------- |
+| `sweep.failed`                 | state      | error    | outcome is `error` or `interrupted`                  |
+| `sweep.observation_incomplete` | state      | error    | outcome is `incomplete`                              |
+| `reclaim.refused_mass_expiry`  | state      | critical | outcome is `refused`                                 |
+| `reclaim.backlog`              | state      | error    | an overdue reclaimable run remains after reclaiming  |
+| `stuck.pending_unclaimed`      | state      | warning  | its count is above zero                              |
+| `stuck.review_overdue`         | state      | warning  | its count is above zero                              |
+| `stuck.unleased`               | state      | error    | its count is above zero                              |
+| `cost.unledgered_drafts`       | occurrence | warning  | a reclaimed run had a draft that could not be costed |
+| `reclaim.performed`            | occurrence | warning  | this sweep reclaimed at least one run                |
+| `clock.skew`                   | state      | warning  | sweep and database clocks differ by over 15 seconds  |
+| `alerting.delivery_test`       | occurrence | info     | only from `alert-test`                               |
+
+_Table 3: Catalogue of recovery findings._
+
+In observe-only mode `reclaim.backlog` is a warning, because nothing was meant
+to be reclaimed. A state condition that is not active is published as clear. A
+sweep that never starts publishes nothing; the heartbeat covers that.
+
+Wire the fourth phase of `sweep()`. The command sends the heartbeat's start
+before observing, with a five-second budget. After the report is built, the
+service publishes the snapshot and finishes the heartbeat inside one
+`asyncio.timeout(20)`. Adapters catch their own transport errors and return a
+failed receipt; the service also catches anything an adapter raises and any
+timeout, and records it as a failed receipt. The report gains an `alerting`
+object and is then printed. Nothing in phases one to three reads a receipt.
+
+The Sentry adapter:
+
+- Heartbeat: one check-in per phase to the cron check-in URL for monitor
+  `generation-run-recovery`, `in_progress` then `ok` or `error`, linked by
+  `check_in_id`. The first carries the monitor configuration, so the monitor is
+  created and kept in step from deployment configuration: the crontab from
+  `GENERATION_RUN_RECOVERY_SCHEDULE`, `checkin_margin` 2 minutes, `max_runtime`
+  5 minutes, `failure_issue_threshold` 2, `recovery_threshold` 1, and time zone
+  UTC. `ok` means outcome `completed` or `refused`.
+- Findings: one event per active finding in one envelope request, with
+  `fingerprint` set to the identity alone, `level` from the severity, the
+  summary from the catalogue, and tags from the allow-list. An occurrence uses
+  its occurrence identifier as the event identifier, so that a retried request
+  is not a second event. Clear conditions send nothing, because a DSN cannot
+  resolve an issue; see `Sentry qualification`.
+- Delivery: a five-second timeout per request and at most two attempts, with
+  a second attempt only on a transport error or a 5xx status. A 429 or other
+  4xx is a failed receipt at once. The receipt records the status code and
+  nothing from the response body. The DSN is read from `SENTRY_DSN`, parsed
+  once, and never logged.
+
+Select adapters in the composition root from `EPISODIC_ALERT_PROVIDER` (`log`,
+the default, or `sentry`) and `EPISODIC_ALERT_ENVIRONMENT`. An unknown value or
+a missing DSN exits with status 2.
+
+Add the third subcommand, `episodic-run-recovery alert-test`. It needs no
+database. It sends a complete heartbeat to the monitor
+`generation-run-recovery-test` and one `alerting.delivery_test` occurrence,
+prints the receipts, and exits 0 or 3 (D18).
+
+Register `httpx` use and the new modules with Hecate;
+`episodic.alerting.sentry` is the only module in the package allowed to import
+`httpx`, and `episodic.generation` may import only `episodic.alerting.ports`.
+
+### `EP-M5` the sweep is scheduled, owned, and stoppable
+
+Discharges `GAP-no-timer`, `REQ-owner`, and the deployment parts of
+`GAP-unrouted` and `GAP-running-job`. Add
 `charts/episodic/templates/run-recovery-cronjob.yaml`, with values and schema
 under `runRecovery`:
 
@@ -858,53 +1458,85 @@ runRecovery:
   observeOnly: true
   schedule: "*/5 * * * *"
   operationalOwner: ""
+  alertRouteVerifiedOn: ""
+  maxReclaim: 20
+  alerting:
+    provider: log
+    environment: ""
   resources: {}
 ```
 
 The CronJob uses `concurrencyPolicy: Forbid`, `startingDeadlineSeconds: 120`,
 `activeDeadlineSeconds: 240`, `backoffLimit: 0` (the next tick is the retry),
-`restartPolicy: Never`, one retained success, and three retained failures. Its
-name comes from a helper that truncates to 52 characters. It reuses the
-Deployment's image, pull secrets, service account, and security contexts, and
-mounts only `DATABASE_URL` from the Secret; rendering fails if
-`secretEnvFromKeys.DATABASE_URL` is absent. Its pod carries
-`app.kubernetes.io/name: <name>-run-recovery`, not the API selector labels.
-`operationalOwner` is rendered through `required` into an annotation and into
-`GENERATION_RUN_RECOVERY_OWNER`. The local preview leaves it disabled, because
-the preview applies migrations by hand; the existing exact-kind assertion is
-therefore unchanged, and new tests render with `--set`.
+`restartPolicy: Never`, `terminationGracePeriodSeconds: 30`, one retained
+success, and three retained failures. Its name comes from a helper that
+truncates to 52 characters. It reuses the Deployment's image, pull secrets,
+service account, and security contexts. It mounts `DATABASE_URL` from the
+Secret, and `SENTRY_DSN` only when the provider is `sentry`; rendering fails if
+a key it needs is absent from `secretEnvFromKeys`. Both the Job template and
+the Pod template carry `app.kubernetes.io/name: <name>-run-recovery`, not the
+API selector labels, so that one label selects every running Job for deletion.
+
+Rendering rules, each asserted by a Helm contract test:
+
+- `enabled: true` requires `operationalOwner`, rendered through `required`
+  into an annotation and into `GENERATION_RUN_RECOVERY_OWNER`.
+- `observeOnly: false` also requires `alertRouteVerifiedOn`, an ISO date
+  checked by the values schema and rendered as an annotation (D18).
+- `alerting.provider` accepts only `log` or `sentry`. `log` is a statement
+  that the deployment's log pipeline carries the alerts.
+- `schedule` is passed to the container as well, so that the heartbeat's
+  monitor matches it.
+
+The local preview leaves the sweep disabled, because the preview applies
+migrations by hand; the existing exact-kind assertion is therefore unchanged,
+and new tests render with `--set`.
 
 Write the behavioural feature and the end-to-end test. The latter seeds an
 orphaned run, runs `episodic-run-recovery sweep` (in a subprocess where `EP-M0`
 allows), and reads the result through `GET /v1/generation-runs/{run_id}` and
 its events.
 
-### `EP-M5` documentation and delivery closure
+### `EP-M6` documentation and delivery closure
 
-- Add ADR-0034 (take the next free number at the time), "Generation-run
-  execution deadline and recovery sweep", recording D2 to D6 and D9 to D12.
-  Index it in `docs/contents.md` and reference it from the system design
-  document. For ADR-0017, ADR-0024, and ADR-0029, add an
-  `Amended by ADR-0034 (date)` banner and an `## Amendments` section that
-  preserves the original text, as the style guide requires.
+- Add two ADRs, taking the next free numbers at the time (0035 and 0036 as of
+  `e35f94f7`). "Generation-run execution deadline and recovery sweep" records
+  D2 to D6, D8, D9, D11 to D15, and D19. "Operational alerting port and
+  provisional Sentry adapter" records D10, D16 to D18, and D20, with the
+  qualification and the list of independent alerts. Index both in
+  `docs/contents.md` and reference them from the system design document. For
+  ADR-0017, ADR-0024, and ADR-0029, add an `Amended by` banner and an
+  `## Amendments` section that preserves the original text, as the style guide
+  requires. ADR-0032 gains an amendment recording that failure, cancellation,
+  and reclamation now write ledger entries.
 - System design: replace the sentence that lease fields "support manual
-  recovery until Celery assumes the launcher port".
+  recovery until Celery assumes the launcher port"; add the alerting port to
+  "Observability and Operations Platform", beside and distinct from metrics,
+  logs, and traces.
 - `docs/episodic-tui-api-design.md`: add the liveness port to the class diagram
   and the two new failure categories to the run contract.
 - `docs/developers-guide.md`: rewrite the two lease-recovery sections. Document
-  the deadline, the sweep, Table 2, the report schema, the metrics, the alert
-  conditions with example queries, and a runbook entry (diagnosis, action,
-  verification) for each stuck reason and for a failing sweep.
+  the deadline and the rule that every provider request made for a run carries
+  it; cost recording on each terminal path; the sweep and its phases; Table 2;
+  the report schema; the metrics; a new section, "Operational alerting port",
+  with the contract, Table 3, the payload allow-list, and how to add a
+  provider; and a runbook entry (diagnosis, action, verification) for each
+  finding, for a failing sweep, for the emergency stop, and for the rollout
+  test alert.
 - `docs/users-guide.md`: the two new failure categories; the time within which
   an abandoned run fails; that a failed run keeps its idempotency key, so a new
   attempt needs a new key; that a run may stay pending until an operator acts;
-  and the two new settings.
-- `docs/infrastructure-design.md`: the CronJob, its owner, and alert routing as
-  an open item. `charts/episodic/README.md`: the new values and rollout order.
+  the new settings; and that a provider may charge for a request this system
+  timed out, which the ledger cannot show.
+- `docs/infrastructure-design.md`: the CronJob, its owner, the alert provider
+  and its egress, and the independent alerts as owed work.
+  `charts/episodic/README.md`: the new values, the rollout order, and the stop
+  procedure.
 - `docs/repository-layout.md` and
   `docs/testing-sqlalchemy-with-pytest-and-py-pglite.md`.
-- `docs/roadmap.md`: mark `2.6.5` done with a one-line completion note, and add
-  to 2.6.7 that it adopts the recovery concurrency module into its tier.
+- `docs/roadmap.md`: mark `2.6.5` done with a one-line completion note; add to
+  2.6.7 that it adopts the recovery concurrency module into its tier; and add
+  to 6.3.2 and 6.3.4 one line each naming the independent alerts (D20).
 
 Find stale claims with the following, ignoring `docs/execplans`:
 
@@ -915,29 +1547,43 @@ grep -rniE "no automatic reaper|nothing (schedules|renews)|failed manually" docs
 ## Milestones and plateaus
 
 - `EP-M0`. Outcome: go or no-go. Recovery: delete scratch files. Remaining: all.
-- `EP-M1`. Outcome: an expired lease implies an absent or broken worker.
-  Requirements: `GAP-unbounded`. Evidence: deadline and configuration tests.
-  Conformance: no port, HTTP, schema, or trust-boundary change; the ADR-0029
-  constraint on stale leases is discharged. Recovery: revert. Remaining: no
-  schedule. Compatibility: none.
+- `EP-M1`. Outcome: an expired lease implies an absent or broken worker; no
+  provider request starts that cannot finish; a draft's cost is kept on every
+  in-process ending. Requirements: `GAP-unbounded`, `GAP-paid-overrun`,
+  `GAP-cost`. Evidence: deadline, adapter, configuration, and cost tests;
+  scenarios 3 to 5. Conformance: `LLMRequest`, `ContentGenerationRequest`, and
+  `EvaluationSubject` gain one optional field each, and one event payload gains
+  two keys; no HTTP, schema, or trust-boundary change; the ADR-0029 constraint
+  on stale leases is discharged. Recovery: revert. Remaining: no schedule.
+  Compatibility: additive; ledger entries appear where none did.
 - `EP-M2`. Outcome: reclamation tolerates contention. Requirements: `REQ-once`,
   `GAP-blocked-sweep`. Evidence: sequence property, SQL assertion, recorded
   real-server transcript. Conformance: review guard intact; the 2.6.2 decision
   on `SKIP LOCKED` is superseded by D4. Recovery: revert. Remaining: no
   schedule, no detection. Compatibility: the changed message affects only new
   rows; nothing parses it.
-- `EP-M3`. Outcome: an operator can sweep, read a report, and fail a lost
-  pending run by hand. Requirements: `REQ-stuck`, `GAP-pending`. Evidence:
-  liveness property, reader tests, snapshots, command tests. Conformance: new
-  port is domain-owned; CLI boundary untouched; one composition root added to
-  Hecate's prefixes. Recovery: revert; nothing runs it automatically.
-  Remaining: no schedule.
-- `EP-M4`. Outcome: the item's behaviour is delivered. Requirements:
-  `REQ-schedule`, `GAP-no-timer`, `REQ-owner`. Evidence: feature, end-to-end
-  test, Helm contracts. Conformance: least-privilege Secret exposure; chart
-  disabled and observe-only by default. Recovery: set
-  `runRecovery.enabled=false`. Remaining: documents; alert routing.
-- `EP-M5`. Outcome: documents match the system. Evidence: documentation gates.
+- `EP-M3`. Outcome: an operator can sweep, read a complete report, and fail a
+  lost pending run by hand. Requirements: `REQ-stuck`, `GAP-pending`,
+  `GAP-hidden`, `GAP-disagree`, `GAP-cost`. Evidence: liveness and agreement
+  properties, reader tests, snapshots, command tests. Conformance: new port is
+  domain-owned; CLI boundary untouched; one composition root added to Hecate's
+  prefixes. Recovery: revert; nothing runs it automatically. Remaining: no
+  schedule; findings only in logs.
+- `EP-M4`. Outcome: findings and a heartbeat reach a provider, and a failure
+  to deliver is visible and harmless. Requirements: `REQ-alert`. Evidence:
+  isolation, snapshot, and payload tests; `alert-test` against a loopback
+  server. Conformance: metrics, tracing, and logging ports unchanged, shown by
+  an empty diff of `episodic/observability` and `episodic/logging.py`; one
+  outbound adapter added. Recovery: set the provider to `log`. Remaining: no
+  schedule.
+- `EP-M5`. Outcome: the item's behaviour is delivered. Requirements:
+  `REQ-schedule`, `GAP-no-timer`, `REQ-owner`, `GAP-unrouted`,
+  `GAP-running-job`. Evidence: feature, end-to-end test, Helm contracts.
+  Conformance: least-privilege Secret exposure; chart disabled and observe-only
+  by default. Recovery: the stop procedure in `Idempotence and recovery`.
+  Remaining: documents; the route from provider to person; the independent
+  alerts.
+- `EP-M6`. Outcome: documents match the system. Evidence: documentation gates.
 
 At each boundary, answer the five conformance questions of the `execplans`
 skill and record the answers in `Progress`.
@@ -967,15 +1613,21 @@ the marker is removed) and passes after it:
 
 ```bash
 uv run pytest tests/test_generation_run_deadline.py \
-  tests/test_runtime_config_lease.py                                # EP-M1
+  tests/test_runtime_config_lease.py \
+  tests/test_openai_adapter_deadline.py \
+  tests/test_generation_run_failure_costs.py                        # EP-M1
 uv run pytest \
   tests/canonical_storage/test_generation_run_recovery_sequences.py # EP-M2
 uv run pytest tests/test_generation_run_liveness.py \
   tests/canonical_storage/test_generation_run_liveness_reader.py \
+  tests/canonical_storage/test_generation_run_eligibility_agreement.py \
+  tests/canonical_storage/test_generation_run_recovery_costs.py \
   tests/test_generation_run_recovery_service.py \
   tests/test_run_recovery_command.py                                # EP-M3
+uv run pytest tests/test_operational_findings.py \
+  tests/test_sentry_alert_adapter.py                                # EP-M4
 uv run pytest tests/steps/test_generation_run_recovery_steps.py \
-  tests/test_helm_chart_contract.py                                 # EP-M4
+  tests/test_helm_chart_contract.py                                 # EP-M5
 ```
 
 Real PostgreSQL, for `EP-M2` onwards:
@@ -1004,25 +1656,62 @@ Acceptance is behaviour, and each item is automated by the test named:
    `"reclaimed": 0` and changes nothing. (End-to-end test; scenario 1.)
 2. A run slower than its deadline fails itself with
    `launcher.execution_timeout`, and no sweep reclaims it. (Scenario 3.)
-3. `helm template charts/episodic --set runRecovery.enabled=true` fails and
+3. A provider that fails once and then answers slowly receives one request,
+   not two, when a second could not finish in time. (Scenario 4.)
+4. A run that fails after its draft was generated has that draft's provider
+   call in the cost ledger. (Scenario 5.)
+5. With an alert provider that refuses every request, the sweep still fails
+   the orphaned run, prints `"alerting": {"delivered": false, …}`, and exits 3.
+   (Scenario 11.)
+6. `helm template charts/episodic --set runRecovery.enabled=true` fails and
    names `operationalOwner`. Adding
-   `--set runRecovery.operationalOwner="Platform rota"` renders one `CronJob`.
-4. `DATABASE_URL= episodic-run-recovery sweep` exits 2 and names the setting.
+   `--set runRecovery.operationalOwner="Platform rota"` renders one `CronJob`
+   that observes only. Adding `--set runRecovery.observeOnly=false` fails and
+   names `alertRouteVerifiedOn`.
+7. `DATABASE_URL= episodic-run-recovery sweep` exits 2 and names the setting.
+8. `episodic-run-recovery alert-test`, pointed at a loopback server, sends two
+   check-ins and one event and exits 0; with the server stopped it exits 3.
 
 Done means: `make check-fmt`, `make typecheck`, `make lint`, `make test`,
 `make markdownlint`, and `make nixie` pass; every obligation is discharged with
 its negative control recorded; the concurrency transcript against PostgreSQL 17
 is recorded; and the roadmap entry is marked done.
 
+Not automated, and recorded in `Outcomes & retrospective` by whoever first
+deploys with Sentry: `alert-test` against the real service, and the owner's
+acknowledgement of it.
+
 ## Idempotence and recovery
 
-Every step may be repeated. The sweep is idempotent by `INV-ONCE`. To stop
-recovery at once, set `runRecovery.enabled=false` or run
-`kubectl patch cronjob <name> -p '{"spec":{"suspend":true}}'`. A reclaimed run
-cannot be revived; the client starts a new one. Roll out in this order: deploy
-the first pull request to every API pod and wait one full lease; enable the
-CronJob, which observes only by default; review a day of reports; set
-`observeOnly: false`.
+Every step may be repeated. The sweep is idempotent by `INV-ONCE`.
+
+Roll out in this order. Deploy the first pull request to every API pod and wait
+one full lease. Enable the CronJob, which observes only by default. Configure
+the provider's route to the owner, run `episodic-run-recovery alert-test`, and
+have the owner acknowledge the alert. Review a day of reports. Then set
+`alertRouteVerifiedOn` to the date of the acknowledgement and
+`observeOnly: false`. Repeat the test alert whenever the route, the provider,
+or the owner changes.
+
+To stop recovery at once, do both of these, in this order (D19):
+
+```bash
+kubectl patch cronjob <name>-run-recovery -p '{"spec":{"suspend":true}}'
+kubectl delete jobs -l app.kubernetes.io/name=<name>-run-recovery
+```
+
+The first prevents the next Job; the second ends the current one. Suspension
+alone leaves a running sweep running. The deleted Pod receives `SIGTERM`, rolls
+back its open batch, prints a report with outcome `interrupted`, and exits
+within the 30-second grace period; if it is killed instead, the database rolls
+the batch back. `helm upgrade --set runRecovery.enabled=false` has the same
+effect in one step, because deleting a CronJob deletes its Jobs and Pods, but
+takes longer to apply. Batches that committed before the stop stand. A
+reclaimed run cannot be revived; the client starts a new one.
+
+A sweep that reports `refused` has changed nothing. Find the cause first: a
+clock fault, or a release without the execution deadline. Only then run
+`episodic-run-recovery sweep --max-reclaim <n>` once by hand.
 
 ## Artefacts and notes
 
@@ -1060,9 +1749,49 @@ Design-review probes (reviewer-run, PostgreSQL 17): a savepoint rollback keeps
 the candidate's row lock and leaves the session usable; a one-second
 `asyncio.timeout` around a query to a paused server took 11.0 seconds to exit.
 
+Research for the second revision, read on 2026-12-18. Nothing here was probed
+against a live Sentry; `EP-M0` item 3 and `alert-test` do that.
+
+- Check-in URL, from Sentry's HTTP check-in page:
+  `https://<ingest host>/api/<project id>/cron/<monitor slug>/<public key>/`
+  with `?status=in_progress`, `ok`, or `error`, and optional `check_in_id` and
+  `environment`. A `POST` of `{"monitor_config": {…}, "status": …}` to the same
+  URL creates or updates the monitor.
+- Envelope endpoint, from the SDK development documentation and to be
+  confirmed in `EP-M0`: `POST https://<ingest host>/api/<project id>/envelope/`
+  with an `X-Sentry-Auth` header naming the public key, and a body of
+  newline-delimited JSON: an envelope header, an item header of type `event`,
+  and the event.
+- Check-ins are limited to six per minute for each monitor environment. The
+  sweep sends two per run.
+- Kubernetes: suspension "does _not_ affect Jobs that the CronJob has already
+  started"; "Deleting the cron job removes all the jobs and pods it created"; a
+  Job past `activeDeadlineSeconds` has its Pods terminated and fails with reason
+  `DeadlineExceeded`.
+
+Sources: <https://docs.sentry.io/product/crons/getting-started/http/>,
+<https://develop.sentry.dev/sdk/telemetry/check-ins/>,
+<https://docs.sentry.io/product/monitors-and-alerts/monitors/crons/job-monitoring/>,
+<https://docs.sentry.io/product/crons/troubleshooting/>,
+<https://docs.sentry.io/platforms/python/configuration/draining/>,
+<https://docs.sentry.io/platforms/python/configuration/options/>,
+<https://github.com/getsentry/sentry-python/blob/master/sentry_sdk/transport.py>,
+<https://docs.sentry.io/api/events/update-an-issue/>,
+<https://docs.sentry.io/product/issues/states-triage/>,
+<https://docs.sentry.io/product/monitors-and-alerts/alerts/create-alerts/>,
+<https://docs.sentry.io/pricing/quotas/manage-cron-monitors/>,
+<https://docs.sentry.io/product/relay/operating-guidelines/>,
+<https://github.com/getsentry/sentry-kubernetes>,
+<https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/>,
+<https://kubernetes.io/docs/tasks/job/automated-tasks-with-cron-jobs/>,
+<https://kubernetes.io/docs/concepts/workloads/controllers/job/>,
+<https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/>, and
+<https://github.com/kubernetes/kube-state-metrics/tree/main/docs/metrics/workload>.
+
 ## Interfaces and dependencies
 
-No dependency is added, and no existing port changes.
+No dependency is added. Three existing request types gain one optional field
+each, and one event payload gains two keys; no port method changes signature.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -1088,6 +1817,24 @@ async def run_within_lease[T](
 
 `LeaseSettings` requires `0 < margin_seconds < lease_seconds`.
 
+In `episodic/canonical/execution_deadline.py` (group `domain_ports`):
+
+```python
+@dc.dataclass(frozen=True, slots=True)
+class ExecutionDeadline:
+    """The instant by which work done for one run must have ended."""
+
+    expires_at: float  # a reading of `clock`
+    clock: MonotonicClockPort
+
+    def remaining(self) -> float: ...
+    def admits(self, seconds: float) -> bool: ...  # remaining() >= seconds
+```
+
+`LLMRequest`, `ContentGenerationRequest`, and `EvaluationSubject` each gain
+`deadline: ExecutionDeadline | None = None`. `episodic/llm/ports.py` gains
+`LLMDeadlineExceededError(LLMError)`, which no adapter may retry.
+
 In `episodic/canonical/generation_run_liveness.py` (group `domain_ports`):
 
 ```python
@@ -1095,13 +1842,15 @@ class StuckReason(enum.StrEnum):
     PENDING_UNCLAIMED = "pending_unclaimed"
     REVIEW_OVERDUE = "review_overdue"
     UNLEASED = "unleased"
-    LEASE_UNRECLAIMED = "lease_unreclaimed"
 
 
 class LivenessState(enum.StrEnum):
     HEALTHY = "healthy"
     RECLAIMABLE = "reclaimable"
     STUCK = "stuck"
+
+
+def is_reclaimable(observation: RunObservation, *, now: dt.datetime) -> bool: ...
 
 
 def classify_run_liveness(
@@ -1114,9 +1863,10 @@ def classify_run_liveness(
 
 `RunObservation` holds `run_id`, `status`, `created_at`, `updated_at`,
 `started_at`, `lease_expires_at`, and `oldest_open_checkpoint_at`; the last
-three may be `None`. `RunLiveness` holds a state, an optional reason, and the
-instant the condition began. `StuckRunPolicy` holds four positive `timedelta`
-thresholds with the defaults of Table 2; they are constants, not options.
+three may be `None`. `RunLiveness` holds a state, an optional reason, the
+instant the condition began, and whether a reclaimable run is overdue.
+`StuckRunPolicy` holds four positive `timedelta` thresholds with the defaults
+of Table 2 and the overdue interval; they are constants, not options.
 
 In `episodic/canonical/generation_run_liveness_ports.py` (group `domain_ports`):
 
@@ -1124,13 +1874,17 @@ In `episodic/canonical/generation_run_liveness_ports.py` (group `domain_ports`):
 @dc.dataclass(frozen=True, slots=True)
 class RunObservationPage:
     observations: tuple[RunObservation, ...]
-    total_non_terminal: int
     database_now: dt.datetime
 
 
 class GenerationRunLivenessPort(typ.Protocol):
-    async def observe_non_terminal_runs(self, *, limit: int) -> RunObservationPage: ...
+    def observe_non_terminal_runs(
+        self, *, page_size: int
+    ) -> cabc.AsyncIterator[RunObservationPage]: ...
 ```
+
+Every page of one iteration carries the same `database_now`, and an iteration
+over no runs yields one empty page, so that the instant is always available.
 
 In `episodic/generation/run_recovery.py` (group `application`):
 
@@ -1150,24 +1904,31 @@ class RunRecoveryService:
   "outcome": "completed",
   "mode": "reclaim",
   "owner": "Platform rota",
-  "swept_at": "2026-12-11T10:00:00+00:00",
+  "swept_at": "2026-12-18T10:00:00+00:00",
+  "clock_offset_seconds": 0.4,
+  "observation_complete": true,
+  "non_terminal": 3,
   "reclaimable": 1,
   "reclaimed": 1,
-  "backlog_may_remain": false,
-  "non_terminal": 3,
-  "observed": 3,
+  "backlog": {"count": 0, "overdue": 0},
+  "unledgered_drafts": 0,
   "stuck": {
-    "pending_unclaimed": {"count": 1, "oldest_since": "2026-12-11T04:00:00+00:00"},
-    "review_overdue": {"count": 0, "oldest_since": null},
-    "unleased": {"count": 0, "oldest_since": null},
-    "lease_unreclaimed": {"count": 0, "oldest_since": null}
-  }
+    "pending_unclaimed": {
+      "count": 1,
+      "oldest_since": "2026-12-18T04:00:00+00:00",
+      "sample_run_ids": ["0f3c7a52-5d0e-4c58-9d36-6f0c1f1f6c11"]
+    },
+    "review_overdue": {"count": 0, "oldest_since": null, "sample_run_ids": []},
+    "unleased": {"count": 0, "oldest_since": null, "sample_run_ids": []}
+  },
+  "alerting": {"provider": "sentry", "delivered": true, "heartbeat": true}
 }
 ```
 
-`outcome` is `completed`, `clock_skew`, or `error`; `mode` is `reclaim` or
-`observe_only`. `observed < non_terminal` means the page was truncated. Every
-reason is always present, so that an alert on it can clear.
+`outcome` is `completed`, `refused`, `incomplete`, `interrupted`, or `error`;
+`mode` is `reclaim` or `observe_only`. `swept_at` is the database's instant.
+Every reason is always present. Sample identifiers appear here, where the
+operator needs them for `fail-pending`, and nowhere in an alert.
 
 In `episodic/canonical/storage/database_url.py` (group `outbound_adapter`):
 `normalize_database_urls(database_url)` and `PsycopgConnectKwargs`, moved
@@ -1177,26 +1938,240 @@ unchanged from `episodic/api/runtime.py`.
 exposes `main`.
 
 Reuse `Clock` and `utc_now` from `episodic/runtime_providers.py`,
-`ValueMetricsPort` from `episodic/observability`, `log_event` from
-`episodic/logging`, and `GenerationRunClaimer.claim_for_failure`. Follow the
-Cyclopts conventions of `episodic/cli/app.py` without importing from
-`episodic.cli`, which the composition root may not do.
+`ValueMetricsPort` and `MonotonicClockPort` from `episodic/observability`,
+`log_event` from `episodic/logging`, and
+`GenerationRunClaimer.claim_for_failure`. Follow the Cyclopts conventions of
+`episodic/cli/app.py` without importing from `episodic.cli`, which the
+composition root may not do.
 
 Reuse policy: `run_within_lease` belongs to launcher implementations; a future
-Celery launcher must use it. `classify_run_liveness` is the only definition of
-stuck; no query, dashboard, or endpoint may restate it. `RunRecoveryService` is
-the only production caller of `fail_expired_leases`.
+Celery launcher must use it. Every provider request made on behalf of a run
+must carry that run's `ExecutionDeadline`. `is_reclaimable` is the only
+definition of eligibility and `classify_run_liveness` the only definition of
+stuck; no query, dashboard, or endpoint may restate either, and the SQL
+candidate query is held to the first by test. `RunRecoveryService` is the only
+production caller of `fail_expired_leases`. Recovery findings are built only by
+`run_recovery_findings`.
 
-Metrics, none labelled with a run identifier:
-`generation_run_execution_timeouts_total`,
+Metrics, none labelled with a run identifier, all through the existing
+`ValueMetricsPort`: `generation_run_execution_timeouts_total{cause}`,
 `generation_run_recovery_sweeps_total{outcome,mode}`,
-`generation_run_recovery_reclaimed_total`, and `generation_run_stuck{reason}`.
+`generation_run_recovery_reclaimed_total`, `generation_run_stuck{reason}`, and
+`operational_alert_deliveries_total{provider,outcome}`. Metrics and findings
+are separate statements of related facts. Neither is derived from the other,
+and removing the alert adapters leaves every metric and log line as it was.
 
-Alert conditions owed to the owner, to be expressed over the Job's status and
-the report lines once routing exists: no successful sweep for 20 minutes
-(`kube_cronjob_status_last_successful_time`); two failed sweeps in succession;
-a stuck count that is new or rising across two sweeps; more than three
-reclaimed runs in an hour; any `clock_skew` outcome.
+### Operational alerting contract
+
+In `episodic/alerting/ports.py` (group `domain_ports`):
+
+```python
+class FindingSeverity(enum.StrEnum):
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+    CRITICAL = "critical"
+
+
+class FindingKind(enum.StrEnum):
+    STATE = "state"
+    OCCURRENCE = "occurrence"
+
+
+@dc.dataclass(frozen=True, slots=True)
+class FindingIdentity:
+    source: str  # the emitting capability, "generation-run-recovery"
+    condition: str  # a catalogue key, "stuck.pending_unclaimed"
+    scope: str  # the deployment environment
+
+
+@dc.dataclass(frozen=True, slots=True)
+class OperationalFinding:
+    identity: FindingIdentity
+    kind: FindingKind
+    severity: FindingSeverity
+    is_active: bool
+    summary: str
+    runbook: str
+    observed_at: dt.datetime
+    since: dt.datetime | None = None
+    count: int | None = None
+    occurrence_id: uuid.UUID | None = None
+    attributes: cabc.Mapping[str, str | int | float | bool] = ...
+
+
+@dc.dataclass(frozen=True, slots=True)
+class FindingSnapshot:
+    source: str
+    scope: str
+    evaluated_at: dt.datetime
+    findings: tuple[OperationalFinding, ...]
+
+
+@dc.dataclass(frozen=True, slots=True)
+class DeliveryReceipt:
+    provider: str
+    delivered: bool
+    failure: str | None = None  # a fixed code, never a provider message
+
+
+class OperationalAlertPort(typ.Protocol):
+    async def publish(self, snapshot: FindingSnapshot) -> DeliveryReceipt: ...
+
+
+class HeartbeatPort(typ.Protocol):
+    async def begin(self, check: HeartbeatCheck) -> HeartbeatToken: ...
+    async def finish(
+        self, token: HeartbeatToken, *, succeeded: bool
+    ) -> DeliveryReceipt: ...
+```
+
+`HeartbeatCheck` holds a name, the scope, the expected schedule as a crontab
+string, the grace period, and the maximum runtime. The terms of the contract:
+
+- **Actionable finding.** A finding states a condition that an owner should
+  act on, in the system's own vocabulary. It names no provider concept: no
+  issue, monitor, incident, or route. Its `runbook` is an anchor in the
+  developers' guide, so every finding arrives with its remedy.
+- **Identity.** `source`, `condition`, and `scope` identify a finding. The
+  identity never contains a run, a time, or a count, so all reports of one
+  condition in one environment are one finding. Conditions come from a fixed
+  catalogue; an adapter may refuse one it does not know.
+- **Severity.** `critical`: the system has stopped protecting itself and needs
+  a person now. `error`: something is wrong and will not correct itself; act
+  the same day. `warning`: a person should look in working hours. `info`: no
+  action. Severity belongs to the catalogue entry, with the stated exception
+  for observe-only mode, and not to the provider's rules.
+- **Deduplication.** The emitter does not deduplicate and holds no state. It
+  asserts each active state finding at every evaluation; the adapter maps equal
+  identities to one provider-side object. An occurrence is deduplicated by
+  `occurrence_id`, which the emitter derives from the identity and the
+  evaluation instant, so that a retried publish is the same occurrence.
+- **Recurrence.** A state finding that clears and is later active again is the
+  same identity with a new `since`. Whether that pages again is the provider's
+  rule; the contract guarantees only that the adapter is told both transitions.
+  A repeated occurrence is a new occurrence.
+- **Recovery.** Every snapshot lists every state condition of its source, as
+  active or clear. Clear is an explicit statement. An adapter that cannot
+  express it must document what the provider does instead. Occurrences have no
+  recovery.
+- **Delivery failure.** `publish` and `finish` return a receipt and do not
+  raise for transport, authentication, quota, or timeout failures. `delivered`
+  means that the provider acknowledged every request, and nothing more: not
+  that a rule matched, and not that a person was told. Delivery is at least
+  once and unordered. An adapter enforces its own time budget. The caller
+  records the receipt and continues.
+- **Sensitive data.** A finding has no field for free text taken from data.
+  `summary` is a template from the catalogue, filled only with counts.
+  `attributes` accepts only keys the catalogue declares for that condition,
+  with scalar values. Run, episode, series, and tenant identifiers, titles,
+  source or script text, prompts, exception messages, hostnames, connection
+  strings, and the owner's name or address must not appear in a finding. An
+  adapter builds its payload from an allow-list of fields, sets nothing
+  implicitly, and treats its credential as a secret. The rule follows the
+  existing one for span attributes.
+- **Scope of use.** The port is for conditions that need a person. It is not a
+  second logging API. A new source adds a catalogue and a pure function from
+  its own report to a snapshot, as recovery does.
+
+### Sentry qualification
+
+How the contract maps onto Sentry, and where it does not.
+
+| Need                       | Sentry mechanism                                  | Verdict                                  |
+| -------------------------- | ------------------------------------------------- | ---------------------------------------- |
+| Sweep did not run, or hung | Cron monitor: missed check-in, `max_runtime`      | Good. Native, with recovery thresholds.  |
+| Sweep ran and failed       | Cron monitor: `error` check-in                    | Good.                                    |
+| New state finding          | Event with a fixed fingerprint; "new issue" alert | Adequate.                                |
+| State finding clears       | None from a DSN; auto-resolve in whole hours      | Weak. Delayed and unconfirmed.           |
+| State finding recurs       | "Resolved issue regresses" alert                  | Weak. Silent until the issue resolves.   |
+| Occurrence, and its rate   | Event; "number of events in an interval" filter   | Adequate.                                |
+| Severity                   | Event `level`; routed by alert rules              | Adequate. Rules live in Sentry.          |
+| Delivery receipt           | HTTP status per request                           | Adequate over HTTP; absent from the SDK. |
+| Assured delivery           | None                                              | Not provided.                            |
+| Routing to a person        | Alert actions: team, Slack, PagerDuty, Opsgenie   | Outside this repository.                 |
+
+_Table 4: Fit of Sentry to the alerting contract._
+
+Cron Monitoring is the strong fit. A monitor knows its schedule, raises an
+issue after `failure_issue_threshold` bad or missed check-ins, and resolves it
+after `recovery_threshold` good ones, which is exactly the level-triggered
+behaviour the contract wants. Because the service evaluates the absence of a
+check-in, a sweep that cannot start, cannot reach the database, or cannot reach
+Sentry all look the same from there: missed. That makes it a genuine dead man's
+switch for this Job, with these caveats:
+
+- A paid plan includes one cron monitor; others are charged per monitor, and
+  "All monitors are automatically deactivated at the start of a new billing
+  period if there's not enough on-demand spend". A deactivated monitor is
+  silent. This plan uses two: the sweep, and the test monitor.
+- During a platform-wide drop in check-ins, a missed check-in "is marked as
+  unknown instead, without an issue or alert".
+- A monitor that stays broken is muted automatically after about four weeks.
+- The Kubernetes agent that can create monitors from CronJobs describes
+  itself as beta. It is not used; the Job checks in for itself.
+
+Reliable delivery from a short-lived Job is the weak fit, and the reason for
+D17. The SDK delivers from a background thread and an in-memory queue of 100,
+with a two-second flush at exit by default; "some events might be lost if the
+application shuts down unexpectedly". It does not retry: a rate-limited or
+failed request is dropped and counted. It keeps nothing on disk, and a Job
+killed with `SIGKILL` loses the queue. Relay can proxy, but buffers in memory
+unless spooling is configured, and its documentation promises no delivery
+guarantee. Calling the endpoints synchronously, before exit, with a status code
+in hand, removes the race at exit but not the larger limit: acceptance by
+Sentry is not delivery to a person, and events over quota or under spike
+protection are dropped.
+
+State findings are the awkward fit. Sentry's issues are driven by events, not
+by levels. An active finding becomes one issue, fed by an event at each sweep
+(288 a day, each counted against quota). When the finding clears, the adapter
+can only stop sending, and the issue resolves when the project's auto-resolve
+age, in whole hours, has passed. Until then a recurrence adds events to an open
+issue and raises no new alert unless a frequency rule is set. A metric monitor
+over application metrics may give true level-triggered alerts; its recovery
+behaviour was not verified, and it is left for a later revision of the adapter.
+The log report remains the authoritative statement of current state.
+
+Sensitive data is a good fit only because the adapter does not use the SDK.
+Recent SDK versions collect more by default, and `include_local_variables`
+defaults to true. The handwritten payload contains what Table 3 allows and
+nothing else.
+
+Verdict: suitable as the first provider for the heartbeat and for first
+notification of a finding; not sufficient alone. It is provisional until a
+deployment has run `alert-test` against it and lived with the recovery lag.
+
+### Independent infrastructure alerts
+
+These must be evaluated by something that does not depend on the sweep or on
+the alert provider. None exists in this repository; they belong to roadmap
+items 6.3.2 and 6.3.4, and `EP-M6` records them there.
+
+- **The sweep's schedule, seen from the cluster.** No successful Job for 20
+  minutes (`time() - kube_cronjob_status_last_successful_time`), a failed Job
+  (`kube_job_status_failed`), and a CronJob left suspended
+  (`kube_cronjob_spec_suspend`). This duplicates the heartbeat on purpose. It
+  is the only signal when the provider is the thing that failed, and exit
+  status 3 exists to feed it.
+- **Alert delivery failure.** A log-based alert on the `alert_finding` and
+  `alert_heartbeat` events with a failed receipt. The failing path cannot
+  announce itself.
+- **The provider's own health and funding.** Quota exhaustion, a deactivated
+  or muted monitor, and a changed or deleted alert rule are visible only in the
+  provider. A periodic `alert-test` drill is the control.
+- **The route to a person.** Rules, integrations, and rotas are provider
+  configuration. They are verified by acknowledgement, not by code.
+- **API process faults that create the sweep's work.** Container restarts and
+  out-of-memory kills of the API pod, each of which can orphan up to four runs;
+  a rising rate of `generation_run_execution_timeouts_total`; and the provider
+  adapter's timeout outcomes, which measure spend that the ledger cannot see.
+  The API process does not use the alerting port in this item.
+- **PostgreSQL availability.** When the database is down the sweep can report
+  only that it failed.
+- **Egress.** A network policy that blocks the provider's ingest host turns
+  every delivery into a failure; it should be alerted on as configuration
+  drift, not discovered through missed check-ins.
 
 ## Revision note
 
@@ -1215,3 +2190,20 @@ reclaimed runs in an hour; any `clock_skew` outcome.
   of a label, and corrected ADR amendment instructions. Budgets were recomputed
   with the measured test ratio. The remaining work is unchanged in outcome and
   smaller in size.
+- 2026-12-18: second revision, after a rebase onto `main` at `e35f94f7` and the
+  user's review. D2, D3, and D10 are accepted. Six concerns were applied. The
+  deadline now also sits in the provider adapter, which will not start a
+  request that cannot finish (D13). A draft's cost is recorded on every
+  terminal path, including reclamation (D14); the gap proved wider than the
+  timeout case. Observation covers every non-terminal run (D8). Eligibility has
+  one definition, tested against the SQL, on the database's clock; the reason
+  `lease_unreclaimed` became the sweep finding `reclaim.backlog`, and the
+  clock-skew guard became a finding (D15). A provider-neutral alerting port and
+  heartbeat port were added, with a log adapter and a provisional Sentry
+  adapter over HTTP (D16, D17), a test alert and a recorded acknowledgement
+  before reclaiming is allowed (D18), and a statement of the alerts still owed
+  by infrastructure (D20). The stop procedure now ends a running Job, the
+  command handles `SIGTERM`, and a sweep refuses to act on more than twenty
+  expired leases (D19). `--max-batches` and `--observe-limit` were removed. The
+  work grew by one milestone and about 2,800 lines of budget; it is now three
+  pull requests. Implementation still awaits approval.
