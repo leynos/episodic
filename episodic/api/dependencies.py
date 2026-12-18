@@ -15,6 +15,7 @@ from episodic.canonical.validation import (
     validate_sync_callable,
 )
 from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
+from episodic.request_correlation import CorrelationSettings
 
 from .authorization import AuthorizationPort, PermitAll
 
@@ -133,6 +134,9 @@ class ApiDependencies:
         Optional logger callback injected into the Falcon error serializer.
         When omitted, :func:`create_app` binds the production logging port at
         application construction time.
+    correlation : CorrelationSettings
+        Validated request-correlation header, trust, validation, and response
+        echo settings. Defaults to trusting no caller.
     """
 
     uow_factory: UowFactory
@@ -160,6 +164,7 @@ class ApiDependencies:
         QualityMode.DRAFT_WITHOUT_QA
     })
     unmapped_error_emitter: UnmappedErrorEmitter | None = None
+    correlation: CorrelationSettings = dc.field(default_factory=CorrelationSettings)
 
     def __post_init__(self) -> None:
         """Validate the dependency contract."""

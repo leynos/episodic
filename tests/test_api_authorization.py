@@ -205,13 +205,22 @@ def test_create_app_wires_default_authorization_observer(
     assert "sensitive-token" not in repr(warning_logger.warning_calls), (
         "Authorization credentials must not appear in warning records."
     )
+    adapter_calls = [
+        call
+        for call in metrics.increment_counter.call_args_list
+        if call.args and call.args[0] == "authorization_adapter_failure_total"
+    ]
     if case.failure_category is None:
-        metrics.increment_counter.assert_not_called()
-    else:
-        metrics.increment_counter.assert_called_once_with(
-            "authorization_adapter_failure_total",
-            labels={"category": case.failure_category},
+        assert adapter_calls == [], (
+            "The default observer should not record an adapter failure metric."
         )
+    else:
+        assert adapter_calls == [
+            mock.call(
+                "authorization_adapter_failure_total",
+                labels={"category": case.failure_category},
+            )
+        ], "The default observer should record the adapter failure metric once."
 
 
 @pytest.mark.parametrize(

@@ -325,10 +325,16 @@ async def test_every_instrumented_route_records_metrics(
         response = await client.request(method, path)
 
     expected_labels = {"operation": operation, "outcome": "rejected"}
+    selection_labels = {
+        "outcome": "missing",
+        "trust": "not_evaluated",
+        "header": "X-Correlation-ID",
+    }
     assert response.status_code == 400, response.text
-    assert metrics.counters == [("generation_api_request_total", expected_labels)], (
-        metrics.counters
-    )
+    assert metrics.counters == [
+        ("http.request_correlation.selections", selection_labels),
+        ("generation_api_request_total", expected_labels),
+    ], metrics.counters
     assert metrics.latencies == [
         ("generation_api_request_latency_ms", 250.0, expected_labels)
     ], metrics.latencies
