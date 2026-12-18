@@ -36,6 +36,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
+    from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import DraftScriptResult
     from episodic.generation.launcher_observations import RunObservation
@@ -53,7 +54,12 @@ class ClaimerSteps(typ.Protocol):
         """Claim and hydrate the run."""
         ...
 
-    async def generate(self, claimed: ClaimedRun) -> DraftScriptResult:
+    async def generate(
+        self,
+        claimed: ClaimedRun,
+        *,
+        deadline: ExecutionDeadline | None = None,
+    ) -> DraftScriptResult:
         """Generate one draft."""
         ...
 
@@ -139,6 +145,9 @@ class _LauncherRunSession:
         :meth:`initialize`. The session never writes the caller's claim.
     draft : DraftScriptResult | None
         Generated draft, set by :meth:`generate_draft`.
+    deadline : ExecutionDeadline | None
+        Execution deadline enforced by the deadline scope and carried on
+        provider and evaluator requests.
     """
 
     claimer: ClaimerSteps
@@ -151,6 +160,7 @@ class _LauncherRunSession:
     claimed: ClaimedRun | None = None
     draft: DraftScriptResult | None = None
     token: ClaimToken | None = None
+    deadline: ExecutionDeadline | None = None
     observations: list[RunObservation] = dc.field(default_factory=list)
 
     async def initialize(self) -> None:
@@ -183,7 +193,7 @@ class _LauncherRunSession:
             invalid TEI, and persistence would reject it anyway.
         """
         claimed = self._require_claimed()
-        result = await self.claimer.generate(claimed)
+        result = await self.claimer.generate(claimed, deadline=self.deadline)
         await self.persistence.record_draft_generated(claimed.run.id, result)
         try:
             parse_tei_header(result.tei_xml)
@@ -209,6 +219,7 @@ class _LauncherRunSession:
             episode_id=claimed.run.episode_id,
             tei_xml=draft.tei_xml,
             content_hash=draft.content_hash,
+            deadline=self.deadline,
         )
 
     async def complete_with_draft(

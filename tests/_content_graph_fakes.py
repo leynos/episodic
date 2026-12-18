@@ -54,6 +54,7 @@ class RecordingSteps:
 
     fault_step: str | None = None
     calls: list[tuple[str, object]] = dc.field(default_factory=list)
+    subject: EvaluationSubject = SUBJECT
 
     def _record(self, step: str, detail: object = None) -> None:
         """Record one step and raise the configured fault, if any."""
@@ -75,9 +76,8 @@ class RecordingSteps:
         self._record("begin_evaluation", evaluator_names)
 
     def evaluation_subject(self) -> EvaluationSubject:
-        """Return the fixed subject."""
-        _ = self
-        return SUBJECT
+        """Return the scenario's evaluation subject."""
+        return self.subject
 
     async def complete_with_draft(
         self,
