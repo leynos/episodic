@@ -228,8 +228,11 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   correct response is an upstream issue and a revised pin, not a local shim.
 - **Ambiguity.** If the operator-facing header contract admits two readings that
   produce materially different deployments, stop and present the options.
-- **Deviation.** D10 proposes an addition beyond the roadmap's literal wording.
-  If the reviewer rejects it, stop before EP-M5 and re-plan that milestone.
+- **Deviation.** D10 is an addition beyond the roadmap's literal wording. The
+  reviewer accepted it on 2026-12-18, so it is no longer an exception trigger.
+  If falcon-correlate ships an equivalent helper
+  ([falcon-correlate#337](https://github.com/leynos/falcon-correlate/issues/337))
+  before EP-M5, use it instead of writing a local one.
 
 ## Risks
 
@@ -339,7 +342,8 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   such as Loki's `| logfmt`, and under EP-M5 the same string would cross a
   trust boundary to the inference provider. Severity: high. Likelihood: medium.
   Mitigation: D9 — the seam always supplies a validator enforcing the hard
-  contract.
+  contract. Raised upstream as
+  [falcon-correlate#335](https://github.com/leynos/falcon-correlate/issues/335).
 
 - **Risk R9: nothing observes correlation silently failing.**
   The two most likely production failures are both silent: an ingress range
@@ -347,6 +351,9 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   task propagation. Severity: medium. Likelihood: high. Mitigation: D11
   forwards upstream's new `CorrelationIDSelectionEvent` to the existing
   `MetricsPort` as one bounded counter. R3's guard covers the second failure.
+  Upstream logs a full traceback on every request while a recorder is failing,
+  which is why D11's recorder swallows its own sink failures; raised as
+  [falcon-correlate#336](https://github.com/leynos/falcon-correlate/issues/336).
 
 - **Risk R10: `transport=` silently disables environment proxies and TLS
   settings.** `httpx` ignores `verify`, `cert`, `proxy`, `limits`, `http1`,
@@ -355,7 +362,8 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   `HTTPS_PROXY`. Severity: medium. Likelihood: low today, certain the day an
   egress proxy appears. Mitigation: `build_correlated_async_client` constructs
   the inner `httpx.AsyncHTTPTransport` explicitly and forwards those settings.
-  D12, INV-10.
+  D12, INV-10. Raised upstream, with the client-retrofit gap, as
+  [falcon-correlate#337](https://github.com/leynos/falcon-correlate/issues/337).
 
 - **Risk R11: correlation ends silently at concurrency boundaries.**
   `asyncio.create_task` and `asyncio.to_thread` carry the context;
@@ -393,6 +401,9 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   replayed without conflict.
 - [x] 2026-12-17 Re-baselined every integration point and re-probed
   `falcon-correlate` 0.2.0 and femtologging 0.2.0b1.
+- [x] 2026-12-18 Reviewer accepted D13 (femtologging 0.2.0b1 in production)
+  and D10 (`correlate_client`). Raised falcon-correlate#335, #336, and #337 for
+  the upstream gaps behind D9, D11, D10, and D12.
 - [ ] EP-M0 Add `falcon-correlate[celery,httpx]` 0.2.0 from PyPI.
 - [ ] EP-M1 Correlation seam, hard contract, configuration, hecate group.
 - [ ] EP-M2 Falcon ASGI middleware ahead of authorization, plus selection
@@ -706,8 +717,10 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   with a validator that **always** requires `^[A-Za-z0-9_-]{1,64}$` and, when
   `API_CORRELATION_VALIDATE_INCOMING` is true (the default), additionally
   requires `default_uuid_validator`. The setting can never relax below the hard
-  contract. Generated UUIDv7 hex values satisfy it by construction.
-  Date/Author: 2026-08-23.
+  contract. Generated UUIDv7 hex values satisfy it by construction. If
+  [falcon-correlate#335](https://github.com/leynos/falcon-correlate/issues/335)
+  lands a baseline contract upstream, keep the local one: it is cheap and the
+  seam should not depend on a default. Date/Author: 2026-08-23.
 
 - **D10. The adapter correlates the client it owns, and injected clients can be
   retrofitted.** Rationale: the roadmap says "wrap *owned* `httpx.AsyncClient`
@@ -720,21 +733,29 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   already present, so an injecting caller can opt in. 0.2.0 offers
   `async_request_with_correlation_id` for one-off calls but nothing that
   retrofits an existing client. **This is an addition beyond the roadmap's
-  literal wording.** Flagged for reviewer acceptance under `Tolerances`.
-  Date/Author: 2026-08-23; revised 2026-12-17.
+  literal wording**, accepted by the reviewer on 2026-12-18. The gap is
+  upstream: falcon-correlate's httpx integration can wrap a transport but
+  cannot correlate an already constructed client, so it is raised as
+  [falcon-correlate#337](https://github.com/leynos/falcon-correlate/issues/337).
+  If upstream ships the helper first, delegate to it from the seam rather than
+  keeping a local copy. Date/Author: 2026-08-23; revised 2026-12-17; accepted
+  2026-12-18.
 
 - **D11. Forward upstream selection events to one bounded counter.**
   Rationale: Risk R9. The seam passes a `metrics_recorder` that maps each
-  `CorrelationIDSelectionEvent` to
-  `metrics.increment_counter("http.request_correlation.selections",
-  labels={"outcome": …, "trust": …, "header": …})`.
-  The label values are closed enums plus a three-value canonical header name,
-  so cardinality is at most 45. `untrusted` climbing to 100% after a deploy is
-  the signal that an ingress range stopped matching; `accepted` stuck at zero
-  is the signal that a CIDR never matched. The recorder must swallow its own
-  sink failures, as `AuthorizationObserver._log_warning` does, so a broken
-  metrics sink cannot fail a request. Date/Author: 2026-08-23; revised
-  2026-12-17 (was a hand-rolled classifier).
+  `CorrelationIDSelectionEvent` to one `metrics.increment_counter` call on the
+  counter `http.request_correlation.selections`, with the labels `outcome`,
+  `trust`, and `header`. The label values are closed enums plus a three-value
+  canonical header name, so cardinality is at most 45. `untrusted` climbing to
+  100% after a deploy is the signal that an ingress range stopped matching;
+  `accepted` stuck at zero is the signal that a CIDR never matched. The
+  recorder must swallow its own sink failures, as
+  `AuthorizationObserver._log_warning` does, so a broken metrics sink cannot
+  fail a request. Upstream does isolate a raising recorder, but logs a full
+  traceback per request while doing so
+  ([falcon-correlate#336](https://github.com/leynos/falcon-correlate/issues/336)),
+  so episodic's recorder must not rely on that path. Date/Author: 2026-08-23;
+  revised 2026-12-17 (was a hand-rolled classifier).
 
 - **D12. `build_correlated_async_client` takes explicit parameters and builds
   its inner transport explicitly.** Rationale: Risk R10 and the typechecker
@@ -751,8 +772,10 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   unreleased commit. Doing it alone, before EP-M3b, means any regression is
   attributable to the upgrade rather than to correlation code. Pin exactly,
   `femtologging==0.2.0b1`, because uv does not select pre-releases from a range
-  without an explicit opt-in, and revisit when 0.2.0 final ships. Date/Author:
-  2026-12-17.
+  without an explicit opt-in, and revisit when 0.2.0 final ships. Accepted by
+  the reviewer on 2026-12-18: episodic and femtologging are developed in
+  tandem, so a femtologging defect found here is fixed upstream and re-pinned
+  rather than worked around. Date/Author: 2026-12-17; accepted 2026-12-18.
 
 - **D14. Log the request identifier as `request_correlation_id`.**
   Rationale: Risk R12. The HTTP header keeps the conventional name
@@ -1559,8 +1582,11 @@ then run the whole gate suite once more.
   the adapter makes with its own client, and an injected client can be
   retrofitted.
 - **Requirements:** RM-4.1.3.e; discharges INV-5.
-- **Reviewer gate:** D10 adds `correlate_client` beyond the roadmap's literal
-  wording. Confirm acceptance before starting.
+- **Reviewer decision:** D10's `correlate_client` was accepted on 2026-12-18.
+  Check
+  [falcon-correlate#337](https://github.com/leynos/falcon-correlate/issues/337)
+  before starting; if upstream now provides the helper, re-export it from the
+  seam instead.
 - **Edits:**
   - `episodic/llm/openai_api/adapter.py`: add
     `correlation_header_name: str = DEFAULT_CORRELATION_HEADER_NAME` and
