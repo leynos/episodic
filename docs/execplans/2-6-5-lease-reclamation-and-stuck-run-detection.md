@@ -5,8 +5,9 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (second revision, 2026-12-18: D2, D3, and D10 accepted; six
-review concerns and the alerting port applied; awaiting approval to implement)
+Status: APPROVED FOR IMPLEMENTATION (2026-12-18: D2, D3, and D10 accepted; six
+review concerns and the alerting port applied; approved by the user to
+implement).
 
 Branch: `2-6-5-lease-reclamation-and-stuck-run-detection`
 
@@ -275,7 +276,7 @@ documents). Each is coherent on its own.
   port with Sentry first. Reconnaissance and Firecrawl research repeated for
   cost recording, cancellation, eligibility, observability contracts, Sentry,
   and Kubernetes; plan revised (see `Revision note`).
-- [ ] Plan approved by the user.
+- [x] (2026-12-18) Plan approved by the user.
 - [ ] `EP-M0` feasibility probes.
 - [ ] `EP-M1` a lease bounds the work it covers, and costs survive failure.
 - [ ] `EP-M2` reclamation is safe to run unattended.
