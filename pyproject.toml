@@ -595,6 +595,8 @@ type = "parameter"
 full_name = [
     "episodic.api.app._ShutdownHooksMiddleware.process_shutdown.scope",
     "episodic.api.app._ShutdownHooksMiddleware.process_shutdown.event",
+    "episodic.api.app._StartupHooksMiddleware.process_startup.scope",
+    "episodic.api.app._StartupHooksMiddleware.process_startup.event",
     "episodic.api.errors.serialize_http_error.req",
     "episodic.api.generation_metrics._GenerationRouteMetricsMiddleware.process_request.resp",
     "episodic.api.generation_metrics._GenerationRouteMetricsMiddleware.process_response.resource",
@@ -730,6 +732,7 @@ reason = "Falcon lifecycle middleware and API dependency construction invoke the
 type = "method"
 full_name = [
     "episodic.api.app._ShutdownHooksMiddleware.process_shutdown",
+    "episodic.api.app._StartupHooksMiddleware.process_startup",
     "episodic.api.authorization.AuthorizationMiddleware.process_request",
     "episodic.api.app._GenerationRouteMetricsMiddleware.process_request",
     "episodic.api.app._GenerationRouteMetricsMiddleware.process_response",
@@ -1520,7 +1523,11 @@ allowed = ["external_libraries"]
 
 [[tool.hecate.groups]]
 name = "composition_root"
-prefixes = ["episodic.api.runtime", "episodic.worker.runtime"]
+prefixes = [
+    "episodic.api.pricing_runtime",
+    "episodic.api.runtime",
+    "episodic.worker.runtime",
+]
 allowed = [
     "application",
     "composition_root",
@@ -1575,6 +1582,9 @@ prefixes = [
     "episodic.canonical.upload_protocols",
     "episodic.canonical.uploads",
     "episodic.cost.ports",
+    "episodic.cost.pricing_amounts",
+    "episodic.cost.pricing_discovery_ports",
+    "episodic.cost.pricing_selection",
     "episodic.cost.pricing_snapshot",
     "episodic.cost.pricing_snapshot_hash",
     "episodic.cost.pricing_snapshot_ports",
@@ -1654,6 +1664,9 @@ prefixes = [
     "episodic.canonical.qa_artefact_recording",
     "episodic.canonical.qa_artefact_service",
     "episodic.canonical.reference_documents",
+    "episodic.cost.discovering_catalogue",
+    "episodic.cost.pricing_discovery",
+    "episodic.cost.pricing_refresher",
     "episodic.cost.recorder",
     "episodic.generation",
     "episodic.qa.chrono",

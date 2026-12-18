@@ -22,6 +22,11 @@ import datetime as dt
 import pathlib
 import typing as typ
 
+from episodic.cost.pricing_selection import (
+    find_ambiguous_pair,
+    select_effective_snapshot,
+)
+
 from ._document import load_snapshot
 from ._errors import PricingCatalogueError
 
@@ -31,9 +36,6 @@ if typ.TYPE_CHECKING:
     from episodic.cost.pricing_snapshot import PricingSnapshot, PricingSubject
 
 _default_pricing_directory = pathlib.Path("config/pricing-snapshots")
-_timestamp_timezone_error = (
-    "pricing snapshot timestamps must include timezone information."
-)
 
 
 def _default_now() -> dt.datetime:
@@ -47,19 +49,6 @@ class _LoadedSnapshot:
 
     snapshot: PricingSnapshot
     path: pathlib.Path
-
-    @property
-    def sort_key(self) -> dt.datetime:
-        """The effective instant, with unset meaning "always"."""
-        effective_from = self.snapshot.effective_from
-        if effective_from is None:
-            return dt.datetime.min.replace(tzinfo=dt.UTC)
-        return effective_from
-
-    @property
-    def identity(self) -> tuple[PricingSubject, dt.datetime | None]:
-        """The subject and effective instant that must stay unique."""
-        return self.snapshot.subject, self.snapshot.effective_from
 
 
 class FilePricingCatalogue:
@@ -90,6 +79,16 @@ class FilePricingCatalogue:
         """  # ruff: ignore[docstring-extraneous-exception]  # Loading delegates to the parser.
         self._now = now
         self._cards = _load_cards(pathlib.Path(directory))
+
+    def loaded_snapshots(self) -> tuple[PricingSnapshot, ...]:
+        """Return every snapshot loaded from disk, in deterministic order.
+
+        Returns
+        -------
+        tuple[PricingSnapshot, ...]
+            Immutable snapshots loaded at construction, ordered by file path.
+        """
+        return tuple(loaded.snapshot for loaded in self._cards)
 
     async def resolve(
         self,
@@ -125,23 +124,13 @@ class FilePricingCatalogue:
         constructed, so a resolution reads no files and raises no I/O or parse
         error. A card edited on disk after construction is not observed until
         the process builds a new catalogue.
-        """
+        """  # ruff: ignore[docstring-extraneous-exception]  # Delegates to the shared selector.
         now = self._now() if at is None else at
-        if now.tzinfo is None:
-            raise ValueError(_timestamp_timezone_error)
-        candidates = [
-            loaded
-            for loaded in self._cards
-            if loaded.snapshot.subject == subject and loaded.sort_key <= now
-        ]
-        if not candidates:
-            msg = (
-                "No pricing snapshot found for "
-                f"{subject.service_kind}/{subject.provider_name}/"
-                f"{subject.model}/{subject.operation}."
-            )
-            raise LookupError(msg)
-        return max(candidates, key=lambda loaded: loaded.sort_key).snapshot
+        return select_effective_snapshot(
+            (loaded.snapshot for loaded in self._cards),
+            subject,
+            now,
+        )
 
 
 def _load_cards(directory: pathlib.Path) -> tuple[_LoadedSnapshot, ...]:
@@ -166,13 +155,14 @@ def _card_paths(directory: pathlib.Path) -> list[pathlib.Path]:
 
 def _reject_duplicates(loaded: cabc.Sequence[_LoadedSnapshot]) -> None:
     """Reject two cards for one subject and effective instant."""
-    seen: dict[tuple[PricingSubject, dt.datetime | None], pathlib.Path] = {}
-    for entry in loaded:
-        previous = seen.get(entry.identity)
-        if previous is not None:
-            msg = (
-                f"Pricing snapshots {previous} and {entry.path} both price "
-                f"{entry.snapshot.subject} from {entry.snapshot.effective_from}."
-            )
-            raise PricingCatalogueError(msg)
-        seen[entry.identity] = entry.path
+    pair = find_ambiguous_pair((entry.path, entry.snapshot) for entry in loaded)
+    if pair is None:
+        return
+    previous, current = pair
+    current_entry = next(entry for entry in loaded if entry.path == current)
+    msg = (
+        f"Pricing snapshots {previous} and {current} both price "
+        f"{current_entry.snapshot.subject} from "
+        f"{current_entry.snapshot.effective_from}."
+    )
+    raise PricingCatalogueError(msg)
