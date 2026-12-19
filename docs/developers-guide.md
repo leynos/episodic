@@ -1052,6 +1052,9 @@ Required environment:
 - `EPISODIC_CELERY_BROKER_URL` must point at RabbitMQ using an AMQP URL such
   as `amqp://guest:guest@localhost:5672//`.
 - `EPISODIC_CELERY_RESULT_BACKEND` is optional in this scaffold slice.
+- `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true` acknowledges that an
+  `rpc://` result backend disables request-correlation propagation; without it
+  the worker refuses such a backend.
 - `EPISODIC_CELERY_IO_POOL` and `EPISODIC_CELERY_CPU_POOL` override the
   launch profile pool. Both accept `gevent` or `prefork` and default to
   `gevent` and `prefork` respectively. Pass the corresponding `--pool` flag

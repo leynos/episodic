@@ -29,8 +29,10 @@ from falcon_correlate import (
     CorrelationIDConfig,
     CorrelationIDMiddlewareASGI,
     CorrelationIDSelectionEvent,
+    clear_correlation_id_in_worker,
     correlation_id_var,
     default_uuid_validator,
+    setup_correlation_id_in_worker,
 )
 from falcon_correlate import (
     configure_celery_correlation as _configure_celery_correlation,
@@ -346,9 +348,12 @@ __all__ = (
     "CorrelationSettings",
     "build_correlated_async_client",
     "build_correlation_middleware",
+    "clear_correlation_id_in_worker",
     "configure_celery_correlation",
     "correlate_client",
+    "correlation_id_var",
     "current_request_correlation_id",
     "load_correlation_settings",
     "request_correlation_log_fields",
+    "setup_correlation_id_in_worker",
 )
