@@ -1077,6 +1077,27 @@ reason = "InProcessGenerationRunLauncher resolves through PricingCataloguePort, 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"
 full_name = [
+    "episodic.cost.pricing_discovery_observation._ClassifiedOperation",
+]
+reason = "PricingDiscoveryObservation.operation constructs _ClassifiedOperation for PricingDiscoveryRefresher.run_pass, PricingDiscoveryRefresher._discover, and Sla4OaiPricingSource._fetch_document; Skylos does not follow construction or magic-method dispatch from a class entrypoint."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic.cost.pricing_discovery_observation.PricingDiscoveryObservation.operation",
+]
+reason = "PricingDiscoveryRefresher.run_pass, PricingDiscoveryRefresher._discover, and Sla4OaiPricingSource._fetch_document invoke this observation factory; Skylos does not follow calls made from a class entrypoint."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = [
+    "episodic.cost.pricing_discovery_observation._failure_category",
+]
+reason = "_ClassifiedOperation.__exit__ calls this classifier when a discovery exception exits its context; Skylos does not follow magic-method dispatch."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "class"
+full_name = [
     "episodic.cost.storage.pricing_revision_ledger._SqlAlchemySubjectRevisions",
 ]
 reason = "SqlAlchemyPricingRevisionLedger.subject_revisions constructs _SqlAlchemySubjectRevisions inside its advisory-locked transaction, and PricingDiscoveryRefresher calls latest and record through the SubjectRevisions protocol. Skylos does not follow construction or method calls made from a class entrypoint."
@@ -1929,6 +1950,7 @@ prefixes = [
     "episodic.canonical.reference_documents",
     "episodic.cost.discovering_catalogue",
     "episodic.cost.pricing_discovery",
+    "episodic.cost.pricing_discovery_observation",
     "episodic.cost.pricing_refresh_ledger",
     "episodic.cost.pricing_refresh_state",
     "episodic.cost.pricing_refresher",

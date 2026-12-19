@@ -1375,13 +1375,17 @@ helper for operation-level instrumentation: one span named from a fixed
 vocabulary and one latency observation named `<span>.latency_ms`. The caller
 supplies a bounded outcome through `succeeded(outcome)` or a stable failure
 category through `failed(category)`; an exception no branch classified is
-recorded as `unexpected_error` rather than read as a success. Use it at an
-adapter boundary that has no richer instrumentation of its own. The QA artefact
-store opens `qa_artefact.record`, `qa_artefact.get`, `qa_artefact.list`, and
-`qa_artefact.supersede`, and the CLI opens `cli.qa_evaluations.list`. Both read
-their tracer, metrics sink, and monotonic clock from an injected runtime and
-default to the no-op adapters, so instrumentation changes no user-visible
-output.
+recorded as `unexpected_error` rather than read as a success. Optional
+`span_attributes` add bounded values to the span alongside `operation`, while
+`labels` carry the latency dimensions. Use it at an adapter boundary that has
+no richer instrumentation of its own. The QA artefact store opens
+`qa_artefact.record`, `qa_artefact.get`, `qa_artefact.list`, and
+`qa_artefact.supersede`, the CLI opens `cli.qa_evaluations.list`, and pricing
+discovery opens `pricing_discovery.fetch`, `pricing_discovery.discover`, and
+`pricing_discovery.refresh_pass` through `PricingDiscoveryObservation`. These
+callers read their tracer, metrics sink, and monotonic clock from an injected
+runtime and default to the no-op adapters, so instrumentation changes no
+user-visible output.
 
 `episodic/metrics_ports.py` retains the narrower `BoundedMetricsPort` and
 `BoundedValueMetricsPort` protocols, whose `labels` parameters are typed as
@@ -1762,12 +1766,13 @@ The enforced groups are:
   `sla4oai_reference`, `sla4oai_terms`, and `uri_policy` modules.
   `episodic.cost.recorder_types` holds the recorder value objects and ports and
   belongs to the `application` group beside `episodic.cost.recorder`.
-  `discovering_catalogue`,
-  `pricing_discovery`, `pricing_refresh_state`, `pricing_refresh_ledger`,
-  `pricing_refresher`, and `recorder` are in `application`; `pricing_catalogue`
-  (including `http_fetcher`, `evaluator_bindings`, `_decoding`, `_origins`,
-  `_errors`, and `_document`) and `storage` are in `outbound_adapter`; and
-  `episodic.api.pricing_runtime` is in `composition_root`.
+  `discovering_catalogue`, `pricing_discovery`,
+  `pricing_discovery_observation`, `pricing_refresh_state`,
+  `pricing_refresh_ledger`, `pricing_refresher`, and `recorder` are in
+  `application`; `pricing_catalogue` (including `http_fetcher`,
+  `evaluator_bindings`, `_decoding`, `_origins`, `_errors`, and `_document`) and
+  `storage` are in `outbound_adapter`; and `episodic.api.pricing_runtime` is in
+  `composition_root`.
   `tests/test_production_hecate_cost_config.py` is the regression guard: it
   asserts each of those modules is still grouped as intended, that the
   `domain_ports` group may depend only on itself and `logging_port`, that it is
@@ -4905,6 +4910,10 @@ The discovery path keeps each responsibility in its own module:
   resolves `info.x-sla`; `sla4oai_parsing.py`, `sla4oai_terms.py`,
   `sla4oai_pricing.py`, and `sla4oai_refusals.py` enforce dialect,
   exact-pricing rules, and their shared refusal shape.
+- `pricing_discovery_ports.py` owns the `PricingRevisionLedgerPort`,
+  `PricingDocumentFetcherPort`, `SubjectRevisions`, and `RateCardCatalogue`
+  protocols; `pricing_discovery_observation.py` owns the shared tracer,
+  latency, and transition-log vocabulary.
 - The `episodic/cost/pricing_catalogue/` adapters decode strictly in
   `_decoding.py`, validate origins in `_origins.py`, fetch over HTTP in
   `http_fetcher.py`, and load bindings in `evaluator_bindings.py`.

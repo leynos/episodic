@@ -18,11 +18,13 @@ generation-run API, and for consumers of episode TEI.
 
 | Priority            | Area                        | What to do                                                                                                                                                                                                           |
 | ------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Required            | Database                    | Apply the 0.2.0 migrations through `20261123_000019`.                                                                                                                                                                |
+| Required            | Database                    | Apply the 0.2.0 migrations through `20261218_000020`.                                                                                                                                                                |
+| Required if used   | Pricing snapshots           | Move handwritten `sla4oai_plan` cards to evaluator bindings configured by `PRICING_EVALUATOR_BINDINGS`. |
+| Review if enabled  | Pricing discovery           | Review the optional `PRICING_DISCOVERY_*` settings and mount a bindings file when the Helm chart enables discovery. |
 | Required if called  | Generation-run API          | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                                                                             |
 | Required if set     | Celery workers              | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.                                                                                                    |
 | Review if called    | Source-intake API           | Retries after failure or cancellation may duplicate resources. Source-attachment keys are now bound to a job.                                                                                                        |
-| Review if enabled   | Observability               | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
+| Review if enabled   | Observability               | Alert on the new `qa.*` events and error categories, on Chrono's bounded `chrono.runtime_estimator.*` failure metrics, and on `pricing_discovery_*` discovery metrics and logs. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
 | Optional            | Generation metrics          | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
 | Optional            | Clients                     | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
 | Optional            | Logging / ingress           | Configure the new `API_CORRELATION_*` variables and an edge middleware when trusted ingress identifiers are required; log lines may gain a trailing `request_correlation_id=` field.                                 |
@@ -170,6 +172,12 @@ losing claim evidence but no run data. Apply it in the same stop-the-world step
 as `20261122_000018`; a writer that starts before the column exists fails its
 first claim.
 
+Revision `20261218_000020` adds the non-unique
+`ix_pricing_snapshots_subject_effective` index used by discovery revision
+reads. The upgrade is additive and loses no row or column on downgrade; it
+needs no backfill and can run as part of `alembic upgrade head` before the new
+writers start.
+
 `make check-migrations` reports drift between the object-relational mapping
 (ORM) models and the migration history. A deployment that skips this step fails
 when the QA recording or retrieval paths first touch the missing tables.
@@ -186,7 +194,8 @@ A schema-version-1 card has these fields:
 - `schema_version`: must be `1`.
 - `service_kind`: `llm`, `tts`, or `helper_service`.
 - `provider_name`, `model`, and `operation`: the priced subject.
-- `source_kind`: `provider_rate_card` or `sla4oai_plan`.
+- `source_kind`: `provider_rate_card` for handwritten cards. `sla4oai_plan`
+  snapshots are produced only by evaluator discovery.
 - `currency`: a three-letter ISO 4217 code.
 - `rates`: a mapping from metric name to a rate, where each rate gives an exact
   `amount_minor`, `per_units`, and `unit`.
@@ -199,6 +208,13 @@ The shipped cards under `config/pricing-snapshots/` are already in this shape
 and form a working reference. See
 [Pricing snapshots](users-guide.md#pricing-snapshots) in the users' guide for
 the rate rules and the full conversion.
+
+A handwritten card with `source_kind: sla4oai_plan` is refused at startup with a
+`PricingCatalogueError`. Move each evaluator price to a bindings file named by
+`PRICING_EVALUATOR_BINDINGS`, as described in
+[Discover evaluator prices](users-guide.md#discover-evaluator-prices).
+Evaluator discovery requires an LLM-configured runtime and publishes plans
+under the runtime's refresh policy rather than through static rate cards.
 
 Migration `20261110_000017` converts stored `2.4.4` rows. It runs during the
 stop-the-world upgrade described under
@@ -697,6 +713,28 @@ The API continues to read its existing database and authentication
 configuration. The lease settings have defaults, so this release adds no new
 required server setting; enabling automatic reclamation requires the CronJob
 owner and alert-route acknowledgement described above.
+
+Pricing discovery adds six optional settings:
+
+| Setting                                   | Purpose                                                 | Default |
+| ----------------------------------------- | ------------------------------------------------------- | ------- |
+| `PRICING_EVALUATOR_BINDINGS`              | Path to the optional evaluator bindings YAML file       | unset   |
+| `PRICING_DISCOVERY_REFRESH_SECONDS`       | Nominal interval between successful discovery refreshes | `3600`  |
+| `PRICING_DISCOVERY_TIMEOUT_SECONDS`       | Deadline for one binding's document-fetch chain         | `30`    |
+| `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` | Age at which a stale binding logs an error              | `86400` |
+| `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` | Churn-breaker limit for revisions in a rolling 24 hours | `6`     |
+| `PRICING_DISCOVERY_CA_BUNDLE`             | Optional private certificate authority bundle path      | unset   |
+
+*Table 4: Optional pricing-discovery configuration.*
+
+Setting `PRICING_EVALUATOR_BINDINGS` in a deployment without an LLM configured
+fails start-up. The Helm chart runs with `readOnlyRootFilesystem: true`;
+deployments that enable discovery must declare a volume and mount the bindings
+file read-only at the path named by `PRICING_EVALUATOR_BINDINGS`. The chart
+passes `volumes` and `volumeMounts` through verbatim and renders `config` into
+the ConfigMap. See
+[Discover evaluator prices](users-guide.md#discover-evaluator-prices) for a
+ConfigMap example and the full settings rules.
 
 ## References
 

@@ -19,7 +19,7 @@ from episodic.cost.storage.pricing_revision_ledger import (
     SqlAlchemyPricingRevisionLedger,
 )
 from episodic.generation import GenerationSourceLimits
-from episodic.observability import NoopTracer
+from episodic.observability import NoopTracer, RecordingTracer
 from tests.cost_pricing_refresher_support import force_refresher_due
 from tests.generation_run_launcher_observation_support import RecordingMetrics
 from tests.pricing_document_server_support import (
@@ -95,6 +95,30 @@ def _routes(plans_bytes: bytes) -> dict[str, tuple[int, str, bytes]]:
         "/docs/openapi.json": (200, "application/json", _OPENAPI.encode("utf-8")),
         "/sla/metered-plans.yaml": (200, "application/yaml", plans_bytes),
     }
+
+
+def _assert_runtime_observability(
+    tracer: RecordingTracer,
+    metrics: RecordingMetrics,
+) -> None:
+    """Assert spans and latency cover the runtime discovery boundaries."""
+    assert [span.name for span in tracer.spans[:4]] == [
+        "pricing_discovery.refresh_pass",
+        "pricing_discovery.discover",
+        "pricing_discovery.fetch",
+        "pricing_discovery.fetch",
+    ], "the runtime must trace passes, bindings, and both document fetches"
+    assert all("example.test" not in repr(span.attributes) for span in tracer.spans), (
+        "span attributes must not expose document URIs"
+    )
+    latency_names = {
+        item.name for item in metrics.observations if item.kind == "latency_ms"
+    }
+    assert latency_names >= {
+        "pricing_discovery.refresh_pass.latency_ms",
+        "pricing_discovery.discover.latency_ms",
+        "pricing_discovery.fetch.latency_ms",
+    }, "the runtime must emit latency for every traced boundary"
 
 
 def _assert_first_discovery(
@@ -176,18 +200,19 @@ async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(
     cards.mkdir()
     bindings = tmp_path / "bindings.yaml"
     metrics = RecordingMetrics()
+    tracer = RecordingTracer()
 
     with serve_documents(_routes(fixture_bytes)) as server:
-        base_url = server.base_url
-        _write_bindings(bindings, base_url)
+        _write_bindings(bindings, server.base_url)
         monkeypatch.setenv("PRICING_EVALUATOR_BINDINGS", str(bindings))
         dependencies = PricingRuntimeDependencies(
-            session_factory, metrics, NoopTracer(), autostart=False
+            session_factory, metrics, tracer, autostart=False
         )
         runtime = _build_pricing_runtime(_config(tmp_path, cards), dependencies)
         await runtime.refresher.run_pass()
+        _assert_runtime_observability(tracer, metrics)
         snapshot = await runtime.catalogue.resolve(_SUBJECT)
-        _assert_first_discovery(snapshot, fixture_bytes, base_url, server)
+        _assert_first_discovery(snapshot, fixture_bytes, server.base_url, server)
         assert await _snapshot_count(session_factory) == 1, (
             "the first discovery must store one revision"
         )

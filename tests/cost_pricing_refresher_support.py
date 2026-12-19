@@ -9,6 +9,9 @@ import typing as typ
 
 from episodic.cost.discovering_catalogue import DiscoveringPricingCatalogue
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
+from episodic.cost.pricing_discovery_observation import (
+    PricingDiscoveryObservation,
+)
 from episodic.cost.pricing_discovery_ports import (
     EvaluatorPricingBinding,
     SlaOperationBinding,
@@ -29,6 +32,7 @@ from episodic.cost.pricing_snapshot import (
 )
 from episodic.cost.pricing_snapshot_ports import SnapshotEnsureOutcome
 from episodic.cost.primitives import CurrencyCode, PricingSourceKind
+from episodic.observability import NoopTracer, PerfCounterClock
 from tests.generation_run_launcher_observation_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
@@ -36,6 +40,7 @@ if typ.TYPE_CHECKING:
     import pathlib
 
     from episodic.cost.pricing_discovery import Sla4OaiPricingSource
+    from episodic.observability import MonotonicClockPort, TracerPort
 
 NOW = dt.datetime(2026, 6, 4, tzinfo=dt.UTC)
 BOUND_SUBJECT = PricingSubject(
@@ -309,6 +314,8 @@ class RefresherOptions:
     policy: RefreshPolicy | None = None
     rng: random.Random | None = None
     clock: cabc.Callable[[], dt.datetime] | None = None
+    tracer: TracerPort | None = None
+    monotonic_clock: MonotonicClockPort | None = None
 
 
 def build_refresher(
@@ -326,16 +333,27 @@ def build_refresher(
         opts.bindings,
         now=active_clock,
     )
+    active_metrics = opts.metrics if opts.metrics is not None else RecordingMetrics()
+    observation = PricingDiscoveryObservation(
+        tracer=opts.tracer if opts.tracer is not None else NoopTracer(),
+        metrics=active_metrics,
+        monotonic_clock=(
+            opts.monotonic_clock
+            if opts.monotonic_clock is not None
+            else PerfCounterClock()
+        ),
+    )
     return PricingDiscoveryRefresher(
         catalogue,
         typ.cast("tuple[Sla4OaiPricingSource, ...]", opts.sources),
         ledger,
         runtime=RefreshRuntime(
             policy=RefreshPolicy() if opts.policy is None else opts.policy,
-            metrics=opts.metrics if opts.metrics is not None else RecordingMetrics(),
+            metrics=active_metrics,
             clock=active_clock,
             sleep=no_sleep,
             rng=active_rng,
+            observation=observation,
         ),
     )
 

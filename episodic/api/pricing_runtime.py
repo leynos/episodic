@@ -23,6 +23,9 @@ from episodic.cost.pricing_catalogue.evaluator_bindings import (
 )
 from episodic.cost.pricing_catalogue.http_fetcher import HttpPricingDocumentFetcher
 from episodic.cost.pricing_discovery import Sla4OaiPricingSource
+from episodic.cost.pricing_discovery_observation import (
+    PricingDiscoveryObservation,
+)
 from episodic.cost.pricing_refresher import (
     PricingDiscoveryRefresher,
     RefreshPolicy,
@@ -226,8 +229,10 @@ def _build_pricing_runtime(
     """
     settings = _load_pricing_settings()
     bindings = _load_bindings(settings)
-    rate_cards = FilePricingCatalogue(config.pricing_snapshot_directory)
-    catalogue = DiscoveringPricingCatalogue(rate_cards, bindings)
+    catalogue = DiscoveringPricingCatalogue(
+        FilePricingCatalogue(config.pricing_snapshot_directory),
+        bindings,
+    )
     ledger = SqlAlchemyPricingRevisionLedger(
         dependencies.session_factory,
         options=PricingRevisionLedgerOptions(
@@ -235,13 +240,20 @@ def _build_pricing_runtime(
             tracer=dependencies.tracer,
         ),
     )
+    observation = PricingDiscoveryObservation(
+        tracer=dependencies.tracer,
+        metrics=dependencies.metrics,
+    )
     fetcher = _document_fetcher(settings)
-    sources = tuple(Sla4OaiPricingSource(binding, fetcher) for binding in bindings)
+    sources = tuple(
+        Sla4OaiPricingSource(binding, fetcher, observation=observation)
+        for binding in bindings
+    )
     refresher = PricingDiscoveryRefresher(
         catalogue,
         sources,
         ledger,
-        runtime=_refresh_runtime(settings, dependencies.metrics),
+        runtime=_refresh_runtime(settings, dependencies.metrics, observation),
     )
     startup_hooks, shutdown_hooks = _lifecycle_hooks(
         refresher,
@@ -265,8 +277,9 @@ def _document_fetcher(settings: PricingDiscoverySettings) -> HttpPricingDocument
 def _refresh_runtime(
     settings: PricingDiscoverySettings,
     metrics: ValueMetricsPort,
+    observation: PricingDiscoveryObservation,
 ) -> RefreshRuntime:
-    """Build the refresher policy and clock services from settings."""
+    """Build the refresher policy, clock, and observation services."""
     return RefreshRuntime(
         policy=RefreshPolicy(
             refresh_interval_seconds=settings.refresh_interval_seconds,
@@ -278,6 +291,7 @@ def _refresh_runtime(
         clock=lambda: dt.datetime.now(dt.UTC),
         sleep=asyncio.sleep,
         rng=random.Random(),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Start jitter is not a security decision.
+        observation=observation,
     )
 
 

@@ -9,6 +9,9 @@ import pytest
 from episodic.cost.discovering_catalogue import BindingStatus
 from episodic.cost.pricing_catalogue.http_fetcher import HttpPricingDocumentFetcher
 from episodic.cost.pricing_discovery import Sla4OaiPricingSource
+from episodic.cost.pricing_discovery_observation import (
+    PricingDiscoveryObservation,
+)
 from episodic.cost.pricing_discovery_ports import (
     FetchPolicy,
     PricingDiscoveryRefusalError,
@@ -16,6 +19,12 @@ from episodic.cost.pricing_discovery_ports import (
     PricingDocumentFetchError,
 )
 from episodic.cost.pricing_refresher import RefreshPolicy
+from episodic.observability import RecordingTracer
+from tests.cost_pricing_observation_support import (
+    expected_attributes,
+    expected_labels,
+)
+from tests.cost_pricing_refresh_test_support import capture_refresher_logs
 from tests.cost_pricing_refresher_support import (
     BOUND_SUBJECT,
     NOW,
@@ -26,6 +35,7 @@ from tests.cost_pricing_refresher_support import (
     make_binding,
     write_cards,
 )
+from tests.generation_run_launcher_observation_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
     import pathlib
@@ -77,12 +87,16 @@ def _transport(
     return httpx.MockTransport(handler), seen
 
 
-def _source(transport: httpx.MockTransport) -> Sla4OaiPricingSource:
+def _source(
+    transport: httpx.MockTransport,
+    *,
+    observation: PricingDiscoveryObservation | None = None,
+) -> Sla4OaiPricingSource:
     """Build a discovery source over a mock-transport fetcher."""
     client = httpx.AsyncClient(transport=transport, follow_redirects=False)
     fetcher = HttpPricingDocumentFetcher(client=client, clock=lambda: NOW)
     binding = make_binding("pedante", BOUND_SUBJECT)
-    return Sla4OaiPricingSource(binding, fetcher)
+    return Sla4OaiPricingSource(binding, fetcher, observation=observation)
 
 
 @pytest.mark.asyncio
@@ -107,6 +121,70 @@ async def test_source_discovers_a_metered_plan_from_relative_reference() -> None
         "https://example.test/openapi.json",
         "https://example.test/plans.yaml",
     ], "both documents must be requested in order"
+
+
+@pytest.mark.asyncio
+async def test_source_observes_each_fetch_with_bounded_spans_and_latency() -> None:
+    """Each outbound fetch emits one bounded span and latency observation."""
+    tracer = RecordingTracer()
+    metrics = RecordingMetrics()
+    observation = PricingDiscoveryObservation(tracer=tracer, metrics=metrics)
+    transport, _ = _transport()
+
+    await _source(transport, observation=observation).discover(timeout_seconds=5.0)
+
+    expected = expected_attributes(
+        "pricing_discovery.fetch",
+        binding="pedante",
+        outcome="success",
+    )
+    assert [span.name for span in tracer.spans] == [
+        "pricing_discovery.fetch",
+        "pricing_discovery.fetch",
+    ], "both document fetches must be traced"
+    assert [span.attributes for span in tracer.spans] == [expected, expected], (
+        "spans must carry only bounded operation, binding, and outcome attributes"
+    )
+    assert all(span.is_completed for span in tracer.spans), "spans must complete"
+    expected_metric = (
+        "pricing_discovery.fetch.latency_ms",
+        {"binding": "pedante", "outcome": "success"},
+    )
+    latencies = [
+        (item.name, item.labels)
+        for item in metrics.observations
+        if item.kind == "latency_ms"
+    ]
+    assert latencies == [expected_metric, expected_metric], (
+        "both fetches must observe bounded latency"
+    )
+    assert "example.test" not in repr(tracer.spans[0].attributes), (
+        "span attributes must not expose URIs"
+    )
+
+
+@pytest.mark.asyncio
+async def test_source_records_fetch_failure_category_on_span_and_latency() -> None:
+    """A failed fetch records its bounded category without exposing the URI."""
+    tracer = RecordingTracer()
+    metrics = RecordingMetrics()
+    observation = PricingDiscoveryObservation(tracer=tracer, metrics=metrics)
+    transport, _ = _transport(openapi_status=503)
+    with pytest.raises(PricingDocumentFetchError):
+        await _source(transport, observation=observation).discover(timeout_seconds=5.0)
+
+    assert tracer.spans[0].attributes == expected_attributes(
+        "pricing_discovery.fetch",
+        binding="pedante",
+        outcome="failed",
+        failure_category="http_transient",
+    ), "failed fetch spans must carry the bounded failure category"
+    failed = [item for item in metrics.observations if item.kind == "latency_ms"]
+    assert failed[0].labels == expected_labels(
+        "failed",
+        binding="pedante",
+        failure_category="http_transient",
+    ), "failed fetch latency must remain bounded"
 
 
 @pytest.mark.asyncio
@@ -270,6 +348,7 @@ async def test_permanent_failure_refuses_the_binding_at_once(
 @pytest.mark.asyncio
 async def test_timeout_is_classified_as_transient(
     tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A discovery that exceeds the deadline marks the binding stale."""
     write_cards(tmp_path)
@@ -289,6 +368,8 @@ async def test_timeout_is_classified_as_transient(
             raise AssertionError(msg)
 
     source = _SlowSource()
+    tracer = RecordingTracer()
+    logs = capture_refresher_logs(monkeypatch)
     refresher = build_refresher(
         tmp_path,
         FakeLedger(),
@@ -296,11 +377,24 @@ async def test_timeout_is_classified_as_transient(
             bindings=(source.binding,),
             sources=(typ.cast("Sla4OaiPricingSource", source),),
             policy=RefreshPolicy(discovery_timeout_seconds=0.05),
+            tracer=tracer,
         ),
     )
 
     await refresher.run_pass()
 
     assert slow_entered.is_set(), "the slow source must have been entered"
+    discover_span = next(
+        span for span in tracer.spans if span.name == "pricing_discovery.discover"
+    )
+    assert discover_span.attributes == expected_attributes(
+        "pricing_discovery.discover",
+        binding="pedante",
+        outcome="failed",
+        failure_category="timeout",
+    ), "the discovery deadline must be traced as a timeout"
+    stale = [message for message in logs.warnings if "is stale after " in message]
+    assert stale, "the timeout must log a stale transition"
+    assert "timeout" in stale[0], "the stale log must carry the timeout category"
     state = refresher._states["pedante"]
     assert state.status is BindingStatus.STALE, "a timeout must mark the binding stale"

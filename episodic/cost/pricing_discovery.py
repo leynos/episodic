@@ -7,6 +7,10 @@ their transient classification; contract refusals become
 `PricingDiscoveryRefusalError`.
 """
 
+from episodic.cost.pricing_discovery_observation import (
+    FETCH_OPERATION,
+    PricingDiscoveryObservation,
+)
 from episodic.cost.pricing_discovery_ports import (
     EvaluatorPricingBinding,
     FetchPolicy,
@@ -56,10 +60,15 @@ class Sla4OaiPricingSource:
         self,
         binding: EvaluatorPricingBinding,
         fetcher: PricingDocumentFetcherPort,
+        *,
+        observation: PricingDiscoveryObservation | None = None,
     ) -> None:
-        """Store the binding and the fetcher used for both documents."""
+        """Store the binding, fetcher, and optional observation sinks."""
         self._binding = binding
         self._fetcher = fetcher
+        self._observation = (
+            PricingDiscoveryObservation() if observation is None else observation
+        )
         self._plan_binding = PlanBinding(
             plan=binding.plan,
             path=binding.sla_operation.path,
@@ -94,14 +103,16 @@ class Sla4OaiPricingSource:
             the published contract.
         """  # ruff: ignore[docstring-extraneous-exception]  # PricingDocumentFetchError propagates from the fetcher.
         binding = self._binding
-        openapi = await self._fetcher.fetch(
+        openapi = await self._fetch_document(
             binding.openapi_uri,
-            policy=_document_policy(binding, OPENAPI_MAX_BYTES, timeout_seconds),
+            max_bytes=OPENAPI_MAX_BYTES,
+            timeout_seconds=timeout_seconds,
         )
         sla_uri = _resolve_plans_uri(openapi)
-        plans = await self._fetcher.fetch(
+        plans = await self._fetch_document(
             sla_uri,
-            policy=_document_policy(binding, PLANS_MAX_BYTES, timeout_seconds),
+            max_bytes=PLANS_MAX_BYTES,
+            timeout_seconds=timeout_seconds,
         )
         document = _parse_plans_document(plans)
         provenance = PlanSnapshotProvenance(
@@ -115,6 +126,30 @@ class Sla4OaiPricingSource:
             retrieved_at=plans.retrieved_at,
         )
         return _snapshot_with_refusals(document, self._plan_binding, provenance)
+
+    async def _fetch_document(
+        self,
+        uri: str,
+        *,
+        max_bytes: int,
+        timeout_seconds: float,
+    ) -> PricingDocument:
+        """Fetch one document under a bounded span and latency observation."""
+        operation = self._observation.operation(
+            FETCH_OPERATION,
+            binding=self._binding.name,
+        )
+        with operation:
+            document = await self._fetcher.fetch(
+                uri,
+                policy=_document_policy(
+                    self._binding,
+                    max_bytes,
+                    timeout_seconds,
+                ),
+            )
+            operation.succeeded("success")
+            return document
 
 
 def _document_policy(

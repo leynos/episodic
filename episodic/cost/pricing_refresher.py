@@ -15,6 +15,13 @@ from episodic.cost.discovering_catalogue import (
     DiscoveringPricingCatalogue,
     PricingCatalogueView,
 )
+from episodic.cost.pricing_discovery_observation import (
+    DISCOVER_OPERATION,
+    REFRESH_OPERATION,
+    PricingDiscoveryObservation,
+    RefreshTransition,
+    log_refresh_outcome,
+)
 from episodic.cost.pricing_discovery_ports import (
     BindingStatus,
     PricingLedgerUnavailableError,
@@ -31,7 +38,7 @@ from episodic.cost.pricing_refresh_state import (
     transition_kind,
 )
 from episodic.cost.pricing_snapshot import PricingSnapshot
-from episodic.logging import get_logger, log_error, log_info, log_warning
+from episodic.logging import get_logger, log_error, log_warning
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -54,6 +61,9 @@ class RefreshRuntime:
     clock: cabc.Callable[[], dt.datetime]
     sleep: cabc.Callable[[float], cabc.Awaitable[None]]
     rng: random.Random
+    observation: PricingDiscoveryObservation = dc.field(
+        default_factory=PricingDiscoveryObservation
+    )
 
 
 class PricingDiscoveryRefresher:
@@ -80,6 +90,8 @@ class PricingDiscoveryRefresher:
         self._clock = runtime.clock
         self._sleep = runtime.sleep
         self._rng = runtime.rng
+        self._observation = runtime.observation
+        self._elapsed_seconds: dict[str, float] = {}
         self._pass_lock = asyncio.Lock()
         self._generation = 0
         self._states: dict[str, BindingState] = {
@@ -123,20 +135,23 @@ class PricingDiscoveryRefresher:
 
     async def run_pass(self) -> None:
         """Run one serialized discovery, revision-loading, and archival pass."""
-        async with self._pass_lock:
-            await self._load_stored_revisions()
-            self._install_view()
-            if (
-                any(
-                    binding.name in self._sources
-                    for binding in self._catalogue.bindings
-                )
-                and await self._refresh_sources()
-            ):
+        observation = self._observation.operation(REFRESH_OPERATION)
+        with observation:
+            async with self._pass_lock:
                 await self._load_stored_revisions()
                 self._install_view()
-            await self._archive_rate_cards()
-        self._observe_heartbeat()
+                if (
+                    any(
+                        binding.name in self._sources
+                        for binding in self._catalogue.bindings
+                    )
+                    and await self._refresh_sources()
+                ):
+                    await self._load_stored_revisions()
+                    self._install_view()
+                await self._archive_rate_cards()
+            self._observe_heartbeat()
+            observation.succeeded("completed")
 
     async def _refresh_sources(self) -> bool:
         """Discover due bindings concurrently, then record and schedule them."""
@@ -164,10 +179,20 @@ class PricingDiscoveryRefresher:
     async def _discover(self, binding: EvaluatorPricingBinding) -> PricingSnapshot:
         """Run one binding's fetch chain inside its discovery deadline."""
         source = self._sources[binding.name]
-        async with asyncio.timeout(self._policy.discovery_timeout_seconds):
-            return await source.discover(
-                timeout_seconds=self._policy.discovery_timeout_seconds
-            )
+        observation = self._observation.operation(
+            DISCOVER_OPERATION,
+            binding=binding.name,
+        )
+        try:
+            with observation:
+                async with asyncio.timeout(self._policy.discovery_timeout_seconds):
+                    snapshot = await source.discover(
+                        timeout_seconds=self._policy.discovery_timeout_seconds
+                    )
+                observation.succeeded("success")
+            return snapshot
+        finally:
+            self._elapsed_seconds[binding.name] = observation.elapsed_seconds
 
     async def _record_candidate(
         self,
@@ -218,31 +243,15 @@ class PricingDiscoveryRefresher:
                 "category": outcome.category,
             },
         )
-        event = transition_kind(current, updated)
-        match event:
-            case "fresh":
-                log_info(logger, "pricing_discovery binding %s is fresh", binding.name)
-            case "stale":
-                log_warning(
-                    logger,
-                    "pricing_discovery binding %s is stale: %s",
-                    binding.name,
-                    outcome.category,
-                )
-            case "refused":
-                log_error(
-                    logger,
-                    "pricing_discovery binding %s refused: %s",
-                    binding.name,
-                    outcome.category,
-                )
-        if outcome.churn_blocked:
-            log_error(
-                logger,
-                "pricing_discovery binding %s churn breaker: %s",
-                binding.name,
-                outcome.detail or outcome.category,
-            )
+        log_refresh_outcome(
+            logger,
+            RefreshTransition(
+                binding_name=binding.name,
+                event=transition_kind(current, updated),
+                outcome=outcome,
+                elapsed_seconds=self._elapsed_seconds.pop(binding.name, 0.0),
+            ),
+        )
 
     def _observe_heartbeat(self) -> None:
         """Emit the pass heartbeat, success ages, and staleness alarms."""
