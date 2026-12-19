@@ -1,0 +1,19 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Pedante evaluator",
+    "version": "1.0.0",
+    "x-sla": "./sla/metered-plans.yaml"
+  },
+  "paths": {
+    "/evaluations": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Accepted"
+          }
+        }
+      }
+    }
+  }
+}

@@ -374,7 +374,11 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   (check-fmt, typecheck, lint, check-migrations clean; full `make test` 3141
   passed, 11 skipped, with one known load-sensitive telemetry flake passing on
   isolated re-run).
-- [ ] `EP-M3` A working discovery path for a metered plan.
+- [x] `EP-M3` A working discovery path for a metered plan (check-fmt,
+  typecheck, lint, check-migrations clean; full `make test` 3289 passed,
+  11 skipped; the loopback end-to-end test stores a relative-reference
+  plan verbatim and dedupes across restarts; committed with this plan
+  update).
 - [ ] `EP-M4` Complete SLA4OAI ingestion rules.
 - [ ] `EP-M5` Fetch hardening.
 - [ ] `EP-M6` Operational policies.
@@ -407,6 +411,14 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
 - Observation: `make fmt` recreated `.venv` on CPython 3.15 free-threaded and
   failed because `psycopg-binary` 3.3.6 has no wheel for it. Impact:
   `Concrete steps` exports `UV_PYTHON=3.14`.
+- Observation: keeping every file under the 400-line limit split the SLA4OAI
+  and discovery code into additional modules beyond the plan's list:
+  `sla4oai_terms.py`, `pricing_refresh_state.py`, `uri_policy.py`,
+  `pricing_catalogue/_origins.py`, and `pricing_catalogue/_errors.py`.
+  Evidence: file sizes and `make lint`. Impact: each is registered in Hecate
+  and the production cost-config expectation map; `ambrleaks.toml` also
+  allowlists the deterministic metered-fixture digests and reserved
+  `.example` provenance URLs pinned by the new syrupy snapshot.
 - Observation: `origin/main` renumbered the ADR set on 2026-11-24 (#440).
   ADR-015 for cost accounting is now
   `docs/adrs/adr-0032-cost-accounting-ports-and-pricing-engine.md`, and the

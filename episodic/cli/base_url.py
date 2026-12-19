@@ -7,10 +7,10 @@ clean usage error instead of two different failure paths, and it keeps the
 client module focused on the request and its error translation.
 """
 
-import ipaddress
 import urllib.parse
 
 from episodic.cli.errors import InvalidConfigError
+from episodic.cost.uri_policy import is_loopback_host
 
 
 def validated_base_url(base_url: str, *, token: str | None) -> str:
@@ -128,14 +128,4 @@ def _sends_credential_in_clear(
     """Return whether ``token`` would travel over unencrypted off-host HTTP."""
     if token is None or scheme != "http":
         return False
-    return not _is_loopback(host)
-
-
-def _is_loopback(host: str) -> bool:
-    """Return whether ``host`` names this machine."""
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    return not is_loopback_host(host)

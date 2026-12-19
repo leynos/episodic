@@ -11,8 +11,11 @@ Examples
 >>> pair = find_ambiguous_pair(("first.yaml", snapshot), ("second.yaml", other))
 """
 
+import dataclasses as dc
 import datetime as dt
 import typing as typ
+
+from episodic.cost.pricing_snapshot_hash import canonical_pricing_document
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -124,3 +127,73 @@ def find_ambiguous_pair[LabelT](
             return previous, label
         seen[key] = label
     return None
+
+
+def has_same_pricing_content(a: PricingSnapshot, b: PricingSnapshot) -> bool:
+    """Return whether two snapshots price identically.
+
+    Every hashed field is compared except the retrieval instant and effective
+    date, which describe when a revision was observed rather than what it
+    prices.
+
+    Parameters
+    ----------
+    a : PricingSnapshot
+        First snapshot to compare.
+    b : PricingSnapshot
+        Second snapshot to compare.
+
+    Returns
+    -------
+    bool
+        ``True`` when both snapshots would price every call the same way.
+
+    Examples
+    --------
+    >>> has_same_pricing_content(first_card, second_card)
+    False
+    """
+    left = canonical_pricing_document(a)
+    right = canonical_pricing_document(b)
+    for field in ("retrieved_at", "effective_from"):
+        left.pop(field)
+        right.pop(field)
+    return left == right
+
+
+def next_revision(
+    latest: PricingSnapshot | None,
+    candidate: PricingSnapshot,
+) -> PricingSnapshot | None:
+    """Compute the dated revision a newly discovered price should become.
+
+    Parameters
+    ----------
+    latest : PricingSnapshot or None
+        The currently latest stored revision, or ``None`` when none exists.
+    candidate : PricingSnapshot
+        Snapshot built from the freshest discovery.
+
+    Returns
+    -------
+    PricingSnapshot or None
+        ``None`` when the candidate prices identically to ``latest``. The
+        first revision carries no ``effective_from`` so it applies to earlier
+        instants. A changed revision is dated at its fetch instant, clamped to
+        one microsecond after ``latest.effective_from`` when a skewed clock
+        would otherwise date it at or before its predecessor.
+
+    Examples
+    --------
+    >>> next_revision(None, candidate).effective_from is None
+    True
+    """
+    if latest is None:
+        return dc.replace(candidate, effective_from=None)
+    if has_same_pricing_content(latest, candidate):
+        return None
+    instant = candidate.retrieved_at
+    latest_effective = latest.effective_from
+    if latest_effective is not None and instant <= latest_effective:
+        instant = latest_effective + dt.timedelta(microseconds=1)
+    return dc.replace(candidate, retrieved_at=instant, effective_from=instant)

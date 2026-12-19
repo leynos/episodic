@@ -1,0 +1,97 @@
+"""Pure URI-safety rules shared by pricing discovery and the CLI.
+
+Both the outbound fetch policy and the domain SLA4OAI reference resolver must
+reject the same unsafe text in URIs and references, and both need the same
+loopback-host test. Keeping the rules here ensures the two layers cannot drift
+apart.
+
+Examples
+--------
+>>> is_loopback_host("127.0.0.1")
+True
+>>> is_loopback_host("api.example")
+False
+"""
+
+import ipaddress
+import typing as typ
+
+__all__ = ["is_loopback_host", "reject_unsafe_uri_text"]
+
+_CONTROL_CHAR_MAX = 0x1F
+_DELETE_CHAR = 0x7F
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return whether a normalized host names the local machine.
+
+    Parameters
+    ----------
+    host : str
+        Host name or IP literal, without a port.
+
+    Returns
+    -------
+    bool
+        ``True`` for ``localhost`` and any loopback IP literal.
+
+    Examples
+    --------
+    >>> is_loopback_host("127.0.0.5"), is_loopback_host("::1")
+    (True, True)
+    >>> is_loopback_host("example.test")
+    False
+    """
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback
+
+
+def reject_unsafe_uri_text(
+    value: object,
+    *,
+    what: str,
+    error: cabc.Callable[[str], Exception],
+) -> None:
+    """Reject empty, whitespace, control-character, or backslash-bearing text.
+
+    Parameters
+    ----------
+    value : object
+        Candidate URI or reference text.
+    what : str
+        Human-readable noun used in the error message.
+    error : collections.abc.Callable[[str], Exception]
+        Exception factory that builds the caller's typed refusal.
+
+    Raises
+    ------
+    Exception
+        The caller's error type when *value* is unsafe.
+
+    Examples
+    --------
+    >>> reject_unsafe_uri_text("plans.yaml", what="reference", error=ValueError)
+    """  # ruff: ignore[docstring-extraneous-exception]  # Raises the caller's error type.
+    if not isinstance(value, str) or not value:
+        msg = f"{what} must be a non-empty string."
+        raise error(msg)
+    if any(character.isspace() for character in value):
+        msg = f"{what} must not contain whitespace."
+        raise error(msg)
+    if any(
+        ord(character) <= _CONTROL_CHAR_MAX or ord(character) == _DELETE_CHAR
+        for character in value
+    ):
+        msg = f"{what} must not contain control characters."
+        raise error(msg)
+    if "\\" in value:
+        msg = f"{what} must not contain backslashes."
+        raise error(msg)

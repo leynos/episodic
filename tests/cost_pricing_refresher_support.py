@@ -1,6 +1,7 @@
 """Shared fakes and builders for pricing refresher tests."""
 
 import asyncio
+import contextlib
 import datetime as dt
 import typing as typ
 
@@ -25,8 +26,11 @@ from episodic.cost.primitives import CurrencyCode, PricingSourceKind
 from tests.generation_run_launcher_observation_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import pathlib
     import random
+
+    from episodic.cost.pricing_discovery import Sla4OaiPricingSource
 
 NOW = dt.datetime(2026, 6, 4, tzinfo=dt.UTC)
 BOUND_SUBJECT = PricingSubject(
@@ -48,7 +52,7 @@ def make_binding(name: str, subject: PricingSubject) -> EvaluatorPricingBinding:
     return EvaluatorPricingBinding(
         name=name,
         openapi_uri="https://example.test/openapi.json",
-        allowed_origins=frozenset({"https://example.test"}),
+        allowed_origins=frozenset({"https://example.test:443"}),
         plan="metered",
         subject=subject,
         sla_operation=SlaOperationBinding(path="/evaluate", method="post"),
@@ -82,6 +86,49 @@ def make_snapshot(
     )
 
 
+def _selection_key(
+    snapshot: PricingSnapshot,
+) -> tuple[bool, dt.datetime, dt.datetime, str]:
+    """Order fake revisions like the ledger adapter's selection order."""
+    return (
+        snapshot.effective_from is not None,
+        snapshot.effective_from or dt.datetime.min.replace(tzinfo=dt.UTC),
+        snapshot.retrieved_at,
+        snapshot.content_hash,
+    )
+
+
+class _FakeSubjectRevisions:
+    """Subject revision operations bound to one fake advisory lock."""
+
+    def __init__(self, ledger: FakeLedger, subject: PricingSubject) -> None:
+        """Store the ledger and subject whose revisions are accessed."""
+        self._ledger = ledger
+        self._subject = subject
+
+    async def latest(self) -> PricingSnapshot | None:
+        """Return the latest stored revision for the subject."""
+        await asyncio.sleep(0)
+        revisions = self._ledger.revisions_by_subject.get(self._subject, ())
+        if not revisions:
+            return None
+        return max(revisions, key=lambda item: _selection_key(item.snapshot)).snapshot
+
+    async def record(self, snapshot: PricingSnapshot) -> PricingSnapshot:
+        """Store one revision and return it."""
+        await asyncio.sleep(0)
+        if self._ledger.record_error is not None:
+            raise self._ledger.record_error
+        recorded_at = self._ledger.next_recorded_at()
+        existing = self._ledger.revisions_by_subject.setdefault(self._subject, ())
+        self._ledger.revisions_by_subject[self._subject] = (
+            *existing,
+            StoredRevision(snapshot=snapshot, recorded_at=recorded_at),
+        )
+        self._ledger.recorded.append(snapshot)
+        return snapshot
+
+
 class FakeLedger:
     """Revision ledger fake recording calls and simulating failures."""
 
@@ -90,13 +137,39 @@ class FakeLedger:
         revisions: dict[PricingSubject, tuple[StoredRevision, ...]] | None = None,
     ) -> None:
         """Configure optional stored revisions per subject."""
-        self.revisions_by_subject = revisions or {}
+        self.revisions_by_subject = dict(revisions or {})
         self.revision_calls: list[tuple[PricingSubject, dt.datetime | None]] = []
         self.archived: list[PricingSnapshot] = []
+        self.recorded: list[PricingSnapshot] = []
         self.open_calls = 0
         self.max_open_calls = 0
         self.fail_archive: set[str] = set()
         self.archive_error: Exception | None = None
+        self.record_error: Exception | None = None
+        self.subject_error: Exception | None = None
+        self._record_counter = 1
+
+    def next_recorded_at(self) -> dt.datetime:
+        """Return a strictly increasing recorded instant for test rows."""
+        instant = NOW + dt.timedelta(microseconds=self._record_counter)
+        self._record_counter += 1
+        return instant
+
+    @contextlib.asynccontextmanager
+    async def subject_revisions(
+        self,
+        subject: PricingSubject,
+    ) -> cabc.AsyncGenerator[_FakeSubjectRevisions]:
+        """Open one serialized fake revision session."""
+        self.open_calls += 1
+        self.max_open_calls = max(self.max_open_calls, self.open_calls)
+        try:
+            await asyncio.sleep(0)
+            if self.subject_error is not None:
+                raise self.subject_error
+            yield _FakeSubjectRevisions(self, subject)
+        finally:
+            self.open_calls -= 1
 
     async def revisions(
         self,
@@ -148,6 +221,7 @@ def build_refresher(  # ruff: ignore[too-many-arguments]  # Independent fixture 
     ledger: FakeLedger,
     *,
     bindings: tuple[EvaluatorPricingBinding, ...] = (),
+    sources: tuple[Sla4OaiPricingSource, ...] = (),
     metrics: RecordingMetrics | None = None,
     policy: RefreshPolicy | None = None,
     rng: random.Random | None = None,
@@ -162,6 +236,7 @@ def build_refresher(  # ruff: ignore[too-many-arguments]  # Independent fixture 
     )
     return PricingDiscoveryRefresher(
         catalogue,
+        sources,
         ledger,
         policy=RefreshPolicy() if policy is None else policy,
         metrics=metrics if metrics is not None else RecordingMetrics(),
