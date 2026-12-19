@@ -414,7 +414,7 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
 - [x] 2026-12-19 EP-M3b Attach the identifier at the logging port.
 - [x] 2026-12-19 EP-M4 Celery publish and worker propagation, and the `rpc://`
       guard.
-- [ ] EP-M5 Outbound provider-call correlation.
+- [x] 2026-12-19 EP-M5 Outbound provider-call correlation.
 - [ ] EP-M6a Header-contract behavioural scenarios (no inference server).
 - [ ] EP-M6b Provider echo-back scenario against Vidai Mock.
 - [ ] EP-M7 Documentation, ADR 0035, Traefik middleware, roadmap tick.
@@ -2033,6 +2033,24 @@ setup/cleanup restores the ambient value; and the prefork sequence yields
 `["TASK-A", None, "TASK-C"]`, while suppressing `task_postrun` yields the
 expected stale `TASK-A`. `make check-fmt`, `make typecheck`, `make lint` and
 the full `make test` gates are run at the commit boundary.
+
+EP-M5, 2026-12-19: `falcon-correlate#337` was re-checked and is still open, so
+`episodic.request_correlation_http` keeps the local `correlate_client` helper.
+`OpenAICompatibleLLMConfig` gains trailing `correlation_header_name` and
+`transport` fields; `_llm_config_checks` validates the header name through the
+seam's `_validate_header_name` (rejecting empty, whitespace, `traceparent`,
+`tracestate`, and non-strings), and the config-rejection log snapshot now
+includes `correlation_header_name`. The adapter builds an owned client through
+`build_correlated_async_client(header_name=..., transport=...)`, leaves
+`_owns_client` unchanged, and documents injected clients as caller-owned for
+correlation. `_build_llm_port` forwards `config.correlation.header_name` and
+the no-QA slice wraps its injected client with `correlate_client`.
+`tests/test_llm_openai_adapter_correlation.py` covers owned-client propagation
+with and without an active identifier, custom headers, retrofitted injected
+clients including caller-set headers, config validation, and response
+normalization; the focused adapter/configuration/runtime run passed 116 tests
+with 4 snapshots. `make check-fmt`, `make typecheck`, `make lint`,
+`make markdownlint` and `make nixie` pass.
 
 ## Interfaces and dependencies
 

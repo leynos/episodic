@@ -144,6 +144,43 @@ def test_create_app_from_env_forwards_correlation_settings(
     )
 
 
+@pytest.mark.asyncio
+async def test_build_llm_port_forwards_correlation_header_name(
+    tmp_path: "Path",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+) -> None:
+    """The composition root passes the configured correlation header to the adapter."""
+    from unittest import mock
+
+    from episodic.api import runtime as runtime_module
+    from episodic.generation import GenerationSourceLimits
+    from episodic.llm.openai_adapter import OpenAICompatibleLLMConfig
+
+    config = runtime_module.RuntimeConfig(
+        database_url="postgresql+psycopg://unused",
+        source_intake_object_store_root=tmp_path,
+        llm_base_url="https://example.test/v1",
+        llm_api_key="test-key",
+        draft_model="draft-model",
+        pricing_snapshot_directory=tmp_path,
+        authorization_bearer_token="test-token",  # ruff: ignore[hardcoded-password-func-arg] - local-only test token.
+        authorization_principal_id="runtime-test-principal",
+        generation_source_limits=GenerationSourceLimits(),
+        correlation=CorrelationSettings(header_name="X-Trace-ID"),
+    )
+    with mock.patch.object(
+        runtime_module,
+        "OpenAICompatibleLLMConfig",
+        wraps=OpenAICompatibleLLMConfig,
+    ) as config_factory:
+        adapter = runtime_module._build_llm_port(config)
+
+    assert adapter is not None, "configured provider settings must build an adapter"
+    assert config_factory.call_args.kwargs["correlation_header_name"] == "X-Trace-ID", (
+        "the adapter must use the configured request-correlation header name"
+    )
+    await adapter.aclose()
+
+
 def _unused_uow_factory() -> CanonicalUnitOfWork:
     """Raise if a test accidentally opens a unit of work."""
     msg = "test database probe must not open a unit of work"
