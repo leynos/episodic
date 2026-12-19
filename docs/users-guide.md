@@ -1296,12 +1296,12 @@ consecutive permanent failures, retried every 60 seconds, so a brief redeploy
 404 does not cut billing off; refused and warming bindings back off to 15
 minutes. A refusal applies only to calls captured at or after the refusal
 instant. Each API process checks the ledger's count of that binding's revisions
-across all API processes before recording and stops when at least the
-configured number of revisions for the subject became effective in 24 hours; it
-keeps serving its last revision and logs an error until the window clears.
-Because the count is read outside the subject-locked recording transaction,
-concurrent API processes can briefly exceed the limit, so treat this as a
-per-process guard.
+inside the same subject-locked transaction that records them and stops when at
+least the configured number of revisions for the subject became effective in 24
+hours; it keeps serving its last revision and logs an error until the window
+clears. Because the count and record share the subject advisory lock,
+concurrent API processes recording the same subject serialize and cannot exceed
+the limit.
 
 A published price change reaches each API process only on its next successful
 refresh. That can take up to about 1.2 times the refresh interval after the
@@ -1353,6 +1353,14 @@ headers, credentials, or document bodies. The matching latency observations are
 `pricing_discovery.discover.latency_ms`, and
 `pricing_discovery.fetch.latency_ms`, each labelled with `outcome` and, where
 applicable, `binding` and `failure_category`.
+
+The revision ledger also emits `pricing_revision.revisions`,
+`pricing_revision.subject_lock`, `pricing_revision.latest`,
+`pricing_revision.count_recent`, and `pricing_revision.record` spans, with
+matching `.latency_ms` latency observations labelled by `outcome` and optional
+`failure_category`. They carry no subject or document content. When rate-card
+archival is deferred because the ledger is unavailable, the pass logs the
+number of deferred snapshots and retries them on the next pass.
 
 Most deployments mount a bindings file as read-only configuration. The Helm
 chart runs the container with `readOnlyRootFilesystem: true`, so declare a

@@ -364,14 +364,23 @@ class PricingDiscoveryRefresher:
 
     async def _archive_rate_cards(self) -> None:
         """Archive every loaded rate card not yet ensured in this process."""
-        for snapshot in self._catalogue.loaded_rate_cards:
-            if snapshot.content_hash in self._archived_hashes:
-                continue
+        pending = tuple(
+            snapshot
+            for snapshot in self._catalogue.loaded_rate_cards
+            if snapshot.content_hash not in self._archived_hashes
+        )
+        for index, snapshot in enumerate(pending):
             try:
                 await self._cache.archive(snapshot)
             except PricingLedgerUnavailableError:
                 # Retry the remaining cards on the next pass; a lock timeout is
                 # not a snapshot failure.
+                log_warning(
+                    logger,
+                    "pricing_discovery deferred %d rate-card archive(s): "
+                    "ledger unavailable",
+                    len(pending) - index,
+                )
                 return
             except Exception:  # ruff: ignore[blind-except] - one bad snapshot must not stop the pass.
                 log_error(

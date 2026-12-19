@@ -3779,7 +3779,10 @@ The discovery path keeps each responsibility in its own module:
   `_decoding.py`, validate origins in `_origins.py`, fetch over HTTP in
   `http_fetcher.py`, and load bindings in `evaluator_bindings.py`.
 - `episodic/cost/storage/pricing_revision_ledger.py` implements the revision
-  ledger port. `episodic/cost/pricing_refresh_state.py`,
+  ledger port, with `pricing_revision_ledger_subject.py` holding the
+  advisory-locked latest/count/record operations and
+  `pricing_revision_ledger_telemetry.py` supplying their bounded operation
+  observations. `episodic/cost/pricing_refresh_state.py`,
   `pricing_refresh_ledger.py`, and `pricing_refresher.py` own scheduling,
   recording policy, and the background pass. `episodic/api/pricing_runtime.py`
   is the composition root and reads the discovery settings described under
@@ -3793,14 +3796,20 @@ predecessor when clocks skew. The ledger port owns short transactions with
 five-, ten-, and fifteen-second lock, statement, and idle timeouts.
 `subject_revisions` takes `pg_advisory_xact_lock` using a stable 64-bit key
 derived from SHA-256 of the canonical JSON of the subject's four fields; never
-use Python's salted `hash()`. A binding's revisions filter on its subject,
+use Python's salted `hash()`. Its protocol exposes `latest()`,
+`count_recent(since)`, and `record(snapshot)` so the churn check and record
+share one locked transaction. A binding's revisions filter on its subject,
 `source_kind='sla4oai_plan'`, and the presence of `openapi_uri` metadata, so
 archived rate cards and legacy handwritten rows never appear. SQLSTATE `55P03`
 and `57014` and connection errors map to the transient
 `PricingLedgerUnavailableError`; `PricingSnapshotIntegrityError` remains
 permanent. The additive index `ix_pricing_snapshots_subject_effective` comes
-from Alembic revision `20261218_000020`. A real concurrent advisory-lock race
-needs two live PostgreSQL backends and remains tracked by roadmap item `2.6.7`.
+from Alembic revision `20261218_000020`. Revision-ledger steps emit bounded
+`pricing_revision.revisions`, `pricing_revision.subject_lock`,
+`pricing_revision.latest`, `pricing_revision.count_recent`, and
+`pricing_revision.record` spans with matching `.latency_ms` latency
+observations. A real concurrent advisory-lock race needs two live PostgreSQL
+backends and remains tracked by roadmap item `2.6.7`.
 
 The strict decoder uses `decimal.Decimal` for JSON floats, rejects duplicate
 keys and non-finite constants, and configures PyYAML with a unique-key loader

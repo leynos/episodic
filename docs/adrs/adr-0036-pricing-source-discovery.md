@@ -114,14 +114,13 @@ applies to earlier instants, and publishing A, then B, then A stores three
 revisions.
 
 The `PricingRevisionLedgerPort` owns its transactions: `subject_revisions`
-yields `latest()` and `record(snapshot)` under a subject lock; `revisions`
-reads incrementally from a high-water mark; `count_recent(subject, since)`
-counts the subject's discovered revisions effective after an instant across all
-processes; and `archive(snapshot)` ensures one snapshot in its own transaction.
-A binding's revisions are rows for its subject with
-`source_kind='sla4oai_plan'` and an `openapi_uri` metadata key, excluding rate
-cards and legacy handwritten rows. Rows are ordered by `effective_from` (unset
-first), `retrieved_at`, and `content_hash`. `pg_advisory_xact_lock` uses
+yields `latest()`, `count_recent(since)`, and `record(snapshot)` under one
+subject lock; `revisions` reads incrementally from a high-water mark; and
+`archive(snapshot)` ensures one snapshot in its own transaction. A binding's
+revisions are rows for its subject with `source_kind='sla4oai_plan'` and an
+`openapi_uri` metadata key, excluding rate cards and legacy handwritten rows.
+Rows are ordered by `effective_from` (unset first), `retrieved_at`, and
+`content_hash`. `pg_advisory_xact_lock` uses
 `int.from_bytes(sha256(canonical_subject_json).digest()[:8], "big", signed=True)`
 over the subject's four fields, never Python's salted `hash()`. Every ledger
 transaction sets five-, ten-, and fifteen-second lock, statement, and idle
@@ -157,19 +156,20 @@ after 60 seconds. Refused and warming bindings back off from 60 seconds to 15
 minutes. The loop sleeps until the earliest next attempt after a start delay of
 up to five seconds.
 
-Each process enforces the churn breaker from the ledger's database-wide count
-of that binding's subject (`count_recent`): when at least
-`PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` revisions of that subject became
-effective in the rolling 24 hours, it stops recording, keeps serving the last
-revision, and logs an error on each blocked pass. The count is read outside the
-subject-locked recording transaction, so concurrent processes recording the
-same subject can briefly exceed the limit; each process's check is a guard, not
-a strict cap across processes. A candidate matching an older non-latest
-revision increments `pricing_revision_reverted_total`. Supervision logs
-crashes, counts `pricing_discovery_pass_total{outcome="crashed"}`, and
-continues after backoff. Observability uses the existing value-metrics port:
-pass heartbeats, `pricing_discovery_refresh_total{binding,outcome,category}`,
-last-success age, `pricing_discovery_revisions_created_total`, and
+The churn breaker is enforced inside the subject-locked recording transaction:
+the refresher reads `latest()`, computes the candidate revision, reads
+`revisions.count_recent(since)` for the binding's subject, and records only
+when fewer than `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` revisions of that
+subject became effective in the rolling 24 hours. When the limit is reached it
+stops recording, keeps serving the last revision, and logs an error on each
+blocked pass. Because the count and the record share the subject advisory lock,
+concurrent processes recording the same subject serialize and cannot exceed the
+limit. A candidate matching an older non-latest revision increments
+`pricing_revision_reverted_total`. Supervision logs crashes, counts
+`pricing_discovery_pass_total{outcome="crashed"}`, and continues after backoff.
+Observability uses the existing value-metrics port: pass heartbeats,
+`pricing_discovery_refresh_total{binding,outcome,category}`, last-success age,
+`pricing_discovery_revisions_created_total`, and
 `pricing_snapshot_archive_failures_total`. Operation observation crosses the
 new network and background-task boundaries: `pricing_discovery.fetch` spans
 each outbound OpenAPI or plans request, `pricing_discovery.discover` spans each
@@ -177,14 +177,24 @@ binding attempt, and `pricing_discovery.refresh_pass` spans each pass. Each
 emits a matching `<span>.latency_ms` latency observation through
 `MetricsPort.observe_latency_ms`, with bounded attributes and labels limited to
 `operation`, `binding`, `outcome`, and `failure_category`; URIs, headers,
-credentials, and document bodies never enter spans or metrics. Logs are emitted
-on state transitions with elapsed seconds and bounded category; staleness beyond
-`PRICING_DISCOVERY_MAX_STALENESS_SECONDS` logs an error once per stale period.
-The staleness clock resets on restart, so operators alert on missing heartbeats
-and the cluster-wide absence of successful refreshes. A price change becomes
-visible in each process at its next successful attempt, at most about 1.2 times
-the refresh interval after publication; evaluators should announce changes
-ahead of that lag.
+credentials, and document bodies never enter spans or metrics. Revision-ledger
+storage operations also emit bounded observations: `pricing_revision.revisions`
+spans loading stored revisions, `pricing_revision.subject_lock` spans the
+subject-locked transaction from lock acquisition through commit, and
+`pricing_revision.latest`, `pricing_revision.count_recent`, and
+`pricing_revision.record` span the operations inside it. Each emits a matching
+`<span>.latency_ms` observation with bounded `outcome` and optional
+`failure_category` labels and `operation`, `outcome`, and `failure_category`
+span attributes; subjects and document content never enter these signals. When
+rate-card archival cannot reach the ledger, the pass logs a warning with the
+number of deferred snapshots and retries them on the next pass. Logs are
+emitted on state transitions with elapsed seconds and bounded category;
+staleness beyond `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` logs an error once
+per stale period. The staleness clock resets on restart, so operators alert on
+missing heartbeats and the cluster-wide absence of successful refreshes. A
+price change becomes visible in each process at its next successful attempt, at
+most about 1.2 times the refresh interval after publication; evaluators should
+announce changes ahead of that lag.
 
 The composition module `episodic/api/pricing_runtime.py` provides the runtime
 builder, startup hook, and shutdown hook. The startup hook launches and keeps a
@@ -282,8 +292,9 @@ named exceptions retain their existing documented policy.
 ### Neutral
 
 - The handwritten `sla4oai_plan` rate-card form is retired.
-- The cross-process advisory-lock race is tested sequentially under py-pglite;
-  a real concurrent race remains in roadmap item `2.6.7`.
+- The churn count and record share the subject-locked transaction; overlapping
+  recording and SQL statement order are tested under py-pglite, while a real
+  multi-process advisory-lock race remains in roadmap item `2.6.7`.
 
 ## References
 

@@ -124,6 +124,14 @@ class _FakeSubjectRevisions:
             return None
         return max(revisions, key=lambda item: _selection_key(item.snapshot)).snapshot
 
+    async def count_recent(self, since: dt.datetime) -> int:
+        """Count stored effective revisions after *since* inside the lock."""
+        await asyncio.sleep(0)
+        self._ledger.count_recent_calls.append((self._subject, since))
+        if self._ledger.count_error is not None:
+            raise self._ledger.count_error
+        return self._ledger.count_recent_for(self._subject, since)
+
     async def record(self, snapshot: PricingSnapshot) -> PricingSnapshot:
         """Store one revision and return it."""
         await asyncio.sleep(0)
@@ -203,27 +211,18 @@ class FakeLedger:
         finally:
             self.open_calls -= 1
 
-    async def count_recent(
+    def count_recent_for(
         self,
         subject: PricingSubject,
         since: dt.datetime,
     ) -> int:
-        """Count stored effective revisions after *since*, recording the call."""
-        self.open_calls += 1
-        self.max_open_calls = max(self.max_open_calls, self.open_calls)
-        try:
-            await asyncio.sleep(0)
-            self.count_recent_calls.append((subject, since))
-            if self.count_error is not None:
-                raise self.count_error
-            return sum(
-                1
-                for revision in self.revisions_by_subject.get(subject, ())
-                if revision.snapshot.effective_from is not None
-                and revision.snapshot.effective_from > since
-            )
-        finally:
-            self.open_calls -= 1
+        """Return the stored effective revisions after *since*."""
+        return sum(
+            1
+            for revision in self.revisions_by_subject.get(subject, ())
+            if revision.snapshot.effective_from is not None
+            and revision.snapshot.effective_from > since
+        )
 
     async def archive(self, snapshot: PricingSnapshot) -> SnapshotEnsureOutcome:
         """Archive one snapshot, recording the call."""

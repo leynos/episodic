@@ -280,3 +280,52 @@ async def test_tampered_stored_revision_fails_latest_with_integrity_error(
     with pytest.raises(PricingSnapshotIntegrityError, match="content hash"):
         async with ledger.subject_revisions(_SUBJECT) as revisions:
             await revisions.latest()
+
+
+@pytest.mark.asyncio
+async def test_subject_revisions_count_and_record_share_the_locked_transaction(
+    session_factory: SessionFactory,
+) -> None:
+    """The churn count runs after the advisory lock and before recording."""
+    statements: list[str] = []
+    engine = typ.cast("typ.Any", session_factory).kw["bind"]
+    event_engine = engine.sync_engine
+
+    def capture(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        _params: object,
+        _context: object,
+        _executemany: object,
+    ) -> None:  # SQLAlchemy event signature.
+        """Record statement shapes for order assertions."""
+        normalized = " ".join(statement.split()).upper()
+        statements.append(normalized)
+
+    sa_event.listen(event_engine, "before_cursor_execute", capture)
+    try:
+        ledger = SqlAlchemyPricingRevisionLedger(session_factory)
+        async with ledger.subject_revisions(_SUBJECT) as revisions:
+            await revisions.latest()
+            await revisions.count_recent(NOW - dt.timedelta(hours=24))
+            await revisions.record(make_snapshot(_SUBJECT, amount=1, retrieved_at=_T1))
+    finally:
+        sa_event.remove(event_engine, "before_cursor_execute", capture)
+
+    lock_index = next(
+        index
+        for index, statement in enumerate(statements)
+        if "PG_ADVISORY_XACT_LOCK" in statement
+    )
+    count_index = next(
+        index for index, statement in enumerate(statements) if "COUNT(*)" in statement
+    )
+    insert_index = next(
+        index
+        for index, statement in enumerate(statements)
+        if statement.startswith("INSERT INTO PRICING_SNAPSHOTS")
+    )
+    assert lock_index < count_index < insert_index, (
+        "the churn count must run inside the advisory-locked transaction"
+    )

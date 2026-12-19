@@ -299,7 +299,8 @@ async def test_count_recent_counts_only_effective_discovered_revisions_after_sin
         recorded_at=dt.datetime(2026, 6, 4, tzinfo=dt.UTC),
     )
 
-    count = await ledger.count_recent(_SUBJECT, since)
+    async with ledger.subject_revisions(_SUBJECT) as revisions:
+        count = await revisions.count_recent(since)
 
     assert count == 1, (
         "only discovered revisions effective strictly after since may count"

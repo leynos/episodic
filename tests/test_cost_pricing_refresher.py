@@ -13,6 +13,7 @@ from episodic.cost.pricing_discovery_ports import (
 )
 from episodic.cost.pricing_refresher import PricingDiscoveryRefresher, RefreshPolicy
 from episodic.logging import LoggerHandle
+from tests.cost_pricing_refresh_test_support import capture_refresher_logs
 from tests.cost_pricing_refresher_support import (
     BOUND_SUBJECT,
     NOW,
@@ -139,8 +140,10 @@ async def test_archive_failure_is_counted_and_retried(
 @pytest.mark.asyncio
 async def test_lock_timeout_stops_archival_without_counting_a_failure(
     tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A transient ledger timeout is retried next pass, not counted."""
+    """A transient ledger timeout is logged, retried next pass, and not counted."""
+    logs = capture_refresher_logs(monkeypatch)
     write_cards(tmp_path)
     ledger = FakeLedger()
     ledger.archive_error = PricingLedgerUnavailableError("lock timeout")
@@ -156,6 +159,9 @@ async def test_lock_timeout_stops_archival_without_counting_a_failure(
         if observation.name == "pricing_snapshot_archive_failures_total"
     ]
     assert failures == [], "a ledger timeout must not count as a snapshot failure"
+    assert any(
+        "deferred 2 rate-card archive(s)" in message for message in logs.warnings
+    ), "the pass must log how many snapshot archives were deferred"
 
     ledger.archive_error = None
     await refresher.run_pass()

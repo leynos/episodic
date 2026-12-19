@@ -26,10 +26,19 @@ from episodic.cost.pricing_snapshot_ports import (
     PricingSnapshotIntegrityError,
     SnapshotEnsureOutcome,
 )
-from episodic.cost.primitives import PricingSourceKind
 from episodic.json_canonicalization import canonical_json_bytes
 
 from .models import PricingSnapshotRecord
+from .pricing_revision_ledger_subject import (
+    _SqlAlchemySubjectRevisions,
+    _subject_revisions_statement,
+    _SubjectRevisionCallbacks,
+)
+from .pricing_revision_ledger_telemetry import (
+    REVISIONS_OPERATION,
+    SUBJECT_LOCK_OPERATION,
+    PricingRevisionLedgerTelemetry,
+)
 from .pricing_snapshot_store import (
     SqlAlchemyPricingSnapshotStore,
     verified_snapshot_from_record,
@@ -52,10 +61,6 @@ if typ.TYPE_CHECKING:
     )
 
     type SessionFactory = cabc.Callable[[], AsyncSession]
-    type VerifySnapshot = cabc.Callable[[PricingSnapshotRecord], PricingSnapshot]
-    type RecordSnapshot = cabc.Callable[
-        [AsyncSession, PricingSnapshot], cabc.Awaitable[EnsuredPricingSnapshot]
-    ]
 
 _LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '5s'"
 _STATEMENT_TIMEOUT_SQL = "SET LOCAL statement_timeout = '10s'"
@@ -66,7 +71,6 @@ _TIMEOUT_STATEMENTS = (
     _IDLE_TIMEOUT_SQL,
 )
 _TRANSIENT_SQLSTATES = frozenset({"55P03", "57014"})
-_OPENAPI_URI_KEY = "openapi_uri"
 
 
 def _sqlstate(exc: BaseException) -> str | None:
@@ -103,69 +107,6 @@ def _subject_lock_key(subject: PricingSubject) -> int:
     return int.from_bytes(digest[:8], "big", signed=True)
 
 
-def _subject_revision_filters(
-    subject: PricingSubject,
-) -> tuple[sa.ColumnElement[bool], ...]:
-    """Return SQL predicates selecting a subject's discovered revisions."""
-    return (
-        PricingSnapshotRecord.service_kind == str(subject.service_kind),
-        PricingSnapshotRecord.provider_name == subject.provider_name,
-        PricingSnapshotRecord.model == subject.model,
-        PricingSnapshotRecord.operation == subject.operation,
-        PricingSnapshotRecord.source_kind == PricingSourceKind.SLA4OAI_PLAN.value,
-        typ.cast(
-            "sa.ColumnElement[bool]",
-            PricingSnapshotRecord.source_metadata[_OPENAPI_URI_KEY].is_not(None),
-        ),
-    )
-
-
-def _subject_revisions_statement(
-    subject: PricingSubject,
-) -> sa.Select[tuple[PricingSnapshotRecord]]:
-    """Select a subject's discovered revisions, excluding rate cards and legacy rows."""
-    return sa.select(PricingSnapshotRecord).where(*_subject_revision_filters(subject))
-
-
-class _SqlAlchemySubjectRevisions:
-    """Revision operations bound to one advisory-locked session."""
-
-    def __init__(
-        self,
-        session: AsyncSession,
-        subject: PricingSubject,
-        *,
-        verify: VerifySnapshot,
-        record: RecordSnapshot,
-    ) -> None:
-        """Store the session, subject, and ledger callbacks."""
-        self._session = session
-        self._subject = subject
-        self._verify = verify
-        self._record = record
-
-    async def latest(self) -> PricingSnapshot | None:
-        """Return the subject's latest revision in selection order."""
-        statement = (
-            _subject_revisions_statement(self._subject)
-            .order_by(
-                PricingSnapshotRecord.effective_from.desc().nullslast(),
-                PricingSnapshotRecord.retrieved_at.desc(),
-                PricingSnapshotRecord.content_hash.desc(),
-            )
-            .limit(1)
-        )
-        record = (await self._session.execute(statement)).scalar_one_or_none()
-        if record is None:
-            return None
-        return self._verify(record)
-
-    async def record(self, snapshot: PricingSnapshot) -> PricingSnapshot:
-        """Ensure *snapshot* is stored and return it."""
-        await self._record(self._session, snapshot)
-        return snapshot
-
-
 @dc.dataclass(frozen=True, slots=True)
 class PricingRevisionLedgerOptions:
     """Optional telemetry and identifier sources for the revision ledger."""
@@ -200,6 +141,11 @@ class SqlAlchemyPricingRevisionLedger:
         self._tracer = resolved.tracer
         self._clock = resolved.clock
         self._uuid_factory = resolved.uuid_factory
+        self._telemetry = PricingRevisionLedgerTelemetry(
+            metrics=resolved.metrics,
+            tracer=resolved.tracer,
+            clock=resolved.clock,
+        )
         self._verified_snapshots: dict[str, PricingSnapshot] = {}
 
     @contextlib.asynccontextmanager
@@ -288,15 +234,18 @@ class SqlAlchemyPricingRevisionLedger:
             statement = statement.where(
                 PricingSnapshotRecord.recorded_at > recorded_after
             )
-        async with self._transaction() as session:
-            records = (await session.execute(statement)).scalars().all()
-            return tuple(
-                StoredRevision(
-                    snapshot=self._verified_snapshot(record),
-                    recorded_at=record.recorded_at,
+        with self._telemetry.operation(REVISIONS_OPERATION) as operation:
+            async with self._transaction() as session:
+                records = (await session.execute(statement)).scalars().all()
+                revisions = tuple(
+                    StoredRevision(
+                        snapshot=self._verified_snapshot(record),
+                        recorded_at=record.recorded_at,
+                    )
+                    for record in records
                 )
-                for record in records
-            )
+            operation.succeeded("success")
+            return revisions
 
     @contextlib.asynccontextmanager
     async def subject_revisions(
@@ -324,55 +273,22 @@ class SqlAlchemyPricingRevisionLedger:
         PricingSnapshotIntegrityError
             If a stored row no longer matches its content hash.
         """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _transaction and verification.
-        async with self._transaction() as session:
-            await session.execute(
-                sa.text("SELECT pg_advisory_xact_lock(:key)"),
-                {"key": _subject_lock_key(subject)},
-            )
-            yield _SqlAlchemySubjectRevisions(
-                session,
-                subject,
-                verify=self._verified_snapshot,
-                record=self._record_in_session,
-            )
-
-    async def count_recent(
-        self,
-        subject: PricingSubject,
-        since: dt.datetime,
-    ) -> int:
-        """Count discovered revisions effective after *since*.
-
-        Parameters
-        ----------
-        subject : PricingSubject
-            Priced subject whose revisions are counted.
-        since : datetime.datetime
-            Exclusive lower bound on ``effective_from``.
-
-        Returns
-        -------
-        int
-            Number of discovered revisions whose effective instant is after
-            *since*. The undated first revision is not counted.
-
-        Raises
-        ------
-        PricingLedgerUnavailableError
-            If the database cannot be reached or a lock or statement timeout
-            cancels the read.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _transaction.
-        statement = (
-            sa
-            .select(sa.func.count())
-            .select_from(PricingSnapshotRecord)
-            .where(
-                *_subject_revision_filters(subject),
-                PricingSnapshotRecord.effective_from > since,
-            )
-        )
-        async with self._transaction() as session:
-            return int((await session.execute(statement)).scalar_one())
+        with self._telemetry.operation(SUBJECT_LOCK_OPERATION) as operation:
+            async with self._transaction() as session:
+                await session.execute(
+                    sa.text("SELECT pg_advisory_xact_lock(:key)"),
+                    {"key": _subject_lock_key(subject)},
+                )
+                yield _SqlAlchemySubjectRevisions(
+                    session,
+                    subject,
+                    callbacks=_SubjectRevisionCallbacks(
+                        verify=self._verified_snapshot,
+                        record=self._record_in_session,
+                    ),
+                    telemetry=self._telemetry,
+                )
+            operation.succeeded("success")
 
     async def archive(self, snapshot: PricingSnapshot) -> SnapshotEnsureOutcome:
         """Ensure one snapshot is stored in its own transaction.

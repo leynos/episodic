@@ -24,7 +24,10 @@ from episodic.cost.pricing_refresh_state import (
 from episodic.cost.pricing_selection import has_same_pricing_content, next_revision
 
 if typ.TYPE_CHECKING:
-    from episodic.cost.pricing_discovery_ports import EvaluatorPricingBinding
+    from episodic.cost.pricing_discovery_ports import (
+        EvaluatorPricingBinding,
+        SubjectRevisions,
+    )
     from episodic.cost.pricing_snapshot import PricingSnapshot, PricingSubject
     from episodic.cost.pricing_snapshot_ports import SnapshotEnsureOutcome
     from episodic.observability import ValueMetricsPort
@@ -50,6 +53,7 @@ class RevisionLedgerCache:
         self._lock = asyncio.Lock()
         self._revisions: dict[PricingSubject, dict[str, StoredRevision]] = {}
         self._high_water: dict[PricingSubject, dt.datetime] = {}
+        self._last_reverted = False
 
     async def load_revisions(
         self,
@@ -75,36 +79,19 @@ class RevisionLedgerCache:
         """Record *candidate* under the subject lock unless breaching policy."""
         reverted = False
         try:
-            async with self._lock:
-                async with self._ledger.subject_revisions(binding.subject) as revisions:
-                    latest = await revisions.latest()
-                    if next_revision(latest, candidate) is None:
-                        return RefreshOutcome(success=True)
-                recent = await self._ledger.count_recent(
-                    binding.subject,
-                    now - _REVISION_WINDOW,
+            async with (
+                self._lock,
+                self._ledger.subject_revisions(binding.subject) as revisions,
+            ):
+                outcome = await self._record_locked(
+                    revisions,
+                    binding,
+                    candidate,
+                    now,
                 )
-                if recent >= self._policy.max_revisions_per_day:
-                    return RefreshOutcome(
-                        success=True,
-                        churn_blocked=True,
-                        category="churn_breaker",
-                        detail=(
-                            f"{recent} revisions in the last 24 hours reach "
-                            f"limit {self._policy.max_revisions_per_day}"
-                        ),
-                    )
-                async with self._ledger.subject_revisions(binding.subject) as revisions:
-                    latest = await revisions.latest()
-                    revision = next_revision(latest, candidate)
-                    if revision is None:
-                        return RefreshOutcome(success=True)
-                    reverted = self._is_reverted(
-                        binding.subject,
-                        candidate,
-                        latest,
-                    )
-                    await revisions.record(revision)
+                if outcome is not None:
+                    return outcome
+                reverted = self._last_reverted
         except (PricingLedgerUnavailableError, PricingSnapshotIntegrityError) as exc:
             return classify_refresh_failure(exc)
         if reverted:
@@ -117,6 +104,34 @@ class RevisionLedgerCache:
             labels={"binding": binding.name},
         )
         return RefreshOutcome(success=True)
+
+    async def _record_locked(
+        self,
+        revisions: SubjectRevisions,
+        binding: EvaluatorPricingBinding,
+        candidate: PricingSnapshot,
+        now: dt.datetime,
+    ) -> RefreshOutcome | None:
+        """Apply dedupe, churn limit, and recording under the subject lock."""
+        self._last_reverted = False
+        latest = await revisions.latest()
+        revision = next_revision(latest, candidate)
+        if revision is None:
+            return RefreshOutcome(success=True)
+        recent = await revisions.count_recent(now - _REVISION_WINDOW)
+        if recent >= self._policy.max_revisions_per_day:
+            return RefreshOutcome(
+                success=True,
+                churn_blocked=True,
+                category="churn_breaker",
+                detail=(
+                    f"{recent} revisions in the last 24 hours reach "
+                    f"limit {self._policy.max_revisions_per_day}"
+                ),
+            )
+        self._last_reverted = self._is_reverted(binding.subject, candidate, latest)
+        await revisions.record(revision)
+        return None
 
     async def archive(self, snapshot: PricingSnapshot) -> SnapshotEnsureOutcome:
         """Ensure *snapshot* is archived under the ledger lock."""

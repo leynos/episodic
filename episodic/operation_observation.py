@@ -53,6 +53,9 @@ class OperationObservation:
         Bounded attributes added to the span alongside ``operation``. Use this
         only for values that are safe for the configured tracer; structured
         logging still drops attributes outside its allow-list.
+    classifier : collections.abc.Callable[[BaseException], str | None] or None, optional
+        Maps an escaping exception to a bounded failure category. Returning
+        ``None`` leaves it unclassified as ``unexpected_error``.
 
     Examples
     --------
@@ -69,6 +72,7 @@ class OperationObservation:
     span_name: str
     labels: cabc.Mapping[str, str] = dc.field(default_factory=dict)
     span_attributes: cabc.Mapping[str, str] = dc.field(default_factory=dict)
+    classifier: cabc.Callable[[BaseException], str | None] | None = None
     outcome: str = UNKNOWN_OUTCOME
     failure_category: str | None = None
     _started_at: float = dc.field(default=0.0, repr=False)
@@ -115,7 +119,12 @@ class OperationObservation:
             # success outcome recorded before it escaped -- and an exception
             # before any outcome would read as successful -- so make both
             # cases visible. A recorded failure category is never overwritten.
-            self.failed(UNEXPECTED_FAILURE)
+            category = (
+                self.classifier(exc_value)
+                if self.classifier is not None and exc_value is not None
+                else None
+            )
+            self.failed(category or UNEXPECTED_FAILURE)
         self._observe_latency()
         if self._span is None:
             return False

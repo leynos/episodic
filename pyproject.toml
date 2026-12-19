@@ -956,6 +956,7 @@ full_name = [
     "episodic.cost.discovering_catalogue.DiscoveringPricingCatalogue.resolve",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache.load_revisions",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache.record_candidate",
+    "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._record_locked",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache.archive",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._merge_revisions",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._ordered_revisions",
@@ -978,7 +979,6 @@ full_name = [
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger._transaction",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger._verified_snapshot",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger.revisions",
-    "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger.count_recent",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger.archive",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger.subject_revisions",
 ]
@@ -1008,17 +1008,27 @@ reason = "_ClassifiedOperation.__exit__ calls this classifier when a discovery e
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"
 full_name = [
-    "episodic.cost.storage.pricing_revision_ledger._SqlAlchemySubjectRevisions",
+    "episodic.cost.storage.pricing_revision_ledger_subject._SqlAlchemySubjectRevisions",
+    "episodic.cost.storage.pricing_revision_ledger_telemetry.PricingRevisionLedgerTelemetry",
 ]
-reason = "SqlAlchemyPricingRevisionLedger.subject_revisions constructs _SqlAlchemySubjectRevisions inside its advisory-locked transaction, and PricingDiscoveryRefresher calls latest and record through the SubjectRevisions protocol. Skylos does not follow construction or method calls made from a class entrypoint."
+reason = "SqlAlchemyPricingRevisionLedger.subject_revisions constructs _SqlAlchemySubjectRevisions inside its advisory-locked transaction and constructs PricingRevisionLedgerTelemetry for ledger operations; Skylos does not follow construction or method calls made from a class entrypoint."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
-    "episodic.cost.storage.pricing_revision_ledger._SqlAlchemySubjectRevisions.latest",
-    "episodic.cost.storage.pricing_revision_ledger._SqlAlchemySubjectRevisions.record",
+    "episodic.cost.storage.pricing_revision_ledger_subject._SqlAlchemySubjectRevisions.latest",
+    "episodic.cost.storage.pricing_revision_ledger_subject._SqlAlchemySubjectRevisions.count_recent",
+    "episodic.cost.storage.pricing_revision_ledger_subject._SqlAlchemySubjectRevisions.record",
+    "episodic.cost.storage.pricing_revision_ledger_telemetry.PricingRevisionLedgerTelemetry.operation",
 ]
-reason = "PricingDiscoveryRefresher._record_candidate calls latest and record through the SubjectRevisions protocol inside the advisory-locked subject_revisions transaction; Skylos does not resolve protocol-typed dispatch or calls made from a class entrypoint."
+reason = "RevisionLedgerCache._record_locked calls latest, count_recent, and record through the SubjectRevisions protocol, and SqlAlchemyPricingRevisionLedger and _SqlAlchemySubjectRevisions call operation to build each storage observation; Skylos does not resolve protocol-typed dispatch or calls made from a class entrypoint."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = [
+    "episodic.cost.storage.pricing_revision_ledger_telemetry._failure_category",
+]
+reason = "PricingRevisionLedgerTelemetry.operation passes _failure_category to OperationObservation, whose __exit__ invokes it when an exception escapes; Skylos does not follow callback dispatch from a magic method."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
@@ -1030,10 +1040,11 @@ full_name = [
     "episodic.cost.storage.pricing_revision_ledger._sqlstate",
     "episodic.cost.storage.pricing_revision_ledger._transient_failure",
     "episodic.cost.storage.pricing_revision_ledger._subject_lock_key",
-    "episodic.cost.storage.pricing_revision_ledger._subject_revision_filters",
-    "episodic.cost.storage.pricing_revision_ledger._subject_revisions_statement",
+    "episodic.cost.storage.pricing_revision_ledger_subject._subject_revision_filters",
+    "episodic.cost.storage.pricing_revision_ledger_subject._subject_revisions_statement",
+    "episodic.cost.storage.pricing_revision_ledger_subject._count_recent_in_session",
 ]
-reason = "DiscoveringPricingCatalogue.resolve calls _is_refused_at, _resolve_instant, and _require_published_state; RefreshPolicy.__post_init__ calls _validate_timing_bounds; SqlAlchemyPricingRevisionLedger._transaction calls _transient_failure, which calls _sqlstate; and subject_revisions, _SqlAlchemySubjectRevisions.latest, and count_recent call _subject_lock_key, _subject_revision_filters, and _subject_revisions_statement. Skylos does not follow calls made from a class entrypoint."
+reason = "DiscoveringPricingCatalogue.resolve calls _is_refused_at, _resolve_instant, and _require_published_state; RefreshPolicy.__post_init__ calls _validate_timing_bounds; SqlAlchemyPricingRevisionLedger._transaction calls _transient_failure, which calls _sqlstate; subject_revisions, _SqlAlchemySubjectRevisions.latest, and count_recent call _subject_lock_key, _subject_revision_filters, _subject_revisions_statement, and _count_recent_in_session. Skylos does not follow calls made from a class entrypoint."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "variable"

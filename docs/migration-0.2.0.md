@@ -14,15 +14,15 @@ episode TEI.
 
 ## Impact at a glance
 
-| Priority           | Area               | What to do                                                                                                               |
-| ------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| Required           | Database           | Apply the 0.2.0 migrations through `20261218_000020`.                                                                    |
-| Required if used   | Pricing snapshots  | Move handwritten `sla4oai_plan` cards to evaluator bindings configured by `PRICING_EVALUATOR_BINDINGS`.                  |
-| Review if enabled  | Pricing discovery  | Review the optional `PRICING_DISCOVERY_*` settings and mount a bindings file when the Helm chart enables discovery.      |
-| Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                 |
-| Review if called   | Source-intake API  | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.             |
-| Review if enabled  | Observability      | Alert on new `qa.*` events, `chrono.runtime_estimator.*` failures, and `pricing_discovery_*` discovery metrics and logs. |
-| Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                          |
+| Priority           | Area               | What to do                                                                                                                                               |
+| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Required           | Database           | Apply the 0.2.0 migrations through `20261218_000020`.                                                                                                    |
+| Required if used   | Pricing snapshots  | Move handwritten `sla4oai_plan` cards to evaluator bindings configured by `PRICING_EVALUATOR_BINDINGS`.                                                  |
+| Review if enabled  | Pricing discovery  | Review the optional `PRICING_DISCOVERY_*` settings and mount a bindings file when the Helm chart enables discovery.                                      |
+| Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                 |
+| Review if called   | Source-intake API  | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.                                             |
+| Review if enabled  | Observability      | Alert on new `qa.*` events, `chrono.runtime_estimator.*` failures, and `pricing_discovery_*` / `pricing_revision_*` discovery metrics, traces, and logs. |
+| Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                                                          |
 
 *Table 1: Obligations when moving to 0.2.0.*
 

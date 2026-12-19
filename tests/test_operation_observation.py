@@ -120,3 +120,31 @@ def test_unclassified_exception_marks_the_operation_failed() -> None:
     assert tracer.spans[0].attributes == _attributes(
         "failed", failure_category=UNEXPECTED_FAILURE
     ), "an unclassified exception should mark the span failed"
+
+
+def test_classifier_maps_an_escaping_exception_to_a_bounded_category() -> None:
+    """A supplied classifier labels an escaping exception with a fixed category."""
+    tracer = RecordingTracer()
+    metrics = RecordingMetrics()
+
+    def classify(exc: BaseException) -> str | None:
+        """Map one known exception type to a bounded failure category."""
+        return "known_failure" if isinstance(exc, ValueError) else None
+
+    observation = OperationObservation(
+        tracer=tracer,
+        metrics=metrics,
+        clock=StepClock(),
+        span_name=_SPAN,
+        classifier=classify,
+    )
+
+    with pytest.raises(ValueError, match="boom"), observation:
+        raise ValueError("boom")
+
+    assert tracer.spans[0].attributes == _attributes(
+        "failed", failure_category="known_failure"
+    ), "the classifier category should describe the failure"
+    assert metrics.latencies[0][2] == _labels(
+        "failed", failure_category="known_failure"
+    ), "the latency should carry the classified category"
