@@ -2,27 +2,21 @@
 
 The factories in this module build or retrofit ``httpx.AsyncClient`` instances
 so that outbound provider calls carry the active request correlation
-identifier. They are part of the request-correlation seam and share its single
-``falcon_correlate`` import boundary.
-
-Examples
---------
-Build a correlated client with an injected mock transport:
-
->>> transport = httpx.MockTransport(lambda _request: httpx.Response(200))
->>> client = build_correlated_async_client(
-...     CorrelatedClientConfig(transport=transport)
-... )
+identifier. They depend on the public request-correlation seam; the seam does
+not import this module. Owned clients keep httpx's native transport wiring so
+environment proxy variables and ``NO_PROXY`` continue to work.
 """
 
+import collections.abc as cabc
 import dataclasses as dc
 import typing as typ
 
 import httpx
-from falcon_correlate import AsyncCorrelationIDTransport
 
 from episodic.request_correlation import (
+    CORRELATION_ID_PATTERN,
     DEFAULT_CORRELATION_HEADER_NAME,
+    CorrelationConfigurationError,
     _validate_header_name,
     current_request_correlation_id,
 )
@@ -30,24 +24,7 @@ from episodic.request_correlation import (
 if typ.TYPE_CHECKING:
     import ssl
 
-
-def _build_inner_transport(
-    *,
-    transport: httpx.AsyncBaseTransport | None,
-    verify: ssl.SSLContext | str | bool,
-    limits: httpx.Limits | None,
-    proxy: httpx.Proxy | str | None,
-) -> httpx.AsyncBaseTransport:
-    """Build the inner transport, forwarding settings httpx would otherwise drop."""
-    return (
-        httpx.AsyncHTTPTransport(
-            verify=verify,
-            limits=httpx.Limits() if limits is None else limits,
-            proxy=proxy,
-        )
-        if transport is None
-        else transport
-    )
+type IdentifierProvider = cabc.Callable[[], str | None]
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -57,21 +34,34 @@ class CorrelatedClientConfig:
     Parameters
     ----------
     header_name : str, optional
-        Outbound header name. Defaults to ``X-Correlation-ID``.
+        Outbound header name. Defaults to ``X-Correlation-ID``. Standard HTTP
+        and provider headers are rejected so propagation cannot collide with
+        transport or authentication metadata.
     transport : httpx.AsyncBaseTransport | None, optional
-        Explicit inner transport, such as ``httpx.MockTransport`` in tests. When
-        omitted, an ``httpx.AsyncHTTPTransport`` is constructed with ``verify``,
-        ``limits``, and ``proxy``.
+        Explicit transport, such as ``httpx.MockTransport`` in tests. When
+        omitted, httpx constructs its native transport and environment proxy
+        mounts. ``verify``, ``limits``, and ``proxy`` are ignored when an
+        explicit transport is supplied.
     timeout : httpx.Timeout | float | None, optional
         Client timeout; the httpx default applies when omitted.
     base_url : httpx.URL | str, optional
         Base URL for outbound requests.
     verify : ssl.SSLContext | str | bool, optional
-        TLS verification setting forwarded to the inner transport.
+        TLS verification setting forwarded to the native httpx transport.
     limits : httpx.Limits | None, optional
-        Connection limits forwarded to the inner transport.
+        Connection limits forwarded to the native httpx transport.
     proxy : httpx.Proxy | str | None, optional
-        Proxy setting forwarded to the inner transport.
+        Explicit proxy setting forwarded to httpx. When omitted, httpx honours
+        ``HTTP_PROXY``, ``HTTPS_PROXY``, ``ALL_PROXY``, and ``NO_PROXY``.
+    identifier_provider : Callable[[], str | None], optional
+        Callable returning the identifier to inject, or ``None``. Defaults to
+        :func:`current_request_correlation_id`.
+
+    Raises
+    ------
+    CorrelationConfigurationError
+        If the header name is invalid or conflicts with a reserved HTTP or
+        provider header, or if ``identifier_provider`` is not callable.
     """
 
     header_name: str = DEFAULT_CORRELATION_HEADER_NAME
@@ -81,6 +71,73 @@ class CorrelatedClientConfig:
     verify: ssl.SSLContext | str | bool = True
     limits: httpx.Limits | None = None
     proxy: httpx.Proxy | str | None = None
+    identifier_provider: IdentifierProvider = current_request_correlation_id
+
+    def __post_init__(self) -> None:
+        """Validate and normalize the configured header name and provider."""
+        object.__setattr__(self, "header_name", _validate_header_name(self.header_name))
+        if not callable(self.identifier_provider):
+            msg = "correlated client identifier_provider must be callable."
+            raise CorrelationConfigurationError(msg)
+
+
+def _build_native_client(config: CorrelatedClientConfig) -> httpx.AsyncClient:
+    """Build a client that keeps httpx's native transport and proxy mounts."""
+    if config.transport is not None:
+        if config.timeout is None:
+            return httpx.AsyncClient(
+                base_url=config.base_url,
+                transport=config.transport,
+            )
+        return httpx.AsyncClient(
+            base_url=config.base_url,
+            timeout=config.timeout,
+            transport=config.transport,
+        )
+    limits = httpx.Limits() if config.limits is None else config.limits
+    if config.timeout is None:
+        return httpx.AsyncClient(
+            base_url=config.base_url,
+            verify=config.verify,
+            limits=limits,
+            proxy=config.proxy,
+        )
+    return httpx.AsyncClient(
+        base_url=config.base_url,
+        timeout=config.timeout,
+        verify=config.verify,
+        limits=limits,
+        proxy=config.proxy,
+    )
+
+
+def _contract_identifier(identifier_provider: IdentifierProvider) -> str | None:
+    """Return the provider's value when it satisfies the hard contract."""
+    correlation_id = identifier_provider()
+    if isinstance(correlation_id, str) and (
+        CORRELATION_ID_PATTERN.fullmatch(correlation_id) is not None
+    ):
+        return correlation_id
+    return None
+
+
+def _append_identifier_hook(
+    client: httpx.AsyncClient,
+    *,
+    header_name: str,
+    identifier_provider: IdentifierProvider,
+) -> None:
+    """Append a request hook that injects the provider's contract identifier."""
+
+    async def _inject_header(  # ruff: ignore[unused-async]  # httpx awaits request event hooks.
+        request: httpx.Request,
+    ) -> None:
+        """Attach the provider identifier unless the caller set the header."""
+        correlation_id = _contract_identifier(identifier_provider)
+        if correlation_id is not None and header_name not in request.headers:
+            request.headers[header_name] = correlation_id
+
+    client.event_hooks["request"].append(_inject_header)
 
 
 def build_correlated_async_client(
@@ -97,7 +154,7 @@ def build_correlated_async_client(
     Returns
     -------
     httpx.AsyncClient
-        A client whose transport injects the active identifier when present.
+        A native client whose request hook injects the identifier when present.
 
     Examples
     --------
@@ -108,30 +165,20 @@ def build_correlated_async_client(
     URL('http://provider.test')
     """
     resolved = CorrelatedClientConfig() if config is None else config
-    resolved_header = _validate_header_name(resolved.header_name)
-    inner = _build_inner_transport(
-        transport=resolved.transport,
-        verify=resolved.verify,
-        limits=resolved.limits,
-        proxy=resolved.proxy,
+    client = _build_native_client(resolved)
+    _append_identifier_hook(
+        client,
+        header_name=resolved.header_name,
+        identifier_provider=resolved.identifier_provider,
     )
-    correlated = AsyncCorrelationIDTransport(inner, resolved_header)
-    if resolved.timeout is None:
-        return httpx.AsyncClient(
-            transport=correlated,
-            base_url=resolved.base_url,
-        )
-    return httpx.AsyncClient(
-        transport=correlated,
-        timeout=resolved.timeout,
-        base_url=resolved.base_url,
-    )
+    return client
 
 
 def correlate_client(
     client: httpx.AsyncClient,
     *,
     header_name: str = DEFAULT_CORRELATION_HEADER_NAME,
+    identifier_provider: IdentifierProvider = current_request_correlation_id,
 ) -> httpx.AsyncClient:
     """Retrofit correlation onto an existing ``httpx.AsyncClient``.
 
@@ -140,13 +187,23 @@ def correlate_client(
     client : httpx.AsyncClient
         Caller-owned client to retrofit.
     header_name : str, optional
-        Outbound header name. Defaults to ``X-Correlation-ID``.
+        Outbound header name. Defaults to ``X-Correlation-ID``. Standard HTTP
+        and provider headers are rejected.
+    identifier_provider : Callable[[], str | None], optional
+        Callable returning the identifier to inject, or ``None``. Defaults to
+        :func:`current_request_correlation_id`.
 
     Returns
     -------
     httpx.AsyncClient
-        The same client, now carrying the active identifier on requests that do
-        not already set the header.
+        The same client, now carrying the provider identifier on requests that
+        do not already set the header.
+
+    Raises
+    ------
+    CorrelationConfigurationError
+        If the header name is invalid or conflicts with a reserved header, or
+        if ``identifier_provider`` is not callable.
 
     Examples
     --------
@@ -155,16 +212,14 @@ def correlate_client(
     [<function ...>]
     """
     resolved_header = _validate_header_name(header_name)
-
-    async def _inject_header(  # ruff: ignore[unused-async]  # httpx awaits request event hooks.
-        request: httpx.Request,
-    ) -> None:
-        """Attach the active identifier unless the caller set the header."""
-        correlation_id = current_request_correlation_id()
-        if correlation_id is not None and resolved_header not in request.headers:
-            request.headers[resolved_header] = correlation_id
-
-    client.event_hooks["request"].append(_inject_header)
+    if not callable(identifier_provider):
+        msg = "correlated client identifier_provider must be callable."
+        raise CorrelationConfigurationError(msg)
+    _append_identifier_hook(
+        client,
+        header_name=resolved_header,
+        identifier_provider=identifier_provider,
+    )
     return client
 
 

@@ -5,6 +5,8 @@ the seam module may import `falcon_correlate`, while no other module may; the
 logging port may not import the seam module itself.
 """
 
+import pathlib as pl
+import re
 import typing as typ
 
 from architecture_hecate_config import (
@@ -16,6 +18,12 @@ from architecture_hecate_config import (
 if typ.TYPE_CHECKING:
     import subprocess  # Type-only CompletedProcess reference.
     from pathlib import Path
+
+_PRODUCTION_PACKAGE = pl.Path(__file__).resolve().parents[1] / "episodic"
+_FALCON_CORRELATE_IMPORT = re.compile(
+    r"^\s*(?:from|import)\s+falcon_correlate\b",
+    re.MULTILINE,
+)
 
 
 def _fixture_module(package_name: str, module_name: str) -> str:
@@ -97,4 +105,18 @@ def test_checker_rejects_seam_import_from_logging_port(
     ), (
         f"expected ARCH001 for {expected_logging_importer} importing "
         f"{seam_module} in {rendered}"
+    )
+
+
+def test_only_private_backend_imports_falcon_correlate() -> None:
+    """Production ``falcon_correlate`` imports stay in the private adapter."""
+    importers = [
+        path.relative_to(_PRODUCTION_PACKAGE).as_posix()
+        for path in _PRODUCTION_PACKAGE.rglob("*.py")
+        if _FALCON_CORRELATE_IMPORT.search(path.read_text(encoding="utf-8"))
+    ]
+
+    assert importers == ["_request_correlation_backend.py"], (
+        "only the private request-correlation backend adapter may import "
+        f"falcon_correlate; found importers {importers!r}"
     )

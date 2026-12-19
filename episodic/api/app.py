@@ -96,12 +96,9 @@ def create_app(
         )
     # Authorization logs its outcomes, so the identifier must exist first.
     app.add_middleware(
-        typ.cast(
-            "typ.Any",
-            build_correlation_middleware(
-                dependencies.correlation,
-                metrics=dependencies.metrics,
-            ),
+        build_correlation_middleware(
+            dependencies.correlation,
+            metrics=dependencies.metrics,
         )
     )
     app.add_middleware(

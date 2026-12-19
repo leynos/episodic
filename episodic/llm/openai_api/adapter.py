@@ -61,8 +61,8 @@ from episodic.observability import (
     PerfCounterClock,
     TracerPort,
 )
-from episodic.request_correlation import (
-    DEFAULT_CORRELATION_HEADER_NAME,
+from episodic.request_correlation import DEFAULT_CORRELATION_HEADER_NAME
+from episodic.request_correlation_http import (
     CorrelatedClientConfig,
     build_correlated_async_client,
 )
@@ -98,11 +98,9 @@ class OpenAICompatibleLLMConfig:
         budget estimation. For example, ``4.0`` estimates one token per four
         prompt characters.
     correlation_header_name
-        Outbound header used to propagate the active request correlation
-        identifier. Defaults to ``X-Correlation-ID``.
+        Outbound header for request correlation. Defaults to ``X-Correlation-ID``.
     transport
-        Optional ``httpx.AsyncBaseTransport`` used by the adapter-owned client,
-        such as ``httpx.MockTransport`` in tests. Ignored for injected clients.
+        Optional transport for the owned client, such as ``httpx.MockTransport``.
 
     Raises
     ------
@@ -148,11 +146,8 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         Validated adapter configuration. Its retry, timeout, operation, and
         token-estimation settings are copied into the adapter at construction.
     client
-        Optional ``httpx.AsyncClient`` supplied by the caller. When omitted, the
-        adapter creates its own correlated client and sets ``_owns_client`` to
-        ``True``. When supplied, ``_owns_client`` is ``False`` and both
-        caller-owned client lifecycle and correlation remain the caller's
-        responsibility; wrap it with ``correlate_client`` if needed.
+        Optional ``httpx.AsyncClient``; an owned correlated client is created
+        when omitted (use ``correlate_client`` to retrofit a supplied client).
     runtime
         Optional runtime collaborators for tracing, metrics, and monotonic
         timing. Defaults to the canonical no-op sinks and system clock.
@@ -201,14 +196,7 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         )
 
     async def __aenter__(self) -> OpenAICompatibleLLMAdapter:
-        """Return the adapter for use as an async context manager.
-
-        Returns
-        -------
-        OpenAICompatibleLLMAdapter
-            The current adapter instance. The paired ``__aexit__`` call closes
-            only adapter-owned HTTP clients.
-        """
+        """Return the adapter, whose paired exit closes owned HTTP clients."""
         return self
 
     async def __aexit__(
@@ -222,11 +210,7 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         await self.aclose()
 
     async def aclose(self) -> None:
-        """Close the adapter-owned HTTP client when present.
-
-        The method is a no-op for caller-supplied clients because
-        ``_owns_client`` is ``False`` in that case.
-        """
+        """Close the adapter-owned client; caller-supplied clients are untouched."""
         if self._owns_client:
             await self._client.aclose()
 
@@ -351,7 +335,24 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         payload: dict[str, object],
         operation_value: str,
     ) -> dict[str, object]:
-        """Send one request and decode the provider payload."""
+        """Send one instrumented provider request and decode its payload.
+
+        Returns
+        -------
+        dict[str, object]
+            Decoded JSON payload of a successful provider response.
+
+        Raises
+        ------
+        asyncio.CancelledError
+            If the caller cancels the provider request.
+        httpx.TransportError
+            If HTTP transport fails, including ``httpx.TimeoutException``.
+        LLMTransientProviderError
+            If the provider returns a retryable HTTP status.
+        LLMProviderResponseError
+            If the provider returns a non-retryable or malformed response.
+        """
         started = self._clock.monotonic_seconds()
         outcome = "error"
         failure_category: str | None = "provider.unexpected_error"

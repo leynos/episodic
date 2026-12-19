@@ -983,8 +983,24 @@ full_name = ["episodic.generation.launch_policy._AlwaysSchedulable.can_schedule"
 reason = "EpisodeRunCreationService.create_or_reuse invokes the default SchedulingPolicy through its protocol; Skylos does not resolve protocol-typed dispatch."
 
 [[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic._request_correlation_middleware._SelectionMetricsRecorder.flush",
+    "episodic._request_correlation_middleware._SelectionMetricsRecorder.deferred",
+]
+reason = "CorrelationMiddleware.process_request in the same module calls deferred() and flush() around the upstream request hook; Skylos does not resolve context-manager generator helpers on framework-entrypoint methods."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic._request_correlation_middleware.CorrelationMiddleware.process_request",
+    "episodic._request_correlation_middleware.CorrelationMiddleware.process_response",
+]
+reason = "Falcon ASGI dispatches these hooks on middleware registered through falcon.asgi.App.add_middleware in episodic/api/app.py; Skylos does not follow framework callback dispatch."
+
+[[tool.skylos.dead_code.entrypoints]]
 type = "function"
-full_name = ["episodic.request_correlation._is_valid_identifier"]
+full_name = ["episodic._request_correlation_settings._is_valid_identifier"]
 reason = "CorrelationSettings.__post_init__ binds _is_valid_identifier through functools.partial as the upstream CorrelationIDConfig validator; Skylos does not follow the dataclass __post_init__ hook."
 
 [tool.skylos.whitelist]
@@ -1500,6 +1516,7 @@ name = "request_correlation"
 prefixes = [
     "episodic.request_correlation",
     "episodic.request_correlation_http",
+    "episodic._request_correlation",
 ]
 allowed = [
     "request_correlation",

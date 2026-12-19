@@ -20,7 +20,7 @@ from episodic.llm.openai_adapter import (
 )
 from episodic.observability import NoopValueMetrics, PerfCounterClock
 from episodic.orchestration import LangGraphContentGenerationGraph
-from episodic.request_correlation import correlate_client
+from episodic.request_correlation_http import correlate_client
 from tests.fixtures.api import build_api_dependencies
 from tests.steps.vidaimock_harness import (
     start_vidaimock_process,

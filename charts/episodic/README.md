@@ -31,6 +31,10 @@ middleware removes any client-supplied correlation header (`X-Correlation-ID`
 by default, configurable through `ingress.correlationMiddleware.headerName`) so
 the API generates a fresh identifier unless its trusted-source range accepts
 one. Set `ingress.correlationMiddleware.enabled` to `false` when another edge
-component generates the header. If `ingress.annotations` already sets
-`traefik.ingress.kubernetes.io/router.middlewares`, the chart keeps the
-operator's value rather than overwriting it.
+component generates the header. When `ingress.correlationMiddleware` is enabled,
+`ingress.correlationMiddleware.headerName` must match
+`config.API_CORRELATION_HEADER_NAME` (case-insensitively). If
+`ingress.annotations` already sets
+`traefik.ingress.kubernetes.io/router.middlewares`, the chart prepends the
+correlation middleware to the operator's list unless it is already present,
+instead of dropping the reference or duplicating it.

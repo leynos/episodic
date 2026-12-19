@@ -398,7 +398,10 @@ emitted outside a request are unchanged.
 New optional HTTP settings (all defaulted, no action required unless you want
 to tune them):
 
-- `API_CORRELATION_HEADER_NAME` defaults to `X-Correlation-ID`.
+- `API_CORRELATION_HEADER_NAME` defaults to `X-Correlation-ID`; it must be a
+  valid HTTP header token and cannot name `traceparent`, `tracestate`, or a
+  standard transport, authentication, or provider header such as
+  `Authorization` or `Content-Type`.
 - `API_CORRELATION_TRUSTED_SOURCES` is a comma-separated list of IP addresses
   or CIDR ranges allowed to supply an incoming identifier; empty by default.
 - `API_CORRELATION_VALIDATE_INCOMING` defaults to `true`.
@@ -407,8 +410,11 @@ to tune them):
 Trusted sources means the ingress or proxy range, not the end client. Behind
 Traefik the peer address is a pod IP from the cluster pod CIDR, and listing the
 pod CIDR is not supported. The Helm chart's Traefik `Middleware` removes any
-client-supplied header at the edge when ingress is enabled; disable it when
-another edge component generates the header you trust.
+client-supplied header at the edge when ingress is enabled; it composes with
+existing `traefik.ingress.kubernetes.io/router.middlewares` annotations and
+requires `ingress.correlationMiddleware.headerName` to match
+`config.API_CORRELATION_HEADER_NAME`. Disable it when another edge component
+generates the header you trust.
 
 A Celery worker configured with an `rpc://` result backend now refuses to start
 until `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true` is set, because

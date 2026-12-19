@@ -90,8 +90,17 @@ def test_settings_coercion_of_list_trusted_sources_is_hashable() -> None:
     [
         pytest.param("", "header", id="empty-header"),
         pytest.param("   ", "header", id="whitespace-header"),
+        pytest.param("X Correlation", "valid HTTP header", id="space"),
+        pytest.param("X-Correlation-ID:", "valid HTTP header", id="colon"),
+        pytest.param("X-Correlation\r\nID", "valid HTTP header", id="crlf"),
+        pytest.param("héader", "valid HTTP header", id="non-ascii"),
         pytest.param("traceparent", "traceparent", id="traceparent"),
         pytest.param("tracestate", "tracestate", id="tracestate"),
+        pytest.param("Authorization", "conflicts", id="authorization"),
+        pytest.param("content-type", "conflicts", id="content-type"),
+        pytest.param("Host", "conflicts", id="host"),
+        pytest.param("Cookie", "conflicts", id="cookie"),
+        pytest.param("X-Forwarded-For", "conflicts", id="forwarded"),
     ],
 )
 def test_settings_reject_invalid_header_names(
@@ -101,6 +110,12 @@ def test_settings_reject_invalid_header_names(
     """Invalid header names are rejected at construction."""
     with pytest.raises(CorrelationConfigurationError, match=expected_match):
         CorrelationSettings(header_name=field_value)
+
+
+def test_load_settings_rejects_conflicting_header_name() -> None:
+    """An environment override cannot select an HTTP or provider header."""
+    with pytest.raises(CorrelationConfigurationError, match="conflicts"):
+        load_correlation_settings({"API_CORRELATION_HEADER_NAME": "Authorization"})
 
 
 @pytest.mark.parametrize(

@@ -787,12 +787,12 @@ metric labels.
 
 The HTTP runtime reads these optional environment settings:
 
-| Setting                                | Default            | Meaning                                                                                                                             |
-| -------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `API_CORRELATION_HEADER_NAME`          | `X-Correlation-ID` | Header read inbound and written outbound. Empty falls back to the default; `traceparent` and `tracestate` are rejected.             |
-| `API_CORRELATION_TRUSTED_SOURCES`      | empty              | Comma-separated IP addresses or CIDR ranges whose incoming identifier is honoured. Empty trusts no caller.                          |
-| `API_CORRELATION_VALIDATE_INCOMING`    | `true`             | Whether a trusted incoming identifier must also be a UUID. The hard token contract applies regardless.                              |
-| `API_CORRELATION_ECHO_RESPONSE_HEADER` | `true`             | Whether responses include the selected identifier in the configured header. Set `false` to hide it from clients while keeping logs. |
+| Setting                                | Default            | Meaning                                                                                                                                                                    |
+| -------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `API_CORRELATION_HEADER_NAME`          | `X-Correlation-ID` | Header read inbound and written outbound. Empty falls back to the default; malformed names, trace headers, and conflicting standard HTTP or provider headers are rejected. |
+| `API_CORRELATION_TRUSTED_SOURCES`      | empty              | Comma-separated IP addresses or CIDR ranges whose incoming identifier is honoured. Empty trusts no caller.                                                                 |
+| `API_CORRELATION_VALIDATE_INCOMING`    | `true`             | Whether a trusted incoming identifier must also be a UUID. The hard token contract applies regardless.                                                                     |
+| `API_CORRELATION_ECHO_RESPONSE_HEADER` | `true`             | Whether responses include the selected identifier in the configured header. Set `false` to hide it from clients while keeping logs.                                        |
 
 *Table: Request-correlation environment settings.*
 
@@ -817,7 +817,12 @@ There are two honest deployment options:
   service generate a fresh identifier. The chart's Traefik `Middleware` removes
   any client-supplied `X-Correlation-ID` at the edge, so enabling trusted
   sources later cannot accidentally accept arbitrary client values; it is
-  enabled by default whenever ingress is enabled.
+  enabled by default whenever ingress is enabled. If you already set
+  `traefik.ingress.kubernetes.io/router.middlewares`, the chart prepends its
+  stripping middleware to your list. The chart also refuses to render when
+  `ingress.correlationMiddleware.headerName` differs from
+  `config.API_CORRELATION_HEADER_NAME` (compared case-insensitively) while the
+  middleware is enabled.
 
 The worker runtime refuses to start with an `rpc://` Celery result backend
 unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`, because that
@@ -827,8 +832,10 @@ deliberate. See [Worker runtime](#worker-runtime).
 
 A generation run keeps the identifier of the request that launched it, and
 outbound provider calls made on the request's behalf carry the same identifier
-in the configured header. The identifier is not persisted on the run; a later
-persisted event joins back to its run by `run_id`.
+in the configured header. The provider client keeps httpx's standard proxy
+behaviour, including `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`.
+The identifier is not persisted on the run; a later persisted event joins back
+to its run by `run_id`.
 
 Each log record emitted during a request carries `request_correlation_id` as a
 structured field and, in the rendered line, as a trailing suffix. Records

@@ -63,8 +63,9 @@ apart by name: log records and configuration use `request_correlation_id`
 
 ### Technical requirements
 
-- Only `episodic/request_correlation.py` imports `falcon_correlate`, enforced by
-  Hecate.
+- Only the private `episodic/_request_correlation_backend.py` adapter imports
+  `falcon_correlate`, enforced by Hecate; the public seam re-exports the names
+  other modules use.
 - The logging port never imports the seam; it receives the identifier's context
   fields through an injected provider.
 - The hard identifier contract is enforced unconditionally, regardless of
@@ -77,8 +78,8 @@ apart by name: log records and configuration use `request_correlation_id`
 ### Option A: One `falcon-correlate` dependency behind a single seam
 
 Depend on `falcon-correlate[celery,httpx]>=0.2.0,<0.3.0` from PyPI, wrapping
-its middleware, Celery signal configuration, and `httpx` transport behind
-`episodic/request_correlation.py`. `uv.lock` pins the exact version. The
+its middleware and Celery signal configuration behind the
+`episodic/request_correlation.py` facade. `uv.lock` pins the exact version. The
 library owns the context-variable token lifecycle, CIDR validation,
 per-application `rpc://` handling, and bounded selection events.
 
@@ -98,19 +99,31 @@ the library already gets right.
 _Table 1: Comparison of correlation-propagation options._
 
 Option A is accepted (D1, D2, D3). The single-author dependency is a low risk:
-the package is a pure-Python wheel, and the only import boundary is the seam.
-`AsyncCorrelationIDTransport` is not an `isinstance` of
-`httpx.AsyncBaseTransport` at runtime, but it works by duck typing; this is
-rechecked on every pin bump.
+the package is a pure-Python wheel, and the only import boundary is the seam's
+private backend adapter. Outbound clients use `httpx.AsyncClient`'s native
+transport wiring plus a request event hook so environment proxy variables and
+`NO_PROXY` continue to work; `AsyncCorrelationIDTransport` is not used for
+owned clients.
 
 ## Decision outcome / proposed direction
 
-The request correlation seam is `episodic/request_correlation.py`, the only
-module permitted to import `falcon_correlate` (D2). It owns the settings model,
-the hard identifier contract, the ambient reads, the logging field provider,
-the Falcon middleware factory, the Celery configuration call, and the outbound
-client helpers. Hecate enforces the boundary with a `request_correlation` group
-and an `outbound_adapter` allowance for the OpenAI-compatible adapter.
+The public request-correlation seam is `episodic/request_correlation.py` (D2);
+it re-exports the settings model, hard identifier contract, ambient reads,
+logging field provider, Falcon middleware factory, and Celery configuration
+call from private responsibility modules. Only the private
+`episodic/_request_correlation_backend.py` adapter imports `falcon_correlate`.
+The outbound client helpers live in `episodic/request_correlation_http.py` and
+depend on the seam; the seam does not import them. Hecate enforces the boundary
+with a `request_correlation` group covering `episodic.request_correlation`,
+`episodic.request_correlation_http`, and `episodic._request_correlation`, and an
+`outbound_adapter` allowance for the OpenAI-compatible adapter.
+
+Configuration rejects malformed HTTP header names and names that collide with
+W3C trace headers or standard transport, authentication, or provider headers
+such as `Authorization` and `Content-Type`. Outbound clients accept an injected
+identifier provider, defaulting to `current_request_correlation_id`, and build
+the native `httpx.AsyncClient` transport so environment proxy routing is
+preserved. The owned and retrofitted paths share one request-hook injector.
 
 The Falcon correlation middleware is registered **first**, ahead of
 `AuthorizationMiddleware`, so the identifier exists before any authorization
@@ -126,9 +139,12 @@ producer thread and pass a non-empty mapping as `extra=`. A port-owned callable
 formatter renders `request_correlation_id=<id>` only when the field is present,
 so records emitted outside a request are unchanged. The adapter's client is
 built through `build_correlated_async_client`, and injected clients can be
-retrofitted with `correlate_client` (D10). Selection events are forwarded to
-the bounded counter `http.request_correlation.selections` with `outcome`,
-`trust`, and `header` labels (D11); the recorder swallows sink failures.
+retrofitted with `correlate_client` (D10). Selection events are buffered by a
+middleware wrapper and flushed only after the inner middleware installs the
+identifier, then forwarded to the bounded counter
+`http.request_correlation.selections` with `outcome`, `trust`, and `header`
+labels (D11); the recorder swallows sink failures, and the emitted metric log
+record carries the selected `request_correlation_id`.
 
 The hard identifier contract (D9) is enforced at the seam: every identifier
 must match `^[A-Za-z0-9_-]{1,64}$`, and when `validate_incoming_ids` is enabled
@@ -155,7 +171,11 @@ generator. The honest operator options are to overwrite the identifier at the
 edge with a proxy or plugin that generates it (disable the chart middleware and
 configure `API_CORRELATION_TRUSTED_SOURCES`), or to trust nothing and let the
 service generate one. The default `trusted_sources` is empty. The hard contract
-ensures that even a trusted ingress cannot supply a hostile value.
+ensures that even a trusted ingress cannot supply a hostile value. When an
+operator already sets `traefik.ingress.kubernetes.io/router.middlewares`, the
+chart prepends its stripping middleware to that list instead of dropping the
+reference, and rendering fails if the middleware's `headerName` differs from
+`config.API_CORRELATION_HEADER_NAME` (case-insensitively).
 
 The identifier is never a metric label (D7): it is a per-request UUID and the
 highest-cardinality value in the system. Metric labels stay bounded; the
@@ -214,8 +234,10 @@ The feature is additive and defaulted. Existing deployments gain generated
 identifiers and the response header without configuration; log lines emitted
 during a request gain a trailing `request_correlation_id=<id>` suffix.
 Operators that want trusted ingress propagation configure
-`API_CORRELATION_TRUSTED_SOURCES` and adjust the chart's Traefik `Middleware`.
-An `rpc://` Celery result backend fails startup until acknowledged with
+`API_CORRELATION_TRUSTED_SOURCES` and adjust the chart's Traefik `Middleware`;
+the chart composes with existing Traefik middleware references and validates
+that its stripping header matches the API's configured header. An `rpc://`
+Celery result backend fails startup until acknowledged with
 `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`. No database migration is
 required.
 
@@ -223,7 +245,7 @@ required.
 
 - **Single-author dependency at a security boundary.** `falcon-correlate` is a
   0.x library; it is pure Python and bounded by the seam. Re-pin and re-check
-  the runtime transport duck typing on every bump.
+  its middleware ordering and selection-event contract on every bump.
 - **Trusted-source topology.** The peer address seen by Falcon is the ingress
   pod IP; trusting the pod CIDR is unsupported. See above.
 - **`rpc://` silent opt-out.** Refused unless acknowledged (D15).

@@ -9,7 +9,8 @@ from episodic.llm.openai_adapter import (
     OpenAICompatibleLLMAdapter,
     OpenAICompatibleLLMConfig,
 )
-from episodic.request_correlation import correlate_client, correlation_id_var
+from episodic.request_correlation import correlation_id_var
+from episodic.request_correlation_http import correlate_client
 
 if typ.TYPE_CHECKING:
     from episodic.llm import LLMRequest
@@ -202,6 +203,9 @@ async def test_retrofitted_injected_client_handles_correlation_header(
         pytest.param("   ", id="whitespace"),
         pytest.param("traceparent", id="traceparent"),
         pytest.param("TraceState", id="tracestate"),
+        pytest.param("Authorization", id="authorization"),
+        pytest.param("Content-Type", id="content-type"),
+        pytest.param("X Bad", id="invalid-token"),
         pytest.param(123, id="non-string"),
     ],
 )

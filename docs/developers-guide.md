@@ -4043,25 +4043,67 @@ is present, leaving records emitted outside a request unchanged.
 
 ### Request correlation
 
-`episodic.request_correlation` is the single import boundary for
-`falcon-correlate`. Hecate enforces it with the `request_correlation` group
-(prefixes `episodic.request_correlation` and
-`episodic.request_correlation_http`) and the `request_correlation_backend`
-group for `falcon_correlate`, which only `request_correlation` may import. The
+`episodic.request_correlation` is the public facade for request correlation.
+Its implementation is split by responsibility across private modules:
+
+- `episodic._request_correlation_backend` is the only module that imports
+  `falcon_correlate` and re-exports the upstream middleware, identifier
+  variable, validator, and Celery hook functions.
+- `episodic._request_correlation_settings` owns
+  `load_correlation_settings`, `CorrelationSettings`, the hard identifier
+  contract (`CORRELATION_ID_PATTERN`, `^[A-Za-z0-9_-]{1,64}$`), and header-name
+  validation.
+- `episodic._request_correlation_logging` owns the ambient read
+  (`current_request_correlation_id`) and the logging provider
+  (`request_correlation_log_fields`).
+- `episodic._request_correlation_middleware` wraps the upstream ASGI
+  middleware so selection metrics are emitted after the identifier exists.
+- `episodic._request_correlation_celery` owns `configure_celery_correlation`.
+
+`episodic.request_correlation_http` owns the outbound helpers
+(`CorrelatedClientConfig`, `build_correlated_async_client`, `correlate_client`)
+and depends on the facade; the facade does not import it. Hecate enforces the
+boundary with the `request_correlation` group (prefixes
+`episodic.request_correlation`, `episodic.request_correlation_http`, and
+`episodic._request_correlation`) and the `request_correlation_backend` group for
+`falcon_correlate`, which only `request_correlation` may import. The
 `outbound_adapter` group allows the seam so the OpenAI-compatible adapter can
 build or retrofit its client; no domain or application module may import it.
 
-The seam owns the settings (`load_correlation_settings`), the hard contract
-(`CORRELATION_ID_PATTERN`, `^[A-Za-z0-9_-]{1,64}$`), the ambient read
-(`current_request_correlation_id`), the logging provider
-(`request_correlation_log_fields`), the Falcon middleware factory, the Celery
-configuration call, and the outbound client helpers (`CorrelatedClientConfig`,
-`build_correlated_async_client`, `correlate_client`). The Falcon middleware is
-registered first in `episodic/api/app.py`, ahead of authorization, so the
-identifier exists when a denial is logged. `AsyncCorrelationIDTransport` is not
-an `isinstance` of `httpx.AsyncBaseTransport` at runtime; it works by duck
-typing, so re-check it on every pin bump rather than adding an `isinstance`
-guard.
+The Falcon middleware is registered first in `episodic/api/app.py`, ahead of
+authorization, so the identifier exists when a denial is logged. The wrapper
+buffers `CorrelationIDSelectionEvent` callbacks until the upstream
+`process_request` has stored the identifier, then flushes them to the bounded
+metrics port; a metric log record emitted for
+`http.request_correlation.selections` therefore carries
+`request_correlation_id`.
+
+**Header-name validation.** `_validate_header_name` requires an RFC token and
+rejects `traceparent`, `tracestate`, and standard transport, authentication,
+content-negotiation, caching, or provider headers (including `Authorization`,
+`Content-Type`, `Host`, `Cookie`, and `X-Forwarded-For`). The same validation
+runs for `API_CORRELATION_HEADER_NAME`, `OpenAICompatibleLLMConfig`, and
+`CorrelatedClientConfig`, so a collision fails at construction rather than at
+request time.
+
+**Outbound client construction.** `build_correlated_async_client` constructs a
+native `httpx.AsyncClient` instead of supplying an explicit transport unless
+the caller supplies one. This preserves httpx's environment proxy mounts, so
+`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` keep working for
+provider calls. Correlation is injected by a request event hook shared with
+`correlate_client`. Both accept an `identifier_provider` callable defaulting to
+`current_request_correlation_id`, which makes tests deterministic and keeps the
+ambient dependency explicit. The owned client still sets `transport` when
+`OpenAICompatibleLLMConfig.transport` is supplied for mock tests.
+
+**Helm edge composition.** The chart's Ingress merges its Traefik stripping
+middleware into any operator-supplied
+`traefik.ingress.kubernetes.io/router.middlewares` annotation, prepending the
+chart entry unless it is already present. When the middleware and ingress are
+enabled, `ingress.correlationMiddleware.headerName` must match
+`config.API_CORRELATION_HEADER_NAME` case-insensitively; Helm fails rendering
+otherwise. Operators who generate the header at another edge component still
+disable the chart middleware and configure `API_CORRELATION_TRUSTED_SOURCES`.
 
 **Naming rule.** Log records and configuration use `request_correlation_id`.
 The domain and orchestration layer already use `correlation_id` for workflow

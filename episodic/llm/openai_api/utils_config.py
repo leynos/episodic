@@ -188,8 +188,8 @@ def _llm_config_checks(
             not _is_valid_correlation_header_name(config.correlation_header_name),
             "correlation_header_name",
             (
-                "correlation_header_name must be a non-empty header name that "
-                "is not traceparent or tracestate."
+                "correlation_header_name must be a valid HTTP header name that "
+                "does not conflict with trace, transport, or provider headers."
             ),
         ),
     ]
