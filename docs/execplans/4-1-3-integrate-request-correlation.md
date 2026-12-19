@@ -436,6 +436,9 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
       context-reset test fixes; docstyle, tested-example, module-docstring, and
       developer-guide updates; Helm installed in CI; comprehensive formatter
       and Celery runtime tests.
+- [x] 2026-12-19 Formal-review follow-up: addressed hosted Ruff findings in the
+      logging and property test modules and hosted CodeScene complexity and
+      duplication findings in the logging port and event tests.
 
 ## Surprises & discoveries
 
@@ -987,6 +990,21 @@ exception-group members, nesting cap, caret underline, truncation summaries,
 frame omission, module prefix, and CRLF indentation) each caused the targeted
 formatter tests to fail; the source was restored byte-for-byte after every
 mutation.
+
+A follow-up repair addressed the hosted Ruff and CodeScene findings raised on
+`c0fd089d`. Eight Ruff findings were fixed across the logging and property test
+modules. The convenience dispatch moved into `episodic/_logging_types.py` as
+`_split_event_fields`, `_emit_structured_exception`, and
+`_dispatch_convenience`, with the level name supplied from
+`episodic/logging.py` so that `_logging_types.py` remains free of stdlib
+`logging` imports. The two duplicate exception-event tests were combined into
+one parametrized case table, and the affected assertions gained failure
+messages or named expectations. `episodic/logging.py` is 398 lines and
+`episodic/_logging_types.py` is 392 lines, both under the 400-line limit. Local
+`cs check` reports 10.00 code health for the repaired `logging.py` and
+`test_logging_event_context.py`. On this repair tree, `make check-fmt`,
+`make markdownlint`, `make nixie`, `make lint`, `make typecheck`, and
+`make test` passed (3311 passed, 11 skipped, 3 warnings, 95 snapshots).
 
 **Non-vacuity evidence (2026-12-19).** Both previously unrecorded seeds were
 run against temporary local mutations and reverted before committing:

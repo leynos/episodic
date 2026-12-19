@@ -235,6 +235,19 @@ def test_configured_formatter_renders_active_identifier(
     assert captured.err.splitlines() == [expected_line], captured.err
 
 
+def _raise_chained_error() -> None:
+    """Raise a ValueError chained from a KeyError for traceback rendering."""
+
+    def _raise_inner() -> None:
+        """Raise the inner exception without a surrounding try block."""
+        raise KeyError("inner")
+
+    try:
+        _raise_inner()
+    except KeyError as cause:
+        raise ValueError("outer") from cause
+
+
 def test_configured_log_exception_renders_chained_traceback_and_identifier(
     capfd: pytest.CaptureFixture[str],
 ) -> None:
@@ -249,10 +262,7 @@ def test_configured_log_exception_renders_chained_traceback_and_identifier(
         )
         logger = episodic_logging.get_logger("episodic.format.exception")
         try:
-            try:
-                raise KeyError("inner")
-            except KeyError as cause:
-                raise ValueError("outer") from cause
+            _raise_chained_error()
         except ValueError:
             episodic_logging.log_exception(logger, "handler failed")
         femtologging.get_logger("episodic.format.exception").flush_handlers()
@@ -266,8 +276,8 @@ def test_configured_log_exception_renders_chained_traceback_and_identifier(
         "episodic.format.exception [ERROR] handler failed "
         f"{CORRELATION_FIELD}={CORRELATION_ID}"
     ), captured.err
-    assert "KeyError: 'inner'" in captured.err
-    assert "The above exception was the direct cause" in captured.err
+    assert "KeyError: 'inner'" in captured.err, captured.err
+    assert "The above exception was the direct cause" in captured.err, captured.err
     assert captured.err.rstrip().endswith("ValueError: outer"), captured.err
 
 
@@ -295,9 +305,10 @@ def test_log_exception_inlines_fields_when_backend_has_no_generic_log(
 
     episodic_logging.log_exception(handle(backend), "boom")
 
-    assert backend.calls == [
+    expected_calls = [
         (
             f"boom {CORRELATION_FIELD}={CORRELATION_ID}",
             {"exc_info": True, "stack_info": False},
         )
-    ], backend.calls
+    ]
+    assert backend.calls == expected_calls, backend.calls

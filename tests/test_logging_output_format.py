@@ -187,6 +187,7 @@ def test_formatter_renders_cause_chain_exactly() -> None:
     ],
 )
 def test_formatter_renders_context_only_when_exception_shows_it(
+    *,
     suppress_context: bool,
     has_cause: bool,
     expect_context: bool,
@@ -208,11 +209,11 @@ def test_formatter_renders_context_only_when_exception_shows_it(
     )
     assert has_separator is expect_context, rendered
     if expect_context:
-        assert "KeyError: inner" in rendered
+        assert "KeyError: inner" in rendered, rendered
     elif has_cause:
-        assert "LookupError: cause-inner" in rendered
+        assert "LookupError: cause-inner" in rendered, rendered
     else:
-        assert "KeyError: inner" not in rendered
+        assert "KeyError: inner" not in rendered, rendered
 
 
 def test_formatter_renders_caret_underline_after_stripped_indentation() -> None:

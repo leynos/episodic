@@ -34,6 +34,7 @@ def _group_nesting(level_count: int) -> dict[str, object]:
     ],
 )
 def test_formatter_renders_exception_group_members_and_omissions(
+    *,
     is_lower_bound: bool,
     omitted_line: str,
 ) -> None:
@@ -131,7 +132,7 @@ def test_formatter_renders_context_omission_even_when_context_is_suppressed() ->
 
     rendered = _logging_format.format_record(error_record(payload))
 
-    assert "... exception context omitted ..." in rendered
+    assert "... exception context omitted ..." in rendered, rendered
 
 
 def test_formatter_caps_exception_cause_nesting_at_the_boundary() -> None:
@@ -139,16 +140,16 @@ def test_formatter_caps_exception_cause_nesting_at_the_boundary() -> None:
     rendered = _logging_format.format_record(
         error_record(_cause_chain(128)),
     )
-    assert "... exception nesting truncated ..." not in rendered
+    assert "... exception nesting truncated ..." not in rendered, rendered
     assert "depth-128" in rendered, rendered
-    assert rendered.count("Traceback (most recent call last):") == 129
+    assert rendered.count("Traceback (most recent call last):") == 129, rendered
 
     truncated = _logging_format.format_record(
         error_record(_cause_chain(129)),
     )
-    assert "... exception nesting truncated ..." in truncated
+    assert "... exception nesting truncated ..." in truncated, truncated
     assert "depth-129" not in truncated, truncated
-    assert truncated.count("Traceback (most recent call last):") == 129
+    assert truncated.count("Traceback (most recent call last):") == 129, truncated
 
 
 def test_formatter_caps_exception_group_nesting_at_the_boundary() -> None:
@@ -156,13 +157,13 @@ def test_formatter_caps_exception_group_nesting_at_the_boundary() -> None:
     rendered = _logging_format.format_record(
         error_record(_group_nesting(128)),
     )
-    assert "... exception nesting truncated ..." not in rendered
-    assert "deep-leaf" in rendered
+    assert "... exception nesting truncated ..." not in rendered, rendered
+    assert "deep-leaf" in rendered, rendered
 
     truncated = _logging_format.format_record(
         error_record(_group_nesting(129)),
     )
-    assert "... exception nesting truncated ..." in truncated
+    assert "... exception nesting truncated ..." in truncated, truncated
     assert "deep-leaf" not in truncated, truncated
 
 
@@ -170,4 +171,5 @@ def test_indent_member_normalizes_crlf_and_final_line() -> None:
     """Group member indentation prefixes CRLF and unterminated final lines."""
     rendered = _logging_format._indent_member("first\r\nsecond\nthird")
 
-    assert rendered == "  |     first\n  |     second\n  |     third\n"
+    expected = "  |     first\n  |     second\n  |     third\n"
+    assert rendered == expected, rendered

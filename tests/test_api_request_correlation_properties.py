@@ -108,7 +108,7 @@ def _build_probe_app(settings: CorrelationSettings) -> asgi.App:
 
 
 def _is_contract_shaped(identifier: str) -> bool:
-    """Return whether *identifier* has bounded token characters independent of the regex."""
+    """Return whether *identifier* has bounded token characters, without regex."""
     return 1 <= len(identifier) <= 64 and all(
         char in _ALLOWED_IDENTIFIER_CHARS for char in identifier
     )
