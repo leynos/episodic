@@ -199,6 +199,10 @@ class SubjectRevisions(typ.Protocol):
         """Return the subject's currently latest revision, if any."""
         raise NotImplementedError
 
+    async def count_recent(self, since: dt.datetime) -> int:
+        """Count the subject's discovered revisions effective after *since*."""
+        raise NotImplementedError
+
     async def record(self, snapshot: PricingSnapshot) -> PricingSnapshot:
         """Store *snapshot* and return the stored revision."""
         raise NotImplementedError
@@ -215,14 +219,6 @@ class PricingRevisionLedgerPort(typ.Protocol):
         recorded_after: dt.datetime | None = None,
     ) -> tuple[StoredRevision, ...]:
         """Return the subject's stored revisions in selection order."""
-        raise NotImplementedError
-
-    async def count_recent(
-        self,
-        subject: PricingSubject,
-        since: dt.datetime,
-    ) -> int:
-        """Count the subject's revisions effective after *since*."""
         raise NotImplementedError
 
     def subject_revisions(

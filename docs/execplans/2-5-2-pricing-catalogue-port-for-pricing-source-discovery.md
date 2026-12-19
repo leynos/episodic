@@ -479,15 +479,19 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `discover`, and `refresh_pass` operation observations (spans plus
   `.latency_ms` metrics) and elapsed/category transition logs, wired through
   `_build_pricing_runtime`.
-- Observation: CodeRabbit's pre-merge review recorded advisory observations:
-  the `SubjectRevisions` port docstring used PostgreSQL-specific
-  "advisory-locked" wording; the churn breaker reads `count_recent` outside the
-  subject-locked recording transaction; and three module docstrings were thin
-  one-liners. Impact: the port docstring says "serialized"; ADR-0036, the
-  users' guide, the system design, and this plan scope the breaker as a
-  per-process guard over the ledger's count for a binding's subject; and
-  `generation_runtime.py`, `runtime.py`, and `models.py` name their roles and
-  collaborators.
+- Observation: CodeRabbit's second pre-merge pass recorded two warnings after
+  `3dd1e3b5`: the churn count ran outside the subject-locked recording
+  transaction, and the revision-ledger storage operations emitted no spans or
+  latency; it also recorded advisory wording and documentation observations.
+  Evidence: PR #439 CodeRabbit summary comment 7086087425. Impact:
+  `SubjectRevisions` now exposes `count_recent(since)` and `record_candidate`
+  runs latest, churn count, and record in one advisory-locked transaction;
+  `pricing_revision_ledger_telemetry.py` emits bounded `pricing_revision.*`
+  spans and `.latency_ms` observations for revisions, the subject lock, latest,
+  count_recent, and record; deferred archive attempts log their count; the port
+  docstring says "serialized"; docs use "at least" for the breaker threshold;
+  and `generation_runtime.py`, `runtime.py`, and `models.py` name their roles
+  and collaborators.
 
 ## Decision log
 
@@ -597,25 +601,23 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   applies to every earlier instant, and publishing A, then B, then A again
   stores three revisions. A domain port, `PricingRevisionLedgerPort` (in
   `episodic/cost/pricing_discovery_ports.py`), owns its transactions:
-  `subject_revisions(subject)` is an async context manager yielding `latest()`
-  and `record(snapshot)` inside one short transaction;
+  `subject_revisions(subject)` is an async context manager yielding `latest()`,
+  `count_recent(since)`, and `record(snapshot)` inside one short transaction;
   `revisions(subject, *, recorded_after=None)` returns stored revisions,
-  incrementally from a `recorded_at` high-water mark;
-  `count_recent(subject, since)` counts a subject's discovered revisions whose
-  `effective_from` is after `since` across all processes; and
-  `archive(snapshot)` ensures one snapshot in its own transaction. A binding's
-  revisions are the rows for its subject with `source_kind = 'sla4oai_plan'`
-  and an `openapi_uri` key in `source_metadata`, so archived rate cards and
-  legacy handwritten rows (migration `20261110_000017`) never count. Rows are
-  ordered by `effective_from` (unset first), `retrieved_at`, then
-  `content_hash`; duplicates left by an untestable race are tolerated
-  (selection breaks ties by the later `retrieved_at`, then the larger
-  `content_hash`, and counts `pricing_revision_duplicates_total`), never
-  raised. The adapter, `episodic/cost/storage/pricing_revision_ledger.py`,
-  opens its own sessions from the session factory, wraps
-  `SqlAlchemyPricingSnapshotStore` in the existing telemetry decorator,
-  verifies each row's content hash once on first load, and in every transaction
-  sets `lock_timeout = '5s'`, `statement_timeout = '10s'`, and
+  incrementally from a `recorded_at` high-water mark; and `archive(snapshot)`
+  ensures one snapshot in its own transaction. A binding's revisions are the
+  rows for its subject with `source_kind = 'sla4oai_plan'` and an `openapi_uri`
+  key in `source_metadata`, so archived rate cards and legacy handwritten rows
+  (migration `20261110_000017`) never count. Rows are ordered by
+  `effective_from` (unset first), `retrieved_at`, then `content_hash`;
+  duplicates left by an untestable race are tolerated (selection breaks ties by
+  the later `retrieved_at`, then the larger `content_hash`, and counts
+  `pricing_revision_duplicates_total`), never raised. The adapter,
+  `episodic/cost/storage/pricing_revision_ledger.py`, opens its own sessions
+  from the session factory, wraps `SqlAlchemyPricingSnapshotStore` in the
+  existing telemetry decorator, verifies each row's content hash once on first
+  load, and in every transaction sets `lock_timeout = '5s'`,
+  `statement_timeout = '10s'`, and
   `idle_in_transaction_session_timeout = '15s'`. `subject_revisions` takes
   `pg_advisory_xact_lock(key)` first, with
   `key = int.from_bytes(sha256(canonical_subject_json).digest()[:8], "big", signed=True)`,
@@ -691,16 +693,18 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   brief 404 during an evaluator redeploy does not cut billing off. `refused` and
   `warming` bindings retry after 60 seconds, backing off to 15 minutes. The
   loop sleeps until the earliest `next_attempt_at`, after a random start delay
-  of up to 5 seconds. The churn breaker reads the ledger's database-wide count
-  of the binding's subject (`count_recent`) per process: when at least
-  `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (default 6) revisions of that
-  subject are effective in the last 24 hours, that process stops recording,
-  keeps serving its last revision, and logs an error on every pass until the
-  rolling window clears. The count is read outside the subject-locked recording
-  transaction, so concurrent processes recording the same subject can briefly
-  exceed the limit; a candidate equal to an older, non-latest revision
-  increments `pricing_revision_reverted_total`. Supervision: `run_forever`
-  wraps each pass in a handler that logs the exception with `exc_info`, counts
+  of up to 5 seconds. The churn breaker is enforced inside the subject-locked
+  recording transaction: it reads `latest()`, computes the candidate revision,
+  reads `revisions.count_recent(since)` for the binding's subject, and records
+  only when fewer than `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (default 6)
+  revisions of that subject became effective in the last 24 hours. When the
+  limit is reached it stops recording, keeps serving its last revision, and
+  logs an error on every pass until the rolling window clears. Because the
+  count and record share the advisory lock, concurrent processes recording the
+  same subject serialize and cannot exceed the limit; a candidate equal to an
+  older, non-latest revision increments `pricing_revision_reverted_total`.
+  Supervision: `run_forever` wraps each pass in a handler that logs the
+  exception with `exc_info`, counts
   `pricing_discovery_pass_total{outcome="crashed"}`, and continues after
   backoff; a done-callback logs at error level if the task ever ends except by
   cancellation. Observability through the existing ports (there is no gauge
@@ -708,13 +712,21 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `pricing_discovery_refresh_total{binding,outcome,category}`; the age of the
   last success through `ValueMetricsPort.observe_value` every pass;
   `pricing_discovery_revisions_created_total{binding}`; and
-  `pricing_snapshot_archive_failures_total`. Logs are written on state
-  transitions; a `stale` binding whose last success (or, if none, the process
-  start) is older than `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (default
-  86,400) logs an error once and keeps serving. The staleness clock is not
-  persisted and resets on restart, so operators should alert on a missing
-  heartbeat and on the cluster-wide absence of successful refreshes. Lifecycle:
-  a new composition module, `episodic/api/pricing_runtime.py` (registered in the
+  `pricing_snapshot_archive_failures_total`. Discovery operations emit bounded
+  `pricing_discovery.fetch`, `pricing_discovery.discover`, and
+  `pricing_discovery.refresh_pass` spans plus matching `.latency_ms` latency
+  observations; revision-ledger storage emits `pricing_revision.revisions`,
+  `pricing_revision.subject_lock`, `pricing_revision.latest`,
+  `pricing_revision.count_recent`, and `pricing_revision.record` spans with
+  matching `.latency_ms` observations. When rate-card archival cannot reach the
+  ledger, the pass logs a warning with the count of deferred snapshots and
+  retries them next pass. Logs are written on state transitions; a `stale`
+  binding whose last success (or, if none, the process start) is older than
+  `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (default 86,400) logs an error once
+  and keeps serving. The staleness clock is not persisted and resets on
+  restart, so operators should alert on a missing heartbeat and on the
+  cluster-wide absence of successful refreshes. Lifecycle: a new composition
+  module, `episodic/api/pricing_runtime.py` (registered in the
   `composition_root` group), provides a patchable
   `_build_pricing_runtime(config, session_factory, metrics, tracer, *,
   autostart=True) -> _PricingRuntime(catalogue, refresher, startup_hooks,
@@ -1416,8 +1428,8 @@ hysteresis, the churn breaker, and the staleness alarm work as D9 states.
 
 1. Add per-binding `next_attempt_at` with the D9 schedules and jitter, the
    three-strike refusal rule for bindings with a valid revision, the churn
-   breaker with `count_recent` on the ledger port and adapter, the
-   reverted-revision counter, the staleness alarm, and the age observation.
+   breaker with `count_recent` on the subject-revision protocol and adapter,
+   the reverted-revision counter, the staleness alarm, and the age observation.
 2. Tests: OB-10 in full with the injected clock, sleeper, and random source.
 
 Acceptance: OB-10 passes. Recovery: revert; the refresher returns to the fixed
@@ -1732,6 +1744,8 @@ class PricingDocumentFetcherPort(typ.Protocol):
 class SubjectRevisions(typ.Protocol):
     async def latest(self) -> PricingSnapshot | None: ...
 
+    async def count_recent(self, since: dt.datetime) -> int: ...
+
     async def record(self, snapshot: PricingSnapshot) -> PricingSnapshot: ...
 
 
@@ -1747,10 +1761,6 @@ class PricingRevisionLedgerPort(typ.Protocol):
         *,
         recorded_after: dt.datetime | None = None,
     ) -> tuple[StoredRevision, ...]: ...
-
-    async def count_recent(
-        self, subject: PricingSubject, since: dt.datetime
-    ) -> int: ...
 
     async def archive(self, snapshot: PricingSnapshot) -> SnapshotEnsureOutcome: ...
 
