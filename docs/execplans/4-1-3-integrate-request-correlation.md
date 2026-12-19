@@ -2222,7 +2222,8 @@ tests now flush handlers instead of calling `reset_manager()`, which would
 strand logger handles imported by other modules, and
 `tests/test_runtime_metrics_wiring.py` asserts the provider forwarded by the
 API composition root. Full `make test` at this commit: 3194 passed, 11 skipped,
-95 snapshots passed in 503.04s.
+95 snapshots passed in 503.04s; `make typecheck` at this commit also passed
+(`ty 0.0.32`, all checks passed).
 
 EP-M4, 2026-12-19: the seam now re-exports `correlation_id_var`,
 `setup_correlation_id_in_worker`, and `clear_correlation_id_in_worker` from
@@ -2340,7 +2341,7 @@ duplication, and typecheck steps:
 | EP-M1             | `416b0c80` | Hosted `lint-test` run 50204253038 passed (full coverage suite).                                               |
 | EP-M2             | `e168dfcb` | Hosted `lint-test` run 50396799870 passed (full coverage suite).                                               |
 | EP-M3a            | `e506acbd` | Hosted `lint-test` run 50401933826 passed (full coverage suite).                                               |
-| EP-M3b            | `d3618c78` | Local `make test`: 3194 passed, 11 skipped, 95 snapshots, 503.04 s.                                            |
+| EP-M3b            | `d3618c78` | Local `make test`: 3194 passed, 11 skipped, 95 snapshots, 503.04 s; local `make typecheck` passed.             |
 | EP-M4             | `fc0cb864` | Local `make test`: 3214 passed, 11 skipped, 95 snapshots, 691.93 s (retry after shared-host timeout).          |
 | EP-M5             | `3680214f` | Local `make test`: 3228 passed, 11 skipped, 95 snapshots, 513.76 s.                                            |
 | EP-M6a            | `73245b6e` | Hosted `lint-test` run 50433870279 passed (full coverage suite).                                               |
