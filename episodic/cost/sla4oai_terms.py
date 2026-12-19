@@ -346,7 +346,7 @@ def _effective_limits(
     merged = _level_metrics(global_section, binding, (name,))
     merged.update(_level_metrics(plan_section, binding, ("plans", binding.plan, name)))
     limits = {metric: pair[0] for metric, pair in merged.items()}
-    pointers = {metric: pair[1] for metric, pair in merged.items()}
+    pointers = {metric: merged[metric][1] for metric in limits}
     return limits, pointers
 
 

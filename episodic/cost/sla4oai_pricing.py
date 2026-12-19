@@ -201,12 +201,12 @@ def _overage_price(
     return amount, count, amount_pointer
 
 
-def _price_requests_limit(
+def _requests_limit_shape(
     terms: EffectivePlanTerms,
     limits: tuple[cabc.Mapping[str, object], ...],
     pointer: str,
-) -> MeteredRate:
-    """Validate the single ``requests`` limit and build its exact rate."""
+) -> tuple[int | decimal.Decimal, int, str]:
+    """Validate the single ``requests`` limit and return its overage terms."""
     binding = terms.binding
     if len(limits) != 1:
         _refuse(
@@ -219,8 +219,7 @@ def _price_requests_limit(
     limit = limits[0]
     limit_pointer = _at(pointer, 0)
     _validate_limit_flags(binding, limit, limit_pointer)
-    amount, count, amount_pointer = _overage_price(binding, limit, limit_pointer)
-    return _rate_from_overage(terms, amount, count, amount_pointer)
+    return _overage_price(binding, limit, limit_pointer)
 
 
 def _rate_from_overage(
@@ -287,12 +286,13 @@ def plan_rates(terms: EffectivePlanTerms) -> dict[str, MeteredRate]:
             pointer=json_pointer("plans", binding.plan, "quotas", binding.path),
             detail="plan defines no requests quota for the bound operation",
         )
-    rate = _price_requests_limit(
+    amount, count, amount_pointer = _requests_limit_shape(
         terms,
         terms.quotas[_OPERATION_METRIC],
         terms.quota_pointers[_OPERATION_METRIC],
     )
     _reject_throughput_cost(terms)
+    rate = _rate_from_overage(terms, amount, count, amount_pointer)
     return {_OPERATION_METRIC: rate}
 
 

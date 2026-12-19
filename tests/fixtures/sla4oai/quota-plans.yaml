@@ -1,0 +1,40 @@
+# Research-dialect fixture with global quota defaults, a plan override, and an
+# included-quota plan with a sub-cent overage price.
+context:
+  id: quota-plans
+  version: "0.10"
+  type: plans
+pricing:
+  cost: 0
+  currency: USD
+quotas:
+  /evaluations:
+    post:
+      requests:
+        - max: 0
+          cost:
+            overage:
+              overage: 1
+              cost: 0.01
+plans:
+  inherited: {}
+  metered:
+    quotas:
+      /evaluations:
+        post:
+          requests:
+            - max: 0
+              cost:
+                overage:
+                  overage: 1
+                  cost: 0.02
+  included:
+    quotas:
+      /evaluations:
+        post:
+          requests:
+            - max: 20
+              cost:
+                overage:
+                  overage: 1
+                  cost: 0.0001
