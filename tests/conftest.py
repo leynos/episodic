@@ -139,6 +139,22 @@ async def cpu_task_inner_fan_out(items: tuple[int, ...]) -> list[int]:
             shutdown()
 
 
+@pytest.fixture(autouse=True)
+def _restore_logging_context_provider() -> cabc.Iterator[None]:
+    """Restore the logging port's process-wide configuration after a test."""
+    from episodic._logging_types import _context_fields, _named_loggers
+
+    previous_provider = _context_fields.provider
+    previous_level = _named_loggers.level
+    yield
+    _context_fields.configure(previous_provider)
+    if _named_loggers.level != previous_level:
+        _named_loggers.level = previous_level
+        restore_level = previous_level or "INFO"
+        for logger in _named_loggers.loggers:
+            typ.cast("typ.Any", logger).set_level(restore_level)
+
+
 @pytest.fixture
 def runtime_environ() -> dict[str, str]:
     """Return the minimal eager Celery worker environment for tests."""

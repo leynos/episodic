@@ -33,6 +33,7 @@ from episodic.logging import (
     log_info,
 )
 from episodic.observability import MonotonicClockPort, PerfCounterClock
+from episodic.request_correlation import request_correlation_log_fields
 
 from .startup_logging import log_worker_startup
 from .tasks import SCAFFOLD_TASK_WORKLOADS, WorkerDependencies, register_scaffold_tasks
@@ -386,5 +387,8 @@ def create_celery_app_from_env(
         Configured worker application built from the supplied environment.
     """
     environment = os.environ if environ is None else environ
-    configure_logging(environment.get("EPISODIC_LOG_LEVEL"))
+    configure_logging(
+        environment.get("EPISODIC_LOG_LEVEL"),
+        context_fields=request_correlation_log_fields,
+    )
     return create_celery_app(load_runtime_config(environment))

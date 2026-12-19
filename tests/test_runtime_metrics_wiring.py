@@ -184,7 +184,12 @@ def _compose_runtime_observability_dependencies(
         capture_dependencies=capture_dependencies,
     ) as seams:
         runtime_module.create_app_from_env()
-        seams.observability_configurer.assert_called_once_with(log_level)
+        from episodic.request_correlation import request_correlation_log_fields
+
+        seams.observability_configurer.assert_called_once_with(
+            log_level,
+            context_fields=request_correlation_log_fields,
+        )
         assert captured_dependencies is not None, (
             "expected captured dependencies, got None"
         )

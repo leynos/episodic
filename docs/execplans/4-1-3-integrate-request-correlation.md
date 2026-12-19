@@ -411,7 +411,7 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
 - [x] 2026-12-18 EP-M2 Falcon ASGI middleware ahead of authorization, plus
   selection metric.
 - [x] 2026-12-18 EP-M3a Upgrade femtologging to 0.2.0b1, alone.
-- [ ] EP-M3b Attach the identifier at the logging port.
+- [x] 2026-12-19 EP-M3b Attach the identifier at the logging port.
 - [ ] EP-M4 Celery publish and worker propagation, and the `rpc://` guard.
 - [ ] EP-M5 Outbound provider-call correlation.
 - [ ] EP-M6a Header-contract behavioural scenarios (no inference server).
@@ -1933,6 +1933,77 @@ default rendered format is unchanged. `make check-fmt`, `make typecheck` and
 under shared-host load; that test passed alone in 8.09s on an immediate
 re-run, confirming the failure was contention rather than the dependency
 upgrade.
+
+EP-M3b, 2026-12-19: the port now attaches ambient fields and renders them.
+`episodic/logging.py` adds keyword-only `context_fields` to
+`configure_logging`, stores the provider in `_logging_types._context_fields`,
+and passes `extra=` only when the provider returns a non-empty mapping; `_emit`
+and `log_event` both capture the provider on the producer thread. The new module
+`episodic/_logging_format.py` ports femtologging 0.2.0b1's default renderer
+byte for byte and appends `request_correlation_id=<id>` only when the record's
+`key_values` carry that field. It also accepts the femtologging `exception`
+wrapper, which has no `extra` parameter, by falling back to the generic
+`log("ERROR", ...)` entry point; this was verified by the recording backend
+test. `configure_logging` builds the stream handler with the port formatter, and
+`episodic/observability/_structured.py` threads `context_fields` through
+`configure_structured_logging` and `configure_structured_observability`.
+`episodic/api/runtime.py` and `episodic/worker/runtime.py` pass
+`request_correlation_log_fields`; the CLI keeps the no-provider default.
+`episodic/canonical/storage/workflow_checkpoints.py`'s misleading comment now
+states that workflow ids are domain identifiers independent of request
+correlation. `pyproject.toml` adds `episodic._logging_format` to the
+`logging_internals` prefix list while leaving `logging_port`'s allowed list
+unchanged; hecate passes.
+
+Red/green: running the new tests against a throwaway `git archive HEAD` copy of
+the pre-change tree failed with
+`ImportError: cannot import name '_logging_format' from 'episodic'` and
+`ImportError: cannot import name '_context_fields' from 'episodic._logging_types'`
+(25 collection errors in 0.53s). After the change, running the focused logging
+and correlation test modules (`test_logging_request_context`,
+`test_logging_output_format`, `test_logging_configuration`,
+`test_observability`, and `test_api_request_correlation`) passed 73 tests in
+0.80s. The real-output integration test `test_denial_log_carries_identifier`
+configures femtologging with `force=True` and captures the rendered stderr,
+asserting the denial line ends with `request_correlation_id=<response header>`.
+Manual service transcript with Granian and a wrong bearer token:
+
+```plaintext
+HTTP/1.1 401 Unauthorized
+x-correlation-id: 01a28b5f394f743fb280bf31910f3175
+...
+episodic.api.authorization [WARN] Authorization denied with unauthorized for GET /v1/series-profiles. request_correlation_id=01a28b5f394f743fb280bf31910f3175
+```
+
+Risk R13 measurement: 100,000 `log_info` emissions to a file handler under
+`hyperfine`, 7 runs with one warmup, on the shared host at load average ~60.
+Pre-change baseline (default formatter): mean 1.481 s ± 0.166 s over 5 runs
+(min 1.270, max 1.696); a later matched 7-run run with the same explicit exit
+path measured 3.348 s ± 0.597 s under higher host load (min 2.508, max 4.270).
+After the change, no identifier: mean 1.269 s ± 0.425 s (min 0.755, max 2.001);
+with an active identifier: mean 888.8 ms ± 123.9 ms (min 780.4, max 1141.4).
+The active case is below the pre-change cost, so the >2x trigger did not trip
+and the `FormatterBuilder` alternative was not needed. Note that the callable
+formatter path can still abort the interpreter during a bare
+`femtologging.reset_manager()` at shutdown on this femtologging wheel; the
+benchmark therefore exits with `os._exit(0)` after a confirmed
+`flush_handlers()`. This is recorded as a discovered femtologging shutdown
+hazard, not a change in this milestone. Full-gate validation then showed the
+hazard also affected short-lived processes: a callable formatter's worker
+thread could lose the final record or abort during interpreter finalization.
+`episodic.logging` therefore registers an `atexit` hook that calls
+`flush_handlers()` on the root logger; this uses the documented shutdown API
+rather than patching femtologging. The same gate run exposed three fixes in the
+port tests: `_logging_types` must stay free of the stdlib `logging` import (the
+retry plan now receives the level name from `episodic/logging.py`), the generic
+fallback must run after the `except TypeError` block so a caller's active
+exception remains visible to `exc_info=True`, and a root `conftest` fixture
+restores the process-wide logging context provider after each test so
+composition-root tests cannot leak it into later cases. Real-output logging
+tests now flush handlers instead of calling `reset_manager()`, which would
+strand logger handles imported by other modules, and
+`tests/test_runtime_metrics_wiring.py` asserts the provider forwarded by the
+API composition root.
 
 ## Interfaces and dependencies
 

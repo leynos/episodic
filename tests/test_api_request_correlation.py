@@ -1,17 +1,13 @@
 """Integration tests for request correlation at the Falcon HTTP boundary."""
 
+import typing as typ
+
 import pytest
 from falcon_correlate import default_uuid_validator
 
-from episodic.api.authorization import (
-    AuthorizationContext,
-    AuthorizationDecision,
-    AuthorizationPort,
-)
 from episodic.request_correlation import (
     CORRELATION_ID_PATTERN,
     CorrelationSettings,
-    current_request_correlation_id,
 )
 from tests.fixtures.authorization import (
     DenyAllAuthorization,
@@ -22,10 +18,14 @@ from tests.request_correlation_support import (
     TRUSTED_REMOTE_ADDRESS,
     UNTRUSTED_REMOTE_ADDRESS,
     RaisingMetrics,
+    RecordingAuthorization,
     RecordingMetrics,
     build_correlation_dependencies,
     correlation_client,
 )
+
+if typ.TYPE_CHECKING:
+    from episodic.api.authorization import AuthorizationPort
 
 _TRUSTED_SETTINGS = CorrelationSettings(trusted_sources=("10.0.0.0/8",))
 _VALID_UUID = "0195f1d2-3c4b-7a8d-9e0f-112233445566"
@@ -261,24 +261,10 @@ async def test_denied_request_echoes_header(
         assert headers == [], "echo_response_header=false must omit the header"
 
 
-class _RecordingAuthorization:
-    """Authorization adapter that records the active correlation identifier."""
-
-    def __init__(self) -> None:
-        """Initialize the observed-identifier list."""
-        self.observed: list[str | None] = []
-
-    async def decide(self, context: AuthorizationContext) -> AuthorizationDecision:
-        """Record the active identifier and permit the request."""
-        del context
-        self.observed.append(current_request_correlation_id())
-        return AuthorizationDecision.PERMIT
-
-
 @pytest.mark.asyncio
 async def test_identifier_is_active_when_authorization_decides() -> None:
     """The correlation middleware must run ahead of authorization."""
-    authorization = _RecordingAuthorization()
+    authorization = RecordingAuthorization()
     async with correlation_client(
         build_correlation_dependencies(authorization=authorization),
     ) as client:
@@ -371,3 +357,43 @@ async def test_raising_metrics_sink_does_not_change_response() -> None:
     headers = response.headers.get_list("X-Correlation-ID")
     assert len(headers) == 1, f"expected one correlation header, got {headers!r}"
     _assert_contract_identifier(headers[0])
+
+
+@pytest.mark.asyncio
+async def test_denial_log_carries_identifier(
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real denial record carries the identifier the response header shows."""
+    import femtologging
+
+    from episodic import logging as episodic_logging
+    from episodic._logging_types import _context_fields
+    from episodic.request_correlation import request_correlation_log_fields
+
+    monkeypatch.setattr(_context_fields, "provider", _context_fields.provider)
+    try:
+        episodic_logging.configure_logging(
+            "WARNING",
+            force=True,
+            context_fields=request_correlation_log_fields,
+        )
+        async with correlation_client(
+            build_correlation_dependencies(authorization=DenyAllAuthorization())
+        ) as client:
+            response = await client.get("/v1/series-profiles")
+        femtologging.get_logger("episodic.api.authorization").flush_handlers()
+        femtologging.get_logger("root").flush_handlers()
+        stderr = capfd.readouterr().err
+    finally:
+        episodic_logging.configure_logging("INFO", force=True)
+
+    cid = response.headers["X-Correlation-ID"]
+    _assert_contract_identifier(cid)
+    expected = (
+        "episodic.api.authorization [WARN] Authorization denied with unauthorized "
+        f"for GET /v1/series-profiles. request_correlation_id={cid}"
+    )
+    assert expected in stderr.splitlines(), (
+        f"expected denial line {expected!r}, got {stderr!r}"
+    )

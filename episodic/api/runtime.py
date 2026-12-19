@@ -38,6 +38,7 @@ from episodic.observability import (
     configure_structured_observability,
 )
 from episodic.orchestration import LangGraphContentGenerationGraph
+from episodic.request_correlation import request_correlation_log_fields
 
 from . import create_app
 from .authorization import StaticBearerTokenAuthorization
@@ -318,7 +319,8 @@ def _psycopg_connection_kwargs(url: URL) -> PsycopgConnectKwargs:
 def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Composition root wiring.
     """Build the Falcon ASGI service from environment configuration."""
     metrics, tracer = configure_structured_observability(
-        os.environ.get("EPISODIC_LOG_LEVEL")
+        os.environ.get("EPISODIC_LOG_LEVEL"),
+        context_fields=request_correlation_log_fields,
     )
     monotonic_clock = PerfCounterClock()
     config = _load_runtime_config()

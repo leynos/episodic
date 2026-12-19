@@ -124,7 +124,7 @@ def test_create_app_from_env_forwards_correlation_settings(
     monkeypatch.setattr(
         runtime_module,
         "configure_structured_observability",
-        lambda _level: (NoopValueMetrics(), NoopTracer()),
+        lambda _level, **_kwargs: (NoopValueMetrics(), NoopTracer()),
     )
     monkeypatch.setattr(runtime_module, "create_app", capture_app)
     monkeypatch.setattr(runtime_module, "log_warning", record_warning)

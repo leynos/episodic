@@ -11,6 +11,8 @@ Configure logging and emit a message:
 >>> log_info(logger, "Started ingestion")
 """
 
+import atexit
+import contextlib
 import datetime as dt
 import enum
 import json
@@ -18,22 +20,43 @@ import logging
 import typing as typ
 import warnings
 
-from femtologging import basicConfig
+from femtologging import StreamHandlerBuilder, basicConfig
 from femtologging import get_logger as _get_femtologger
 
+from episodic import _logging_format
 from episodic._logging_types import (
     LogLevel,
+    _BackendLogKwargs,
+    _call_generic_log,
+    _context_fields,
+    _DispatchContext,
     _LogCall,
     _LogWrapperConfig,
-    _method_rejects_logging_call,
     _named_loggers,
+    _retry_after_type_error,
     _SupportsConvenienceLog,
     _SupportsLogMethod,
 )
 
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+
+def _flush_handlers_at_exit() -> None:
+    """Drain femtologging's background handler threads at interpreter exit."""
+    # Flush failures during shutdown must not mask the process exit path.
+    with contextlib.suppress(Exception):
+        _get_femtologger("root").flush_handlers()
+
+
+atexit.register(_flush_handlers_at_exit)
+
 
 def configure_logging(
-    level: str | None, *, force: bool = False
+    level: str | None,
+    *,
+    force: bool = False,
+    context_fields: cabc.Callable[[], cabc.Mapping[str, str]] | None = None,
 ) -> tuple[LogLevel, bool]:
     """Configure femtologging and return the normalized level.
 
@@ -43,6 +66,9 @@ def configure_logging(
         Requested log level, or None to use the default.
     force : bool, optional
         Whether to force reconfiguration of logging handlers.
+    context_fields : Callable[[], Mapping[str, str]] | None, optional
+        Provider of ambient structured fields captured on the producer thread
+        for each emitted record. ``None`` disables ambient fields.
 
     Returns
     -------
@@ -65,7 +91,14 @@ def configure_logging(
             )
             normalized = LogLevel.WARNING
 
-    basicConfig(level=normalized, force=force)
+    _context_fields.configure(context_fields)
+    builder = StreamHandlerBuilder.stderr()
+    handler = builder.with_formatter(_logging_format.format_record).build()
+    if not force:
+        # femtologging appends explicit handlers even when ``force`` is false,
+        # so clear the root logger first to preserve replacement semantics.
+        _get_femtologger("root").clear_handlers()
+    basicConfig(level=normalized, force=force, handlers=[handler])
     _named_loggers.configure(normalized)
     return (normalized, used_default)
 
@@ -135,36 +168,36 @@ def _emit(
     convenience_method = log_call.convenience_method
     message = _format_message(log_call.template, log_call.args)
     exc_info = log_call.exc_info
+    extra = _context_fields.current()
+    kwargs: _BackendLogKwargs = {"exc_info": exc_info, "stack_info": False}
+    if extra is not None:
+        kwargs["extra"] = extra
     backend = logger._logger
     try:
-        method = getattr(
-            typ.cast("_SupportsConvenienceLog", backend), convenience_method
-        )
+        method = getattr(backend, convenience_method)
     except AttributeError:
-        typ.cast("_SupportsLogMethod", backend).log(
-            level,
-            message,
-            exc_info=exc_info,
-            stack_info=False,
-        )
+        typ.cast("typ.Any", backend).log(level, message, **kwargs)
         return
     try:
-        method(message, exc_info=exc_info, stack_info=False)
+        method(message, **kwargs)
     except TypeError:
-        # Limit the DEBUG compatibility retry to signature mismatches so an
-        # internal TypeError after emission cannot duplicate a record.
-        if level != logging.DEBUG or not _method_rejects_logging_call(
-            method,
-            message,
-            exc_info=exc_info,
-        ):
-            raise
-        log_method = getattr(backend, "log", None)
-        if not callable(log_method):
+        retry_plan = _retry_after_type_error(
+            _DispatchContext(
+                backend,
+                method,
+                level,
+                str(logging.getLevelName(level)),
+                message,
+                exc_info,
+                extra,
+                kwargs,
+            )
+        )
+        if retry_plan is None:
             raise
     else:
         return
-    log_method(level, message, exc_info=exc_info, stack_info=False)
+    _call_generic_log(backend, retry_plan.level, message, retry_plan.kwargs)
 
 
 def _make_log_wrapper(
@@ -333,6 +366,9 @@ def log_event(level: str, message: str, **fields: object) -> None:
     extra_fields = {
         key: value for key, value in fields.items() if key not in allowed_kwargs
     }
+    extra = _context_fields.current()
+    if extra is not None:
+        allowed_kwargs["extra"] = extra
     if extra_fields:
         log_method(
             format_log_event(message, **extra_fields),

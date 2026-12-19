@@ -1494,7 +1494,7 @@ allowed = ["logging_port"]
 
 [[tool.hecate.groups]]
 name = "logging_internals"
-prefixes = ["episodic._logging_types"]
+prefixes = ["episodic._logging_types", "episodic._logging_format"]
 allowed = ["logging_internals"]
 
 [[tool.hecate.groups]]
