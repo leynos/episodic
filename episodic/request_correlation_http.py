@@ -94,19 +94,31 @@ def _build_native_client(config: CorrelatedClientConfig) -> httpx.AsyncClient:
             timeout=config.timeout,
             transport=config.transport,
         )
-    limits = httpx.Limits() if config.limits is None else config.limits
+    if config.limits is None and config.timeout is None:
+        return httpx.AsyncClient(
+            base_url=config.base_url,
+            verify=config.verify,
+            proxy=config.proxy,
+        )
+    if config.limits is None:
+        return httpx.AsyncClient(
+            base_url=config.base_url,
+            timeout=config.timeout,
+            verify=config.verify,
+            proxy=config.proxy,
+        )
     if config.timeout is None:
         return httpx.AsyncClient(
             base_url=config.base_url,
             verify=config.verify,
-            limits=limits,
+            limits=config.limits,
             proxy=config.proxy,
         )
     return httpx.AsyncClient(
         base_url=config.base_url,
         timeout=config.timeout,
         verify=config.verify,
-        limits=limits,
+        limits=config.limits,
         proxy=config.proxy,
     )
 

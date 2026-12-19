@@ -33,7 +33,11 @@ the API generates a fresh identifier unless its trusted-source range accepts
 one. Set `ingress.correlationMiddleware.enabled` to `false` when another edge
 component generates the header. When `ingress.correlationMiddleware` is enabled,
 `ingress.correlationMiddleware.headerName` must match
-`config.API_CORRELATION_HEADER_NAME` (case-insensitively). If
+`config.API_CORRELATION_HEADER_NAME` (case-insensitively), and rendering fails
+if `secretEnvFromKeys` maps `API_CORRELATION_HEADER_NAME`, because explicit
+secret environment variables would override the ConfigMap and could
+desynchronize the stripping header; configure the header through
+`config.API_CORRELATION_HEADER_NAME` instead, or disable the middleware. If
 `ingress.annotations` already sets
 `traefik.ingress.kubernetes.io/router.middlewares`, the chart prepends the
 correlation middleware to the operator's list unless it is already present,
