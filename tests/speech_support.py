@@ -9,8 +9,10 @@ import datetime as dt
 import typing as typ
 import uuid
 
+from episodic.cost.ports import UsageSource
 from episodic.cost.primitives import IdempotencyKey
 from episodic.speech.contracts import (
+    AudioArtefact,
     AudioCodec,
     AudioContainer,
     AudioFormat,
@@ -20,14 +22,32 @@ from episodic.speech.contracts import (
     OutputPreferences,
     ProviderVoiceRef,
     ReferenceAudioVoiceRef,
+    SpeechBillingState,
     SpeechExecutionMode,
+    SpeechFailure,
+    SpeechFailureCategory,
+    SpeechFailureReason,
+    SpeechFulfilment,
+    SpeechPending,
+    SpeechProvenance,
     SpeechRequest,
+    SpeechResult,
+    SpeechRoute,
     SpeechSubmission,
+    SpeechUsage,
+    StoredAudio,
     TeiTurnSource,
     TextNormalizationPolicy,
+    TimingBasis,
     TimingRequirement,
+    Transcript,
+    TranscriptVerification,
     VerbatimRequirement,
     VoiceReference,
+    WordTiming,
+    WordTimings,
+    speech_artefact_object_key,
+    speech_request_fingerprint,
     speech_submission,
 )
 
@@ -39,6 +59,7 @@ TEI_CONTENT_HASH = "sha256:" + "ab" * 32
 REQUEST_TEXT = "Welcome back to the show."
 IDEMPOTENCY_KEY = IdempotencyKey("run:42:node:narration:turn:u-12")
 NOW = dt.datetime(2026, 6, 24, 8, 30, tzinfo=dt.UTC)
+AUDIO_CONTENT_HASH = "sha256:" + "cd" * 32
 
 
 def make_source() -> TeiTurnSource:
@@ -256,4 +277,103 @@ def changed_request_variants(
                 language=_variant_language(request.language),
             ),
         ),
+    )
+
+
+def make_route() -> SpeechRoute:
+    """Return the canonical speech synthesis route."""
+    return SpeechRoute(
+        adapter="probe",
+        provider="inworld",
+        model="inworld-tts-1",
+        operation="render",
+    )
+
+
+def make_result(submission: SpeechSubmission | None = None) -> SpeechResult:
+    """Return an honest, conformant result for *submission*."""
+    submission = submission if submission is not None else make_submission()
+    route = make_route()
+    artefact = AudioArtefact(
+        stored=StoredAudio(
+            object_key=speech_artefact_object_key(submission),
+            content_hash=AUDIO_CONTENT_HASH,
+            size_bytes=128,
+        ),
+        audio_format=submission.output.audio_format,
+        duration_ms=1000,
+    )
+    normalization = (
+        TextNormalizationPolicy.DISABLED
+        if submission.text_normalization is TextNormalizationPolicy.DISABLED
+        else TextNormalizationPolicy.ENABLED
+    )
+    fulfilment = SpeechFulfilment(
+        execution_mode=submission.execution_mode,
+        text_normalization=normalization,
+        is_language_hint_applied=True,
+        is_verbatim_path=True,
+    )
+    transcript = None
+    if submission.verbatim is VerbatimRequirement.VERBATIM_VERIFIED:
+        transcript = Transcript(
+            text=REQUEST_TEXT,
+            verification=TranscriptVerification.MATCHED,
+        )
+    timings = None
+    if submission.output.word_timings is not TimingRequirement.NONE:
+        timings = WordTimings(
+            basis=TimingBasis.REQUEST_TEXT,
+            words=(WordTiming(text=REQUEST_TEXT, start_ms=0, end_ms=1000),),
+        )
+    usage = SpeechUsage(
+        billable=(("input_characters", submission.text_characters),),
+        observed=(("output_audio_milliseconds", 1000),),
+        source=UsageSource.PROVIDER,
+        is_complete=True,
+    )
+    provenance = SpeechProvenance(
+        route=route,
+        model_revision="model-rev-1",
+        attempt=submission.attempt,
+        provider_request_id="req-1",
+        submitted_at=NOW,
+        completed_at=NOW + dt.timedelta(seconds=1),
+    )
+    return SpeechResult(
+        idempotency_key=submission.idempotency_key,
+        request_fingerprint=speech_request_fingerprint(submission),
+        artefact=artefact,
+        fulfilment=fulfilment,
+        transcript=transcript,
+        timings=timings,
+        warnings=(),
+        usage=usage,
+        provenance=provenance,
+    )
+
+
+def make_pending(submission: SpeechSubmission | None = None) -> SpeechPending:
+    """Return a pending handle for *submission*."""
+    submission = submission if submission is not None else make_submission()
+    return SpeechPending(
+        submission=submission,
+        route=make_route(),
+        provider_job_id="job-1",
+        submitted_at=NOW,
+        expires_at=NOW + dt.timedelta(hours=1),
+    )
+
+
+def make_failure(submission: SpeechSubmission | None = None) -> SpeechFailure:
+    """Return a populated post-render failure for *submission*."""
+    submission = submission if submission is not None else make_submission()
+    return SpeechFailure(
+        category=SpeechFailureCategory.POST_RENDER,
+        reason=SpeechFailureReason.MALFORMED_RESPONSE,
+        billing_state=SpeechBillingState.BILLED,
+        idempotency_key=submission.idempotency_key,
+        request_fingerprint=speech_request_fingerprint(submission),
+        attempt=submission.attempt,
+        route=make_route(),
     )

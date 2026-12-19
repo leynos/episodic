@@ -979,6 +979,21 @@ type = "method"
 full_name = ["episodic.generation.launch_policy._AlwaysSchedulable.can_schedule"]
 reason = "EpisodeRunCreationService.create_or_reuse invokes the default SchedulingPolicy through its protocol; Skylos does not resolve protocol-typed dispatch."
 
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = [
+    "episodic.speech.contracts.failures._validate_fields",
+    "episodic.speech.contracts.failures._validate_coherence",
+    "episodic.speech.contracts.failures._reject_unbilled_evidence",
+    "episodic.speech.contracts.results._require_warnings",
+]
+reason = "SpeechFailure and SpeechResult call these validators from __post_init__, an implicit construction boundary Skylos does not follow."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = ["episodic.speech.contracts.results.SpeechResult._has_contradictory_normalization"]
+reason = "SpeechResult.__post_init__ rejects contradictory normalization and timing attestations through this method, an implicit construction boundary Skylos does not follow."
+
 [tool.skylos.whitelist]
 names = []
 
@@ -1468,6 +1483,12 @@ reason = "Registration, measurement and exposition each traverse the bounded met
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/source_intake_support.py", "episodic/api/source_idempotency.py"]
 reason = "The shared span is a standard adapter import preamble (errors, canonicalization and observability) in two unrelated units; import lists cannot be factored into a helper."
+[[tool.duplication_gate.allow]]
+members = ["episodic/speech/contracts/results.py", "episodic/speech/contracts/__init__.py"]
+reason = "The facade re-exports the public speech values that the result module imports from the same contract modules; the overlapping block is the shared public import surface, not duplicated logic."
+[[tool.duplication_gate.allow]]
+members = ["episodic/canonical/domain_enums.py::EpisodeStatus", "episodic/speech/contracts/_conformance_enums.py::SpeechContractViolation"]
+reason = "Two independent closed StrEnum vocabularies with disjoint domains; the repeated shape is the StrEnum member layout required for every speech contract enum, and a shared base would couple unrelated bounded contexts."
 [tool.hecate]
 root_packages = ["episodic"]
 default_rule_id = "ARCH001"

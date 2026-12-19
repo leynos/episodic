@@ -366,6 +366,12 @@ and must be cut or split, not that the limit should move.
   literal digest vector reproduced exactly, and Skylos reports zero speech
   entries. Milestone gates and CodeRabbit review are pending.
 - [ ] `EP-M2` result-side contracts, failures, port, and conformance policy.
+  Implementation and focused tests are complete: 148 focused tests and both
+  speech snapshots pass, and all 362 speech tests pass. `check-fmt`,
+  `typecheck`, and every stage of `make lint` pass; Skylos reports two grouped
+  entry-point blocks covering five construction-boundary symbols in
+  `failures.py` and `results.py`. The full shared-host `make test` gate is
+  pending (see the Granian fixture timeout under `Surprises & discoveries`).
 - [ ] `EP-M3` shared contract suite, behavioural scenarios, and the Vidai Mock
   wire slice.
 - [ ] `EP-M4` documentation, ADR, roadmap tick, and delivery closure.
@@ -452,6 +458,28 @@ and must be cut or split, not that the limit should move.
   the contract modules with targeted Ruff ignores (the same pattern as
   `episodic/generation/launcher_quality.py`), so introspection works without
   changing the public API.
+- Observation: on the shared host at load average above 50, Hypothesis's
+  `too_slow` health check can fail three conformance property tests even though
+  each property strategy samples in milliseconds and the same tests pass when
+  re-run alone. Evidence: EP-M2 focused run of 2026-12-19. Impact: no test
+  setting was weakened; the property tests were re-run after the host load
+  dropped.
+- Observation: Skylos does not follow validators called from a frozen
+  dataclass's `__post_init__`, even when `__post_init__` is itself exercised by
+  tests. Evidence: five findings in `failures.py` and `results.py` during the
+  EP-M2 lint run. Impact: two grouped entry-point rules now document the
+  construction boundary (within the six-entry tolerance), and validation logic
+  moved to focused helpers rather than inline conditionals.
+- Observation: the full `make test` gate on commit `6a0c0895` failed only on
+  the unrelated
+  `tests/steps/test_http_service_scaffold_steps.py::test_granian_serves_health_endpoints`
+  fixture startup timeout (180 seconds) under shared-host load average 24–58,
+  with 3,291 tests passing and 11 skipped. A standalone re-run also timed out
+  at 185.89 seconds while other agents' pglite processes were active. Evidence:
+  `/tmp/test-episodic-3-1-1-tts-port-request-and-result-contracts.out` and
+  `/tmp/test-timeout-recheck-ep-m1.out`. Impact: local full-suite acceptance
+  awaits a quieter host; the focused speech suites and all other gates are
+  green.
 
 ## Decision log
 
@@ -715,15 +743,16 @@ and must be cut or split, not that the limit should move.
   per logical call, because the cost ledger deduplicates on it, so deriving the
   owner from it adds no new caller duty and no request field. Hashing it keeps
   arbitrary key characters out of object paths and gives every component a
-  fixed length (the full key is at most 154 characters for attempts below
-  10,000). Putting the owner first lets a registry list or expire one logical
-  call's attempts together. Rejected: a separate owner field on the request,
-  which duplicates what the key already states; an adapter-generated random
-  suffix, which makes the key underivable, so the policy could not check it and
-  a crashed worker could not find its own artefact; an existence probe before
-  the provider call, which `ObjectStorePort` cannot express (see
-  `Surprises & discoveries`). Residual risk and its owner are in `Risks`.
-  Date/Author: 2026-12-17, planning agent, from review.
+  fixed length (the full key is 154 characters plus the attempt's extra digits,
+  at most 157 characters for attempts below 10,000). Putting the owner first
+  lets a registry list or expire one logical call's attempts together.
+  Rejected: a separate owner field on the request, which duplicates what the
+  key already states; an adapter-generated random suffix, which makes the key
+  underivable, so the policy could not check it and a crashed worker could not
+  find its own artefact; an existence probe before the provider call, which
+  `ObjectStorePort` cannot express (see `Surprises & discoveries`). Residual
+  risk and its owner are in `Risks`. Date/Author: 2026-12-17, planning agent,
+  from review.
 - D20. Decision: `SpeechSubmission` is the immutable, text-free evidence of
   one request: every `SpeechRequest` field except `text`, which is replaced by
   `text_hash` and `text_characters`. `speech_submission(request)` builds it.
@@ -1099,7 +1128,8 @@ Malformed values never reach these functions, because construction raises
 - `INV-artefact-key-injective`: `key` is injective in the triple (idempotency
   key, fingerprint, attempt); in particular two submissions that differ only in
   idempotency key have different keys. Every key satisfies the speech
-  object-key rule and is at most 154 characters.
+  object-key rule and is `154 + len(str(attempt)) - 1` characters, at most 157
+  for attempts below 10,000.
 - `INV-failure-coherent`: a `SpeechFailure` with category `post_render` is
   never `not_billed`, and a `not_billed` failure carries no usage, stored
   audio, or handle.
