@@ -268,14 +268,25 @@ def assert_replay_headers(first: httpx.Response, second: httpx.Response) -> None
     assert first_headers == second_headers, f"replay headers: {second_headers!r}"
 
 
-def configure_vidaimock(context: NoQaGenerationSliceContext, tmp_path: Path) -> None:
+def configure_vidaimock(
+    context: NoQaGenerationSliceContext,
+    tmp_path: Path,
+    *,
+    response_template: str | None = None,
+) -> None:
     """Start Vidai Mock and wire the real generator and launcher to it."""
     provider_dir = tmp_path / "providers"
     template_dir = tmp_path / "templates" / "draft"
     provider_dir.mkdir(parents=True)
     template_dir.mkdir(parents=True)
     _write_provider_config(provider_dir)
-    _write_response_template(template_dir)
+    if response_template is None:
+        _write_response_template(template_dir)
+    else:
+        (template_dir / "response.json.j2").write_text(
+            response_template,
+            encoding="utf-8",
+        )
     start_vidaimock_process(
         context,
         tmp_path,
