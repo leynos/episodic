@@ -852,8 +852,8 @@ reason = "Pedante value objects invoke these validation helpers during dataclass
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
 full_name = [
-    "episodic.worker.runtime._validate_amqp_scheme",
-    "episodic.worker.runtime._validate_result_backend",
+    "episodic.worker.config._validate_amqp_scheme",
+    "episodic.worker.config._validate_result_backend",
     "episodic.worker.tasks._require_int_type",
     "episodic.worker.tasks._require_int_range",
     "episodic.worker.tasks._require_positive_int",
@@ -1471,7 +1471,7 @@ reason = "Registration, measurement and exposition each traverse the bounded met
 members = ["episodic/api/source_intake_support.py", "episodic/api/source_idempotency.py"]
 reason = "The shared span is a standard adapter import preamble (errors, canonicalization and observability) in two unrelated units; import lists cannot be factored into a helper."
 [[tool.duplication_gate.allow]]
-members = ["episodic/request_correlation.py::_parse_bool", "episodic/worker/runtime.py::_parse_bool"]
+members = ["episodic/request_correlation.py::_parse_bool", "episodic/worker/config.py::_parse_bool"]
 reason = "Each environment boolean parser raises its own domain error type: the correlation seam raises CorrelationConfigurationError and the worker runtime raises RuntimeError."
 [tool.hecate]
 root_packages = ["episodic"]
@@ -1550,7 +1550,7 @@ allowed = ["external_libraries"]
 
 [[tool.hecate.groups]]
 name = "composition_root"
-prefixes = ["episodic.api.runtime", "episodic.worker.runtime"]
+prefixes = ["episodic.api.runtime", "episodic.worker.runtime", "episodic.worker.config"]
 allowed = [
     "application",
     "composition_root",

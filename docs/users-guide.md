@@ -870,6 +870,9 @@ Required environment:
 
 - `EPISODIC_CELERY_BROKER_URL` must point at RabbitMQ using AMQP.
 - `EPISODIC_CELERY_RESULT_BACKEND` is optional for the current scaffold.
+- `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true` acknowledges that an
+  `rpc://` result backend disables request-correlation propagation; without it
+  the worker refuses such a backend.
 - `EPISODIC_CELERY_IO_POOL` and `EPISODIC_CELERY_CPU_POOL` override the
   default pool choices (`gevent` for I/O work and `prefork` for CPU work).
 - `EPISODIC_CELERY_IO_CONCURRENCY` controls I/O worker concurrency, and

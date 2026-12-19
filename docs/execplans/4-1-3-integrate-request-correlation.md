@@ -412,7 +412,8 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   selection metric.
 - [x] 2026-12-18 EP-M3a Upgrade femtologging to 0.2.0b1, alone.
 - [x] 2026-12-19 EP-M3b Attach the identifier at the logging port.
-- [ ] EP-M4 Celery publish and worker propagation, and the `rpc://` guard.
+- [x] 2026-12-19 EP-M4 Celery publish and worker propagation, and the `rpc://`
+      guard.
 - [ ] EP-M5 Outbound provider-call correlation.
 - [ ] EP-M6a Header-contract behavioural scenarios (no inference server).
 - [ ] EP-M6b Provider echo-back scenario against Vidai Mock.
@@ -1352,6 +1353,11 @@ then run the whole gate suite once more.
 
 
   def configure_celery_correlation(app: Celery) -> Celery: ...
+  def setup_correlation_id_in_worker(*, task: object | None = None) -> None: ...
+  def clear_correlation_id_in_worker() -> None: ...
+
+
+  correlation_id_var: contextvars.ContextVar[str | None]
   ```
 
   Notes for the implementer:
@@ -1375,7 +1381,10 @@ then run the whole gate suite once more.
     `ValueError` into `CorrelationConfigurationError`.
   - Reject `traceparent` and `tracestate` as header names, pointing at the
     deferred OpenTelemetry work.
-  - `configure_celery_correlation` re-exports upstream, narrowed to `Celery`.
+  - `configure_celery_correlation`, `setup_correlation_id_in_worker`,
+    `clear_correlation_id_in_worker`, and `correlation_id_var` re-export
+    upstream, so worker-side tests and callers can drive the library's
+    documented signals without importing `falcon_correlate`.
   - `build_correlated_async_client` builds `httpx.AsyncHTTPTransport` itself
     (D12) and wraps it in `AsyncCorrelationIDTransport`.
   - Keep the module under 400 lines (C8); split client factories into
@@ -2004,6 +2013,26 @@ tests now flush handlers instead of calling `reset_manager()`, which would
 strand logger handles imported by other modules, and
 `tests/test_runtime_metrics_wiring.py` asserts the provider forwarded by the
 API composition root.
+
+EP-M4, 2026-12-19: the seam now re-exports `correlation_id_var`,
+`setup_correlation_id_in_worker`, and `clear_correlation_id_in_worker` from
+upstream so worker-side tests and callers stay off `falcon_correlate`.
+`create_celery_app` calls `configure_celery_correlation(app)` after configuring
+`conf` and before registering scaffold tasks, refuses an `rpc://` result
+backend unless `WorkerRuntimeConfig.allow_uncorrelated_rpc_backend` (parsed from
+`EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND` with `_parse_bool`) is true,
+and logs a warning when acknowledged. The acknowledgement is documented next to
+`EPISODIC_CELERY_RESULT_BACKEND` in both guides.
+
+Red/green: `tests/test_worker_request_correlation.py` passed 20 tests in 1.67s
+after the implementation. The publish non-vacuity case runs an unconfigured
+application in a subprocess and sees Celery's task identifier; configured
+`send_task` sets `properties["correlation_id"]`; rpc backends leave the task
+identifier; eager mode records zero `before_task_publish` calls; worker-side
+setup/cleanup restores the ambient value; and the prefork sequence yields
+`["TASK-A", None, "TASK-C"]`, while suppressing `task_postrun` yields the
+expected stale `TASK-A`. `make check-fmt`, `make typecheck`, `make lint` and
+the full `make test` gates are run at the commit boundary.
 
 ## Interfaces and dependencies
 
