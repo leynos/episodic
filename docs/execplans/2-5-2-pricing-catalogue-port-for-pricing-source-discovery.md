@@ -468,6 +468,18 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   as `invalid_overage`, and deterministic cases cover a zero count with a
   sub-cent cost and the oracle's ordering.
 
+- Observation: CodeRabbit's first pre-merge pass found two warnings after
+  EP-M7: `docs/migration-0.2.0.md` still documented handwritten `sla4oai_plan`
+  cards and omitted the new optional settings and migration `20261218_000020`;
+  and discovery crossed network and background-task boundaries without tracing
+  or latency observations. Evidence: PR #439 CodeRabbit summary comment
+  7086087425. Impact: the migration guide now signposts the retired card form,
+  optional `PRICING_*` settings, Helm mount, and additive index;
+  `pricing_discovery_observation.py` adds bounded `pricing_discovery.fetch`,
+  `discover`, and `refresh_pass` operation observations (spans plus
+  `.latency_ms` metrics) and elapsed/category transition logs, wired through
+  `_build_pricing_runtime`.
+
 ## Decision log
 
 - D1. Decision: ship runtime OpenAPI `info.x-sla` discovery and SLA4OAI
@@ -795,16 +807,16 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
 
 Completed 2026-12-19. All seven milestones landed as vertical slices. The
 `PricingSnapshot` schema-version-1 canonical form and content hash are
-unchanged, `PricingCataloguePort.resolve` stays pure and synchronous, rate-card
-selection preserves its behaviour, the handwritten `sla4oai_plan` card form is
-retired with a pointed error, and no temporary Skylos exception was added.
-Runtime OpenAPI `info.x-sla` discovery and SLA4OAI ingestion now run in the
-supervised background refresher, archive rate cards at start-up, store
-deduplicated dated revisions under a subject advisory lock, and install an
-immutable catalogue view that `resolve` reads without I/O. The eleven
-behavioural scenarios pass against real loopback document servers, the real
-recorder, and py-pglite, and the earlier loopback end-to-end test passes over
-real sockets.
+unchanged, `PricingCataloguePort.resolve` stays async but pure and awaits no
+I/O, rate-card selection preserves its behaviour, the handwritten
+`sla4oai_plan` card form is retired with a pointed error, and no temporary
+Skylos exception was added. Runtime OpenAPI `info.x-sla` discovery and SLA4OAI
+ingestion now run in the supervised background refresher, archive rate cards at
+start-up, store deduplicated dated revisions under a subject advisory lock, and
+install an immutable catalogue view that `resolve` reads without I/O. The
+eleven behavioural scenarios pass against real loopback document servers, the
+real recorder, and py-pglite, and the earlier loopback end-to-end test passes
+over real sockets.
 
 Per-milestone outcomes (non-ExecPlan files, with net code lines; configuration
 and documentation are counted separately):
@@ -883,6 +895,17 @@ Lessons:
 - Check ADR numbers across all local remote refs before choosing one: ADR-0034
   was on `main`, and ADR-0035 was claimed on another open branch, so this item
   took ADR-0036.
+
+Post-implementation review on 2026-12-19 added the observability and migration
+documentation repairs requested by CodeRabbit's first pre-merge check. The
+discovery path now opens bounded `pricing_discovery.fetch`,
+`pricing_discovery.discover`, and `pricing_discovery.refresh_pass` spans and
+matching `.latency_ms` observations through the existing `OperationObservation`
+and `PricingDiscoveryObservation` helpers; transition logs include elapsed
+seconds and bounded category; and `docs/migration-0.2.0.md` covers the retired
+handwritten `sla4oai_plan` form, optional settings, Helm mount, and additive
+migration `20261218_000020`. `PricingCataloguePort.resolve` is async but pure
+and performs no I/O.
 
 ## Context and orientation
 

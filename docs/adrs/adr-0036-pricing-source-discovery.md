@@ -166,13 +166,21 @@ blocked pass. A candidate matching an older non-latest revision increments
 Observability uses the existing value-metrics port: pass heartbeats,
 `pricing_discovery_refresh_total{binding,outcome,category}`, last-success age,
 `pricing_discovery_revisions_created_total`, and
-`pricing_snapshot_archive_failures_total`. Logs are emitted on state
-transitions; staleness beyond `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` logs an
-error once per stale period. The staleness clock resets on restart, so
-operators alert on missing heartbeats and the cluster-wide absence of
-successful refreshes. A price change becomes visible in each process at its
-next successful attempt, at most about 1.2 times the refresh interval after
-publication; evaluators should announce changes ahead of that lag.
+`pricing_snapshot_archive_failures_total`. Operation observation crosses the
+new network and background-task boundaries: `pricing_discovery.fetch` spans
+each outbound OpenAPI or plans request, `pricing_discovery.discover` spans each
+binding attempt, and `pricing_discovery.refresh_pass` spans each pass. Each
+emits a matching `<span>.latency_ms` latency observation through
+`MetricsPort.observe_latency_ms`, with bounded attributes and labels limited to
+`operation`, `binding`, `outcome`, and `failure_category`; URIs, headers,
+credentials, and document bodies never enter spans or metrics. Logs are emitted
+on state transitions with elapsed seconds and bounded category; staleness beyond
+`PRICING_DISCOVERY_MAX_STALENESS_SECONDS` logs an error once per stale period.
+The staleness clock resets on restart, so operators alert on missing heartbeats
+and the cluster-wide absence of successful refreshes. A price change becomes
+visible in each process at its next successful attempt, at most about 1.2 times
+the refresh interval after publication; evaluators should announce changes
+ahead of that lag.
 
 The composition module `episodic/api/pricing_runtime.py` provides the runtime
 builder, startup hook, and shutdown hook. The startup hook launches and keeps a

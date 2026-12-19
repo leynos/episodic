@@ -46,9 +46,13 @@ class OperationObservation:
         ``cli.qa_evaluations.list``. The latency metric appends
         ``.latency_ms`` to it.
     labels : collections.abc.Mapping[str, str], optional
-        Bounded labels shared by the span and the latency observation, such as
-        the evaluator. Values must already be bounded; no payload, identifier,
-        or free text belongs here.
+        Bounded labels for the latency observation, such as the evaluator.
+        Values must already be bounded; no payload, identifier, or free text
+        belongs here.
+    span_attributes : collections.abc.Mapping[str, str], optional
+        Bounded attributes added to the span alongside ``operation``. Use this
+        only for values that are safe for the configured tracer; structured
+        logging still drops attributes outside its allow-list.
 
     Examples
     --------
@@ -64,6 +68,7 @@ class OperationObservation:
     clock: MonotonicClockPort
     span_name: str
     labels: cabc.Mapping[str, str] = dc.field(default_factory=dict)
+    span_attributes: cabc.Mapping[str, str] = dc.field(default_factory=dict)
     outcome: str = UNKNOWN_OUTCOME
     failure_category: str | None = None
     _started_at: float = dc.field(default=0.0, repr=False)
@@ -74,10 +79,15 @@ class OperationObservation:
         self._started_at = self.clock.monotonic_seconds()
         scope = self.tracer.start_span(
             self.span_name,
-            attributes={"operation": self.span_name},
+            attributes={"operation": self.span_name, **self.span_attributes},
         )
         self._span = scope.__enter__()
         return self
+
+    @property
+    def elapsed_seconds(self) -> float:
+        """Seconds elapsed since this operation entered."""
+        return self.clock.monotonic_seconds() - self._started_at
 
     def succeeded(self, outcome: str = "success") -> None:
         """Record that the operation completed with ``outcome``."""
@@ -113,7 +123,7 @@ class OperationObservation:
 
     def _observe_latency(self) -> None:
         """Emit one bounded latency observation for the operation."""
-        elapsed_ms = (self.clock.monotonic_seconds() - self._started_at) * 1000.0
+        elapsed_ms = self.elapsed_seconds * 1000.0
         labels = {**self.labels, "outcome": self.outcome}
         if self.failure_category is not None:
             labels["failure_category"] = self.failure_category

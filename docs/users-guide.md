@@ -1333,7 +1333,22 @@ watch the metrics and logs that discovery emits:
   archived.
 - Error logs for `stale` beyond the configured staleness limit, `refused`
   transitions, `churn breaker` blocks, and crashed passes, in addition to the
-  warning emitted when a binding becomes stale.
+  warning emitted when a binding becomes stale. Transition logs for fresh,
+  stale, and refused outcomes include the elapsed seconds and bounded category
+  for that binding attempt.
+
+Discovery also emits operation traces and latency observations through the
+configured observability ports. Each serialized pass opens a
+`pricing_discovery.refresh_pass` span; each binding attempt opens a
+`pricing_discovery.discover` span; and each outbound OpenAPI or plans request
+opens a `pricing_discovery.fetch` span. Span attributes and latency labels use
+only the fixed operation name, the configured binding name where applicable,
+and the bounded `outcome` or `failure_category`. They never include URIs,
+headers, credentials, or document bodies. The matching latency observations are
+`pricing_discovery.refresh_pass.latency_ms`,
+`pricing_discovery.discover.latency_ms`, and
+`pricing_discovery.fetch.latency_ms`, each labelled with `outcome` and, where
+applicable, `binding` and `failure_category`.
 
 Most deployments mount a bindings file as read-only configuration. The Helm
 chart runs the container with `readOnlyRootFilesystem: true`, so declare a
