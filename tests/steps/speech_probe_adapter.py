@@ -17,6 +17,7 @@ from tests.steps.speech_probe_support import (
     malformed_body_error,
     probe_outbound_payload,
     status_error,
+    transport_error,
     unsupported_resume_error,
 )
 
@@ -74,17 +75,37 @@ class ProbeSpeechAdapter:
         """Exchange *request* with the provider and return an unchecked outcome."""
         submission = speech_submission(request)
         self._provider_calls += 1
-        response = await self._post(request)
         call = ProbeCall(submission=submission, route=self._route)
+        response = await self._post_or_raise(request, call)
+        data = self._decoded_response(response, call)
+        return await execute_probe_success(self._store, call, data)
+
+    async def _post_or_raise(
+        self, request: SpeechRequest, call: ProbeCall
+    ) -> httpx.Response:
+        """Send the request and map transport or status failures."""
+        try:
+            response = await self._post(request)
+        except httpx.HTTPError as exc:
+            is_timeout = isinstance(exc, httpx.TimeoutException)
+            raise transport_error(call, is_timeout=is_timeout) from exc
         if response.status_code != httpx.codes.OK:
             raise status_error(call, response.status_code)
+        return response
+
+    def _decoded_response(
+        self,
+        response: httpx.Response,
+        call: ProbeCall,
+    ) -> dict[str, object]:
+        """Decode a provider JSON object or raise a malformed-body error."""
         try:
             data = response.json()
         except ValueError as exc:
             raise malformed_body_error(call) from exc
         if not isinstance(data, dict):
             raise malformed_body_error(call)
-        return await execute_probe_success(self._store, call, data)
+        return data
 
     async def resume(self, pending: SpeechPending) -> SpeechOutcome:
         """Refuse queued resumption, which the probe adapter does not support."""
