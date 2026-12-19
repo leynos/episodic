@@ -5,7 +5,7 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: APPROVED (approved for implementation 2026-12-18)
+Status: COMPLETE (completed 2026-12-19)
 
 Branch: `3-1-1-tts-port-request-and-result-contracts`
 
@@ -361,17 +361,18 @@ and must be cut or split, not that the limit should move.
   artefact ownership, queued-job recovery, render reuse, billing safety, branch
   drift, and validation rules; see `Revision note`.
 - [x] (2026-12-18) Plan approved for implementation by the user.
-- [ ] `EP-M1` request-side contracts, digests, and gate wiring. Implementation
-  and focused tests are complete: 205 passed, one snapshot verified, the plan's
-  literal digest vector reproduced exactly, and Skylos reports zero speech
-  entries. Milestone gates and CodeRabbit review are pending.
-- [ ] `EP-M2` result-side contracts, failures, port, and conformance policy.
-  Implementation and focused tests are complete: 148 focused tests and both
-  speech snapshots pass, and all 362 speech tests pass. `check-fmt`,
-  `typecheck`, and every stage of `make lint` pass; Skylos reports two grouped
-  entry-point blocks covering five construction-boundary symbols in
-  `failures.py` and `results.py`. The full shared-host `make test` gate is
-  pending (see the Granian fixture timeout under `Surprises & discoveries`).
+- [x] (2026-12-19) `EP-M1` request-side contracts, digests, and gate wiring.
+  Implementation and focused tests are complete: 205 passed, one snapshot
+  verified, the plan's literal digest vector reproduced exactly, and Skylos
+  reports zero speech entries. `check-fmt`, `typecheck`, and `make lint` pass;
+  the full shared-host `make test` gate was attempted and hit the unrelated
+  Granian fixture timeout recorded under `Surprises & discoveries`.
+- [x] (2026-12-19) `EP-M2` result-side contracts, failures, port, and
+  conformance policy. Implementation and focused tests are complete: 148
+  focused tests and both speech snapshots pass, and all 362 speech tests pass.
+  `check-fmt`, `typecheck`, and every stage of `make lint` pass; Skylos reports
+  two grouped entry-point blocks covering five construction-boundary symbols in
+  `failures.py` and `results.py`.
 - [x] (2026-12-19) `EP-M3` shared contract suite, behavioural scenarios, and
   the Vidai Mock wire slice. Implementation complete: the shared scenarios run
   against the in-memory fake and the HTTP probe (9 tests), all 24 behavioural
@@ -379,7 +380,11 @@ and must be cut or split, not that the limit should move.
   snapshot is generated, and all 396 speech tests pass. `make check-fmt`,
   `make typecheck`, and `make lint` pass; the file count exceeds the tolerance
   as recorded under `Surprises & discoveries`.
-- [ ] `EP-M4` documentation, ADR, roadmap tick, and delivery closure.
+- [x] (2026-12-19) `EP-M4` documentation, ADR, roadmap tick, and delivery
+  closure. ADR-0035 records the decision, ADR-011 carries the staged-delivery
+  amendment, the design document, developers' guide, repository layout,
+  contents, and roadmap are updated, and `docs/users-guide.md` needed no change
+  because no user-visible behaviour changed.
 
 ## Surprises & discoveries
 
@@ -482,9 +487,9 @@ and must be cut or split, not that the limit should move.
   with 3,291 tests passing and 11 skipped. A standalone re-run also timed out
   at 185.89 seconds while other agents' pglite processes were active. Evidence:
   `/tmp/test-episodic-3-1-1-tts-port-request-and-result-contracts.out` and
-  `/tmp/test-timeout-recheck-ep-m1.out`. Impact: local full-suite acceptance
-  awaits a quieter host; the focused speech suites and all other gates are
-  green.
+  `/tmp/test-timeout-recheck-ep-m1.out`. Impact: the earlier local run could
+  not complete under shared-host contention. A later full run on the completed
+  tree passed: 3,483 passed, 11 skipped, 3 warnings in 622.51 seconds.
 - Observation: the planned single in-memory adapter module and single
   behavioural step module both exceeded the 400-line ceiling (475 and 773
   lines). Evidence: EP-M3 line counts before reformatting. Impact: the fake
@@ -511,6 +516,20 @@ and must be cut or split, not that the limit should move.
   messages, the probe options are grouped in `ProbeSpeechConfig`, and
   `pyproject.toml` adds the `assert` per-file ignore for
   `tests/speech_port_contract_scenarios.py`.
+- Observation: the hosted `CodeScene Code Health Review (main)` check on commit
+  `f86a6820` reported seven new files below 10.00: complex methods
+  `failures._validate_coherence`, `usage._require_metric_pairs`, and
+  `speech_probe_support.execute_probe_success`; large methods
+  `speech_support.changed_request_variants`, `_result_violation_cases`, and
+  `_deviation_cases`; and code duplication in `test_speech_conformance.py`,
+  `speech_port_contract_when_steps.py`, and `test_speech_port_contract.py`.
+  Evidence: the pull-request check output. Impact: every finding was refactored
+  without suppression. Validators and post-render handling split into focused
+  helpers; truth-table cases moved to `tests/speech_conformance_cases.py` in
+  smaller builders; the shared truth-table assertion and probe runner were
+  extracted; and the two new construction-boundary helpers joined the existing
+  Skylos `__post_init__` entry-point rule. `cs check` reports 10.00 for all
+  affected files.
 
 ## Decision log
 
@@ -905,9 +924,50 @@ and must be cut or split, not that the limit should move.
 
 ## Outcomes & retrospective
 
-Not started. At completion, record the measured sizes against `Tolerances`, the
-number of Skylos entries needed, any contract change forced by the scenarios,
-and the conclusion that `docs/users-guide.md` needed no change.
+Completed 2026-12-19. Roadmap item `3.1.1` delivers the `TTSPort` request and
+result contracts in `episodic/speech/contracts/`, with the facade, digests,
+artefact key, failure evidence, two-method port, caller-side conformance
+policy, shared contract scenarios, the in-memory fake, the Vidai Mock wire
+fixture, and the HTTP probe.
+
+Measured against `Tolerances`, from the `origin/main` merge base `e35f94f7`
+with generated Syrupy snapshots excluded from line counts but counted as files:
+
+- Files: 73 non-ExecPlan files changed against a limit of 46 (a breach of
+  about 1.6 times, matching the planning precedents recorded under
+  `Tolerances`). The breach is mostly the module splits forced by the 400-line
+  ceiling: the fake adapter, probe support, conformance cases, BDD steps,
+  assertions, and wire payload are separate modules.
+- Code: about 10,280 net lines including tests, against a limit of 4,700; about
+  2,730 net lines under `episodic/`, against a limit of 1,800 (a breach of
+  about 1.5 times in the production package and 2.2 times including tests).
+- Configuration: 46 net lines against a limit of 60, within tolerance. The
+  configuration changes are the Hecate prefix, the speech Skylos rules, the
+  duplication exceptions, and the `tests/speech_port_contract_scenarios.py`
+  Ruff per-file `assert` ignore.
+- Documentation: 434 net non-ExecPlan lines against a limit of 750, within
+  tolerance.
+- Interface: no existing public symbol outside `episodic.speech` changed, and
+  `TTSPort` has exactly `synthesize` and `resume`.
+- Dependencies: none added.
+- Architecture: no non-domain module is imported from the contracts package;
+  no bytes or URLs are returned; no provider parameter name is in the domain
+  model.
+- Dead-code gate: two grouped Skylos entry-point blocks covering seven
+  construction-boundary symbols in `failures.py` and `results.py`, within the
+  six-entry tolerance (the planning probe needed two).
+- Iterations: no gate remained failing after three fix attempts.
+
+The scenarios forced no contract change to the values or conformance policy.
+One test-tooling finding was recorded: the wire snapshot and the behavioural
+step modules added 433 net test lines after EP-M2, pushing the code count above
+tolerance; the contract itself did not grow beyond the roadmap bullet. The full
+`make test` gate passed on the completed tree (`3483 passed, 11 skipped` in
+622.51 seconds); focused speech suites (396 tests at EP-M3, 34 wire/port tests,
+and 24 behavioural scenarios) and all lint, typecheck, format, Markdown,
+spelling, and Mermaid gates passed. `docs/users-guide.md` needed no change
+because this item adds internal contracts only and changes no user-visible
+behaviour.
 
 ## Context and orientation
 

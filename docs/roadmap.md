@@ -460,7 +460,7 @@ engine. Completion answers whether the audio graph can express the behaviours
 needed by Inworld, Chatterbox, ElevenLabs v3, and future engines without
 leaking provider parameter names into the domain model.
 
-- [ ] 3.1.1. Define the `TTSPort` request and result contracts.
+- [x] 3.1.1. Define the `TTSPort` request and result contracts.
   - Represent TEI-derived episode, segment, speaker-turn, and text revision
     identifiers.
   - Include voice references, language hints, output preferences, execution
@@ -495,6 +495,12 @@ leaking provider parameter names into the domain model.
     profiles, and consented reference-audio clips.
   - Map personas to provider-specific identifiers only inside adapters.
   - Support per-speaker voice assignment and voice-preview reuse.
+  - Define speech variation controls (stability, expressiveness, randomness,
+    guidance, speed, and seed) on the voice persona, with integer values so
+    the canonical JSON digest encoder can represent them.
+  - Require managed voice profiles to use immutable, numbered revisions so a
+    changed profile or clip changes the speech render key; a provider voice
+    with no immutable model revision is reported as not pinned for reuse.
   - See
     [Speech synthesis contracts](episodic-podcast-generation-system-design.md#speech-synthesis-contracts).
 
