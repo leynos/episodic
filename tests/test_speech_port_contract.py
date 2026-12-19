@@ -148,6 +148,22 @@ async def _close_clients(clients: list[httpx.AsyncClient]) -> None:
         await client.aclose()
 
 
+async def _run_probe_scenario(
+    base_url: str,
+    store: FilesystemObjectStore,
+    scenario: cabc.Callable[
+        [scenarios.AdapterFactory, FilesystemObjectStore],
+        cabc.Awaitable[None],
+    ],
+) -> None:
+    """Run a shared scenario against the probe and close its clients."""
+    clients: list[httpx.AsyncClient] = []
+    try:
+        await scenario(_probe_factory(base_url, store, clients), store)
+    finally:
+        await _close_clients(clients)
+
+
 @pytest.mark.asyncio
 async def test_probe_adapter_fits_the_port(
     speech_vidaimock: str,
@@ -172,14 +188,11 @@ async def test_probe_blocking_render_conforms(
 ) -> None:
     """The HTTP probe stores audio and conforms across the wire."""
     store = FilesystemObjectStore(tmp_path / "objects")
-    clients: list[httpx.AsyncClient] = []
-    try:
-        await scenarios.blocking_render_conforms(
-            _probe_factory(speech_vidaimock, store, clients),
-            store,
-        )
-    finally:
-        await _close_clients(clients)
+    await _run_probe_scenario(
+        speech_vidaimock,
+        store,
+        scenarios.blocking_render_conforms,
+    )
 
 
 @pytest.mark.asyncio
@@ -189,11 +202,8 @@ async def test_probe_post_render_fault_keeps_evidence(
 ) -> None:
     """A zero-length provider render fails post-render keeping evidence."""
     store = FilesystemObjectStore(tmp_path / "objects")
-    clients: list[httpx.AsyncClient] = []
-    try:
-        await scenarios.post_render_fault_keeps_evidence(
-            _probe_factory(speech_vidaimock, store, clients),
-            store,
-        )
-    finally:
-        await _close_clients(clients)
+    await _run_probe_scenario(
+        speech_vidaimock,
+        store,
+        scenarios.post_render_fault_keeps_evidence,
+    )

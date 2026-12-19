@@ -7,7 +7,7 @@ from episodic.speech.contracts import (
     SpeechDeviation,
     SpeechSubmission,
 )
-from tests import test_speech_conformance as conformance_tests
+from tests import speech_conformance_cases as conformance_cases
 
 _RULES: dict[str, tuple[tuple[str, str], ...]] = {
     "source": (("identity", "REQUEST_FINGERPRINT_MISMATCH"),),
@@ -74,11 +74,11 @@ def test_rule_table_covers_every_submission_field() -> None:
 
 def test_every_named_rule_code_is_triggered_by_a_truth_table_row() -> None:
     """Every rule code named by the table is exercised by the policy tests."""
-    violation_cases = conformance_tests._violation_cases()
+    violation_cases = conformance_cases.violation_cases()
     violation_codes = {expected for expected, *_rest in violation_cases}
     deviation_codes = {
         expected
-        for expected, _submission, _result in conformance_tests._deviation_cases()
+        for expected, _submission, _result in conformance_cases.deviation_cases()
     }
     triggered = violation_codes | deviation_codes
     known = {code.name: code for code in (*SpeechContractViolation, *SpeechDeviation)}

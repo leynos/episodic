@@ -144,25 +144,33 @@ def _validate_fields(failure: SpeechFailure) -> None:
 
 def _validate_coherence(failure: SpeechFailure) -> None:
     """Reject failures that contradict their billing state or handle."""
+    _reject_post_render_unbilled(failure)
+    if failure.billing_state is SpeechBillingState.NOT_BILLED:
+        _reject_unbilled_evidence(failure)
+    _validate_pending_owner(failure)
+
+
+def _reject_post_render_unbilled(failure: SpeechFailure) -> None:
+    """Reject a post-render failure that claims it was not billed."""
     if (
         failure.category is SpeechFailureCategory.POST_RENDER
         and failure.billing_state is SpeechBillingState.NOT_BILLED
     ):
         msg = "billing_state must not be not_billed for a post_render failure."
         raise ValueError(msg)
-    if failure.billing_state is SpeechBillingState.NOT_BILLED:
-        _reject_unbilled_evidence(failure)
-    if failure.pending is not None:
-        submission = failure.pending.submission
-        if (
-            submission.idempotency_key != failure.idempotency_key
-            or submission.attempt != failure.attempt
-        ):
-            msg = (
-                "pending.submission must carry the failure's idempotency_key "
-                "and attempt."
-            )
-            raise ValueError(msg)
+
+
+def _validate_pending_owner(failure: SpeechFailure) -> None:
+    """Require a pending handle to echo the failure's key and attempt."""
+    if failure.pending is None:
+        return
+    submission = failure.pending.submission
+    if (
+        submission.idempotency_key != failure.idempotency_key
+        or submission.attempt != failure.attempt
+    ):
+        msg = "pending.submission must carry the failure's idempotency_key and attempt."
+        raise ValueError(msg)
 
 
 def _reject_unbilled_evidence(failure: SpeechFailure) -> None:
