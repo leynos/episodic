@@ -281,7 +281,7 @@ async def test_sql_claim_races_and_lease_recovery_preserve_one_terminal_path(
         assert persisted.error_category == "launcher.lease_expired", persisted
         assert events[0].payload == {
             "error_category": "launcher.lease_expired",
-            "error_message": "Generation lease expired; failed manually.",
+            "error_message": "Generation lease expired before the run finished.",
         }, events
     else:
         assert persisted.status is GenerationRunStatus.RUNNING, persisted.status
