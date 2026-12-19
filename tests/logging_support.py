@@ -2,12 +2,12 @@
 
 import typing as typ
 
-import pytest
-
 from episodic import logging as episodic_logging
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    import pytest
 
 CORRELATION_FIELD = "request_correlation_id"
 CORRELATION_ID = "0195f1d2-3c4b-7a8d-9e0f-112233445566"

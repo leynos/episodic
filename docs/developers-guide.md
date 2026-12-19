@@ -4265,13 +4265,16 @@ Two private Protocol types define the backend logger surface wrapped by
   `level` accepts an `int | LogLevel` value.
 
 `episodic/_logging_types.py` also owns the public `LogLevel` enum, the private
-wrapper configuration and signature predicate used by the port's DEBUG
-compatibility fallback, and the `_NamedLoggerRegistry` behind `_named_loggers`.
-`get_logger` registers each port-owned backend logger with the registry;
-`configure_logging` applies the normalized level to every registered logger,
-and a logger registered after configuration receives the stored level.
-Duplicate registrations are ignored. These internals exist only for backend
-dispatch and are not a second logging API.
+wrapper configuration, signature predicate, and dispatch helpers used by the
+port's DEBUG compatibility fallback and structured-event path, and the
+`_NamedLoggerRegistry` behind `_named_loggers`. `episodic/logging.py` supplies
+the resolved level name to those helpers, so `episodic/_logging_types.py` keeps
+no dependency on the stdlib `logging` module. `get_logger` registers each
+port-owned backend logger with the registry; `configure_logging` applies the
+normalized level to every registered logger, and a logger registered after
+configuration receives the stored level. Duplicate registrations are ignored.
+These internals exist only for backend dispatch and are not a second logging
+API.
 
 In every signature, the message (and `level` plus message for `log`) are
 positional-only before `/`, and `exc_info` and `stack_info` are keyword-only

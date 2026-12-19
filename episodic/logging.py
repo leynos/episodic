@@ -29,14 +29,16 @@ from episodic._logging_types import (
     _append_extra_fields,
     _BackendLogKwargs,
     _call_exception_with_extra,
-    _call_generic_log,
     _context_fields,
-    _DispatchContext,
+    _ConvenienceDispatch,
+    _dispatch_convenience,
+    _emit_structured_exception,
+    _EventFields,
     _format_message,
     _LogCall,
     _LogWrapperConfig,
     _named_loggers,
-    _retry_after_type_error,
+    _split_event_fields,
     _SupportsConvenienceLog,
     _SupportsLogMethod,
 )
@@ -174,31 +176,16 @@ def _emit(
             return
         message = _append_extra_fields(message, extra)
         kwargs.pop("extra")
-    try:
-        method = getattr(backend, convenience_method)
-    except AttributeError:
-        typ.cast("typ.Any", backend).log(log_call.level, message, **kwargs)
-        return
-    try:
-        method(message, **kwargs)
-    except TypeError:
-        retry_plan = _retry_after_type_error(
-            _DispatchContext(
-                backend,
-                method,
-                log_call.level,
-                str(logging.getLevelName(log_call.level)),
-                message,
-                log_call.exc_info,
-                extra,
-                kwargs,
-            )
+    _dispatch_convenience(
+        _ConvenienceDispatch(
+            backend,
+            log_call,
+            str(logging.getLevelName(log_call.level)),
+            message,
+            extra,
+            kwargs,
         )
-        if retry_plan is None:
-            raise
-    else:
-        return
-    _call_generic_log(backend, retry_plan.level, message, retry_plan.kwargs)
+    )
 
 
 def _make_log_wrapper(
@@ -361,20 +348,31 @@ def log_event(level: str, message: str, **fields: object) -> None:
     # Logger message: {"event": "generation.started", "workflow_id": "workflow-42"}
     """
     log_method = getattr(_event_log, level)
-    allowed_kwargs = {
-        key: value for key, value in fields.items() if key in {"exc_info", "stack_info"}
-    }
-    extra_fields = {
-        key: value for key, value in fields.items() if key not in allowed_kwargs
-    }
-    extra = _context_fields.current()
+    event_fields = _split_event_fields(fields)
+    _emit_structured_event(log_method, level, message, event_fields)
+
+
+def _emit_structured_event(
+    log_method: cabc.Callable[..., None],
+    level: str,
+    message: str,
+    event_fields: _EventFields,
+) -> None:
+    """Dispatch one structured event with ambient fields where available."""
+    allowed_kwargs = event_fields.allowed_kwargs
+    extra_fields = event_fields.extra_fields
     rendered = format_log_event(message, **extra_fields) if extra_fields else message
-    if extra is not None and level == "exception":
-        if _call_exception_with_extra(_event_log, rendered, allowed_kwargs, extra):
-            return
-        rendered = _append_extra_fields(rendered, extra)
-    elif extra is not None:
-        allowed_kwargs["extra"] = extra
+    extra = _context_fields.current()
+    if extra is not None:
+        if level == "exception":
+            fallback = _emit_structured_exception(
+                _event_log, rendered, allowed_kwargs, extra
+            )
+            if fallback is None:
+                return
+            rendered = fallback
+        else:
+            allowed_kwargs["extra"] = extra
     if extra_fields:
         log_method(rendered, **allowed_kwargs)
         return

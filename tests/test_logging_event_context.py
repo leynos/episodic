@@ -1,6 +1,6 @@
 """Tests for structured event logging with request-correlation context."""
 
-import collections.abc as cabc
+import typing as typ
 
 import pytest
 
@@ -11,6 +11,9 @@ from tests.logging_support import (
     RecordingLogger,
     install_context_fields,
 )
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 
 def _use_event_backend(monkeypatch: pytest.MonkeyPatch) -> RecordingLogger:
@@ -109,45 +112,35 @@ def test_log_event_omits_extra_when_provider_has_no_fields(
     )
 
 
-def test_log_event_exception_with_fields_uses_generic_log(
+@pytest.mark.parametrize(
+    ("fields", "expected_message"),
+    [
+        pytest.param(
+            {"workflow_id": "w-1"},
+            '{"event": "generation.failed", "workflow_id": "w-1"}',
+            id="with-fields",
+        ),
+        pytest.param({}, "generation.failed", id="without-fields"),
+    ],
+)
+def test_log_event_exception_with_provider_uses_generic_log(
     monkeypatch: pytest.MonkeyPatch,
+    fields: dict[str, object],
+    expected_message: str,
 ) -> None:
-    """Exception events with fields bypass the strict exception wrapper."""
+    """Exception events with correlation context bypass the strict wrapper."""
     install_context_fields(
         monkeypatch,
         lambda: {CORRELATION_FIELD: CORRELATION_ID},
     )
     backend = _use_event_backend(monkeypatch)
 
-    episodic_logging.log_event("exception", "generation.failed", workflow_id="w-1")
+    episodic_logging.log_event("exception", "generation.failed", **fields)
 
     assert len(backend.calls) == 1, "log_event must emit one record"
     method, message, kwargs = backend.calls[0]
     assert method == "log", "exception events must use the generic log entry point"
-    assert kwargs.get("level") == "ERROR", "generic log must keep ERROR level"
-    assert kwargs.get("exc_info") is True, "the active exception must be captured"
-    assert kwargs.get("extra") == {CORRELATION_FIELD: CORRELATION_ID}, (
-        "the provider mapping must be forwarded as extra"
-    )
-    assert '"workflow_id": "w-1"' in message, "event fields must stay in the message"
-
-
-def test_log_event_exception_without_fields_uses_generic_log(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Plain exception events with an active identifier also use generic log."""
-    install_context_fields(
-        monkeypatch,
-        lambda: {CORRELATION_FIELD: CORRELATION_ID},
-    )
-    backend = _use_event_backend(monkeypatch)
-
-    episodic_logging.log_event("exception", "generation.failed")
-
-    assert len(backend.calls) == 1, "log_event must emit one record"
-    method, message, kwargs = backend.calls[0]
-    assert method == "log", "exception events must use the generic log entry point"
-    assert message == "generation.failed", "the plain event name must be preserved"
+    assert message == expected_message, "the event message must be preserved"
     assert kwargs.get("level") == "ERROR", "generic log must keep ERROR level"
     assert kwargs.get("exc_info") is True, "the active exception must be captured"
     assert kwargs.get("extra") == {CORRELATION_FIELD: CORRELATION_ID}, (

@@ -294,6 +294,79 @@ def _retry_after_type_error(context: _DispatchContext) -> _RetryPlan | None:
     )
 
 
+class _EventFields(typ.NamedTuple):
+    """Backend keywords and serialized payload fields split from either source."""
+
+    allowed_kwargs: dict[str, object]
+    extra_fields: dict[str, object]
+
+
+def _split_event_fields(fields: cabc.Mapping[str, object]) -> _EventFields:
+    """Split event fields into backend keywords and serialized payload fields."""
+    allowed_kwargs = {
+        key: value for key, value in fields.items() if key in {"exc_info", "stack_info"}
+    }
+    extra_fields = {
+        key: value for key, value in fields.items() if key not in allowed_kwargs
+    }
+    return _EventFields(allowed_kwargs, extra_fields)
+
+
+def _emit_structured_exception(
+    backend: object,
+    message: str,
+    allowed_kwargs: dict[str, object],
+    extra: cabc.Mapping[str, object],
+) -> str | None:
+    """Emit an exception via generic ``log`` or return the inlined message."""
+    if _call_exception_with_extra(backend, message, allowed_kwargs, extra):
+        return None
+    return _append_extra_fields(message, extra)
+
+
+class _ConvenienceDispatch(typ.NamedTuple):
+    """Prepared state for one convenience-method emission and its fallback."""
+
+    backend: object
+    log_call: _LogCall
+    level_name: str
+    message: str
+    extra: cabc.Mapping[str, object] | None
+    kwargs: _BackendLogKwargs
+
+
+def _dispatch_convenience(dispatch: _ConvenienceDispatch) -> None:
+    """Call one convenience method, falling back to generic ``log`` on mismatch."""
+    backend = dispatch.backend
+    try:
+        method = getattr(backend, dispatch.log_call.convenience_method)
+    except AttributeError:
+        typ.cast("typ.Any", backend).log(
+            dispatch.log_call.level, dispatch.message, **dispatch.kwargs
+        )
+        return
+    try:
+        method(dispatch.message, **dispatch.kwargs)
+    except TypeError:
+        retry_plan = _retry_after_type_error(
+            _DispatchContext(
+                backend,
+                method,
+                dispatch.log_call.level,
+                dispatch.level_name,
+                dispatch.message,
+                dispatch.log_call.exc_info,
+                dispatch.extra,
+                dispatch.kwargs,
+            )
+        )
+        if retry_plan is None:
+            raise
+    else:
+        return
+    _call_generic_log(backend, retry_plan.level, dispatch.message, retry_plan.kwargs)
+
+
 class _ContextFieldsRegistry:
     """Hold the process-wide provider of ambient structured log fields."""
 
