@@ -267,6 +267,47 @@ async def test_revisions_refuse_a_tampered_row(
 
 
 @pytest.mark.asyncio
+async def test_count_recent_counts_only_effective_discovered_revisions_after_since(
+    session_factory: SessionFactory,
+) -> None:
+    """Churn counts discovered revisions whose effective instant is after since."""
+    ledger = SqlAlchemyPricingRevisionLedger(session_factory)
+    since = dt.datetime(2026, 6, 2, tzinfo=dt.UTC)
+    undated = _discovered_snapshot(amount_minor=1)
+    before = _discovered_snapshot(
+        amount_minor=2,
+        effective_from=dt.datetime(2026, 6, 1, tzinfo=dt.UTC),
+    )
+    at_since = _discovered_snapshot(
+        amount_minor=3,
+        effective_from=since,
+    )
+    after = _discovered_snapshot(
+        amount_minor=4,
+        effective_from=dt.datetime(2026, 6, 3, tzinfo=dt.UTC),
+    )
+    legacy = _discovered_snapshot(
+        amount_minor=5,
+        effective_from=dt.datetime(2026, 6, 4, tzinfo=dt.UTC),
+        source_metadata={"plan_name": "legacy-handwritten"},
+    )
+    for snapshot in (undated, before, at_since, after):
+        await ledger.archive(snapshot)
+    await ledger.archive(_rate_card_snapshot(_SUBJECT))
+    await _seed(
+        session_factory,
+        snapshot=legacy,
+        recorded_at=dt.datetime(2026, 6, 4, tzinfo=dt.UTC),
+    )
+
+    count = await ledger.count_recent(_SUBJECT, since)
+
+    assert count == 1, (
+        "only discovered revisions effective strictly after since may count"
+    )
+
+
+@pytest.mark.asyncio
 async def test_archive_is_idempotent_and_returns_the_outcome(
     session_factory: SessionFactory,
 ) -> None:

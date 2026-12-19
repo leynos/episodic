@@ -102,11 +102,11 @@ def _subject_lock_key(subject: PricingSubject) -> int:
     return int.from_bytes(digest[:8], "big", signed=True)
 
 
-def _subject_revisions_statement(
+def _subject_revision_filters(
     subject: PricingSubject,
-) -> sa.Select[tuple[PricingSnapshotRecord]]:
-    """Select a subject's discovered revisions, excluding rate cards and legacy rows."""
-    return sa.select(PricingSnapshotRecord).where(
+) -> tuple[sa.ColumnElement[bool], ...]:
+    """Return SQL predicates selecting a subject's discovered revisions."""
+    return (
         PricingSnapshotRecord.service_kind == str(subject.service_kind),
         PricingSnapshotRecord.provider_name == subject.provider_name,
         PricingSnapshotRecord.model == subject.model,
@@ -117,6 +117,13 @@ def _subject_revisions_statement(
             PricingSnapshotRecord.source_metadata[_OPENAPI_URI_KEY].is_not(None),
         ),
     )
+
+
+def _subject_revisions_statement(
+    subject: PricingSubject,
+) -> sa.Select[tuple[PricingSnapshotRecord]]:
+    """Select a subject's discovered revisions, excluding rate cards and legacy rows."""
+    return sa.select(PricingSnapshotRecord).where(*_subject_revision_filters(subject))
 
 
 class _SqlAlchemySubjectRevisions:
@@ -326,6 +333,44 @@ class SqlAlchemyPricingRevisionLedger:
                 verify=self._verified_snapshot,
                 record=self._record_in_session,
             )
+
+    async def count_recent(
+        self,
+        subject: PricingSubject,
+        since: dt.datetime,
+    ) -> int:
+        """Count discovered revisions effective after *since*.
+
+        Parameters
+        ----------
+        subject : PricingSubject
+            Priced subject whose revisions are counted.
+        since : datetime.datetime
+            Exclusive lower bound on ``effective_from``.
+
+        Returns
+        -------
+        int
+            Number of discovered revisions whose effective instant is after
+            *since*. The undated first revision is not counted.
+
+        Raises
+        ------
+        PricingLedgerUnavailableError
+            If the database cannot be reached or a lock or statement timeout
+            cancels the read.
+        """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _transaction.
+        statement = (
+            sa
+            .select(sa.func.count())
+            .select_from(PricingSnapshotRecord)
+            .where(
+                *_subject_revision_filters(subject),
+                PricingSnapshotRecord.effective_from > since,
+            )
+        )
+        async with self._transaction() as session:
+            return int((await session.execute(statement)).scalar_one())
 
     async def archive(self, snapshot: PricingSnapshot) -> SnapshotEnsureOutcome:
         """Ensure one snapshot is stored in its own transaction.

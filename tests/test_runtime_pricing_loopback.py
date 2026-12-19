@@ -20,6 +20,7 @@ from episodic.cost.storage.pricing_revision_ledger import (
 )
 from episodic.generation import GenerationSourceLimits
 from episodic.observability import NoopTracer
+from tests.cost_pricing_refresher_support import force_refresher_due
 from tests.generation_run_launcher_observation_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
@@ -219,6 +220,8 @@ async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(  
             NoopTracer(),
             autostart=False,
         )
+        force_refresher_due(runtime.refresher)
+        await runtime.refresher.run_pass()
         await restarted.refresher.run_pass()
         async with session_factory() as session:
             count_after = await session.scalar(
@@ -228,6 +231,7 @@ async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(  
 
         changed = fixture_bytes.replace(b"cost: 0.01", b"cost: 0.02")
         server.routes.update(_routes(changed))
+        force_refresher_due(restarted.refresher)
         await restarted.refresher.run_pass()
         ledger = SqlAlchemyPricingRevisionLedger(session_factory)
         revisions = await ledger.revisions(_SUBJECT)
@@ -285,6 +289,7 @@ async def test_loopback_transient_and_permanent_failures_update_state(  # ruff: 
         stored = await runtime.catalogue.resolve(_SUBJECT)
 
         server.routes["/docs/openapi.json"] = (503, "text/plain", b"unavailable")
+        force_refresher_due(runtime.refresher)
         await runtime.refresher.run_pass()
         assert await runtime.catalogue.resolve(_SUBJECT) is stored, (
             "a transient failure must keep serving the stored revision"
@@ -311,7 +316,9 @@ async def test_loopback_transient_and_permanent_failures_update_state(  # ruff: 
             custom_plans,
         )
         before_refusal = dt.datetime.now(dt.UTC)
-        await runtime.refresher.run_pass()
+        for _ in range(3):
+            force_refresher_due(runtime.refresher)
+            await runtime.refresher.run_pass()
         with pytest.raises(PricingDiscoveryRefusedError) as exc_info:
             await runtime.catalogue.resolve(
                 _SUBJECT,

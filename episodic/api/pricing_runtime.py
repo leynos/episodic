@@ -61,7 +61,7 @@ class PricingDiscoverySettings:
     bindings_file : pathlib.Path or None
         Optional evaluator bindings YAML file.
     refresh_interval_seconds : int
-        Fixed delay between successful refreshes.
+        Nominal delay between successful refreshes.
     timeout_seconds : int
         Deadline covering one binding's fetch chain.
     max_staleness_seconds : int
@@ -240,6 +240,8 @@ def _build_pricing_runtime(  # ruff: ignore[too-many-arguments, too-many-locals]
         policy=RefreshPolicy(
             refresh_interval_seconds=settings.refresh_interval_seconds,
             discovery_timeout_seconds=settings.timeout_seconds,
+            max_staleness_seconds=settings.max_staleness_seconds,
+            max_revisions_per_day=settings.max_revisions_per_day,
         ),
         metrics=metrics,
         clock=lambda: dt.datetime.now(dt.UTC),

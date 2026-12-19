@@ -106,6 +106,32 @@ def test_invalid_settings_name_the_setting(
     assert fragment in str(exc_info.value), f"error must mention {fragment!r}"
 
 
+def test_runtime_policy_wires_operational_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Runtime settings must reach RefreshPolicy including operational limits."""
+    monkeypatch.delenv("PRICING_EVALUATOR_BINDINGS", raising=False)
+    monkeypatch.setenv("PRICING_DISCOVERY_REFRESH_SECONDS", "600")
+    monkeypatch.setenv("PRICING_DISCOVERY_TIMEOUT_SECONDS", "20")
+    monkeypatch.setenv("PRICING_DISCOVERY_MAX_STALENESS_SECONDS", "1200")
+    monkeypatch.setenv("PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY", "3")
+
+    runtime = _build_pricing_runtime(
+        _config(tmp_path),
+        _unexpected_session_factory,
+        NoopValueMetrics(),
+        NoopTracer(),
+        autostart=False,
+    )
+
+    policy = runtime.refresher._policy
+    assert policy.refresh_interval_seconds == 600, "refresh setting must be wired"
+    assert policy.discovery_timeout_seconds == 20, "timeout setting must be wired"
+    assert policy.max_staleness_seconds == 1200, "staleness setting must be wired"
+    assert policy.max_revisions_per_day == 3, "churn setting must be wired"
+
+
 def test_invalid_settings_fail_runtime_construction(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,

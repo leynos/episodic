@@ -35,6 +35,7 @@ from episodic.cost.pricing_refresher import PricingDiscoveryRefresher, RefreshPo
 from tests.cost_pricing_refresher_support import (
     BOUND_SUBJECT,
     FakeLedger,
+    force_refresher_due,
     make_binding,
     make_snapshot,
     no_sleep,
@@ -156,6 +157,7 @@ class _RevisionProtocol(RuleBasedStateMachine):
             policy=RefreshPolicy(
                 refresh_interval_seconds=60.0,
                 discovery_timeout_seconds=5.0,
+                max_revisions_per_day=10_000,
             ),
             metrics=RecordingMetrics(),
             clock=clock,
@@ -258,7 +260,9 @@ class _RevisionProtocol(RuleBasedStateMachine):
     @rule(index=st.sampled_from((0, 1)))
     def refresh(self, index: int) -> None:
         """Run a discovery pass and install the refreshed view."""
-        self._loop.run_until_complete(self._handles[index].refresher.run_pass())
+        refresher = self._handles[index].refresher
+        force_refresher_due(refresher)
+        self._loop.run_until_complete(refresher.run_pass())
         self._record_expected_revision(index)
         self._views[index] = tuple(self._timeline)
         self._check_ledger()
@@ -270,6 +274,7 @@ class _RevisionProtocol(RuleBasedStateMachine):
         _event("restart")
         self._handles[index] = self._build_handle(index)
         self._views[index] = ()
+        force_refresher_due(self._handles[index].refresher)
         self._loop.run_until_complete(self._handles[index].refresher.run_pass())
         self._record_expected_revision(index)
         self._views[index] = tuple(self._timeline)
