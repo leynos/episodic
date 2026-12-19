@@ -20,6 +20,7 @@ EXPECTED_PRODUCTION_COST_GROUPS = {
     "episodic.cost.pricing_catalogue.http_fetcher": "outbound_adapter",
     "episodic.cost.pricing_discovery": "application",
     "episodic.cost.pricing_discovery_ports": "domain_ports",
+    "episodic.cost.pricing_refresh_ledger": "application",
     "episodic.cost.pricing_refresh_state": "application",
     "episodic.cost.pricing_refresher": "application",
     "episodic.cost.pricing_selection": "domain_ports",

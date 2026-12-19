@@ -391,7 +391,17 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `make test` rerun was left to CI while shared-host load averaged about 90,
   and the earlier M4 full run had only py-pglite timeout failures; committed
   with this plan update).
-- [ ] `EP-M6` Operational policies.
+- [x] `EP-M6` Operational policies (per-binding `next_attempt_at` scheduling
+      with
+  jitter, three-strike hysteresis, `count_recent` churn breaker, reverted
+  revision counter, staleness alarm, and age observation implemented in
+  `pricing_refresh_state.py`, `pricing_refresh_ledger.py`,
+  `pricing_refresher.py`, and the revision-ledger adapter; the OB-10 finite
+  table and injected clock/sleeper examples pass, with 41 focused non-DB tests,
+  3 runtime loopback tests, 6 ledger adapter tests, and 14 subject-revision and
+  catalogue-state tests; check-fmt, typecheck and lint pass; a full `make test`
+  run was left to CI on a shared host averaging about 49 load after the earlier
+  py-pglite timeouts; committed with this plan update).
 - [ ] `EP-M7` Behavioural scenarios, documentation, ADR, and roadmap.
 
 ## Surprises & discoveries

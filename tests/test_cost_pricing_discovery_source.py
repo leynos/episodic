@@ -21,6 +21,7 @@ from tests.cost_pricing_refresher_support import (
     NOW,
     FakeLedger,
     build_refresher,
+    force_refresher_due,
     make_binding,
     write_cards,
 )
@@ -216,6 +217,7 @@ async def test_transient_failure_keeps_stored_revision_and_marks_stale(
 
     failing_transport, _ = _transport(openapi_status=503)
     refresher._sources["pedante"] = _source(failing_transport)
+    force_refresher_due(refresher)
     await refresher.run_pass()
 
     state = refresher._states["pedante"]

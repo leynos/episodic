@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import dataclasses as dc
 import datetime as dt
 import typing as typ
 
@@ -139,6 +140,7 @@ class FakeLedger:
         """Configure optional stored revisions per subject."""
         self.revisions_by_subject = dict(revisions or {})
         self.revision_calls: list[tuple[PricingSubject, dt.datetime | None]] = []
+        self.count_recent_calls: list[tuple[PricingSubject, dt.datetime]] = []
         self.archived: list[PricingSnapshot] = []
         self.recorded: list[PricingSnapshot] = []
         self.open_calls = 0
@@ -147,6 +149,7 @@ class FakeLedger:
         self.archive_error: Exception | None = None
         self.record_error: Exception | None = None
         self.subject_error: Exception | None = None
+        self.count_error: Exception | None = None
         self._record_counter = 1
 
     def next_recorded_at(self) -> dt.datetime:
@@ -191,6 +194,28 @@ class FakeLedger:
         finally:
             self.open_calls -= 1
 
+    async def count_recent(
+        self,
+        subject: PricingSubject,
+        since: dt.datetime,
+    ) -> int:
+        """Count stored effective revisions after *since*, recording the call."""
+        self.open_calls += 1
+        self.max_open_calls = max(self.max_open_calls, self.open_calls)
+        try:
+            await asyncio.sleep(0)
+            self.count_recent_calls.append((subject, since))
+            if self.count_error is not None:
+                raise self.count_error
+            return sum(
+                1
+                for revision in self.revisions_by_subject.get(subject, ())
+                if revision.snapshot.effective_from is not None
+                and revision.snapshot.effective_from > since
+            )
+        finally:
+            self.open_calls -= 1
+
     async def archive(self, snapshot: PricingSnapshot) -> SnapshotEnsureOutcome:
         """Archive one snapshot, recording the call."""
         self.open_calls += 1
@@ -215,32 +240,84 @@ async def no_sleep(_: float) -> None:
     await asyncio.sleep(0)
 
 
+class ScriptedSource:
+    """Discovery source driven by mutable amounts, failures, and a block gate."""
+
+    def __init__(
+        self,
+        binding: EvaluatorPricingBinding,
+        *,
+        clock: cabc.Callable[[], dt.datetime],
+        amount: int = 1,
+        failures: tuple[BaseException, ...] = (),
+    ) -> None:
+        """Store the binding, clock, initial amount, and queued failures."""
+        self.binding = binding
+        self.calls = 0
+        self.amount = amount
+        self.entered = asyncio.Event()
+        self.failures = list(failures)
+        self._clock = clock
+        self._blocked = False
+
+    def block(self) -> None:
+        """Make discovery wait forever so cancellation can be tested."""
+        self._blocked = True
+
+    def publish(self, amount: int) -> None:
+        """Publish a new per-request amount for later discoveries."""
+        self.amount = amount
+
+    async def discover(self, *, timeout_seconds: float) -> PricingSnapshot:
+        """Return the current snapshot or raise the next queued failure."""
+        del timeout_seconds
+        self.calls += 1
+        if self._blocked:
+            self.entered.set()
+            await asyncio.Event().wait()
+        if self.failures:
+            raise self.failures.pop(0)
+        return make_snapshot(
+            self.binding.subject,
+            amount=self.amount,
+            retrieved_at=self._clock(),
+        )
+
+
+def force_refresher_due(refresher: PricingDiscoveryRefresher) -> None:
+    """Make every configured binding due now without clearing other state."""
+    for name, schedule in tuple(refresher._schedules.items()):
+        refresher._schedules[name] = dc.replace(schedule, next_attempt_at=None)
+
+
 # pylint: disable-next=too-many-arguments  # Independent fixture knobs for refresher variants.
 def build_refresher(  # ruff: ignore[too-many-arguments]  # Independent fixture knobs for refresher variants.
     directory: pathlib.Path,
     ledger: FakeLedger,
     *,
     bindings: tuple[EvaluatorPricingBinding, ...] = (),
-    sources: tuple[Sla4OaiPricingSource, ...] = (),
+    sources: tuple[Sla4OaiPricingSource | ScriptedSource, ...] = (),
     metrics: RecordingMetrics | None = None,
     policy: RefreshPolicy | None = None,
     rng: random.Random | None = None,
+    clock: cabc.Callable[[], dt.datetime] | None = None,
 ) -> PricingDiscoveryRefresher:
     """Build a refresher around a temporary card directory and fake ledger."""
     import random
 
+    active_clock = (lambda: NOW) if clock is None else clock
     catalogue = DiscoveringPricingCatalogue(
-        FilePricingCatalogue(directory, now=lambda: NOW),
+        FilePricingCatalogue(directory, now=active_clock),
         bindings,
-        now=lambda: NOW,
+        now=active_clock,
     )
     return PricingDiscoveryRefresher(
         catalogue,
-        sources,
+        typ.cast("tuple[Sla4OaiPricingSource, ...]", sources),
         ledger,
         policy=RefreshPolicy() if policy is None else policy,
         metrics=metrics if metrics is not None else RecordingMetrics(),
-        clock=lambda: NOW,
+        clock=active_clock,
         sleep=no_sleep,
         rng=(
             random.Random(1234)  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.

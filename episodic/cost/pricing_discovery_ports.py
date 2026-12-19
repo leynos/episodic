@@ -217,6 +217,14 @@ class PricingRevisionLedgerPort(typ.Protocol):
         """Return the subject's stored revisions in selection order."""
         raise NotImplementedError
 
+    async def count_recent(
+        self,
+        subject: PricingSubject,
+        since: dt.datetime,
+    ) -> int:
+        """Count the subject's revisions effective after *since*."""
+        raise NotImplementedError
+
     def subject_revisions(
         self,
         subject: PricingSubject,
