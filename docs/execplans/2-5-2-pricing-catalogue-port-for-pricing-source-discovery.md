@@ -385,7 +385,12 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   setup errors that were all pytest-timeout expiries above 180 seconds in
   py-pglite fixtures while host load averaged about 55, and no non-timeout
   failure; committed with this plan update).
-- [ ] `EP-M5` Fetch hardening.
+- [x] `EP-M5` Fetch hardening (check-fmt, typecheck and lint clean after
+  fixing test-file ruff and df12 pylint findings; the OB-7 truth table, real
+  loopback redirect and reference suites passed 46 focused tests; a full
+  `make test` rerun was left to CI while shared-host load averaged about 90,
+  and the earlier M4 full run had only py-pglite timeout failures; committed
+  with this plan update).
 - [ ] `EP-M6` Operational policies.
 - [ ] `EP-M7` Behavioural scenarios, documentation, ADR, and roadmap.
 

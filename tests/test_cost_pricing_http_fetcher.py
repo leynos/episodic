@@ -162,28 +162,35 @@ async def test_loopback_http_is_allowed_when_its_origin_is_listed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_redirect_status_is_refused_without_following() -> None:
-    """Any 3xx response is refused and its Location is not requested."""
-    seen: list[httpx.Request] = []
+async def test_same_origin_redirect_is_followed() -> None:
+    """A same-origin redirect is followed and its final URI is recorded."""
+    seen: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """Record the first request and answer with a redirect."""
-        seen.append(request)
+        """Record each path and redirect once to a JSON document."""
+        seen.append(request.url.path)
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://api.example/elsewhere.json"},
+            )
         return httpx.Response(
-            302,
-            headers={"Location": "https://api.example/elsewhere.json"},
+            200,
+            headers={"Content-Type": "application/json"},
+            content=b"{}",
         )
 
-    with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
-        await _fetcher(handler).fetch(
-            "https://api.example/openapi.json",
-            policy=_policy(),
-        )
-
-    assert exc_info.value.category == "redirect_refused", (
-        "a 3xx response must be refused as a redirect"
+    document = await _fetcher(handler).fetch(
+        "https://api.example/openapi.json",
+        policy=_policy(),
     )
-    assert len(seen) == 1, "the redirect target must not be requested"
+
+    assert seen == ["/openapi.json", "/elsewhere.json"], (
+        "the redirect target must be requested once"
+    )
+    assert document.retrieval_uri == "https://api.example/elsewhere.json", (
+        "the final retrieval URI must be recorded"
+    )
 
 
 @pytest.mark.asyncio
