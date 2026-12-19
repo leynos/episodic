@@ -66,18 +66,28 @@ class WorkerRuntimeConfig:
         _validate_positive_concurrency("cpu_concurrency", self.cpu_concurrency)
 
 
+_BOOL_VALUES = {
+    "1": True,
+    "true": True,
+    "yes": True,
+    "on": True,
+    "0": False,
+    "false": False,
+    "no": False,
+    "off": False,
+}
+
+
 def _parse_bool(environ: cabc.Mapping[str, str], *, key: str, default: bool) -> bool:
     """Parse a boolean environment variable, raising RuntimeError if invalid."""
     value = environ.get(key)
     if value is None:
         return default
-    normalized = value.strip().lower()
-    if normalized in {"1", "true", "yes", "on"}:
-        return True
-    if normalized in {"0", "false", "no", "off"}:
-        return False
-    msg = f"{key} must be a boolean string such as true/false."
-    raise RuntimeError(msg)
+    try:
+        return _BOOL_VALUES[value.strip().lower()]
+    except KeyError as exc:
+        msg = f"{key} must be a boolean string such as true/false."
+        raise RuntimeError(msg) from exc
 
 
 def _parse_positive_int(
@@ -87,11 +97,16 @@ def _parse_positive_int(
     default: int,
 ) -> int:
     """Parse a positive integer, raising RuntimeError if invalid."""
-    value = environ.get(key)
-    if value is None or not value.strip():
+    raw = (environ.get(key) or "").strip()
+    if not raw:
         return default
+    return _positive_int_value(raw, key=key)
+
+
+def _positive_int_value(raw: str, *, key: str) -> int:
+    """Convert a stripped value into a positive integer or raise RuntimeError."""
     try:
-        parsed = int(value)
+        parsed = int(raw)
     except ValueError as exc:
         msg = f"{key} must be a positive integer."
         raise RuntimeError(msg) from exc
@@ -108,11 +123,11 @@ def _parse_pool(
     default: WorkerPool,
 ) -> WorkerPool:
     """Parse a WorkerPool environment variable, raising RuntimeError if invalid."""
-    value = environ.get(key)
-    if value is None or not value.strip():
+    raw = (environ.get(key) or "").strip().lower()
+    if not raw:
         return default
     try:
-        return WorkerPool(value.strip().lower())
+        return WorkerPool(raw)
     except ValueError as exc:
         msg = f"{key} must be one of prefork, gevent, or eventlet."
         raise RuntimeError(msg) from exc
@@ -128,9 +143,10 @@ def _validate_amqp_scheme(url: str) -> None:
 
 def _validate_result_backend(backend: str | None) -> None:
     """Raise ValueError if result_backend is set but blank."""
-    if backend is not None and not backend.strip():
-        msg = "WorkerRuntimeConfig.result_backend cannot be blank."
-        raise ValueError(msg)
+    if backend is None or backend.strip():
+        return
+    msg = "WorkerRuntimeConfig.result_backend cannot be blank."
+    raise ValueError(msg)
 
 
 def _validate_positive_concurrency(name: str, value: int) -> None:

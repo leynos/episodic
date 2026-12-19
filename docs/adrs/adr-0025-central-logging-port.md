@@ -50,6 +50,19 @@ identifier must be attached where application logging enters the backend.
 - Enabling external import analysis requires ordered Hecate groups for the
   repository's third-party dependencies.
 
+## Amendments
+
+### Request-correlation context (2026-12-19)
+
+Amended by [ADR-0035](adr-0035-request-correlation-propagation.md). The port
+now attaches the ambient request correlation identifier through
+`configure_logging`'s `context_fields` provider. Composition roots pass the
+seam's `request_correlation_log_fields` callable, so the port still does not
+import the correlation seam. `_emit` and `log_event` add the provider's
+non-empty mapping as `extra=`, and the port-owned stream formatter renders the
+`request_correlation_id=<id>` suffix only when the field is present. ADR-0035
+records the full decision and its consequences.
+
 ## References
 
 - [Issue #286](https://github.com/leynos/episodic/issues/286)

@@ -147,6 +147,20 @@ def anonymous_client_requests_health(
     )
 
 
+def _request_health_with_identifier(
+    context: CorrelationScenarioContext,
+    *,
+    remote_address: tuple[str, int],
+    identifier: str,
+) -> None:
+    """Request a health endpoint from *remote_address* with *identifier*."""
+    context.send(
+        "/health/live",
+        remote_address=remote_address,
+        supplied_identifier=identifier,
+    )
+
+
 @when(
     parsers.parse(
         "the ingress requests a health endpoint with correlation identifier"
@@ -158,10 +172,10 @@ def ingress_requests_health_with_identifier(
     identifier: str,
 ) -> None:
     """Request a health endpoint from the trusted ingress with *identifier*."""
-    context.send(
-        "/health/live",
+    _request_health_with_identifier(
+        context,
         remote_address=TRUSTED_REMOTE_ADDRESS,
-        supplied_identifier=identifier,
+        identifier=identifier,
     )
 
 
@@ -176,10 +190,10 @@ def untrusted_client_requests_health_with_identifier(
     identifier: str,
 ) -> None:
     """Request a health endpoint from an untrusted peer with *identifier*."""
-    context.send(
-        "/health/live",
+    _request_health_with_identifier(
+        context,
         remote_address=UNTRUSTED_REMOTE_ADDRESS,
-        supplied_identifier=identifier,
+        identifier=identifier,
     )
 
 
@@ -219,17 +233,32 @@ def correlation_header_satisfies_contract(
     )
 
 
+def _compare_response_header(
+    context: CorrelationScenarioContext,
+    expected: str,
+    *,
+    should_equal: bool,
+) -> None:
+    """Assert the single response header matches or differs from *expected*."""
+    response = context.response
+    assert response is not None, "a request must have been issued"
+    actual = _single_header(response)
+    if should_equal:
+        observed = _header_values(response)
+        assert actual == expected, (
+            f"expected correlation header {expected!r}, got {observed!r}"
+        )
+    else:
+        assert actual != expected, "the caller-supplied identifier must not be echoed"
+
+
 @then(parsers.parse('the response correlation header equals "{expected}"'))
 def response_header_equals(
     context: CorrelationScenarioContext,
     expected: str,
 ) -> None:
     """Assert the response correlation header equals *expected*."""
-    response = context.response
-    assert response is not None, "a request must have been issued"
-    assert _single_header(response) == expected, (
-        f"expected correlation header {expected!r}, got {_header_values(response)!r}"
-    )
+    _compare_response_header(context, expected, should_equal=True)
 
 
 @then(parsers.parse('the response correlation header does not equal "{unexpected}"'))
@@ -238,11 +267,7 @@ def response_header_does_not_equal(
     unexpected: str,
 ) -> None:
     """Assert the response correlation header differs from *unexpected*."""
-    response = context.response
-    assert response is not None, "a request must have been issued"
-    assert _single_header(response) != unexpected, (
-        "the caller-supplied identifier must not be echoed"
-    )
+    _compare_response_header(context, unexpected, should_equal=False)
 
 
 @then(parsers.parse('the response correlation header does not contain "{needle}"'))

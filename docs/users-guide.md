@@ -767,6 +767,105 @@ only when its ingress port matches the requested port. `local-k8s-status` and
 `local-k8s-logs` report a missing cluster clearly when the preview has not been
 created yet.
 
+### Request correlation
+
+Every inbound HTTP request carries one **request correlation identifier**: a
+short opaque token, by default a UUID version 7 hex value, that identifies the
+request and everything it causes. The service attaches it to the request
+context, echoes it on the response header, adds it to every log record emitted
+while handling the request, copies it onto Celery tasks, lets launched
+generation runs inherit it, and sends it on outbound provider requests. It is
+distinct from the domain `correlation_id` used for workflow and generation-run
+identifiers, and log records name it `request_correlation_id`.
+
+The identifier contract is `^[A-Za-z0-9_-]{1,64}$`. A generated identifier is a
+UUID version 7 hex value and satisfies the contract. When an incoming
+identifier is accepted from a trusted source, the service applies the contract
+unconditionally and, by default, also requires a UUID; an invalid value is
+replaced with a freshly generated identifier. The identifier never appears in
+metric labels.
+
+The HTTP runtime reads these optional environment settings:
+
+| Setting                                | Default            | Meaning                                                                                                                             |
+| -------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `API_CORRELATION_HEADER_NAME`          | `X-Correlation-ID` | Header read inbound and written outbound. Empty falls back to the default; `traceparent` and `tracestate` are rejected.             |
+| `API_CORRELATION_TRUSTED_SOURCES`      | empty              | Comma-separated IP addresses or CIDR ranges whose incoming identifier is honoured. Empty trusts no caller.                          |
+| `API_CORRELATION_VALIDATE_INCOMING`    | `true`             | Whether a trusted incoming identifier must also be a UUID. The hard token contract applies regardless.                              |
+| `API_CORRELATION_ECHO_RESPONSE_HEADER` | `true`             | Whether responses include the selected identifier in the configured header. Set `false` to hide it from clients while keeping logs. |
+
+*Table: Request-correlation environment settings.*
+
+**Trusted sources means the ingress or proxy range, not the end client.** The
+service sees the TCP peer address, which behind Traefik is a Traefik pod IP
+drawn from the cluster pod CIDR, not the original caller. Pod IPs change on
+every rollout, restart, or autoscale event, and no NetworkPolicy restricts
+pod-to-Service traffic, so listing the pod CIDR is not a supported
+configuration: it would trust every pod in every namespace. The default empty
+list is the safe choice.
+
+There are two honest deployment options:
+
+- **Overwrite the identifier at the edge.** An ingress component that generates
+  its own identifier and overwrites `X-Correlation-ID` can supply it, with
+  `API_CORRELATION_TRUSTED_SOURCES` limited to that component's source range.
+  Traefik's stock Headers middleware has no per-request identifier generator,
+  so this requires a proxy or Traefik plugin. Disable the chart's middleware
+  (`ingress.correlationMiddleware.enabled=false`) when another component
+  generates the header.
+- **Trust nothing.** Leave `API_CORRELATION_TRUSTED_SOURCES` empty and let the
+  service generate a fresh identifier. The chart's Traefik `Middleware` removes
+  any client-supplied `X-Correlation-ID` at the edge, so enabling trusted
+  sources later cannot accidentally accept arbitrary client values; it is
+  enabled by default whenever ingress is enabled.
+
+The worker runtime refuses to start with an `rpc://` Celery result backend
+unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`, because that
+backend takes over Celery's `correlation_id` property and disables task
+propagation. Set the acknowledgement only when accepting that loss is
+deliberate. See [Worker runtime](#worker-runtime).
+
+A generation run keeps the identifier of the request that launched it, and
+outbound provider calls made on the request's behalf carry the same identifier
+in the configured header. The identifier is not persisted on the run; a later
+persisted event joins back to its run by `run_id`.
+
+Each log record emitted during a request carries `request_correlation_id` as a
+structured field and, in the rendered line, as a trailing suffix. Records
+emitted outside a request are unchanged. For example, start the service and
+read the response header:
+
+```bash
+curl -i http://127.0.0.1:8080/health/live
+```
+
+```http
+HTTP/1.1 200 OK
+X-Correlation-ID: 019b3c9d5f7a7c1e8f0a1b2c3d4e5f60
+content-type: application/json
+```
+
+A denied request still echoes an identifier, so the `401` the caller saw can be
+matched to the record the service wrote:
+
+```bash
+curl -i -H 'Authorization: Bearer wrong' http://127.0.0.1:8080/v1/series-profiles
+```
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Correlation-ID: 019b3c9d61aa7d2f9e1b2c3d4e5f6071
+```
+
+The corresponding denial log line on standard error ends with the same value:
+
+```plaintext
+episodic.api.authorization [WARN] Authorization denied with unauthorized for GET /v1/series-profiles. request_correlation_id=019b3c9d61aa7d2f9e1b2c3d4e5f6071
+```
+
+With `API_CORRELATION_ECHO_RESPONSE_HEADER=false`, the response header is
+omitted while log records still carry the identifier.
+
 ### Logging
 
 `episodic.logging.LogLevel` accepts the configured log levels: `TRACE`, `DEBUG`,
@@ -1232,5 +1331,5 @@ This project is developed by **df12 Productions**. Visit
 
 ______________________________________________________________________
 
-_This guide will be updated as features are implemented. Check back regularly
-for the latest information!_
+*This guide will be updated as features are implemented. Check back regularly
+for the latest information!*

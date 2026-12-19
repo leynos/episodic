@@ -63,6 +63,7 @@ from episodic.observability import (
 )
 from episodic.request_correlation import (
     DEFAULT_CORRELATION_HEADER_NAME,
+    CorrelatedClientConfig,
     build_correlated_async_client,
 )
 
@@ -184,8 +185,7 @@ class OpenAICompatibleLLMAdapter(LLMPort):
             client
             if client is not None
             else build_correlated_async_client(
-                header_name=config.correlation_header_name,
-                transport=config.transport,
+                CorrelatedClientConfig(config.correlation_header_name, config.transport)
             )
         )
         self._owns_client = client is None

@@ -147,13 +147,31 @@ async def test_owned_client_honours_custom_header(
     )
 
 
+@pytest.mark.parametrize(
+    ("caller_headers", "expected_header"),
+    [
+        pytest.param(None, _CORRELATION_ID, id="propagates-active-identifier"),
+        pytest.param(
+            {"X-Correlation-ID": "CALLER-SET"},
+            "CALLER-SET",
+            id="preserves-caller-header",
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_retrofitted_injected_client_sends_header(
+async def test_retrofitted_injected_client_handles_correlation_header(
     openai_request_builder: _OpenAIRequestBuilder,
+    caller_headers: dict[str, str] | None,
+    expected_header: str,
 ) -> None:
-    """An injected client wrapped with ``correlate_client`` sends the header."""
+    """An injected client wrapped with ``correlate_client`` sends or preserves."""
     transport, seen = _recording_transport()
-    client = correlate_client(httpx.AsyncClient(transport=transport))
+    client = correlate_client(
+        httpx.AsyncClient(
+            transport=transport,
+            headers={} if caller_headers is None else caller_headers,
+        )
+    )
     adapter = OpenAICompatibleLLMAdapter(
         config=OpenAICompatibleLLMConfig(
             base_url=_BASE_URL,
@@ -172,42 +190,8 @@ async def test_retrofitted_injected_client_sends_header(
         await adapter.aclose()
         await client.aclose()
 
-    assert seen[0].headers["x-correlation-id"] == _CORRELATION_ID, (
-        "a retrofitted injected client must carry the active identifier"
-    )
-
-
-@pytest.mark.asyncio
-async def test_retrofitted_injected_client_preserves_caller_header(
-    openai_request_builder: _OpenAIRequestBuilder,
-) -> None:
-    """A caller-set correlation header on an injected client is not overwritten."""
-    transport, seen = _recording_transport()
-    client = httpx.AsyncClient(
-        transport=transport,
-        headers={"X-Correlation-ID": "CALLER-SET"},
-    )
-    correlate_client(client)
-    adapter = OpenAICompatibleLLMAdapter(
-        config=OpenAICompatibleLLMConfig(
-            base_url=_BASE_URL,
-            api_key=_API_KEY,
-            max_attempts=1,
-        ),
-        client=client,
-    )
-    try:
-        await _generate_with_identifier(
-            adapter,
-            openai_request_builder(),
-            _CORRELATION_ID,
-        )
-    finally:
-        await adapter.aclose()
-        await client.aclose()
-
-    assert seen[0].headers["x-correlation-id"] == "CALLER-SET", (
-        "a caller-set header must not be overwritten by correlation"
+    assert seen[0].headers["x-correlation-id"] == expected_header, (
+        "a retrofitted injected client must propagate or preserve the header"
     )
 
 

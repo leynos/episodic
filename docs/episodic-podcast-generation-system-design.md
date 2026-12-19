@@ -2316,10 +2316,15 @@ chained causes because they may contain credentials. The serializer returns a
 generic client message for unmapped HTTP 500 errors. Mapped 400, 404, and 409
 outcomes produce no error log. REST resource modules add no per-handler logs.
 
-Request-level logging and correlation are a separate boundary. Roadmap item
-4.1.3 plans to add request correlation across HTTP, tasks, and outbound
-provider calls; until that work is implemented, shared request identifiers for
-denial, error, and resource logs are not guaranteed.
+Request-level correlation is implemented across the HTTP, task, and outbound
+provider boundaries. `CorrelationIDMiddlewareASGI` runs before authorization in
+the Falcon composition root, so every request selects one request correlation
+identifier that appears on the response header, in every log record emitted
+during the request as the `request_correlation_id` structured field, on
+Celery-published task messages, and on outbound provider requests. The request
+identifier is distinct from the domain `correlation_id` used by orchestration
+events; see [ADR-035](adrs/adr-0035-request-correlation-propagation.md) for the
+trusted source model, the identifier contract, and the configuration variables.
 
 ADR 009 and `docs/episodic-tui-api-design.md` remain the source of truth for
 tokens, idempotency keys, retry headers, and full role-based access control.
@@ -2375,18 +2380,18 @@ handler or logger filtering can suppress the ERROR record, and a creator built
 from `configure_structured_observability` records the counter only at levels
 that admit INFO telemetry.
 
-The public HTTP boundary still needs a dedicated request-correlation workstream
-before the source-to-script API can satisfy its end-to-end observability
-contract. The Falcon ASGI composition root should install `falcon-correlate`'s
-`CorrelationIDMiddlewareASGI` before authorization so each request either
+The public HTTP boundary now fulfils the request-correlation contract. The
+Falcon ASGI composition root installs `falcon-correlate`'s
+`CorrelationIDMiddlewareASGI` before authorization, so each request either
 accepts a trusted incoming correlation header or generates a new UUIDv7
-correlation ID. The same active ID should be echoed on responses, available
-through `req.context.correlation_id`, copied into Celery publish and worker
-contexts, and injected into owned `httpx.AsyncClient` traffic such as the
-OpenAI-compatible LLM adapter. Runtime configuration must cover the header
-name, trusted ingress source ranges, incoming-ID validation, and
-response-header echoing so deployments can align the application contract with
-their gateway topology.
+identifier. The active identifier is echoed on responses, available through
+`req.context.correlation_id` and the ambient context variable, copied into
+Celery publish and worker contexts, inherited by launched generation runs, and
+injected into owned `httpx.AsyncClient` traffic including the OpenAI-compatible
+LLM adapter. Runtime configuration covers the header name, trusted ingress
+source ranges, incoming-ID validation, and response-header echoing. The trusted
+source range is the ingress or proxy peer range, not the end client; see
+[ADR-035](adrs/adr-0035-request-correlation-propagation.md).
 
 During persistence, `ingest_sources` enriches the TEI header payload with
 provenance automatically. Source priorities are derived from final source

@@ -695,10 +695,10 @@ Completion enables stable API consumption by clients.
   - Implement pagination, filtering, and role enforcement.
   - Ensure consistent error contracts across all endpoints.
   - See [Error contract](episodic-tui-api-design.md#error-contract).
-- [ ] 4.1.3. Integrate request correlation across HTTP, tasks, and outbound
+- [x] 4.1.3. Integrate request correlation across HTTP, tasks, and outbound
   provider calls. Requires 1.5.1 and 1.5.2.
-  - Add `falcon-correlate` as an application dependency once a pinned release
-    or Git revision is selected.
+  - Add `falcon-correlate` as an application dependency, pinned to the
+    published `0.2.0` release from PyPI.
   - Wire `CorrelationIDMiddlewareASGI` into the Falcon composition root before
     authorization middleware so denial, error, and resource logs share the same
     request identifier.

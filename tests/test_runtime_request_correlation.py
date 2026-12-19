@@ -9,7 +9,11 @@ from episodic.request_correlation import CorrelationSettings
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
-    from episodic.api.dependencies import ApiDependencies, ShutdownHook
+    from episodic.api.dependencies import (
+        ApiDependencies,
+        ReadinessProbe,
+        ShutdownHook,
+    )
     from episodic.api.types import UowFactory
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
 
@@ -54,15 +58,58 @@ def test_runtime_warns_for_risky_trusted_sources(
     )
 
 
-def test_create_app_from_env_forwards_correlation_settings(
+class _RuntimeStubs:
+    """Provide lightweight runtime stubs and capture forwarded values."""
+
+    def __init__(self) -> None:
+        """Initialize empty dependency and warning lists."""
+        self.dependencies: list[ApiDependencies] = []
+        self.warnings: list[tuple[str, tuple[object, ...]]] = []
+
+    async def _readiness_check(self) -> bool:
+        """Report readiness for the stubbed database probe."""
+        return True
+
+    async def shutdown_hook(self) -> None:
+        """Do nothing during the stubbed shutdown hook."""
+
+    def database_probe(
+        self,
+        *_args: object,
+        **_kwargs: object,
+    ) -> tuple["ReadinessProbe", "UowFactory", "ShutdownHook"]:  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+        """Return a lightweight probe in place of a database connection."""
+        from episodic.api.dependencies import ReadinessProbe
+
+        return (
+            ReadinessProbe(name="database", check=self._readiness_check),
+            _unused_uow_factory,
+            self.shutdown_hook,
+        )
+
+    def record_warning(
+        self,
+        _logger: object,
+        template: str,
+        *args: object,
+    ) -> None:
+        """Capture warnings emitted through the logging port."""
+        self.warnings.append((template, args))
+
+    def capture_app(
+        self,
+        dependencies: "ApiDependencies",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+    ) -> object:
+        """Capture the dependencies and return a placeholder app."""
+        self.dependencies.append(dependencies)
+        return object()
+
+
+def _configure_runtime_env(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: "Path",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
 ) -> None:
-    """The composition root passes validated correlation settings to the app."""
-    from episodic.api import runtime as runtime_module
-    from episodic.api.dependencies import ReadinessProbe
-    from episodic.observability import NoopTracer, NoopValueMetrics
-
+    """Set required environment values for composition-root tests."""
     pricing_directory = tmp_path / "pricing"
     pricing_directory.mkdir()
     monkeypatch.setenv("DATABASE_URL", "postgresql://example.test/episodic")
@@ -83,63 +130,39 @@ def test_create_app_from_env_forwards_correlation_settings(
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
-    async def readiness_check() -> bool:  # ruff: ignore[unused-async]  # satisfies the async ReadinessCheck contract.
-        """Report readiness for the stubbed database probe."""
-        return True
 
-    async def shutdown_hook() -> None:
-        """Do nothing during the stubbed shutdown hook."""
+def test_create_app_from_env_forwards_correlation_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: "Path",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+) -> None:
+    """The composition root passes validated correlation settings to the app."""
+    from episodic.api import runtime as runtime_module
+    from episodic.observability import NoopTracer, NoopValueMetrics
 
-    def fake_database_probe(
-        *_args: object,
-        **_kwargs: object,
-    ) -> tuple[ReadinessProbe, UowFactory, ShutdownHook]:
-        """Return a lightweight probe in place of a database connection."""
-        return (
-            ReadinessProbe(name="database", check=readiness_check),
-            _unused_uow_factory,
-            shutdown_hook,
-        )
-
-    warnings: list[tuple[str, tuple[object, ...]]] = []
-
-    def record_warning(
-        _logger: object,
-        template: str,
-        *args: object,
-    ) -> None:
-        """Capture warnings emitted through the logging port."""
-        warnings.append((template, args))
-
-    captured: list[ApiDependencies] = []
-
-    def capture_app(
-        dependencies: "ApiDependencies",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
-    ) -> object:
-        """Capture the dependencies and return a placeholder app."""
-        captured.append(dependencies)
-        return object()
-
-    monkeypatch.setattr(runtime_module, "_build_database_probe", fake_database_probe)
+    _configure_runtime_env(monkeypatch, tmp_path)
+    stubs = _RuntimeStubs()
+    monkeypatch.setattr(runtime_module, "_build_database_probe", stubs.database_probe)
     monkeypatch.setattr(
         runtime_module,
         "configure_structured_observability",
         lambda _level, **_kwargs: (NoopValueMetrics(), NoopTracer()),
     )
-    monkeypatch.setattr(runtime_module, "create_app", capture_app)
-    monkeypatch.setattr(runtime_module, "log_warning", record_warning)
+    monkeypatch.setattr(runtime_module, "create_app", stubs.capture_app)
+    monkeypatch.setattr(runtime_module, "log_warning", stubs.record_warning)
 
     runtime_module.create_app_from_env()
 
-    assert len(captured) == 1, "create_app must be called once with dependencies"
-    dependencies = captured[0]
+    assert len(stubs.dependencies) == 1, (
+        "create_app must be called once with dependencies"
+    )
+    dependencies = stubs.dependencies[0]
     assert dependencies.correlation == CorrelationSettings(
         header_name="X-Trace-ID",
         trusted_sources=("10.0.0.0/8",),
         validate_incoming_ids=False,
         echo_response_header=False,
     ), "create_app_from_env must forward correlation settings into the app"
-    assert [args[0] for _, args in warnings] == ["10.0.0.0/8"], (
+    assert [args[0] for _, args in stubs.warnings] == ["10.0.0.0/8"], (
         "broad trusted sources must warn at composition-root startup"
     )
 
