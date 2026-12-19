@@ -176,6 +176,17 @@ def _timing_violation_cases() -> list[ViolationCase]:
         basis=TimingBasis.REQUEST_TEXT,
         words=(WordTiming(text="Word", start_ms=0, end_ms=1051),),
     )
+    reversed_offsets = WordTimings(
+        basis=TimingBasis.REQUEST_TEXT,
+        words=(WordTiming(text="Word", start_ms=20, end_ms=10),),
+    )
+    decreasing_starts = WordTimings(
+        basis=TimingBasis.REQUEST_TEXT,
+        words=(
+            WordTiming(text="First", start_ms=100, end_ms=200),
+            WordTiming(text="Second", start_ms=50, end_ms=150),
+        ),
+    )
     return [
         (
             SpeechContractViolation.WORD_TIMINGS_MISSING,
@@ -187,6 +198,18 @@ def _timing_violation_cases() -> list[ViolationCase]:
             SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,
             _submission(),
             dc.replace(base, timings=out_of_range),
+            None,
+        ),
+        (
+            SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,
+            _submission(),
+            dc.replace(base, timings=reversed_offsets),
+            None,
+        ),
+        (
+            SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,
+            _submission(),
+            dc.replace(base, timings=decreasing_starts),
             None,
         ),
     ]

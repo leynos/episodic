@@ -385,6 +385,12 @@ and must be cut or split, not that the limit should move.
   amendment, the design document, developers' guide, repository layout,
   contents, and roadmap are updated, and `docs/users-guide.md` needed no change
   because no user-visible behaviour changed.
+- [x] (2026-12-19) Assessment repairs. CodeRabbit's ExecPlan completeness
+  assessment on `26e03ffe` reported six code, test, and documentation defects
+  and flagged the recorded size breach; the six defects are repaired and
+  covered by tests; all local gates and the full test suite pass on the
+  repaired tree, while the size breach remains recorded under
+  `Outcomes & retrospective` for the maintainer's decision.
 
 ## Surprises & discoveries
 
@@ -530,6 +536,21 @@ and must be cut or split, not that the limit should move.
   extracted; and the two new construction-boundary helpers joined the existing
   Skylos `__post_init__` entry-point rule. `cs check` reports 10.00 for all
   affected files.
+- Observation: CodeRabbit's ExecPlan completeness assessment on `26e03ffe`
+  reported six defects: `ObjectStoreError` (for example `PayloadTooLargeError`)
+  escaped post-render storage in both test adapters; the probe discarded valid
+  billable characters when the duration was unusable; unbounded revision
+  integers could exceed Python's JSON integer-string conversion limit; the HTTP
+  probe did not run the independent-call and attempt-separation scenarios;
+  timing tests lacked reversed offsets, decreasing start times, and the exact
+  boundary; and ADR-035 assigned conformance checking to the Inworld adapter
+  instead of its caller. Evidence: issue comment `7874274522`. Impact:
+  post-provider exceptions are wrapped with `raise ... from` in both adapters
+  and covered by a shared scenario; probe evidence keeps billable usage without
+  duration; revisions are bounded to 1 to 2,147,483,647; the two missing probe
+  scenarios, and timing cases plus mutation factories are added; and ADR-035
+  now names the caller. The same assessment flagged the recorded tolerance
+  breach for maintainer decision.
 
 ## Decision log
 
@@ -938,14 +959,14 @@ with generated Syrupy snapshots excluded from line counts but counted as files:
   `Tolerances`). The breach is mostly the module splits forced by the 400-line
   ceiling: the fake adapter, probe support, conformance cases, BDD steps,
   assertions, and wire payload are separate modules.
-- Code: about 10,280 net lines including tests, against a limit of 4,700; about
-  2,730 net lines under `episodic/`, against a limit of 1,800 (a breach of
-  about 1.5 times in the production package and 2.2 times including tests).
+- Code: about 10,661 net lines including tests, against a limit of 4,700; about
+  2,738 net lines under `episodic/`, against a limit of 1,800 (a breach of
+  about 1.5 times in the production package and 2.3 times including tests).
 - Configuration: 46 net lines against a limit of 60, within tolerance. The
   configuration changes are the Hecate prefix, the speech Skylos rules, the
   duplication exceptions, and the `tests/speech_port_contract_scenarios.py`
   Ruff per-file `assert` ignore.
-- Documentation: 434 net non-ExecPlan lines against a limit of 750, within
+- Documentation: 439 net non-ExecPlan lines against a limit of 750, within
   tolerance.
 - Interface: no existing public symbol outside `episodic.speech` changed, and
   `TTSPort` has exactly `synthesize` and `resume`.
@@ -962,12 +983,11 @@ The scenarios forced no contract change to the values or conformance policy.
 One test-tooling finding was recorded: the wire snapshot and the behavioural
 step modules added 433 net test lines after EP-M2, pushing the code count above
 tolerance; the contract itself did not grow beyond the roadmap bullet. The full
-`make test` gate passed on the completed tree (`3483 passed, 11 skipped` in
-622.51 seconds); focused speech suites (396 tests at EP-M3, 34 wire/port tests,
-and 24 behavioural scenarios) and all lint, typecheck, format, Markdown,
-spelling, and Mermaid gates passed. `docs/users-guide.md` needed no change
-because this item adds internal contracts only and changes no user-visible
-behaviour.
+`make test` gate passed after the assessment repairs (`3496 passed, 11 skipped`
+in 581.32 seconds); focused speech suites pass 409 tests, and all lint,
+typecheck, format, Markdown, spelling, and Mermaid gates passed.
+`docs/users-guide.md` needed no change because this item adds internal
+contracts only and changes no user-visible behaviour.
 
 ## Context and orientation
 
@@ -2559,3 +2579,13 @@ modules. No dependency is added or changed.
     modules, and nine scenarios were added; estimates and limits rose as
     stated in `Tolerances`. Remaining work: approval to implement, then
     `EP-M1`.
+- 2026-12-19 (implementation and assessment repair): `EP-M1` to `EP-M4`
+  completed and CodeRabbit's completeness assessment on `26e03ffe` repaired its
+  six code, test, and documentation findings: post-provider exceptions are
+  wrapped with `raise ... from` and tested for both adapters, probe usage keeps
+  billable characters without duration, revisions are bounded to 1 to
+  2,147,483,647, the probe runs the independent-call and attempt scenarios,
+  timing cases and mutation factories cover reversed offsets, decreasing
+  starts, and the exact boundary, and ADR-035 assigns conformance to the
+  caller. The recorded tolerance breach remains under
+  `Outcomes & retrospective`.

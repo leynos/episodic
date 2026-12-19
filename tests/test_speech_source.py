@@ -34,6 +34,8 @@ def test_source_accepts_optional_identifiers() -> None:
         ({"episode_id": "018f3a1c-7b2e-7c4d-9a51-3f2b6c1d0e9a"}, "episode_id"),
         ({"tei_revision": 0}, "tei_revision"),
         ({"tei_revision": -1}, "tei_revision"),
+        ({"tei_revision": 2_147_483_648}, "tei_revision"),
+        ({"tei_revision": 10**5000}, "tei_revision"),
         ({"tei_revision": True}, "tei_revision"),
         ({"tei_content_hash": "sha256:" + "AB" * 32}, "tei_content_hash"),
         ({"tei_content_hash": "ab" * 32}, "tei_content_hash"),

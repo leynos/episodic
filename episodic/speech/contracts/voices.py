@@ -39,7 +39,7 @@ class ManagedVoiceProfileRef:
     profile_id : str
         Identifier of the managed voice profile.
     profile_revision : int
-        Positive immutable revision number of the profile.
+        Positive immutable revision from 1 to 2,147,483,647.
     """
 
     profile_id: str
@@ -48,7 +48,7 @@ class ManagedVoiceProfileRef:
     def __post_init__(self) -> None:
         """Validate the profile identifier and revision."""
         _validation.require_token(self.profile_id, "profile_id")
-        _validation.require_positive_int(self.profile_revision, "profile_revision")
+        _validation.require_revision(self.profile_revision, "profile_revision")
 
 
 @dc.dataclass(frozen=True, slots=True, kw_only=True)

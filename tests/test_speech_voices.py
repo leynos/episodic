@@ -57,6 +57,12 @@ def test_reference_audio_accepts_consented_clip() -> None:
         (ManagedVoiceProfileRef, {"profile_id": "pro file"}, "profile_id"),
         (ManagedVoiceProfileRef, {"profile_id": ""}, "profile_id"),
         (ManagedVoiceProfileRef, {"profile_revision": 0}, "profile_revision"),
+        (
+            ManagedVoiceProfileRef,
+            {"profile_revision": 2_147_483_648},
+            "profile_revision",
+        ),
+        (ManagedVoiceProfileRef, {"profile_revision": 10**5000}, "profile_revision"),
         (ManagedVoiceProfileRef, {"profile_revision": True}, "profile_revision"),
         (ReferenceAudioVoiceRef, {"object_key": "clips/a b.wav"}, "object_key"),
         (ReferenceAudioVoiceRef, {"object_key": "/clips/a.wav"}, "object_key"),

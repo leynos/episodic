@@ -20,7 +20,7 @@ class TeiTurnSource:
     episode_id : uuid.UUID
         Identifier of the canonical episode.
     tei_revision : int
-        Positive TEI revision number.
+        Positive TEI revision number from 1 to 2,147,483,647.
     tei_content_hash : str
         Prefixed SHA-256 digest of the whole TEI document.
     segment_id : str | None
@@ -43,7 +43,7 @@ class TeiTurnSource:
         if not isinstance(self.episode_id, uuid.UUID):
             msg = "episode_id must be a UUID."
             raise TypeError(msg)
-        _validation.require_positive_int(self.tei_revision, "tei_revision")
+        _validation.require_revision(self.tei_revision, "tei_revision")
         _validation.require_digest(self.tei_content_hash, "tei_content_hash")
         _validation.require_optional(
             self.segment_id,

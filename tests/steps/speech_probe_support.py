@@ -114,10 +114,13 @@ def provider_evidence(data: dict[str, object]) -> ProviderEvidence:
     characters = _count(data.get("billed_characters"))
     duration = _count(data.get("duration_ms"))
     usage: SpeechUsage | None = None
-    if characters is not None and duration is not None:
+    if characters is not None:
+        observed: tuple[tuple[str, int], ...] = ()
+        if duration is not None:
+            observed = (("output_audio_milliseconds", duration),)
         usage = SpeechUsage(
             billable=(("input_characters", characters),),
-            observed=(("output_audio_milliseconds", duration),),
+            observed=observed,
             source=UsageSource.PROVIDER,
             is_complete=True,
         )
@@ -334,7 +337,7 @@ def _probe_audio_bytes(
         )
     try:
         return base64.b64decode(raw_audio, validate=True)
-    except ValueError as exc:
+    except Exception as exc:  # D22: wrap every post-provider failure.
         raise _post_render_error(
             call,
             evidence,
@@ -352,7 +355,7 @@ async def _store_probe_audio_or_raise(
     """Store audio or raise an unavailable post-render failure."""
     try:
         return await store_probe_audio(store, call.submission, audio_bytes)
-    except OSError as exc:
+    except Exception as exc:  # D22: wrap every post-provider failure.
         raise _post_render_error(
             call,
             evidence,
@@ -368,7 +371,7 @@ def _probe_result_or_raise(
     """Build a result or raise a malformed post-render failure."""
     try:
         return _probe_result(call, evidence)
-    except (TypeError, ValueError) as exc:
+    except Exception as exc:  # D22: wrap every post-provider failure.
         raise _post_render_error(
             call,
             evidence,

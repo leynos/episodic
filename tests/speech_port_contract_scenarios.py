@@ -21,6 +21,7 @@ from episodic.speech.contracts import (
     SpeechPermanentError,
     SpeechRequest,
     SpeechResult,
+    SpeechSynthesisError,
     StoredAudio,
     TimingRequirement,
     TTSPort,
@@ -263,6 +264,40 @@ async def post_render_fault_keeps_evidence(
     )
     assert provider_calls(adapter) == 1, (
         "Raise a post-render fault and assert its evidence stays intact"
+    )
+
+
+async def post_render_store_error_keeps_evidence(
+    factory: AdapterFactory,
+    store: ObjectStorePort,
+) -> None:
+    """Wrap a non-OSError store failure with captured evidence."""
+    adapter = factory(AdapterOptions())
+    request = contract_request()
+    submission = speech_submission(request)
+    with pytest.raises(SpeechSynthesisError) as excinfo:
+        await adapter.synthesize(request)
+    failure = excinfo.value.failure
+    assert failure.category is SpeechFailureCategory.POST_RENDER, (
+        "Wrap a non-OSError store failure with captured evidence"
+    )
+    assert failure.billing_state is SpeechBillingState.BILLED, (
+        "Wrap a non-OSError store failure with captured evidence"
+    )
+    assert failure.usage is not None, (
+        "Wrap a non-OSError store failure with captured evidence"
+    )
+    assert failure.stored_audio is None, (
+        "Wrap a non-OSError store failure with captured evidence"
+    )
+    assert failure.route == support.make_route(), (
+        "Wrap a non-OSError store failure with captured evidence"
+    )
+    key = speech_artefact_object_key(submission)
+    with pytest.raises(FileNotFoundError):
+        await read_stored_bytes(store, key)
+    assert provider_calls(adapter) == 1, (
+        "Wrap a non-OSError store failure with captured evidence"
     )
 
 
