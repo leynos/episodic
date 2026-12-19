@@ -20,6 +20,7 @@ from episodic.llm.openai_adapter import (
 )
 from episodic.observability import NoopValueMetrics, PerfCounterClock
 from episodic.orchestration import LangGraphContentGenerationGraph
+from episodic.request_correlation import correlate_client
 from tests.fixtures.api import build_api_dependencies
 from tests.steps.vidaimock_harness import (
     start_vidaimock_process,
@@ -281,8 +282,8 @@ def configure_vidaimock(context: NoQaGenerationSliceContext, tmp_path: Path) -> 
         label="the no-QA generation-slice behavioural test",
     )
 
-    context.llm_client = httpx.AsyncClient(
-        event_hooks={"request": [context.record_inference_request]}
+    context.llm_client = correlate_client(
+        httpx.AsyncClient(event_hooks={"request": [context.record_inference_request]})
     )
     context.llm_adapter = OpenAICompatibleLLMAdapter(
         config=OpenAICompatibleLLMConfig(

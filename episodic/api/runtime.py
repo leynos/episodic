@@ -148,6 +148,7 @@ def _build_llm_port(
             service_tier=config.llm_service_tier,
             token_limit_param=config.llm_token_limit_param,
             timeout_seconds=config.llm_timeout_seconds,
+            correlation_header_name=config.correlation.header_name,
         ),
         runtime=OpenAICompatibleLLMRuntime(
             tracer=NoopTracer() if tracer is None else tracer,
