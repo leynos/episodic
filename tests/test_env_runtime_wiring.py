@@ -64,10 +64,10 @@ def test_create_app_from_env_rejects_unsupported_database_driver(
 
 def test_normalize_database_urls_avoids_rendering_passwords() -> None:
     """Keep database secrets out of rendered runtime URL strings."""
-    from episodic.api.runtime import _normalize_database_urls
+    from episodic.canonical.storage.database_url import normalize_database_urls
 
     credential = "".join(("s3", "cr3t-value"))
-    async_url, probe_kwargs = _normalize_database_urls(
+    async_url, probe_kwargs = normalize_database_urls(
         f"postgresql://api-user:{credential}@example.test:5432/episodic?sslmode=require"
     )
 
@@ -81,9 +81,9 @@ def test_normalize_database_urls_avoids_rendering_passwords() -> None:
 
 def test_normalize_database_urls_uses_query_port_for_probe() -> None:
     """Pass Unix-socket query port settings to the psycopg readiness probe."""
-    from episodic.api.runtime import _normalize_database_urls
+    from episodic.canonical.storage.database_url import normalize_database_urls
 
-    _, probe_kwargs = _normalize_database_urls(
+    _, probe_kwargs = normalize_database_urls(
         "postgresql:///episodic?host=/var/run/postgresql&port=6544"
     )
 
