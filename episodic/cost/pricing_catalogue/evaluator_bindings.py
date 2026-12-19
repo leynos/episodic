@@ -14,6 +14,7 @@ Examples
 """
 
 import collections.abc as cabc
+import dataclasses as dc
 import typing as typ
 
 from episodic.cost.pricing_discovery_ports import (
@@ -66,24 +67,29 @@ def _mapping(
     return typ.cast("cabc.Mapping[str, object]", value)
 
 
-# pylint: disable-next=too-many-arguments  # Each call names its own required, optional, and label keys.
-def _exact_keys(  # ruff: ignore[too-many-arguments]  # Each call names its own required, optional, and label keys.
+@dc.dataclass(frozen=True, slots=True)
+class _KeySpec:
+    """Required and optional keys accepted for one binding object."""
+
+    required: frozenset[str]
+    label: str
+    optional: frozenset[str] = frozenset()
+
+
+def _exact_keys(
     path: pathlib.Path,
     mapping: cabc.Mapping[str, object],
-    *,
-    required: frozenset[str],
-    optional: frozenset[str] = frozenset(),
-    label: str,
+    spec: _KeySpec,
 ) -> None:
     """Require required keys and refuse unknown keys."""
-    unknown = set(mapping) - required - optional
-    if unknown:
-        joined = ", ".join(sorted(unknown))
-        _fail(path, f"{label} has unknown fields: {joined}.")
-    missing = required - set(mapping)
-    if missing:
-        joined = ", ".join(sorted(missing))
-        _fail(path, f"{label} is missing required fields: {joined}.")
+    differences = (
+        (set(mapping) - (spec.required | spec.optional), "has unknown fields"),
+        (spec.required - set(mapping), "is missing required fields"),
+    )
+    for keys, problem in differences:
+        if keys:
+            joined = ", ".join(sorted(keys))
+            _fail(path, f"{spec.label} {problem}: {joined}.")
 
 
 def _text(path: pathlib.Path, value: object, *, label: str) -> str:
@@ -131,9 +137,11 @@ def _subject(
     _exact_keys(
         path,
         mapping,
-        required=_REQUIRED_SUBJECT_KEYS,
-        optional=_SUBJECT_KEYS - _REQUIRED_SUBJECT_KEYS,
-        label=label,
+        _KeySpec(
+            required=_REQUIRED_SUBJECT_KEYS,
+            optional=_SUBJECT_KEYS - _REQUIRED_SUBJECT_KEYS,
+            label=label,
+        ),
     )
     helper_service = PricedService.HELPER_SERVICE.value
     service_kind = mapping.get("service_kind", helper_service)
@@ -157,7 +165,7 @@ def _sla_operation(
 ) -> SlaOperationBinding:
     """Validate the bound OpenAPI path and method."""
     mapping = _mapping(path, value, label=label)
-    _exact_keys(path, mapping, required=_OPERATION_KEYS, label=label)
+    _exact_keys(path, mapping, _KeySpec(_OPERATION_KEYS, label))
     operation_path = _text(path, mapping["path"], label=f"{label}.path")
     if not operation_path.startswith("/"):
         _fail(path, f"{label}.path must start with '/'.")
@@ -177,7 +185,7 @@ def _evaluator(
 ) -> EvaluatorPricingBinding:
     """Validate one evaluator entry."""
     mapping = _mapping(path, value, label=label)
-    _exact_keys(path, mapping, required=_EVALUATOR_KEYS, label=label)
+    _exact_keys(path, mapping, _KeySpec(_EVALUATOR_KEYS, label))
     name = _text(path, mapping["name"], label=f"{label}.name")
     openapi_uri = _text(path, mapping["openapi_uri"], label=f"{label}.openapi_uri")
     origins = _origins(
@@ -246,7 +254,7 @@ def load_evaluator_bindings(
         data = decode_document(raw, "application/yaml")
     except PricingDocumentDecodeError as exc:
         _fail(path, f"invalid document: {exc}")
-    _exact_keys(path, data, required=_ROOT_KEYS, label="document")
+    _exact_keys(path, data, _KeySpec(_ROOT_KEYS, "document"))
     schema_version = data["schema_version"]
     if type(schema_version) is not int or schema_version != 1:
         _fail(path, "schema_version must be the integer 1.")

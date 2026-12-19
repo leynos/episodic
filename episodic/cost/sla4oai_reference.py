@@ -81,29 +81,47 @@ def sla_reference_of(openapi: cabc.Mapping[str, object]) -> str:
     ...     "info": {"x-sla": {"$ref": "plans.yaml"}},
     ... })
     'plans.yaml'
-    """
+    """  # ruff: ignore[docstring-extraneous-exception]  # Raised by helpers.
     _openapi_version(openapi)
+    _require_no_self_base(openapi)
+    info = _info_mapping(openapi)
+    return _reference_from_value(_x_sla_reference(info))
+
+
+def _require_no_self_base(openapi: cabc.Mapping[str, object]) -> None:
+    """Refuse an OpenAPI 3.2 ``$self`` base URI."""
     if "$self" in openapi:
         msg = (
             "OpenAPI $self base URIs are not supported; resolve references "
             "against the retrieval URI instead."
         )
         raise Sla4OaiReferenceError(msg)
+
+
+def _info_mapping(openapi: cabc.Mapping[str, object]) -> cabc.Mapping[str, object]:
+    """Return the OpenAPI info mapping or refuse a missing info object."""
     raw_info = openapi.get("info")
     if not isinstance(raw_info, cabc.Mapping):
         msg = "OpenAPI info must be a mapping carrying x-sla."
         raise Sla4OaiReferenceError(msg)
-    info = typ.cast("cabc.Mapping[str, object]", raw_info)
-    value = _x_sla_reference(info)
+    return typ.cast("cabc.Mapping[str, object]", raw_info)
+
+
+def _reference_from_mapping(reference: cabc.Mapping[str, object]) -> str:
+    """Return the string ``$ref`` of a one-key x-sla object."""
+    ref = reference.get("$ref")
+    if set(reference) != {"$ref"} or type(ref) is not str:
+        msg = 'OpenAPI info.x-sla object must contain only a string "$ref".'
+        raise Sla4OaiReferenceError(msg)
+    return ref
+
+
+def _reference_from_value(value: object) -> str:
+    """Return a string reference from either accepted info.x-sla shape."""
     if type(value) is str:
         return value
     if isinstance(value, cabc.Mapping):
-        reference = typ.cast("cabc.Mapping[str, object]", value)
-        ref = reference.get("$ref")
-        if set(reference) != {"$ref"} or type(ref) is not str:
-            msg = 'OpenAPI info.x-sla object must contain only a string "$ref".'
-            raise Sla4OaiReferenceError(msg)
-        return ref
+        return _reference_from_mapping(typ.cast("cabc.Mapping[str, object]", value))
     msg = "OpenAPI info.x-sla must be a string or an object with $ref."
     raise Sla4OaiReferenceError(msg)
 

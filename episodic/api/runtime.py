@@ -14,24 +14,14 @@ import psycopg
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
-from episodic.canonical.generation_usage_hold_ports import InertUsageHolds
 from episodic.canonical.storage import (
     FilesystemObjectStore,
-    SqlAlchemyGenerationUsageSpool,
     SqlAlchemyUnitOfWork,
     UnitOfWorkRuntime,
 )
 from episodic.canonical.storage.database_url import normalize_database_urls
-from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
-from episodic.cost.engine import PricingEngine
-from episodic.cost.recorder import CostRecorder
-from episodic.generation import (
-    InProcessGenerationRunLauncher,
-    LLMDraftScriptGenerator,
-    LLMDraftScriptGeneratorConfig,
-)
 from episodic.generation.episode_run_commands import RunOfferRegistry
-from episodic.llm import LLMProviderOperation, LLMTokenBudget
+from episodic.llm import LLMProviderOperation
 from episodic.llm.openai_adapter import (
     OpenAICompatibleLLMAdapter,
     OpenAICompatibleLLMConfig,
@@ -50,7 +40,11 @@ from episodic.request_correlation import request_correlation_log_fields
 from . import create_app
 from .authorization import StaticBearerTokenAuthorization
 from .dependencies import ApiDependencies, ReadinessProbe, ShutdownHook, StartupHook
-from .pricing_runtime import _build_pricing_runtime
+from .generation_runtime import (
+    _build_generation_launcher,
+    _GenerationLauncherRuntime,
+)
+from .pricing_runtime import PricingRuntimeDependencies, _build_pricing_runtime
 from .runtime_config import (
     RuntimeConfig,
     _load_runtime_config,
@@ -60,19 +54,12 @@ from .runtime_config import (
 )
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-    import uuid
-
     from falcon import asgi
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from episodic.canonical.generation_graph_ports import (
-        ContentGenerationGraphPort,
-    )
-    from episodic.canonical.object_store import ObjectStorePort
+    from episodic.canonical.generation_graph_ports import ContentGenerationGraphPort
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
-    from episodic.cost.ports import PricingCataloguePort
-    from episodic.llm import LLMPort
+    from episodic.generation import InProcessGenerationRunLauncher
     from episodic.observability import MetricsPort, TracerPort, ValueMetricsPort
     from episodic.request_correlation import CorrelationSettings
 
@@ -80,22 +67,33 @@ if typ.TYPE_CHECKING:
 
 
 @dc.dataclass(frozen=True, slots=True)
-class _GenerationLauncherRuntime:
-    """Composition inputs for the in-process generation launcher."""
+class _GenerationAssembly:
+    """Composition inputs shared by generation feature wiring."""
 
+    config: RuntimeConfig
     metrics: ValueMetricsPort
     tracer: TracerPort
     content_graph: ContentGenerationGraphPort
-    pricing_catalogue: PricingCataloguePort
-    object_store: ObjectStorePort | None = None
-    on_run_task_done: cabc.Callable[[uuid.UUID], None] | None = None
+    session_factory: async_sessionmaker[AsyncSession]
+    uow_factory: UowFactory
+    object_store: FilesystemObjectStore
+    offers: RunOfferRegistry
+    shutdown_hook: ShutdownHook
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _GenerationWiring:
+    """Generation runtime features selected from configuration."""
+
+    llm_port: OpenAICompatibleLLMAdapter | None
+    launcher: InProcessGenerationRunLauncher | None
+    startup_hooks: tuple[StartupHook, ...]
+    shutdown_hooks: tuple[ShutdownHook, ...]
 
 
 GRANIAN_FACTORY_TARGET = "episodic.api.runtime:create_app_from_env"
 GRANIAN_INTERFACE = "asgi"
 HTTP_BIND_PORT = 8080
-_DEFAULT_LLM_PROVIDER_NAME = "openai"
-_DRAFT_MAX_INPUT_TOKENS = 32_768
 _BROAD_TRUSTED_SOURCE_PREFIXLEN = 16
 
 logger = get_logger(__name__)
@@ -201,7 +199,7 @@ def _build_database_probe(
         )
 
     # The launcher opens usage holds on its own sessions; attaching the
-    # factory keeps the three-value probe contract that tests stub.
+    # factory keeps the four-value probe contract that tests stub.
     typ.cast("typ.Any", uow_factory).session_factory = session_factory
 
     return (
@@ -212,107 +210,66 @@ def _build_database_probe(
     )
 
 
-def _build_generation_launcher(
-    uow_factory: UowFactory,
-    llm_port: LLMPort,
-    runtime: _GenerationLauncherRuntime,
-    *,
-    config: RuntimeConfig,
-) -> InProcessGenerationRunLauncher:
-    """Build the no-QA generation-run launcher from configured runtime inputs."""
-
-    def _cost_recorder(uow: CanonicalUnitOfWork) -> CostRecorder:
-        """Build a cost recorder over the unit of work's cost stores."""
-        return CostRecorder(
-            ledger=uow.cost_ledger,
-            snapshots=uow.pricing_snapshots,
-            pricing_catalogue=runtime.pricing_catalogue,
-            pricing_engine=PricingEngine(),
+def _wire_generation(assembly: _GenerationAssembly) -> _GenerationWiring:
+    """Build optional generation features and their lifespan hooks."""
+    llm_port = _build_llm_port(
+        assembly.config,
+        tracer=assembly.tracer,
+        metrics=assembly.metrics,
+    )
+    if llm_port is None:
+        if os.environ.get("PRICING_EVALUATOR_BINDINGS", "").strip():
+            msg = (
+                "PRICING_EVALUATOR_BINDINGS cannot take effect without an LLM; "
+                "configure OPENAI_BASE_URL and OPENAI_API_KEY or leave "
+                "PRICING_EVALUATOR_BINDINGS unset."
+            )
+            raise RuntimeConfigurationError(msg)
+        return _GenerationWiring(
+            llm_port=None,
+            launcher=None,
+            startup_hooks=(),
+            shutdown_hooks=(assembly.shutdown_hook,),
         )
-
-    session_factory = typ.cast(
-        "async_sessionmaker[AsyncSession] | None",
-        getattr(uow_factory, "session_factory", None),
-    )
-    usage_holds = (
-        InertUsageHolds()
-        if session_factory is None
-        else SqlAlchemyUsageHolds(session_factory)
-    )
-    return InProcessGenerationRunLauncher(
-        uow_factory=uow_factory,
-        content_graph=runtime.content_graph,
-        draft_generator=LLMDraftScriptGenerator(
-            llm=llm_port,
-            config=LLMDraftScriptGeneratorConfig(
-                model=config.draft_model,
-                provider_operation=LLMProviderOperation.CHAT_COMPLETIONS,
-                token_budget=LLMTokenBudget(
-                    max_input_tokens=_DRAFT_MAX_INPUT_TOKENS,
-                    max_output_tokens=config.generation_max_output_tokens,
-                    max_total_tokens=(
-                        _DRAFT_MAX_INPUT_TOKENS + config.generation_max_output_tokens
-                    ),
-                ),
-                max_response_bytes=config.generation_max_response_bytes,
-            ),
-        ),
-        object_store=runtime.object_store,
-        cost_recorder_factory=_cost_recorder,
-        provider_name=_DEFAULT_LLM_PROVIDER_NAME,
-        provider_operation=LLMProviderOperation.CHAT_COMPLETIONS.value,
-        metrics=runtime.metrics,
-        tracer=runtime.tracer,
-        lease=config.generation_run_lease,
-        source_limits=config.generation_source_limits,
-        on_run_task_done=runtime.on_run_task_done,
-        usage_holds=usage_holds,
-        usage_spool=(
-            None
-            if session_factory is None
-            else SqlAlchemyGenerationUsageSpool(session_factory)
+    pricing_runtime = _build_pricing_runtime(
+        assembly.config,
+        PricingRuntimeDependencies(
+            assembly.session_factory,
+            assembly.metrics,
+            assembly.tracer,
         ),
     )
-
-
-def _build_configured_launcher(
-    uow_factory: UowFactory,
-    llm_port: OpenAICompatibleLLMAdapter | None,
-    launcher_runtime: _GenerationLauncherRuntime,
-    config: RuntimeConfig,
-) -> InProcessGenerationRunLauncher | None:
-    """Build the launcher only when an LLM port is configured."""
-    return (
-        None
-        if llm_port is None
-        else _build_generation_launcher(
-            uow_factory,
-            llm_port,
-            launcher_runtime,
-            config=config,
-        )
+    launcher = _build_generation_launcher(
+        assembly.uow_factory,
+        llm_port,
+        _GenerationLauncherRuntime(
+            metrics=assembly.metrics,
+            tracer=assembly.tracer,
+            content_graph=assembly.content_graph,
+            pricing_catalogue=pricing_runtime.catalogue,
+            object_store=assembly.object_store,
+            on_run_task_done=assembly.offers.release,
+        ),
+        config=assembly.config,
     )
-
-
-def _with_launcher_shutdown(
-    launcher: InProcessGenerationRunLauncher | None,
-    llm_port: OpenAICompatibleLLMAdapter | None,
-    shutdown_hook: ShutdownHook,
-) -> tuple[InProcessGenerationRunLauncher | None, tuple[ShutdownHook, ...]]:
-    """Return the launcher and its shutdown hooks."""
 
     async def shutdown_generation() -> None:
         """Stop generation work before closing its provider client."""
-        if launcher is None or llm_port is None:  # pragma: no cover - paired.
-            return
         try:
             await launcher.shutdown()
         finally:
             await llm_port.aclose()
 
-    if launcher is None:
-        return None, (shutdown_hook,)
-    return launcher, (shutdown_generation, shutdown_hook)
+    return _GenerationWiring(
+        llm_port=llm_port,
+        launcher=launcher,
+        startup_hooks=pricing_runtime.startup_hooks,
+        shutdown_hooks=(
+            *pricing_runtime.shutdown_hooks,
+            shutdown_generation,
+            assembly.shutdown_hook,
+        ),
+    )
 
 
 def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Composition root wiring.
@@ -330,61 +287,34 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
         tracer=tracer,
     )
     object_store = FilesystemObjectStore(config.source_intake_object_store_root)
-    llm_port = _build_llm_port(config, tracer=tracer, metrics=metrics)
     content_graph = LangGraphContentGenerationGraph(
         QualityEvaluatorSet(()),
         metrics=metrics,
         monotonic_clock=monotonic_clock,
     )
     offers = RunOfferRegistry()
-    if llm_port is None:
-        if os.environ.get("PRICING_EVALUATOR_BINDINGS", "").strip():
-            msg = (
-                "PRICING_EVALUATOR_BINDINGS cannot take effect without an LLM; "
-                "configure OPENAI_BASE_URL and OPENAI_API_KEY or leave "
-                "PRICING_EVALUATOR_BINDINGS unset."
-            )
-            raise RuntimeConfigurationError(msg)
-        launcher = None
-        startup_hooks: tuple[StartupHook, ...] = ()
-        shutdown_hooks = (shutdown_hook,)
-    else:
-        pricing_runtime = _build_pricing_runtime(
-            config,
-            session_factory,
-            metrics,
-            tracer,
-        )
-        runtime_inputs = _GenerationLauncherRuntime(
+    wiring = _wire_generation(
+        _GenerationAssembly(
+            config=config,
             metrics=metrics,
             tracer=tracer,
             content_graph=content_graph,
-            pricing_catalogue=pricing_runtime.catalogue,
+            session_factory=session_factory,
+            uow_factory=uow_factory,
             object_store=object_store,
-            on_run_task_done=offers.release,
+            offers=offers,
+            shutdown_hook=shutdown_hook,
         )
-        launcher = _build_configured_launcher(
-            uow_factory,
-            llm_port,
-            runtime_inputs,
-            config,
-        )
-        launcher, shutdown_hooks = _with_launcher_shutdown(
-            launcher,
-            llm_port,
-            shutdown_hook,
-        )
-        startup_hooks = pricing_runtime.startup_hooks
-        shutdown_hooks = (*pricing_runtime.shutdown_hooks, *shutdown_hooks)
+    )
     return create_app(
         ApiDependencies(
             uow_factory=uow_factory,
             object_store=object_store,
             readiness_probes=(database_probe,),
-            shutdown_hooks=shutdown_hooks,
-            startup_hooks=startup_hooks,
-            llm_port=llm_port,
-            launcher=launcher,
+            shutdown_hooks=wiring.shutdown_hooks,
+            startup_hooks=wiring.startup_hooks,
+            llm_port=wiring.llm_port,
+            launcher=wiring.launcher,
             offers=offers,
             generation_source_limits=config.generation_source_limits,
             metrics=metrics,

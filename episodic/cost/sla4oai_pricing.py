@@ -14,6 +14,7 @@ Examples
 """
 
 import collections.abc as cabc
+import dataclasses as dc
 import decimal
 import typing as typ
 
@@ -32,6 +33,7 @@ from episodic.cost.sla4oai_terms import (
     PlanBinding,
     Sla4OaiPricingError,
     _at,
+    _RefusalExtra,
     _refuse,
     effective_plan_terms,
 )
@@ -42,6 +44,7 @@ if typ.TYPE_CHECKING:
 __all__ = [
     "EffectivePlanTerms",
     "PlanBinding",
+    "PlanSnapshotProvenance",
     "Sla4OaiPricingError",
     "effective_plan_terms",
     "plan_rates",
@@ -60,9 +63,11 @@ def _reject_other_metrics(terms: EffectivePlanTerms) -> None:
         _refuse(
             binding,
             reason="unsupported_metric",
-            metric=metric,
             pointer=terms.quota_pointers[metric],
-            detail=f"quota metric {metric!r} cannot be priced by today's engine",
+            extra=_RefusalExtra(
+                metric=metric,
+                detail=f"quota metric {metric!r} cannot be priced by today's engine",
+            ),
         )
 
 
@@ -76,9 +81,11 @@ def _reject_throughput_cost(terms: EffectivePlanTerms) -> None:
                 _refuse(
                     binding,
                     reason="throughput_cost",
-                    metric=metric,
                     pointer=_at(pointer, index, "cost"),
-                    detail="throughput rate limits must not carry a cost",
+                    extra=_RefusalExtra(
+                        metric=metric,
+                        detail="throughput rate limits must not carry a cost",
+                    ),
                 )
 
 
@@ -94,28 +101,31 @@ def _validate_limit_flags(
             _refuse(
                 binding,
                 reason="limit_invalid",
-                metric=_OPERATION_METRIC,
                 pointer=_at(limit_pointer, "custom"),
-                detail="limit.custom must be a boolean",
+                extra=_RefusalExtra(
+                    metric=_OPERATION_METRIC, detail="limit.custom must be a boolean"
+                ),
             )
         if custom:
             _refuse(
                 binding,
                 reason="limit_custom",
-                metric=_OPERATION_METRIC,
                 pointer=_at(limit_pointer, "custom"),
-                detail="custom quota limits are not supported",
+                extra=_RefusalExtra(
+                    metric=_OPERATION_METRIC,
+                    detail="custom quota limits are not supported",
+                ),
             )
     max_value = limit.get("max")
     if type(max_value) is not int or max_value != 0:
         _refuse(
             binding,
             reason="limit_max",
-            metric=_OPERATION_METRIC,
             pointer=_at(limit_pointer, "max"),
-            detail=(
-                "included quota is not supported: requests quota max must be "
-                "the integer 0"
+            extra=_RefusalExtra(
+                metric=_OPERATION_METRIC,
+                detail="included quota is not supported: requests quota max must be "
+                "the integer 0",
             ),
         )
 
@@ -132,11 +142,29 @@ def _nested_overage_mapping(
         _refuse(
             binding,
             reason="missing_overage",
-            metric=_OPERATION_METRIC,
             pointer=pointer,
-            detail="requests limit must carry cost.overage",
+            extra=_RefusalExtra(
+                metric=_OPERATION_METRIC,
+                detail="requests limit must carry cost.overage",
+            ),
         )
     return typ.cast("cabc.Mapping[str, object]", raw)
+
+
+def _refuse_invalid_cost(
+    binding: PlanBinding,
+    pointer: str,
+    detail: str,
+) -> typ.NoReturn:
+    """Refuse an invalid overage cost with operation-scoped provenance."""
+    _refuse(
+        binding,
+        reason="invalid_cost",
+        pointer=pointer,
+        extra=_RefusalExtra(metric=_OPERATION_METRIC, detail=detail),
+    )
+    msg = "invalid overage cost must be refused"
+    raise AssertionError(msg)
 
 
 def _validate_overage_amount(
@@ -146,29 +174,15 @@ def _validate_overage_amount(
 ) -> int | decimal.Decimal:
     """Validate that the overage cost is finite and non-negative."""
     if type(amount) is bool or not isinstance(amount, (int, decimal.Decimal)):
-        _refuse(
+        _refuse_invalid_cost(
             binding,
-            reason="invalid_cost",
-            metric=_OPERATION_METRIC,
-            pointer=pointer,
-            detail="cost.overage.cost must be a finite non-negative number",
+            pointer,
+            "cost.overage.cost must be a finite non-negative number",
         )
     if isinstance(amount, decimal.Decimal) and not amount.is_finite():
-        _refuse(
-            binding,
-            reason="invalid_cost",
-            metric=_OPERATION_METRIC,
-            pointer=pointer,
-            detail="cost.overage.cost must be finite",
-        )
+        _refuse_invalid_cost(binding, pointer, "cost.overage.cost must be finite")
     if amount < 0:
-        _refuse(
-            binding,
-            reason="invalid_cost",
-            metric=_OPERATION_METRIC,
-            pointer=pointer,
-            detail="cost.overage.cost must be non-negative",
-        )
+        _refuse_invalid_cost(binding, pointer, "cost.overage.cost must be non-negative")
     return amount
 
 
@@ -195,9 +209,11 @@ def _overage_price(
         _refuse(
             binding,
             reason="invalid_overage",
-            metric=_OPERATION_METRIC,
             pointer=_at(limit_pointer, "cost", "overage", "overage"),
-            detail="cost.overage.overage must be a positive integer",
+            extra=_RefusalExtra(
+                metric=_OPERATION_METRIC,
+                detail="cost.overage.overage must be a positive integer",
+            ),
         )
     amount_pointer = _at(limit_pointer, "cost", "overage", "cost")
     amount = _validate_overage_amount(binding, overage.get("cost"), amount_pointer)
@@ -215,9 +231,11 @@ def _requests_limit_shape(
         _refuse(
             binding,
             reason="limit_count",
-            metric=_OPERATION_METRIC,
             pointer=pointer,
-            detail=f"expected exactly one requests limit, found {len(limits)}",
+            extra=_RefusalExtra(
+                metric=_OPERATION_METRIC,
+                detail=f"expected exactly one requests limit, found {len(limits)}",
+            ),
         )
     limit = limits[0]
     limit_pointer = _at(pointer, 0)
@@ -239,19 +257,18 @@ def _rate_from_overage(
         _refuse(
             binding,
             reason="amount_range",
-            metric=_OPERATION_METRIC,
             pointer=pointer,
-            detail=str(exc),
+            extra=_RefusalExtra(metric=_OPERATION_METRIC, detail=str(exc)),
         )
     if rate.per_units != 1:
         _refuse(
             binding,
             reason="rate_granularity",
-            metric=_OPERATION_METRIC,
             pointer=pointer,
-            detail=(
-                f"reduced rate {rate.amount_minor}/{rate.per_units} is not a "
-                "whole price per request"
+            extra=_RefusalExtra(
+                metric=_OPERATION_METRIC,
+                detail=f"reduced rate {rate.amount_minor}/{rate.per_units} is not a "
+                "whole price per request",
             ),
         )
     return rate
@@ -285,9 +302,11 @@ def plan_rates(terms: EffectivePlanTerms) -> dict[str, MeteredRate]:
         _refuse(
             binding,
             reason="missing_requests_quota",
-            metric=_OPERATION_METRIC,
             pointer=json_pointer("plans", binding.plan, "quotas", binding.path),
-            detail="plan defines no requests quota for the bound operation",
+            extra=_RefusalExtra(
+                metric=_OPERATION_METRIC,
+                detail="plan defines no requests quota for the bound operation",
+            ),
         )
     amount, count, amount_pointer = _requests_limit_shape(
         terms,
@@ -300,15 +319,21 @@ def plan_rates(terms: EffectivePlanTerms) -> dict[str, MeteredRate]:
 
 
 # pylint: disable-next=too-many-arguments  # Snapshot provenance fields are the public contract.
-def snapshot_from_plan(  # ruff: ignore[too-many-arguments]  # Snapshot provenance fields are the public contract.
+@dc.dataclass(frozen=True, slots=True)
+class PlanSnapshotProvenance:
+    """Source provenance and subject for one discovered plan snapshot."""
+
+    subject: PricingSubject
+    source_document: SourceDocument
+    openapi_uri: str
+    sla_uri: str
+    retrieved_at: dt.datetime
+
+
+def snapshot_from_plan(
     document: Sla4OaiDocument,
     binding: PlanBinding,
-    *,
-    subject: PricingSubject,
-    source_document: SourceDocument,
-    openapi_uri: str,
-    sla_uri: str,
-    retrieved_at: dt.datetime,
+    provenance: PlanSnapshotProvenance,
 ) -> PricingSnapshot:
     """Build the pricing snapshot ingested from one plan operation.
 
@@ -318,16 +343,9 @@ def snapshot_from_plan(  # ruff: ignore[too-many-arguments]  # Snapshot provenan
         Parsed plans document.
     binding : PlanBinding
         Plan, path, and method being ingested.
-    subject : PricingSubject
-        Priced subject the snapshot applies to.
-    source_document : SourceDocument
-        Verbatim plans document and bare media type.
-    openapi_uri : str
-        Configured OpenAPI document URI from the binding.
-    sla_uri : str
-        Resolved plans URI before any redirects.
-    retrieved_at : dt.datetime
-        Timezone-aware instant the plans document was retrieved.
+    provenance : PlanSnapshotProvenance
+        Subject, verbatim source document, configured OpenAPI URI, resolved
+        plans URI, and retrieval instant.
 
     Returns
     -------
@@ -341,6 +359,7 @@ def snapshot_from_plan(  # ruff: ignore[too-many-arguments]  # Snapshot provenan
     """  # ruff: ignore[docstring-extraneous-exception]  # Raised through effective_plan_terms and plan_rates.
     terms = effective_plan_terms(document, binding)
     rates = plan_rates(terms)
+    subject = provenance.subject
     return PricingSnapshot(
         service_kind=subject.service_kind,
         provider_name=subject.provider_name,
@@ -349,12 +368,12 @@ def snapshot_from_plan(  # ruff: ignore[too-many-arguments]  # Snapshot provenan
         source_kind=PricingSourceKind.SLA4OAI_PLAN,
         currency=terms.currency,
         rates=rates,
-        retrieved_at=retrieved_at,
+        retrieved_at=provenance.retrieved_at,
         effective_from=None,
-        source_document=source_document,
+        source_document=provenance.source_document,
         source_metadata={
-            "openapi_uri": openapi_uri,
-            "sla_uri": sla_uri,
+            "openapi_uri": provenance.openapi_uri,
+            "sla_uri": provenance.sla_uri,
             "sla4oai_plan": binding.plan,
             "sla4oai_path": binding.path,
             "sla4oai_method": binding.method,

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import dataclasses as dc
 import datetime as dt
+import random
 import typing as typ
 
 from episodic.cost.discovering_catalogue import DiscoveringPricingCatalogue
@@ -13,7 +14,11 @@ from episodic.cost.pricing_discovery_ports import (
     SlaOperationBinding,
     StoredRevision,
 )
-from episodic.cost.pricing_refresher import PricingDiscoveryRefresher, RefreshPolicy
+from episodic.cost.pricing_refresher import (
+    PricingDiscoveryRefresher,
+    RefreshPolicy,
+    RefreshRuntime,
+)
 from episodic.cost.pricing_snapshot import (
     MeteredRate,
     PricedService,
@@ -29,7 +34,6 @@ from tests.generation_run_launcher_observation_support import RecordingMetrics
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib
-    import random
 
     from episodic.cost.pricing_discovery import Sla4OaiPricingSource
 
@@ -240,6 +244,11 @@ async def no_sleep(_: float) -> None:
     await asyncio.sleep(0)
 
 
+def seeded_rng(seed: int) -> random.Random:
+    """Return a deterministic pseudo-random generator for jitter tests."""
+    return random.Random(seed)  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
+
+
 class ScriptedSource:
     """Discovery source driven by mutable amounts, failures, and a block gate."""
 
@@ -290,39 +299,43 @@ def force_refresher_due(refresher: PricingDiscoveryRefresher) -> None:
         refresher._schedules[name] = dc.replace(schedule, next_attempt_at=None)
 
 
-# pylint: disable-next=too-many-arguments  # Independent fixture knobs for refresher variants.
-def build_refresher(  # ruff: ignore[too-many-arguments]  # Independent fixture knobs for refresher variants.
+@dc.dataclass(frozen=True, slots=True)
+class RefresherOptions:
+    """Optional fixture knobs for constructing a test refresher."""
+
+    bindings: tuple[EvaluatorPricingBinding, ...] = ()
+    sources: tuple[Sla4OaiPricingSource | ScriptedSource, ...] = ()
+    metrics: RecordingMetrics | None = None
+    policy: RefreshPolicy | None = None
+    rng: random.Random | None = None
+    clock: cabc.Callable[[], dt.datetime] | None = None
+
+
+def build_refresher(
     directory: pathlib.Path,
     ledger: FakeLedger,
     *,
-    bindings: tuple[EvaluatorPricingBinding, ...] = (),
-    sources: tuple[Sla4OaiPricingSource | ScriptedSource, ...] = (),
-    metrics: RecordingMetrics | None = None,
-    policy: RefreshPolicy | None = None,
-    rng: random.Random | None = None,
-    clock: cabc.Callable[[], dt.datetime] | None = None,
+    options: RefresherOptions | None = None,
 ) -> PricingDiscoveryRefresher:
     """Build a refresher around a temporary card directory and fake ledger."""
-    import random
-
-    active_clock = (lambda: NOW) if clock is None else clock
+    opts = RefresherOptions() if options is None else options
+    active_clock = (lambda: NOW) if opts.clock is None else opts.clock
+    active_rng = seeded_rng(1234) if opts.rng is None else opts.rng
     catalogue = DiscoveringPricingCatalogue(
         FilePricingCatalogue(directory, now=active_clock),
-        bindings,
+        opts.bindings,
         now=active_clock,
     )
     return PricingDiscoveryRefresher(
         catalogue,
-        typ.cast("tuple[Sla4OaiPricingSource, ...]", sources),
+        typ.cast("tuple[Sla4OaiPricingSource, ...]", opts.sources),
         ledger,
-        policy=RefreshPolicy() if policy is None else policy,
-        metrics=metrics if metrics is not None else RecordingMetrics(),
-        clock=active_clock,
-        sleep=no_sleep,
-        rng=(
-            random.Random(1234)  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
-            if rng is None
-            else rng
+        runtime=RefreshRuntime(
+            policy=RefreshPolicy() if opts.policy is None else opts.policy,
+            metrics=opts.metrics if opts.metrics is not None else RecordingMetrics(),
+            clock=active_clock,
+            sleep=no_sleep,
+            rng=active_rng,
         ),
     )
 

@@ -13,6 +13,7 @@ from tests.steps.pricing_source_discovery_support import (
     OPENAPI_PATH,
     PLANS_PATH,
     PRE_REFUSAL_RUN_ID,
+    BindingSpec,
     PricingDiscoveryContext,
     configure_binding,
     custom_pricing_plans,
@@ -183,10 +184,12 @@ def restart_with_second_origin_allowed(
     configure_binding(
         pricing_context,
         monkeypatch,
-        plan=pricing_context.plan_name,
-        allowed_origins=(
-            pricing_context.primary_base_url,
-            pricing_context.second_base_url,
+        BindingSpec(
+            plan=pricing_context.plan_name,
+            allowed_origins=(
+                pricing_context.primary_base_url,
+                pricing_context.second_base_url,
+            ),
         ),
     )
     _function_scoped_runner.run(start_api_process(pricing_context))

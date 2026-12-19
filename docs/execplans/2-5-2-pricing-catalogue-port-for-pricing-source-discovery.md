@@ -451,6 +451,13 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `docs/adrs/adr-0032-cost-accounting-ports-and-pricing-engine.md`, and the
   number 0029 is unused on `main` but taken on an open branch, as is 0033.
   Impact: references updated; the ADR number is chosen in EP-M7.
+- Observation: PR #439's CodeScene quality gate reported findings across 31
+  files after EP-M7. Evidence: `cs delta origin/main`. Impact: cohesive helpers
+  were extracted, parameter groups became dataclasses, shared SLA4OAI refusal
+  construction moved to `sla4oai_refusals.py`, generation-launcher wiring moved
+  to `episodic/api/generation_runtime.py`, and refresh-table oracles moved to
+  `tests/cost_pricing_refresh_state_support.py`; every changed Python file
+  stays within 400 lines and `cs delta origin/main` reports no new issues.
 - Observation: the first hosted CI run for `c5f94c11` failed
   `test_plan_rates_matches_the_d4_oracle` on a Hypothesis-generated case with
   `overage_count='0'`. The independent oracle in

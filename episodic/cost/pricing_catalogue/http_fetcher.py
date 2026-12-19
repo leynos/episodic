@@ -168,6 +168,23 @@ def _redirect_target(response: httpx.Response, base_uri: str) -> str:
     return urllib.parse.urljoin(base_uri, location)
 
 
+def _require_success_status(status: int, uri: str) -> None:
+    """Refuse redirect or error statuses that reached response parsing."""
+    if _REDIRECT_STATUS_MIN <= status < _ERROR_STATUS_MIN:
+        msg = f"unsupported redirect status {status} from {uri}."
+        raise _refusal(msg, category="redirect_refused")
+    if status >= _ERROR_STATUS_MIN:
+        _raise_http_status_error(status, uri)
+
+
+def _raise_http_status_error(status: int, uri: str) -> typ.NoReturn:
+    """Raise the transient or permanent refusal for an HTTP error status."""
+    message = f"HTTP {status} fetching {uri}."
+    if _is_transient_status(status):
+        raise _transient_error(message, category="http_transient")
+    raise _refusal(message, category="http_refused")
+
+
 class HttpPricingDocumentFetcher:
     """Fetch and strictly decode pricing documents over HTTP."""
 
@@ -285,15 +302,7 @@ class HttpPricingDocumentFetcher:
         policy: FetchPolicy,
     ) -> PricingDocument:
         """Validate one completed response and decode its body."""
-        status = response.status_code
-        if _REDIRECT_STATUS_MIN <= status < _ERROR_STATUS_MIN:
-            msg = f"unsupported redirect status {status} from {uri}."
-            raise _refusal(msg, category="redirect_refused")
-        if status >= _ERROR_STATUS_MIN:
-            message = f"HTTP {status} fetching {uri}."
-            if _is_transient_status(status):
-                raise _transient_error(message, category="http_transient")
-            raise _refusal(message, category="http_refused")
+        _require_success_status(response.status_code, uri)
         _check_duplicate_headers(response)
         _check_origin(str(response.url), policy=policy)
         _check_content_encoding(response)

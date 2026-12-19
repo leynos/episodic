@@ -23,8 +23,13 @@ from episodic.cost.pricing_catalogue.evaluator_bindings import (
 )
 from episodic.cost.pricing_catalogue.http_fetcher import HttpPricingDocumentFetcher
 from episodic.cost.pricing_discovery import Sla4OaiPricingSource
-from episodic.cost.pricing_refresher import PricingDiscoveryRefresher, RefreshPolicy
+from episodic.cost.pricing_refresher import (
+    PricingDiscoveryRefresher,
+    RefreshPolicy,
+    RefreshRuntime,
+)
 from episodic.cost.storage.pricing_revision_ledger import (
+    PricingRevisionLedgerOptions,
     SqlAlchemyPricingRevisionLedger,
 )
 
@@ -191,14 +196,19 @@ def _load_bindings(
     return load_evaluator_bindings(settings.bindings_file)
 
 
-# pylint: disable-next=too-many-arguments  # Composition root binds independent runtime services.
-def _build_pricing_runtime(  # ruff: ignore[too-many-arguments, too-many-locals]  # Composition root binds independent runtime services.
+@dc.dataclass(frozen=True, slots=True)
+class PricingRuntimeDependencies:
+    """Runtime collaborators and launch behaviour for pricing discovery."""
+
+    session_factory: SessionFactory
+    metrics: ValueMetricsPort
+    tracer: TracerPort
+    autostart: bool = True
+
+
+def _build_pricing_runtime(
     config: RuntimeConfig,
-    session_factory: SessionFactory,
-    metrics: ValueMetricsPort,
-    tracer: TracerPort,
-    *,
-    autostart: bool = True,
+    dependencies: PricingRuntimeDependencies,
 ) -> _PricingRuntime:
     """Build the pricing discovery runtime and its lifecycle hooks.
 
@@ -206,14 +216,8 @@ def _build_pricing_runtime(  # ruff: ignore[too-many-arguments, too-many-locals]
     ----------
     config : RuntimeConfig
         Validated runtime configuration naming the pricing snapshot directory.
-    session_factory : collections.abc.Callable[[], AsyncSession]
-        Session factory the revision ledger opens short transactions from.
-    metrics : ValueMetricsPort
-        Metrics sink for refresher and snapshot-store telemetry.
-    tracer : TracerPort
-        Trace sink forwarded to the snapshot-store telemetry wrapper.
-    autostart : bool, optional
-        Whether the start-up hook launches the background refresher loop.
+    dependencies : PricingRuntimeDependencies
+        Session factory, telemetry sinks, and whether to start the refresher.
 
     Returns
     -------
@@ -225,18 +229,45 @@ def _build_pricing_runtime(  # ruff: ignore[too-many-arguments, too-many-locals]
     rate_cards = FilePricingCatalogue(config.pricing_snapshot_directory)
     catalogue = DiscoveringPricingCatalogue(rate_cards, bindings)
     ledger = SqlAlchemyPricingRevisionLedger(
-        session_factory,
-        metrics=metrics,
-        tracer=tracer,
+        dependencies.session_factory,
+        options=PricingRevisionLedgerOptions(
+            metrics=dependencies.metrics,
+            tracer=dependencies.tracer,
+        ),
     )
-    fetcher = HttpPricingDocumentFetcher(
-        ca_bundle=(None if settings.ca_bundle is None else str(settings.ca_bundle)),
-    )
+    fetcher = _document_fetcher(settings)
     sources = tuple(Sla4OaiPricingSource(binding, fetcher) for binding in bindings)
     refresher = PricingDiscoveryRefresher(
         catalogue,
         sources,
         ledger,
+        runtime=_refresh_runtime(settings, dependencies.metrics),
+    )
+    startup_hooks, shutdown_hooks = _lifecycle_hooks(
+        refresher,
+        fetcher,
+        autostart=dependencies.autostart,
+    )
+    return _PricingRuntime(
+        catalogue=catalogue,
+        refresher=refresher,
+        startup_hooks=startup_hooks,
+        shutdown_hooks=shutdown_hooks,
+    )
+
+
+def _document_fetcher(settings: PricingDiscoverySettings) -> HttpPricingDocumentFetcher:
+    """Build the HTTP fetcher with the configured optional CA bundle."""
+    ca_bundle = None if settings.ca_bundle is None else str(settings.ca_bundle)
+    return HttpPricingDocumentFetcher(ca_bundle=ca_bundle)
+
+
+def _refresh_runtime(
+    settings: PricingDiscoverySettings,
+    metrics: ValueMetricsPort,
+) -> RefreshRuntime:
+    """Build the refresher policy and clock services from settings."""
+    return RefreshRuntime(
         policy=RefreshPolicy(
             refresh_interval_seconds=settings.refresh_interval_seconds,
             discovery_timeout_seconds=settings.timeout_seconds,
@@ -248,6 +279,15 @@ def _build_pricing_runtime(  # ruff: ignore[too-many-arguments, too-many-locals]
         sleep=asyncio.sleep,
         rng=random.Random(),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Start jitter is not a security decision.
     )
+
+
+def _lifecycle_hooks(
+    refresher: PricingDiscoveryRefresher,
+    fetcher: HttpPricingDocumentFetcher,
+    *,
+    autostart: bool,
+) -> tuple[tuple[StartupHook, ...], tuple[ShutdownHook, ...]]:
+    """Build start-up and shutdown hooks for the discovery stack."""
     holder = _TaskHolder()
 
     async def start_refresher() -> None:  # ruff: ignore[unused-async]  # StartupHook requires an awaitable.
@@ -270,9 +310,4 @@ def _build_pricing_runtime(  # ruff: ignore[too-many-arguments, too-many-locals]
 
     startup_hooks: tuple[StartupHook, ...] = (start_refresher,) if autostart else ()
     shutdown_hooks: tuple[ShutdownHook, ...] = (stop_refresher,)
-    return _PricingRuntime(
-        catalogue=catalogue,
-        refresher=refresher,
-        startup_hooks=startup_hooks,
-        shutdown_hooks=shutdown_hooks,
-    )
+    return startup_hooks, shutdown_hooks

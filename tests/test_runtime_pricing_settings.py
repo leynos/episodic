@@ -7,6 +7,7 @@ import pytest
 
 from episodic.api import runtime as runtime_module
 from episodic.api.pricing_runtime import (
+    PricingRuntimeDependencies,
     _build_pricing_runtime,
     _load_pricing_settings,
 )
@@ -119,10 +120,12 @@ def test_runtime_policy_wires_operational_settings(
 
     runtime = _build_pricing_runtime(
         _config(tmp_path),
-        _unexpected_session_factory,
-        NoopValueMetrics(),
-        NoopTracer(),
-        autostart=False,
+        PricingRuntimeDependencies(
+            _unexpected_session_factory,
+            NoopValueMetrics(),
+            NoopTracer(),
+            autostart=False,
+        ),
     )
 
     policy = runtime.refresher._policy
@@ -142,10 +145,12 @@ def test_invalid_settings_fail_runtime_construction(
     with pytest.raises(RuntimeConfigurationError, match="less than"):
         _build_pricing_runtime(
             _config(tmp_path),
-            _unexpected_session_factory,
-            NoopValueMetrics(),
-            NoopTracer(),
-            autostart=False,
+            PricingRuntimeDependencies(
+                _unexpected_session_factory,
+                NoopValueMetrics(),
+                NoopTracer(),
+                autostart=False,
+            ),
         )
 
 
@@ -160,10 +165,12 @@ def test_missing_bindings_file_fails_with_catalogue_error(
     with pytest.raises(PricingCatalogueError) as exc_info:
         _build_pricing_runtime(
             _config(tmp_path),
-            _unexpected_session_factory,
-            NoopValueMetrics(),
-            NoopTracer(),
-            autostart=False,
+            PricingRuntimeDependencies(
+                _unexpected_session_factory,
+                NoopValueMetrics(),
+                NoopTracer(),
+                autostart=False,
+            ),
         )
 
     assert str(missing) in str(exc_info.value), "error must name the missing file"

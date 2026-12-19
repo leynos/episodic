@@ -201,7 +201,7 @@ or ambiguous references, and resolves against the final retrieval URI under RFC
 ### D11: bindings and settings
 
 Bindings live in an optional YAML file named by `PRICING_EVALUATOR_BINDINGS`,
-with schema version 1, strict keys, unique names and subjects, canonicalised
+with schema version 1, strict keys, unique names and subjects, canonicalized
 origins, and an `openapi_uri` origin that must be allowed. Invalid files fail
 start-up with a `PricingCatalogueError` naming the file. Six settings live in
 `episodic/api/pricing_runtime.py`: bindings path (unset), refresh seconds

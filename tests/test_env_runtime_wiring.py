@@ -156,59 +156,38 @@ async def test_build_generation_launcher_wires_cost_recorder(
         )
 
 
-@pytest.mark.asyncio
-async def test_create_app_from_env_wires_configured_llm_launcher(
+def _capture_configured_llm_dependencies(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-) -> None:
-    """Provider configuration should create a launcher and shutdown hook."""
+) -> ApiDependencies:
+    """Create the configured app and capture the dependencies it receives."""
     from unittest import mock
 
     from episodic.api import runtime as runtime_module
-    from episodic.generation import InProcessGenerationRunLauncher
-    from episodic.llm.openai_adapter import OpenAICompatibleLLMAdapter
 
     monkeypatch.setenv("DATABASE_URL", "postgresql://example.test/episodic")
     monkeypatch.setenv("SOURCE_INTAKE_OBJECT_STORE_ROOT", str(tmp_path))
     monkeypatch.setenv("OPENAI_BASE_URL", "https://llm.example.test/v1")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    captured_dependencies: ApiDependencies | None = None
+    captured: ApiDependencies | None = None
 
     async def shutdown_database() -> None:
-        """Yield once to the event loop to simulate database shutdown."""
+        """Yield once to simulate database shutdown."""
         await asyncio.sleep(0)
 
     async def check_database() -> bool:
-        """Report the stubbed database as ready after one loop tick.
-
-        Returns
-        -------
-        bool
-            Always True.
-        """
+        """Report the stubbed database as ready after one loop tick."""
         await asyncio.sleep(0)
         return True
 
     def unit_of_work_factory() -> object:
-        """Return a placeholder unit of work.
-
-        Returns
-        -------
-        object
-            A fresh placeholder object.
-        """
+        """Return a placeholder unit of work."""
         return object()
 
     def capture_dependencies(dependencies: ApiDependencies) -> object:
-        """Record the composed dependencies in the enclosing scope.
-
-        Returns
-        -------
-        object
-            Placeholder returned in place of the ASGI application.
-        """
-        nonlocal captured_dependencies
-        captured_dependencies = dependencies
+        """Record the composed dependencies in the enclosing scope."""
+        nonlocal captured
+        captured = dependencies
         return object()
 
     probe = runtime_module.ReadinessProbe(name="database", check=check_database)
@@ -230,8 +209,21 @@ async def test_create_app_from_env_wires_configured_llm_launcher(
         ),
     ):
         runtime_module.create_app_from_env()
+    assert captured is not None, "expected captured dependencies, got None"
+    return captured
 
-    assert captured_dependencies is not None, "expected captured dependencies, got None"
+
+@pytest.mark.asyncio
+async def test_create_app_from_env_wires_configured_llm_launcher(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Provider configuration should create a launcher and shutdown hook."""
+    from episodic.generation import InProcessGenerationRunLauncher
+    from episodic.llm.openai_adapter import OpenAICompatibleLLMAdapter
+
+    captured_dependencies = _capture_configured_llm_dependencies(monkeypatch, tmp_path)
+
     assert isinstance(captured_dependencies.llm_port, OpenAICompatibleLLMAdapter), (
         f"expected OpenAI adapter, got {type(captured_dependencies.llm_port).__name__}"
     )

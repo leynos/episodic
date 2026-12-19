@@ -20,6 +20,7 @@ from tests.cost_pricing_refresher_support import (
     BOUND_SUBJECT,
     NOW,
     FakeLedger,
+    RefresherOptions,
     build_refresher,
     force_refresher_due,
     make_binding,
@@ -161,7 +162,11 @@ async def test_pass_with_no_bindings_makes_no_http_request(
     """With no bindings, the refresher never calls a fetcher."""
     write_cards(tmp_path)
     fetcher = _RaisingFetcher(error=AssertionError("transport must not be called"))
-    refresher = build_refresher(tmp_path, FakeLedger(), bindings=(), sources=())
+    refresher = build_refresher(
+        tmp_path,
+        FakeLedger(),
+        options=RefresherOptions(bindings=(), sources=()),
+    )
     del fetcher
 
     await refresher.run_pass()
@@ -181,8 +186,7 @@ async def test_success_marks_fresh_and_records_one_revision(
     refresher = build_refresher(
         tmp_path,
         ledger,
-        bindings=(source.binding,),
-        sources=(source,),
+        options=RefresherOptions(bindings=(source.binding,), sources=(source,)),
     )
 
     await refresher.run_pass()
@@ -209,8 +213,7 @@ async def test_transient_failure_keeps_stored_revision_and_marks_stale(
     refresher = build_refresher(
         tmp_path,
         ledger,
-        bindings=(source.binding,),
-        sources=(source,),
+        options=RefresherOptions(bindings=(source.binding,), sources=(source,)),
     )
     await refresher.run_pass()
     stored = await refresher._catalogue.resolve(BOUND_SUBJECT)
@@ -244,8 +247,7 @@ async def test_permanent_failure_refuses_the_binding_at_once(
     refresher = build_refresher(
         tmp_path,
         ledger,
-        bindings=(source.binding,),
-        sources=(source,),
+        options=RefresherOptions(bindings=(source.binding,), sources=(source,)),
     )
 
     await refresher.run_pass()
@@ -290,9 +292,11 @@ async def test_timeout_is_classified_as_transient(
     refresher = build_refresher(
         tmp_path,
         FakeLedger(),
-        bindings=(source.binding,),
-        sources=(typ.cast("Sla4OaiPricingSource", source),),
-        policy=RefreshPolicy(discovery_timeout_seconds=0.05),
+        options=RefresherOptions(
+            bindings=(source.binding,),
+            sources=(typ.cast("Sla4OaiPricingSource", source),),
+            policy=RefreshPolicy(discovery_timeout_seconds=0.05),
+        ),
     )
 
     await refresher.run_pass()

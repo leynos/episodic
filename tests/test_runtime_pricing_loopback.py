@@ -6,7 +6,10 @@ import typing as typ
 import pytest
 import sqlalchemy as sa
 
-from episodic.api.pricing_runtime import _build_pricing_runtime
+from episodic.api.pricing_runtime import (
+    PricingRuntimeDependencies,
+    _build_pricing_runtime,
+)
 from episodic.api.runtime_config import RuntimeConfig
 from episodic.cost.pricing_catalogue.http_fetcher import HttpPricingDocumentFetcher
 from episodic.cost.pricing_discovery_ports import PricingDiscoveryRefusedError
@@ -25,6 +28,10 @@ from tests.pricing_document_server_support import (
 
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from episodic.api.pricing_runtime import _PricingRuntime
+    from episodic.cost.pricing_snapshot import PricingSnapshot
+    from tests.pricing_document_server_support import DocumentServer
 
     type SessionFactory = async_sessionmaker[AsyncSession]
 
@@ -90,9 +97,73 @@ def _routes(plans_bytes: bytes) -> dict[str, tuple[int, str, bytes]]:
     }
 
 
+def _assert_first_discovery(
+    snapshot: PricingSnapshot,
+    fixture_bytes: bytes,
+    base_url: str,
+    server: DocumentServer,
+) -> None:
+    """Assert the first discovery stored the plans verbatim with provenance."""
+    assert snapshot.source_document is not None, (
+        "a discovered snapshot must carry its source document"
+    )
+    assert snapshot.source_document.content.encode("utf-8") == fixture_bytes, (
+        "the plans document must be stored byte for byte"
+    )
+    metadata = snapshot.source_metadata
+    assert metadata["openapi_uri"] == f"{base_url}/docs/openapi.json", (
+        "configured OpenAPI URI must be recorded"
+    )
+    assert metadata["sla_uri"] == f"{base_url}/sla/metered-plans.yaml", (
+        "resolved relative reference must be recorded"
+    )
+    assert metadata["sla4oai_plan"] == "metered", "plan name must be recorded"
+    assert metadata["sla4oai_path"] == "/evaluations", "path must be recorded"
+    assert metadata["sla4oai_method"] == "post", "method must be recorded"
+    assert snapshot.rates["requests"].amount_minor == 1, (
+        "0.01 USD per request must be one minor unit"
+    )
+    assert server.requests == [
+        "/docs/openapi.json",
+        "/sla/metered-plans.yaml",
+    ], "only the OpenAPI and plans documents may be requested"
+
+
+async def _snapshot_count(session_factory: SessionFactory) -> int:
+    """Return the stored pricing snapshot row count."""
+    async with session_factory() as session:
+        count = await session.scalar(
+            sa.select(sa.func.count()).select_from(PricingSnapshotRecord)
+        )
+    assert count is not None, "count query must return a value"
+    return int(count)
+
+
+async def _assert_changed_revision(
+    restarted: _PricingRuntime,
+    session_factory: SessionFactory,
+) -> None:
+    """Assert the changed plan stored a dated second revision with old prices."""
+    ledger = SqlAlchemyPricingRevisionLedger(session_factory)
+    revisions = await ledger.revisions(_SUBJECT)
+    assert len(revisions) == 2, "changed pricing content must store a revision"
+    first, second = revisions
+    assert first.snapshot.effective_from is None, "the first revision must be undated"
+    assert second.snapshot.effective_from == second.snapshot.retrieved_at, (
+        "the changed revision must be dated at its fetch instant"
+    )
+    old = await restarted.catalogue.resolve(_SUBJECT, at=first.snapshot.retrieved_at)
+    new = await restarted.catalogue.resolve(_SUBJECT, at=second.snapshot.effective_from)
+    assert old.rates["requests"].amount_minor == 1, (
+        "an instant before the change must select the old revision"
+    )
+    assert new.rates["requests"].amount_minor == 2, (
+        "an instant at the change must select the new revision"
+    )
+
+
 @pytest.mark.asyncio
-# pylint: disable-next=too-many-locals  # Scenario spans server, bindings, runtime, and ledger assertions.
-async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(  # ruff: ignore[too-many-locals]  # Scenario spans server, bindings, runtime, and ledger assertions.
+async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
     session_factory: SessionFactory,
@@ -110,91 +181,31 @@ async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(  
         base_url = server.base_url
         _write_bindings(bindings, base_url)
         monkeypatch.setenv("PRICING_EVALUATOR_BINDINGS", str(bindings))
-        runtime = _build_pricing_runtime(
-            _config(tmp_path, cards),
-            session_factory,
-            metrics,
-            NoopTracer(),
-            autostart=False,
+        dependencies = PricingRuntimeDependencies(
+            session_factory, metrics, NoopTracer(), autostart=False
         )
-
+        runtime = _build_pricing_runtime(_config(tmp_path, cards), dependencies)
         await runtime.refresher.run_pass()
-
         snapshot = await runtime.catalogue.resolve(_SUBJECT)
-        assert snapshot.source_document is not None, (
-            "a discovered snapshot must carry its source document"
+        _assert_first_discovery(snapshot, fixture_bytes, base_url, server)
+        assert await _snapshot_count(session_factory) == 1, (
+            "the first discovery must store one revision"
         )
-        assert snapshot.source_document.content.encode("utf-8") == fixture_bytes, (
-            "the plans document must be stored byte for byte"
-        )
-        metadata = snapshot.source_metadata
-        assert metadata["openapi_uri"] == f"{base_url}/docs/openapi.json", (
-            "configured OpenAPI URI must be recorded"
-        )
-        assert metadata["sla_uri"] == f"{base_url}/sla/metered-plans.yaml", (
-            "resolved relative reference must be recorded"
-        )
-        assert metadata["sla4oai_plan"] == "metered", "plan name must be recorded"
-        assert metadata["sla4oai_path"] == "/evaluations", "path must be recorded"
-        assert metadata["sla4oai_method"] == "post", "method must be recorded"
-        assert snapshot.rates["requests"].amount_minor == 1, (
-            "0.01 USD per request must be one minor unit"
-        )
-        assert server.requests == [
-            "/docs/openapi.json",
-            "/sla/metered-plans.yaml",
-        ], "only the OpenAPI and plans documents may be requested"
-        async with session_factory() as session:
-            count = await session.scalar(
-                sa.select(sa.func.count()).select_from(PricingSnapshotRecord)
-            )
-        assert count == 1, "the first discovery must store one revision"
 
         await runtime.refresher.run_pass()
-        restarted = _build_pricing_runtime(
-            _config(tmp_path, cards),
-            session_factory,
-            metrics,
-            NoopTracer(),
-            autostart=False,
-        )
+        restarted = _build_pricing_runtime(_config(tmp_path, cards), dependencies)
         force_refresher_due(runtime.refresher)
         await runtime.refresher.run_pass()
         await restarted.refresher.run_pass()
-        async with session_factory() as session:
-            count_after = await session.scalar(
-                sa.select(sa.func.count()).select_from(PricingSnapshotRecord)
-            )
-        assert count_after == 1, "unchanged rediscovery and restart must store nothing"
+        assert await _snapshot_count(session_factory) == 1, (
+            "unchanged rediscovery and restart must store nothing"
+        )
 
         changed = fixture_bytes.replace(b"cost: 0.01", b"cost: 0.02")
         server.routes.update(_routes(changed))
         force_refresher_due(restarted.refresher)
         await restarted.refresher.run_pass()
-        ledger = SqlAlchemyPricingRevisionLedger(session_factory)
-        revisions = await ledger.revisions(_SUBJECT)
-        assert len(revisions) == 2, "changed pricing content must store a revision"
-        first, second = revisions
-        assert first.snapshot.effective_from is None, (
-            "the first revision must be undated"
-        )
-        assert second.snapshot.effective_from == second.snapshot.retrieved_at, (
-            "the changed revision must be dated at its fetch instant"
-        )
-        old = await restarted.catalogue.resolve(
-            _SUBJECT,
-            at=first.snapshot.retrieved_at,
-        )
-        new = await restarted.catalogue.resolve(
-            _SUBJECT,
-            at=second.snapshot.effective_from,
-        )
-        assert old.rates["requests"].amount_minor == 1, (
-            "an instant before the change must select the old revision"
-        )
-        assert new.rates["requests"].amount_minor == 2, (
-            "an instant at the change must select the new revision"
-        )
+        await _assert_changed_revision(restarted, session_factory)
 
 
 @pytest.mark.asyncio
@@ -218,10 +229,9 @@ async def test_loopback_transient_and_permanent_failures_update_state(  # ruff: 
         monkeypatch.setenv("PRICING_EVALUATOR_BINDINGS", str(bindings))
         runtime = _build_pricing_runtime(
             _config(tmp_path, cards),
-            session_factory,
-            metrics,
-            NoopTracer(),
-            autostart=False,
+            PricingRuntimeDependencies(
+                session_factory, metrics, NoopTracer(), autostart=False
+            ),
         )
         await runtime.refresher.run_pass()
         stored = await runtime.catalogue.resolve(_SUBJECT)
@@ -299,10 +309,9 @@ async def test_runtime_without_bindings_makes_no_http_request(
     monkeypatch.setattr(HttpPricingDocumentFetcher, "fetch", fail_fetch)
     runtime = _build_pricing_runtime(
         _config(tmp_path, cards),
-        session_factory,
-        RecordingMetrics(),
-        NoopTracer(),
-        autostart=False,
+        PricingRuntimeDependencies(
+            session_factory, RecordingMetrics(), NoopTracer(), autostart=False
+        ),
     )
 
     await runtime.refresher.run_pass()

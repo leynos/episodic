@@ -18,6 +18,7 @@ from tests.cost_pricing_refresher_support import (
     NOW,
     SECOND_SUBJECT,
     FakeLedger,
+    RefresherOptions,
     build_refresher,
     make_binding,
     make_snapshot,
@@ -35,7 +36,9 @@ async def test_pass_archives_each_card_once(tmp_path: pathlib.Path) -> None:
     write_cards(tmp_path)
     ledger = FakeLedger()
     metrics = RecordingMetrics()
-    refresher = build_refresher(tmp_path, ledger, metrics=metrics)
+    refresher = build_refresher(
+        tmp_path, ledger, options=RefresherOptions(metrics=metrics)
+    )
 
     await refresher.run_pass()
     await refresher.run_pass()
@@ -67,7 +70,9 @@ async def test_stored_revisions_are_installed_before_resolution(
     )
     ledger = FakeLedger({BOUND_SUBJECT: (stored,)})
     binding = make_binding("pedante", BOUND_SUBJECT)
-    refresher = build_refresher(tmp_path, ledger, bindings=(binding,))
+    refresher = build_refresher(
+        tmp_path, ledger, options=RefresherOptions(bindings=(binding,))
+    )
 
     await refresher.run_pass()
     resolved = await refresher._catalogue.resolve(BOUND_SUBJECT)
@@ -89,7 +94,9 @@ async def test_ledger_calls_never_overlap(tmp_path: pathlib.Path) -> None:
         make_binding("pedante", BOUND_SUBJECT),
         make_binding("chrono", SECOND_SUBJECT),
     )
-    refresher = build_refresher(tmp_path, ledger, bindings=bindings)
+    refresher = build_refresher(
+        tmp_path, ledger, options=RefresherOptions(bindings=bindings)
+    )
 
     await refresher.run_pass()
 
@@ -107,7 +114,9 @@ async def test_archive_failure_is_counted_and_retried(
     failing_hash = catalogue.loaded_snapshots()[0].content_hash
     ledger.fail_archive.add(failing_hash)
     metrics = RecordingMetrics()
-    refresher = build_refresher(tmp_path, ledger, metrics=metrics)
+    refresher = build_refresher(
+        tmp_path, ledger, options=RefresherOptions(metrics=metrics)
+    )
 
     await refresher.run_pass()
     failures = [
@@ -136,7 +145,9 @@ async def test_lock_timeout_stops_archival_without_counting_a_failure(
     ledger = FakeLedger()
     ledger.archive_error = PricingLedgerUnavailableError("lock timeout")
     metrics = RecordingMetrics()
-    refresher = build_refresher(tmp_path, ledger, metrics=metrics)
+    refresher = build_refresher(
+        tmp_path, ledger, options=RefresherOptions(metrics=metrics)
+    )
 
     await refresher.run_pass()
     failures = [
@@ -159,7 +170,9 @@ async def test_crashed_pass_is_counted_and_retried(
     """An unexpected pass crash is logged, counted, and followed by a pass."""
     write_cards(tmp_path)
     metrics = RecordingMetrics()
-    refresher = build_refresher(tmp_path, FakeLedger(), metrics=metrics)
+    refresher = build_refresher(
+        tmp_path, FakeLedger(), options=RefresherOptions(metrics=metrics)
+    )
     delays: list[float] = []
     attempts = 0
 
