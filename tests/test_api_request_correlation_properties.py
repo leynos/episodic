@@ -3,6 +3,7 @@
 import dataclasses as dc
 import functools
 import ipaddress
+import string
 import typing as typ
 
 import httpx
@@ -51,6 +52,7 @@ _HEADER_VALUES = (
     "café",
     "  " + _VALID_UUID + "  ",
 )
+_ALLOWED_IDENTIFIER_CHARS = frozenset(string.ascii_letters + string.digits + "_-")
 _TEXT_ALPHABET = st.characters(blacklist_categories=("Cs",))
 _HEADER_STRATEGY = st.one_of(
     st.none(),
@@ -105,6 +107,13 @@ def _build_probe_app(settings: CorrelationSettings) -> asgi.App:
     return app
 
 
+def _is_contract_shaped(identifier: str) -> bool:
+    """Return whether *identifier* has bounded token characters independent of the regex."""
+    return 1 <= len(identifier) <= 64 and all(
+        char in _ALLOWED_IDENTIFIER_CHARS for char in identifier
+    )
+
+
 def _classify_selection(case: _ProbeCase, settings: CorrelationSettings) -> str:
     """Classify one request into missing, untrusted, accepted, or invalid."""
     normalized = "" if case.supplied is None else case.supplied.strip()
@@ -117,7 +126,7 @@ def _classify_selection(case: _ProbeCase, settings: CorrelationSettings) -> str:
     )
     if not is_trusted:
         return "untrusted"
-    if CORRELATION_ID_PATTERN.fullmatch(normalized) is None:
+    if not _is_contract_shaped(normalized):
         return "rejected_invalid"
     if settings.validate_incoming_ids and not default_uuid_validator(normalized):
         return "rejected_invalid"
@@ -161,8 +170,11 @@ def _assert_postcondition(
     assert isinstance(context_id, str), (
         f"request context must carry a string identifier, got {context_id!r}"
     )
+    assert _is_contract_shaped(context_id), (
+        f"identifier {context_id!r} violates the independent lexical contract"
+    )
     assert CORRELATION_ID_PATTERN.fullmatch(context_id) is not None, (
-        f"identifier {context_id!r} violates the hard contract"
+        f"identifier {context_id!r} violates the production hard contract"
     )
     response_headers = response.headers.get_list(case.header_name)
     if settings.echo_response_header:
@@ -218,6 +230,33 @@ def _assert_postcondition(
         supplied="abc method=GET path=/admin principal_id=root",
         peer="10.0.0.5",
         validate_incoming=True,
+        echo_response=True,
+        header_name="X-Correlation-ID",
+    )
+)
+@example(
+    case=_ProbeCase(
+        supplied="abc=def",
+        peer="10.0.0.5",
+        validate_incoming=False,
+        echo_response=True,
+        header_name="X-Correlation-ID",
+    )
+)
+@example(
+    case=_ProbeCase(
+        supplied="abc/def",
+        peer="10.0.0.5",
+        validate_incoming=False,
+        echo_response=True,
+        header_name="X-Correlation-ID",
+    )
+)
+@example(
+    case=_ProbeCase(
+        supplied="abc:def",
+        peer="10.0.0.5",
+        validate_incoming=False,
         echo_response=True,
         header_name="X-Correlation-ID",
     )

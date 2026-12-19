@@ -38,6 +38,13 @@ Accepted design decisions relevant to current implementation work:
   `tei-rapporteur` bindings build against Python 3.14.
 - The build backend is `uv_build` (`>=0.11.32,<0.12.0`), declared in the
   `[build-system]` table of `pyproject.toml`.
+- `femtologging` is pinned to the PyPI pre-release `0.2.0b1`, replacing the
+  former Git revision pin; see
+  [ADR-035](adrs/adr-0035-request-correlation-propagation.md) for the pin
+  rationale.
+- `falcon-correlate[celery,httpx]` is constrained to `>=0.2.0,<0.3.0` and is
+  imported only through the private `episodic._request_correlation_backend`
+  seam.
 
 The transport-free validators in `episodic.canonical.validation` belong to the
 canonical domain layer. They provide dependency-free, side-effect-free
@@ -927,7 +934,9 @@ Helm conventions:
   `/tmp` for that purpose.
 - Keep the Deployment pod-template `checksum/config` annotation aligned with
   `templates/configmap.yaml` so ConfigMap-backed environment changes roll pods.
-- Validate chart edits with `uv run pytest tests/test_helm_chart_contract.py`.
+- Validate chart edits with
+  `uv run pytest tests/test_helm_chart_contract.py tests/test_helm_chart_correlation_contract.py`.
+  CI installs Helm so the render and lint contract tests run rather than skip.
 - Update the syrupy snapshot when intentional local manifest output changes.
 - Preserve explicit `secretEnvFromKeys.*.optional: false`; do not use Helm's
   `default` function where a boolean `false` has semantic meaning.
@@ -961,8 +970,12 @@ The worker scaffold mirrors the Falcon composition-root pattern:
   routing-key contract.
 - `episodic/worker/tasks.py` holds representative diagnostic tasks together
   with typed payload and dependency seams.
-- `episodic/worker/runtime.py` reads environment configuration, exposes worker
-  launch profiles, and builds the Celery application.
+- `episodic/worker/config.py` owns `WorkerPool`, `WorkerRuntimeConfig`, and the
+  environment parsers (`_parse_bool`, `_parse_pool`, `_parse_positive_int`)
+  moved out of `runtime.py`; it is a composition-root module under Hecate.
+- `episodic/worker/runtime.py` reads environment configuration through
+  `worker/config.py`, exposes worker launch profiles, and builds the Celery
+  application.
 - `episodic/worker/startup_logging.py` owns the broker endpoint redaction and
   the `worker.startup` diagnostic emission called by the composition root.
 
@@ -1520,8 +1533,16 @@ The enforced groups are:
 - `external_workers`: Celery and Kombu, restricted to the `composition_root`,
   `orchestration_tasks`, and `inbound_adapter` groups. The latter includes
   Falcon API modules and worker topology.
-- `logging_internals`: private logger backend protocols used by the port. This
-  group has no dependency on the femtologging backend.
+- `logging_internals`: private logger backend protocols
+  (`episodic._logging_types`) and the port-owned output formatter
+  (`episodic._logging_format`) used by the port. This group has no dependency
+  on the femtologging backend.
+- `request_correlation`: the public request-correlation facade, outbound client
+  factories, and private correlation modules; it may depend on
+  `request_correlation_backend`, external libraries and workers, and domain
+  ports.
+- `request_correlation_backend`: the `falcon_correlate` dependency, which only
+  the `request_correlation` group may import.
 - `domain_ports`: canonical domain types, canonical ports
   (`episodic.canonical.generation_graph_ports`, `generation_routing` and
   `generation_claim` among them), ingestion ports, canonical constraint names,
@@ -1571,7 +1592,8 @@ The enforced groups are:
   builders and the public facade assemble and expose those nodes.
 - `orchestration_tasks`: Celery task entrypoints.
 - `composition_root`: modules that wire concrete adapters, currently
-  `episodic.api.runtime` and `episodic.worker.runtime`.
+  `episodic.api.runtime`, `episodic.worker.runtime`, and
+  `episodic.worker.config`.
 
 `include_external_packages = true` makes Hecate classify third-party import
 edges. The groups are ordered by first matching prefix: keep `logging_port` and
@@ -1761,10 +1783,12 @@ records its context and exception type; the source-intake mapper records only
 the exception type. Original exception messages and chained causes are omitted
 because they may contain credentials. The serializer returns a generic client
 message for unmapped HTTP 500 errors. Expected mapped 400, 404, and 409
-outcomes produce no error log. Request-level logging and correlation remain
-planned in roadmap item 4.1.3 and are not yet guaranteed. See the
+outcomes produce no error log. Request-level logging and correlation are
+implemented for the HTTP boundary; see
+[Request correlation](#request-correlation) and
+[ADR-035](adrs/adr-0035-request-correlation-propagation.md). See the
 [API logging](episodic-podcast-generation-system-design.md#api-logging) section
-of the system design for the request-correlation boundary.
+of the system design for the boundary.
 
 The reference-document resource module keeps its fixed diagnostic context in a
 private mapper helper shared by its routes. The mapper attaches the diagnostic

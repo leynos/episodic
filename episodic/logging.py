@@ -26,10 +26,13 @@ from femtologging import get_logger as _get_femtologger
 from episodic import _logging_format
 from episodic._logging_types import (
     LogLevel,
+    _append_extra_fields,
     _BackendLogKwargs,
+    _call_exception_with_extra,
     _call_generic_log,
     _context_fields,
     _DispatchContext,
+    _format_message,
     _LogCall,
     _LogWrapperConfig,
     _named_loggers,
@@ -154,29 +157,27 @@ def get_logger(name: str) -> LoggerHandle:
 getLogger = get_logger  # ruff: ignore[mixed-case-variable-in-global-scope]  # Preserve the stdlib-compatible constructor alias.
 
 
-def _format_message(template: str, args: tuple[object, ...]) -> str:
-    """Format a log message template."""
-    return template % args if args else template
-
-
 def _emit(
     logger: LoggerHandle,
     log_call: _LogCall,
 ) -> None:
     """Dispatch logs; retry only signature-mismatch DEBUG ``TypeError`` failures."""
-    level = log_call.level
     convenience_method = log_call.convenience_method
     message = _format_message(log_call.template, log_call.args)
-    exc_info = log_call.exc_info
     extra = _context_fields.current()
-    kwargs: _BackendLogKwargs = {"exc_info": exc_info, "stack_info": False}
+    kwargs: _BackendLogKwargs = {"exc_info": log_call.exc_info, "stack_info": False}
     if extra is not None:
         kwargs["extra"] = extra
     backend = logger._logger
+    if extra is not None and convenience_method == "exception":
+        if _call_exception_with_extra(backend, message, kwargs, extra):
+            return
+        message = _append_extra_fields(message, extra)
+        kwargs.pop("extra")
     try:
         method = getattr(backend, convenience_method)
     except AttributeError:
-        typ.cast("typ.Any", backend).log(level, message, **kwargs)
+        typ.cast("typ.Any", backend).log(log_call.level, message, **kwargs)
         return
     try:
         method(message, **kwargs)
@@ -185,10 +186,10 @@ def _emit(
             _DispatchContext(
                 backend,
                 method,
-                level,
-                str(logging.getLevelName(level)),
+                log_call.level,
+                str(logging.getLevelName(log_call.level)),
                 message,
-                exc_info,
+                log_call.exc_info,
                 extra,
                 kwargs,
             )
@@ -367,16 +368,18 @@ def log_event(level: str, message: str, **fields: object) -> None:
         key: value for key, value in fields.items() if key not in allowed_kwargs
     }
     extra = _context_fields.current()
-    if extra is not None:
+    rendered = format_log_event(message, **extra_fields) if extra_fields else message
+    if extra is not None and level == "exception":
+        if _call_exception_with_extra(_event_log, rendered, allowed_kwargs, extra):
+            return
+        rendered = _append_extra_fields(rendered, extra)
+    elif extra is not None:
         allowed_kwargs["extra"] = extra
     if extra_fields:
-        log_method(
-            format_log_event(message, **extra_fields),
-            **allowed_kwargs,
-        )
+        log_method(rendered, **allowed_kwargs)
         return
     try:
-        log_method(message, **allowed_kwargs)
+        log_method(rendered, **allowed_kwargs)
     except TypeError:
         log_method(format_log_event(message), **allowed_kwargs)
 

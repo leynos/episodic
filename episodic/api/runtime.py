@@ -1,4 +1,9 @@
-"""Granian runtime composition root for the Falcon ASGI service."""
+"""Granian runtime composition root for the Falcon ASGI service.
+
+The composition root wires request-correlation settings, the logging context
+field provider, and warnings for risky trusted-source ranges while building
+the API runtime.
+"""
 
 import dataclasses as dc
 import ipaddress

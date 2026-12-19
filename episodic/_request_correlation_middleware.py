@@ -1,4 +1,14 @@
-"""Falcon ASGI middleware assembly for request correlation."""
+"""Falcon ASGI middleware assembly for request correlation.
+
+The module wraps the upstream ``CorrelationIDMiddlewareASGI`` and
+``CorrelationIDSelectionEvent`` types from
+:mod:`episodic._request_correlation_backend`. The wrapper buffers selection
+events until the upstream ``process_request`` has stored the identifier, then
+flushes them to the bounded metrics port; metric-sink failures are suppressed
+so observability cannot replace the HTTP response. The public facade
+:mod:`episodic.request_correlation` re-exports
+:func:`build_correlation_middleware`.
+"""
 
 import contextlib
 import contextvars

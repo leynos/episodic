@@ -817,10 +817,10 @@ There are two honest deployment options:
   service generate a fresh identifier. The chart's Traefik `Middleware` removes
   any client-supplied `X-Correlation-ID` at the edge, so enabling trusted
   sources later cannot accidentally accept arbitrary client values; it is
-  enabled by default whenever ingress is enabled. If you already set
+  enabled by default whenever ingress is enabled. If the operator already sets
   `traefik.ingress.kubernetes.io/router.middlewares`, the chart prepends its
-  stripping middleware to your list. The chart also refuses to render when
-  `ingress.correlationMiddleware.headerName` differs from
+  stripping middleware to the operator-supplied list. The chart also refuses to
+  render when `ingress.correlationMiddleware.headerName` differs from
   `config.API_CORRELATION_HEADER_NAME` (compared case-insensitively), and when
   `secretEnvFromKeys` maps `API_CORRELATION_HEADER_NAME`, while the middleware
   is enabled. Configure the header through `config.API_CORRELATION_HEADER_NAME`
@@ -844,10 +844,12 @@ structured field and, in the rendered line, as a trailing suffix. Records
 emitted outside a request are unchanged. For example, start the service and
 read the response header:
 
+<!-- tested-example: users-guide-request-correlation-health-live -->
 ```bash
 curl -i http://127.0.0.1:8080/health/live
 ```
 
+<!-- tested-example: users-guide-request-correlation-health-response -->
 ```http
 HTTP/1.1 200 OK
 X-Correlation-ID: 019b3c9d5f7a7c1e8f0a1b2c3d4e5f60
@@ -857,10 +859,12 @@ content-type: application/json
 A denied request still echoes an identifier, so the `401` the caller saw can be
 matched to the record the service wrote:
 
+<!-- tested-example: users-guide-request-correlation-denied-request -->
 ```bash
 curl -i -H 'Authorization: Bearer wrong' http://127.0.0.1:8080/v1/series-profiles
 ```
 
+<!-- tested-example: users-guide-request-correlation-denied-response -->
 ```http
 HTTP/1.1 401 Unauthorized
 X-Correlation-ID: 019b3c9d61aa7d2f9e1b2c3d4e5f6071
@@ -868,6 +872,7 @@ X-Correlation-ID: 019b3c9d61aa7d2f9e1b2c3d4e5f6071
 
 The corresponding denial log line on standard error ends with the same value:
 
+<!-- tested-example: users-guide-request-correlation-denial-log -->
 ```plaintext
 episodic.api.authorization [WARN] Authorization denied with unauthorized for GET /v1/series-profiles. request_correlation_id=019b3c9d61aa7d2f9e1b2c3d4e5f6071
 ```

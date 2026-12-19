@@ -90,11 +90,11 @@ signal handlers, and an `httpx` request hook. This removes the third-party
 dependency but duplicates the token lifecycle and the subtle integration points
 the library already gets right.
 
-| Topic                 | Option A                     | Option B                        |
-| --------------------- | ---------------------------- | ------------------------------- |
-| Maintenance burden    | Low; upstream owns mechanics | High; every integration is ours |
-| Supply-chain exposure | One single-author dependency | None for correlation            |
-| Behaviour parity      | Shared defaults and tests    | Ours alone                      |
+| Topic                 | Option A                     | Option B                             |
+| --------------------- | ---------------------------- | ------------------------------------ |
+| Maintenance burden    | Low; upstream owns mechanics | High; application-owned integrations |
+| Supply-chain exposure | One single-author dependency | None for correlation                 |
+| Behaviour parity      | Shared defaults and tests    | Application-specific behaviour       |
 
 _Table 1: Comparison of correlation-propagation options._
 

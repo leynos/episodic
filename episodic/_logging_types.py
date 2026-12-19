@@ -242,6 +242,31 @@ def _call_generic_log(
     return True
 
 
+def _format_message(template: str, args: tuple[object, ...]) -> str:
+    """Format a log message template."""
+    return template % args if args else template
+
+
+def _call_exception_with_extra(
+    backend: object,
+    message: str,
+    kwargs: cabc.Mapping[str, object],
+    extra: cabc.Mapping[str, object],
+) -> bool:
+    """Emit an exception-level record through ``log`` with ``extra`` fields."""
+    exception_kwargs = typ.cast("_BackendLogKwargs", dict(kwargs))
+    exception_kwargs.pop("extra", None)
+    exception_kwargs.setdefault("exc_info", True)
+    exception_kwargs["extra"] = extra
+    return _call_generic_log(backend, LogLevel.ERROR.value, message, exception_kwargs)
+
+
+def _append_extra_fields(message: str, extra: cabc.Mapping[str, object]) -> str:
+    """Append extra fields to a message when the backend cannot accept extra."""
+    suffix = " ".join(f"{key}={value}" for key, value in extra.items())
+    return f"{message} {suffix}" if suffix else message
+
+
 def _retry_after_type_error(context: _DispatchContext) -> _RetryPlan | None:
     """Choose a generic ``log`` fallback after a signature-mismatch ``TypeError``."""
     if context.extra is not None and _method_rejects_logging_call(

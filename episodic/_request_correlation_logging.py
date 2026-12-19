@@ -1,4 +1,12 @@
-"""Ambient request-correlation reads and logging field provider."""
+"""Ambient request-correlation reads and logging field provider.
+
+This private module owns ``REQUEST_CORRELATION_LOG_FIELD``,
+:func:`current_request_correlation_id`, and
+:func:`request_correlation_log_fields`. Composition roots pass the field
+provider to :mod:`episodic.logging` as ``context_fields`` so log records
+emitted during a request carry the active identifier; the logging port never
+imports this module.
+"""
 
 import typing as typ
 
