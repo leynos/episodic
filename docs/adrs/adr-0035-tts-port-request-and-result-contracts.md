@@ -66,13 +66,13 @@ or URLs.
 - **Request side.** `SpeechRequest` carries `source`, `text`, `voice`,
   `output`, `execution_mode`, `text_normalization`, `verbatim`,
   `idempotency_key`, `attempt`, and optional `language`. `TeiTurnSource` (`D2`)
-  names the episode, TEI revision, whole-document content hash, optional
-  segment identifier, turn identifier, and optional speaker.
-  `OutputPreferences` carries the requested `AudioFormat`, format substitution
-  policy, and word-timing requirement. `VoiceReference` is a closed union of
-  `ProviderVoiceRef`, `ManagedVoiceProfileRef`, and `ReferenceAudioVoiceRef`
-  (`D5`). `LanguageHint` carries a BCP 47 language tag and optional accent in
-  canonical case (`D6`).
+  names the episode, TEI revision (from 1 to 2,147,483,647), whole-document
+  content hash, optional segment identifier, turn identifier, and optional
+  speaker. `OutputPreferences` carries the requested `AudioFormat`, format
+  substitution policy, and word-timing requirement. `VoiceReference` is a
+  closed union of `ProviderVoiceRef`, `ManagedVoiceProfileRef`, and
+  `ReferenceAudioVoiceRef` (`D5`). `LanguageHint` carries a BCP 47 language tag
+  and optional accent in canonical case (`D6`).
 - **Result side.** `SpeechResult` carries the echoed idempotency key and
   request fingerprint, an `AudioArtefact` holding `StoredAudio` (object key,
   prefixed content hash, size), an audio format, and duration; a required
@@ -133,8 +133,9 @@ equal; the stored route's provider and model, and its `model_revision` where
 one is reported, equal those the selector would use now; and a result deviating
 as `render_not_pinned` is younger than a freshness bound the audio run policy
 sets, measured from `provenance.completed_at` (`D21`). Managed voice profiles
-carry an immutable positive `profile_revision`, and reference audio is pinned
-by content hash, so a changed profile or clip changes the render key.
+carry an immutable `profile_revision` from 1 to 2,147,483,647, and reference
+audio is pinned by content hash, so a changed profile or clip changes the
+render key.
 
 ### Failure and billing rules
 
@@ -190,9 +191,9 @@ The facade's public symbols await these concrete consumers:
 
 - `3.1.3`: the capability registry and selector consume `SpeechRoute`,
   `VoiceReference`, `SpeechRequest`, `SpeechOutcome`, and the violations.
-- `3.3.1`: the Inworld adapter implements `TTSPort`, uses
-  `repair_provider_text` and `usable_provider_token`, and applies
-  `require_conformant_outcome`.
+- `3.3.1`: the Inworld adapter implements `TTSPort` and uses
+  `repair_provider_text` and `usable_provider_token`; the adapter returns
+  outcomes unchecked and its caller applies `require_conformant_outcome`.
 - `3.5.1`: the render registry consumes `speech_render_key`,
   `speech_artefact_object_key`, `speech_result_deviations`, and
   `SpeechSubmission`.

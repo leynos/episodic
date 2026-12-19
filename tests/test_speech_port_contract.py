@@ -5,8 +5,9 @@ import typing as typ
 import httpx
 import pytest
 
+from episodic.canonical.object_store import PayloadTooLargeError, StoredObject
 from episodic.canonical.storage.filesystem_object_store import FilesystemObjectStore
-from episodic.speech.contracts import TTSPort
+from episodic.speech.contracts import SpeechBillingState, TTSPort
 from tests import speech_port_contract_scenarios as scenarios
 from tests.speech_in_memory_adapter import (
     InMemorySpeechAdapter,
@@ -16,6 +17,7 @@ from tests.steps.speech_probe_adapter import (
     ProbeSpeechAdapter,
     ProbeSpeechConfig,
 )
+from tests.steps.speech_probe_support import provider_evidence
 from tests.steps.speech_vidaimock import (
     write_speech_provider_config,
     write_speech_response_template,
@@ -30,6 +32,22 @@ from tests.steps.vidaimock_harness import (
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib
+
+
+class _PayloadTooLargeStore(FilesystemObjectStore):
+    """Filesystem store whose put rejects the audio payload as oversized."""
+
+    async def put(
+        self,
+        key: str,
+        stream: cabc.AsyncIterator[bytes],
+        *,
+        max_bytes: int,
+        precomputed_sha256: str | None = None,
+    ) -> StoredObject:
+        """Raise PayloadTooLargeError instead of writing *stream* under *key*."""
+        msg = "simulated oversized speech payload"
+        raise PayloadTooLargeError(msg)
 
 
 def _in_memory_factory(store: FilesystemObjectStore) -> scenarios.AdapterFactory:
@@ -97,6 +115,38 @@ async def test_post_render_fault_keeps_evidence(tmp_path: pathlib.Path) -> None:
     """A post-render fault carries evidence and keeps stored audio."""
     store = FilesystemObjectStore(tmp_path / "objects")
     await scenarios.post_render_fault_keeps_evidence(_in_memory_factory(store), store)
+
+
+@pytest.mark.asyncio
+async def test_post_render_store_error_keeps_evidence(tmp_path: pathlib.Path) -> None:
+    """A non-OSError store failure is wrapped with captured evidence."""
+    store = _PayloadTooLargeStore(tmp_path / "objects")
+    await scenarios.post_render_store_error_keeps_evidence(
+        _in_memory_factory(store),
+        store,
+    )
+
+
+def test_provider_evidence_keeps_billable_usage_without_duration() -> None:
+    """Valid billed characters remain billable without a usable duration."""
+    evidence = provider_evidence({
+        "request_id": "req-1",
+        "billed_characters": 17,
+        "duration_ms": "bad",
+    })
+
+    assert evidence.usage is not None, (
+        "Valid billed characters remain billable without a usable duration."
+    )
+    assert evidence.usage.billable == (("input_characters", 17),), (
+        "Valid billed characters remain billable without a usable duration."
+    )
+    assert evidence.usage.observed == (), (
+        "Valid billed characters remain billable without a usable duration."
+    )
+    assert evidence.billing_state is SpeechBillingState.BILLED, (
+        "Valid billed characters remain billable without a usable duration."
+    )
 
 
 @pytest.fixture
@@ -182,28 +232,43 @@ async def test_probe_adapter_fits_the_port(
 
 
 @pytest.mark.asyncio
-async def test_probe_blocking_render_conforms(
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        scenarios.blocking_render_conforms,
+        scenarios.attempts_share_key_and_keep_both_artefacts,
+        scenarios.independent_calls_keep_both_artefacts,
+        scenarios.post_render_fault_keeps_evidence,
+    ],
+    ids=[
+        "blocking-render-conforms",
+        "attempts-keep-both-artefacts",
+        "independent-calls-keep-both-artefacts",
+        "post-render-fault-keeps-evidence",
+    ],
+)
+async def test_probe_shared_scenarios(
     speech_vidaimock: str,
     tmp_path: pathlib.Path,
+    scenario: cabc.Callable[
+        [scenarios.AdapterFactory, FilesystemObjectStore],
+        cabc.Awaitable[None],
+    ],
 ) -> None:
-    """The HTTP probe stores audio and conforms across the wire."""
+    """Run each shared blocking scenario against the HTTP probe."""
     store = FilesystemObjectStore(tmp_path / "objects")
-    await _run_probe_scenario(
-        speech_vidaimock,
-        store,
-        scenarios.blocking_render_conforms,
-    )
+    await _run_probe_scenario(speech_vidaimock, store, scenario)
 
 
 @pytest.mark.asyncio
-async def test_probe_post_render_fault_keeps_evidence(
+async def test_probe_store_error_keeps_evidence(
     speech_vidaimock: str,
     tmp_path: pathlib.Path,
 ) -> None:
-    """A zero-length provider render fails post-render keeping evidence."""
-    store = FilesystemObjectStore(tmp_path / "objects")
+    """A non-OSError probe store failure is wrapped with evidence."""
+    store = _PayloadTooLargeStore(tmp_path / "objects")
     await _run_probe_scenario(
         speech_vidaimock,
         store,
-        scenarios.post_render_fault_keeps_evidence,
+        scenarios.post_render_store_error_keeps_evidence,
     )

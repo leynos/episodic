@@ -186,7 +186,7 @@ class InMemorySpeechAdapter:
         evidence = builders.provider_evidence(inputs.submission, self._behaviour)
         try:
             stored_audio = await self._store_audio(inputs.submission)
-        except OSError as exc:
+        except Exception as exc:  # D22: wrap every post-provider failure.
             failure = builders.build_failure(
                 inputs,
                 evidence,
@@ -206,7 +206,7 @@ class InMemorySpeechAdapter:
                 stored_audio,
                 self._behaviour,
             )
-        except (TypeError, ValueError) as exc:
+        except Exception as exc:  # D22: wrap every post-provider failure.
             failure = builders.build_failure(
                 inputs,
                 evidence,

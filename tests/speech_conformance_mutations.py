@@ -156,15 +156,36 @@ def _word_timings_missing(base: SpeechSubmission) -> MutationCase:
     return submission, result, None
 
 
-def _word_timings_out_of_range(base: SpeechSubmission) -> MutationCase:
-    """Return a result whose last word ends past the duration tolerance."""
+def _word_timings_mutation(
+    base: SpeechSubmission,
+    *words: WordTiming,
+) -> MutationCase:
+    """Return a required-timings result whose words are *words*."""
     submission = _with_output(base, word_timings=TimingRequirement.REQUIRED)
     result = support.make_result(submission)
-    timings = WordTimings(
-        basis=TimingBasis.REQUEST_TEXT,
-        words=(WordTiming(text="Word", start_ms=0, end_ms=1051),),
-    )
+    timings = WordTimings(basis=TimingBasis.REQUEST_TEXT, words=words)
     return submission, dc.replace(result, timings=timings), None
+
+
+def _word_timings_out_of_range(base: SpeechSubmission) -> MutationCase:
+    """Return a result whose last word ends past the duration tolerance."""
+    return _word_timings_mutation(
+        base, WordTiming(text="Word", start_ms=0, end_ms=1051)
+    )
+
+
+def _word_timings_reversed_offsets(base: SpeechSubmission) -> MutationCase:
+    """Return a result whose word ends before it starts."""
+    return _word_timings_mutation(base, WordTiming(text="Word", start_ms=20, end_ms=10))
+
+
+def _word_timings_decreasing_starts(base: SpeechSubmission) -> MutationCase:
+    """Return a result whose second word starts before the first."""
+    return _word_timings_mutation(
+        base,
+        WordTiming(text="First", start_ms=100, end_ms=200),
+        WordTiming(text="Second", start_ms=50, end_ms=150),
+    )
 
 
 def _verbatim_not_assured(base: SpeechSubmission) -> MutationCase:
@@ -218,6 +239,14 @@ MUTATIONS: tuple[tuple[SpeechContractViolation, MutationFactory], ...] = (
     (
         SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,
         _word_timings_out_of_range,
+    ),
+    (
+        SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,
+        _word_timings_reversed_offsets,
+    ),
+    (
+        SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,
+        _word_timings_decreasing_starts,
     ),
     (SpeechContractViolation.VERBATIM_NOT_ASSURED, _verbatim_not_assured),
     (

@@ -1658,7 +1658,10 @@ All speech contract dataclasses are frozen, slots, and `kw_only=True` so an
 eleven-field request stays readable at the call site (D12). Build a request with
 `SpeechRequest(...)` using a validated `TeiTurnSource`, voice reference,
 `OutputPreferences`, execution mode, normalization policy, verbatim
-requirement, idempotency key, and attempt. Script text goes in `text` and is
+requirement, idempotency key, and attempt. `tei_revision` and
+`profile_revision` are bounded to 1 to 2,147,483,647, matching the database
+integer column and staying well below Python's JSON conversion limit, so every
+constructed value hashes successfully. Script text goes in `text` and is
 excluded from `repr`. Derive `SpeechSubmission` with
 `speech_submission(request)`; it replaces text with its SHA-256 hash and
 code-point count. Never put script or transcript text in a warning, exception

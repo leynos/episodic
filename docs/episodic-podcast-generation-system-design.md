@@ -588,6 +588,8 @@ pronunciation requirements, performance cues, capability descriptor version,
 speech variation controls, and immutable managed voice-profile revisions keep
 their owning items (`3.2.2`, `3.2.4`, `3.1.3`, and `3.1.4`), and the
 fingerprint payload omits `None` fields so those additions are non-breaking.
+TEI and managed-profile revisions are bounded to 1 to 2,147,483,647 so every
+constructed value has a canonical JSON representation.
 
 The adapter returns outcomes unchecked and must attest in `SpeechFulfilment`
 what it did. The caller applies `require_conformant_outcome` to every outcome

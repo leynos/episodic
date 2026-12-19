@@ -10,6 +10,9 @@ from episodic.speech.contracts import (
     SpeechContractViolationError,
     SpeechDeviation,
     SpeechExecutionMode,
+    TimingBasis,
+    WordTiming,
+    WordTimings,
     require_conformant_outcome,
     speech_outcome_violations,
     speech_result_deviations,
@@ -107,3 +110,46 @@ def test_resumed_pending_handle_conforms_from_itself() -> None:
     assert not violations, (
         "A queued handle resumed from itself conforms when its submission matches."
     )
+
+
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    [
+        pytest.param(
+            (WordTiming(text="Word", start_ms=20, end_ms=10),),
+            (SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,),
+            id="reversed-offsets",
+        ),
+        pytest.param(
+            (
+                WordTiming(text="First", start_ms=100, end_ms=200),
+                WordTiming(text="Second", start_ms=50, end_ms=150),
+            ),
+            (SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,),
+            id="decreasing-starts",
+        ),
+        pytest.param(
+            (WordTiming(text="Word", start_ms=0, end_ms=1050),),
+            (),
+            id="tolerance-boundary",
+        ),
+        pytest.param(
+            (WordTiming(text="Word", start_ms=0, end_ms=1051),),
+            (SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,),
+            id="past-tolerance-boundary",
+        ),
+    ],
+)
+def test_word_timing_rules_are_independent(
+    words: tuple[WordTiming, ...],
+    expected: tuple[SpeechContractViolation, ...],
+) -> None:
+    """Each timing rule is judged independently at its boundary."""
+    message = "Each timing rule is judged independently at its boundary."
+    submission = support.make_changed_submission()
+    result = dc.replace(
+        support.make_result(submission),
+        timings=WordTimings(basis=TimingBasis.REQUEST_TEXT, words=words),
+    )
+
+    assert speech_outcome_violations(submission, result) == expected, message

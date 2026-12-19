@@ -21,6 +21,7 @@ _OBJECT_KEY_PATTERN = re.compile(r"[A-Za-z0-9._/-]{1,512}", re.ASCII)
 _IDEMPOTENCY_KEY_PATTERN = re.compile(r"[\x21-\x7e]{1,255}", re.ASCII)
 _FORBIDDEN_SAFE_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 _SCRIPT_TEXT_ALLOWED_CONTROLS = frozenset({"\t", "\n", "\r"})
+_MAX_REVISION = 2_147_483_647
 
 
 def _raise_invalid(field: str, expectation: str) -> typ.NoReturn:
@@ -153,6 +154,12 @@ def require_positive_int(value: object, field: str) -> None:
         _raise_invalid(field, "a positive integer")
     if value < 1:
         _raise_invalid(field, "a positive integer")
+
+
+def require_revision(value: object, field: str) -> None:
+    """Require *value* to be a JSON-safe revision, naming *field*."""
+    if not is_bounded_int(value, minimum=1, maximum=_MAX_REVISION):
+        _raise_invalid(field, f"an integer from 1 to {_MAX_REVISION}")
 
 
 def require_instance(value: object, expected: type, field: str) -> None:
