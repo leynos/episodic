@@ -1,4 +1,10 @@
-"""Generation launcher wiring for the Granian runtime composition root."""
+"""Compose the generation-run launcher for the Granian runtime.
+
+``_build_generation_launcher`` is called by the ``episodic.api.runtime``
+composition root. It assembles the no-QA ``InProcessGenerationRunLauncher``
+with an LLM draft generator and a per-unit-of-work ``CostRecorder`` backed by
+the shared pricing catalogue, engine, ledger, and snapshot store.
+"""
 
 import dataclasses as dc
 import typing as typ

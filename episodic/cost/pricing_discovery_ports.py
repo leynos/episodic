@@ -193,7 +193,7 @@ class PricingDocumentFetcherPort(typ.Protocol):
 
 @typ.runtime_checkable
 class SubjectRevisions(typ.Protocol):
-    """Revision operations available inside one advisory-locked transaction."""
+    """Revision operations available inside one serialized transaction."""
 
     async def latest(self) -> PricingSnapshot | None:
         """Return the subject's currently latest revision, if any."""

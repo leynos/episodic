@@ -363,9 +363,9 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   sessions, supervision and heartbeat, stored revisions installed before
   discovery, time-scoped refusal with hysteresis, a process-stable lock key, a
   revision filter excluding legacy and rate-card rows, per-binding scheduling,
-  a cluster-wide churn breaker, a patchable pricing runtime module, named test
-  changes, an independent selection oracle, and vertical milestones instead of
-  temporary Skylos rules.
+  a ledger-backed per-binding churn breaker, a patchable pricing runtime
+  module, named test changes, an independent selection oracle, and vertical
+  milestones instead of temporary Skylos rules.
 - [x] Plan approved by the user (2026-12-18).
 - [x] `EP-M1` Shared amount and selection helpers, behaviour preserved
   (committed `88dc78a6`, 63 focused tests plus the existing catalogue and hash
@@ -479,6 +479,15 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `discover`, and `refresh_pass` operation observations (spans plus
   `.latency_ms` metrics) and elapsed/category transition logs, wired through
   `_build_pricing_runtime`.
+- Observation: CodeRabbit's pre-merge review recorded advisory observations:
+  the `SubjectRevisions` port docstring used PostgreSQL-specific
+  "advisory-locked" wording; the churn breaker reads `count_recent` outside the
+  subject-locked recording transaction; and three module docstrings were thin
+  one-liners. Impact: the port docstring says "serialized"; ADR-0036, the
+  users' guide, the system design, and this plan scope the breaker as a
+  per-process guard over the ledger's count for a binding's subject; and
+  `generation_runtime.py`, `runtime.py`, and `models.py` name their roles and
+  collaborators.
 
 ## Decision log
 
@@ -592,21 +601,21 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   and `record(snapshot)` inside one short transaction;
   `revisions(subject, *, recorded_after=None)` returns stored revisions,
   incrementally from a `recorded_at` high-water mark;
-  `count_recent(subject, since)` counts revisions whose `effective_from` is
-  after `since`, cluster-wide; and `archive(snapshot)` ensures one snapshot in
-  its own transaction. A binding's revisions are the rows for its subject with
-  `source_kind = 'sla4oai_plan'` and an `openapi_uri` key in `source_metadata`,
-  so archived rate cards and legacy handwritten rows (migration
-  `20261110_000017`) never count. Rows are ordered by `effective_from` (unset
-  first), `retrieved_at`, then `content_hash`; duplicates left by an untestable
-  race are tolerated (selection breaks ties by the later `retrieved_at`, then
-  the larger `content_hash`, and counts `pricing_revision_duplicates_total`),
-  never raised. The adapter,
-  `episodic/cost/storage/pricing_revision_ledger.py`, opens its own sessions
-  from the session factory, wraps `SqlAlchemyPricingSnapshotStore` in the
-  existing telemetry decorator, verifies each row's content hash once on first
-  load, and in every transaction sets `lock_timeout = '5s'`,
-  `statement_timeout = '10s'`, and
+  `count_recent(subject, since)` counts a subject's discovered revisions whose
+  `effective_from` is after `since` across all processes; and
+  `archive(snapshot)` ensures one snapshot in its own transaction. A binding's
+  revisions are the rows for its subject with `source_kind = 'sla4oai_plan'`
+  and an `openapi_uri` key in `source_metadata`, so archived rate cards and
+  legacy handwritten rows (migration `20261110_000017`) never count. Rows are
+  ordered by `effective_from` (unset first), `retrieved_at`, then
+  `content_hash`; duplicates left by an untestable race are tolerated
+  (selection breaks ties by the later `retrieved_at`, then the larger
+  `content_hash`, and counts `pricing_revision_duplicates_total`), never
+  raised. The adapter, `episodic/cost/storage/pricing_revision_ledger.py`,
+  opens its own sessions from the session factory, wraps
+  `SqlAlchemyPricingSnapshotStore` in the existing telemetry decorator,
+  verifies each row's content hash once on first load, and in every transaction
+  sets `lock_timeout = '5s'`, `statement_timeout = '10s'`, and
   `idle_in_transaction_session_timeout = '15s'`. `subject_revisions` takes
   `pg_advisory_xact_lock(key)` first, with
   `key = int.from_bytes(sha256(canonical_subject_json).digest()[:8], "big", signed=True)`,
@@ -682,14 +691,16 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   brief 404 during an evaluator redeploy does not cut billing off. `refused` and
   `warming` bindings retry after 60 seconds, backing off to 15 minutes. The
   loop sleeps until the earliest `next_attempt_at`, after a random start delay
-  of up to 5 seconds. The churn breaker counts revisions from the ledger
-  (`count_recent`, cluster-wide): a binding with more than
-  `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (default 6) revisions effective in
-  the last 24 hours stops recording, keeps serving its last revision, and logs
-  an error on every pass until the rolling window clears; a candidate equal to
-  an older, non-latest revision increments `pricing_revision_reverted_total`.
-  Supervision: `run_forever` wraps each pass in a handler that logs the
-  exception with `exc_info`, counts
+  of up to 5 seconds. The churn breaker reads the ledger's database-wide count
+  of the binding's subject (`count_recent`) per process: when at least
+  `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (default 6) revisions of that
+  subject are effective in the last 24 hours, that process stops recording,
+  keeps serving its last revision, and logs an error on every pass until the
+  rolling window clears. The count is read outside the subject-locked recording
+  transaction, so concurrent processes recording the same subject can briefly
+  exceed the limit; a candidate equal to an older, non-latest revision
+  increments `pricing_revision_reverted_total`. Supervision: `run_forever`
+  wraps each pass in a handler that logs the exception with `exc_info`, counts
   `pricing_discovery_pass_total{outcome="crashed"}`, and continues after
   backoff; a done-callback logs at error level if the task ever ends except by
   cancellation. Observability through the existing ports (there is no gauge

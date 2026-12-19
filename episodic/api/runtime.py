@@ -1,4 +1,10 @@
-"""Granian runtime composition root for the Falcon ASGI service."""
+"""Granian runtime composition root for the Falcon ASGI service.
+
+``create_app_from_env`` loads environment configuration, builds the database
+engine and unit of work, observability, the content graph, the generation
+launcher wiring, and the pricing discovery runtime. It then assembles the
+``ApiDependencies`` and lifecycle hooks passed to ``create_app``.
+"""
 
 import dataclasses as dc
 import os

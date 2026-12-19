@@ -1679,9 +1679,13 @@ contract still resolve. A publication is visible in each process only at its
 next successful refresh, at most about 1.2 times the refresh interval later, so
 evaluators should announce price changes ahead of that lag.
 
-A churn breaker stops recording after more than six revisions become effective
-in a rolling 24 hours, keeps serving the last revision, and logs an error on
-each blocked pass; a candidate reverting to older content increments
+A churn breaker stops recording when at least the configured number of
+revisions for a binding (six by default) become effective in a rolling 24
+hours, keeps serving the last revision, and logs an error on each blocked pass.
+Each process checks the ledger's count for the binding's subject before
+recording; because that read is outside the subject-locked recording
+transaction, concurrent processes can briefly exceed the limit, so the breaker
+is a per-process guard. A candidate reverting to older content increments
 `pricing_revision_reverted_total`. Passes emit
 `pricing_discovery_pass_total{outcome}`, per-binding refresh outcomes and
 categories, last-success age through `ValueMetricsPort.observe_value`,

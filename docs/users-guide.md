@@ -1295,9 +1295,13 @@ immediately. A binding with a valid stored revision is refused only after three
 consecutive permanent failures, retried every 60 seconds, so a brief redeploy
 404 does not cut billing off; refused and warming bindings back off to 15
 minutes. A refusal applies only to calls captured at or after the refusal
-instant. A binding that records more than the configured number of revisions
-effective in 24 hours stops recording, keeps serving its last revision, and
-logs an error until the window clears.
+instant. Each API process checks the ledger's count of that binding's revisions
+across all API processes before recording and stops when at least the
+configured number of revisions for the subject became effective in 24 hours; it
+keeps serving its last revision and logs an error until the window clears.
+Because the count is read outside the subject-locked recording transaction,
+concurrent API processes can briefly exceed the limit, so treat this as a
+per-process guard.
 
 A published price change reaches each API process only on its next successful
 refresh. That can take up to about 1.2 times the refresh interval after the
