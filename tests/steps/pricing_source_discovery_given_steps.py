@@ -13,14 +13,42 @@ from tests.steps.pricing_source_discovery_support import (
     DRAFT_PLANS,
     METERED_PLANS,
     PLANS_PATH,
+    BindingSpec,
+    DiscoverSpec,
     PricingDiscoveryContext,
     configure_binding,
     discover_plan,
     included_quota_plans,
+    pin_evaluator_run,
     start_api_process,
     start_relative_evaluator,
     start_second_origin_evaluator,
 )
+
+
+def _bind_planned_evaluator(
+    pricing_context: PricingDiscoveryContext,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    operation: str = "evaluate",
+) -> None:
+    """Bind the evaluator to its planned subject and operation."""
+    configure_binding(
+        pricing_context,
+        monkeypatch,
+        BindingSpec(plan=pricing_context.plan_name, operation=operation),
+    )
+
+
+def _run_discovery(
+    pricing_context: PricingDiscoveryContext,
+    monkeypatch: pytest.MonkeyPatch,
+    runner: asyncio.Runner,
+    spec: DiscoverSpec,
+) -> None:
+    """Discover the fixture plan named by *spec*."""
+    assert spec.plan == "metered", "this scenario publishes only the metered plan"
+    runner.run(discover_plan(pricing_context, monkeypatch, spec))
 
 
 @given("rate cards for gpt-4o-mini and claude-haiku")
@@ -29,25 +57,26 @@ def both_rate_cards(pricing_context: PricingDiscoveryContext) -> None:
     write_rate_cards(pricing_context)
 
 
-@given(parsers.parse('a discovered "{plan}" plan at {price} USD per request'))
+@given(parsers.re(r'a discovered "(?P<plan>[^"]+)" plan at 0\.01 USD per request'))
 def discovered_plan(
     pricing_context: PricingDiscoveryContext,
     monkeypatch: pytest.MonkeyPatch,
     _function_scoped_runner: asyncio.Runner,
     plan: str,
-    price: str,
 ) -> None:
     """Discover and resolve the metered fixture plan."""
-    assert (plan, price) == ("metered", "0.01"), (
-        "this scenario fixture publishes the metered plan at 0.01 USD"
+    _run_discovery(
+        pricing_context,
+        monkeypatch,
+        _function_scoped_runner,
+        DiscoverSpec(plan=plan),
     )
-    _function_scoped_runner.run(discover_plan(pricing_context, monkeypatch, plan=plan))
 
 
 @given(
-    parsers.parse(
-        'a generation run pinned to the discovered "{plan}" plan at '
-        "{price} USD per request"
+    parsers.re(
+        r'a generation run pinned to the discovered "(?P<plan>[^"]+)" plan at '
+        r"0\.01 USD per request"
     )
 )
 def pinned_discovered_plan(
@@ -55,14 +84,16 @@ def pinned_discovered_plan(
     monkeypatch: pytest.MonkeyPatch,
     _function_scoped_runner: asyncio.Runner,
     plan: str,
-    price: str,
 ) -> None:
     """Discover the plan, then pin one run to its first revision."""
-    assert (plan, price) == ("metered", "0.01"), (
-        "this scenario fixture publishes the metered plan at 0.01 USD"
+    _run_discovery(
+        pricing_context,
+        monkeypatch,
+        _function_scoped_runner,
+        DiscoverSpec(plan=plan),
     )
     _function_scoped_runner.run(
-        discover_plan(pricing_context, monkeypatch, plan=plan, pin_run=True)
+        pin_evaluator_run(pricing_context, pricing_context.run_id)
     )
 
 
@@ -127,12 +158,7 @@ def binding_with_operation(
     operation: str,
 ) -> None:
     """Bind the planned evaluator to one pricing subject operation."""
-    configure_binding(
-        pricing_context,
-        monkeypatch,
-        plan=pricing_context.plan_name,
-        operation=operation,
-    )
+    _bind_planned_evaluator(pricing_context, monkeypatch, operation=operation)
 
 
 @given("an evaluator pricing binding for that plan")
@@ -141,11 +167,7 @@ def binding_for_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Bind the planned evaluator with the default subject operation."""
-    configure_binding(
-        pricing_context,
-        monkeypatch,
-        plan=pricing_context.plan_name,
-    )
+    _bind_planned_evaluator(pricing_context, monkeypatch)
 
 
 @given(
@@ -178,11 +200,7 @@ def binding_primary_origin_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Allow only the OpenAPI document's own origin."""
-    configure_binding(
-        pricing_context,
-        monkeypatch,
-        plan=pricing_context.plan_name,
-    )
+    _bind_planned_evaluator(pricing_context, monkeypatch)
 
 
 @given("an evaluator publishing an SLA4OAI 1.0.0 draft document")
@@ -199,8 +217,4 @@ def binding_for_evaluator(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Bind the evaluator described by the preceding step."""
-    configure_binding(
-        pricing_context,
-        monkeypatch,
-        plan=pricing_context.plan_name,
-    )
+    _bind_planned_evaluator(pricing_context, monkeypatch)

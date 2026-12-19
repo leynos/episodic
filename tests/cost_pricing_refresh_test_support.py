@@ -55,42 +55,6 @@ class CaptureLogger:
         self.warnings: list[str] = []
         self.infos: list[str] = []
 
-    def error(
-        self,
-        message: str,
-        /,
-        *,
-        exc_info: object | None = None,
-        stack_info: bool = False,
-    ) -> None:
-        """Keep one error message."""
-        del exc_info, stack_info
-        self.errors.append(message)
-
-    def warning(
-        self,
-        message: str,
-        /,
-        *,
-        exc_info: object | None = None,
-        stack_info: bool = False,
-    ) -> None:
-        """Keep one warning message."""
-        del exc_info, stack_info
-        self.warnings.append(message)
-
-    def info(
-        self,
-        message: str,
-        /,
-        *,
-        exc_info: object | None = None,
-        stack_info: bool = False,
-    ) -> None:
-        """Keep one info message."""
-        del exc_info, stack_info
-        self.infos.append(message)
-
     def log(
         self,
         level: int | LogLevel,
@@ -100,7 +64,7 @@ class CaptureLogger:
         exc_info: object | None = None,
         stack_info: bool = False,
     ) -> None:
-        """Route a generic log call by level."""
+        """Route a log call by numeric level."""
         del exc_info, stack_info
         numeric = int(level)
         if numeric >= logging.ERROR:
@@ -109,30 +73,6 @@ class CaptureLogger:
             self.warnings.append(message)
         else:
             self.infos.append(message)
-
-    def debug(
-        self,
-        message: str,
-        /,
-        *,
-        exc_info: object | None = None,
-        stack_info: bool = False,
-    ) -> None:
-        """Keep one debug message."""
-        del exc_info, stack_info
-        self.infos.append(message)
-
-    def exception(
-        self,
-        message: str,
-        /,
-        *,
-        exc_info: object | None = None,
-        stack_info: bool = False,
-    ) -> None:
-        """Keep one exception message as an error."""
-        del exc_info, stack_info
-        self.errors.append(message)
 
 
 def capture_refresher_logs(monkeypatch: pytest.MonkeyPatch) -> CaptureLogger:

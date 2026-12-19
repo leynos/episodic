@@ -712,7 +712,9 @@ The canonical HTTP adapter has three layers:
   session factory and filesystem object-store adapter, and injects readiness
   probes through `ApiDependencies`. It also normalizes plain `postgresql://...`
   URLs to the supported async dialect and disposes the long-lived async engine
-  via Falcon's ASGI shutdown lifecycle.
+  via Falcon's ASGI shutdown lifecycle. Generation-launcher construction lives
+  in `episodic/api/generation_runtime.py`; the composition root wires it with
+  the optional pricing runtime.
 
 Run the service locally with:
 
@@ -1551,8 +1553,8 @@ The enforced groups are:
   `episodic.json_canonicalization` the shared canonical encoding those hashes
   depend on. Pricing discovery also keeps its domain rules there:
   `pricing_discovery_ports`, `pricing_selection`, `pricing_amounts`, and the
-  `sla4oai_document`, `sla4oai_parsing`, `sla4oai_pricing`, `sla4oai_reference`,
-  `sla4oai_terms`, and `uri_policy` modules.
+  `sla4oai_document`, `sla4oai_parsing`, `sla4oai_pricing`, `sla4oai_refusals`,
+  `sla4oai_reference`, `sla4oai_terms`, and `uri_policy` modules.
   `tests/test_production_hecate_cost_config.py` is the regression guard: it
   asserts each of those modules is still grouped as `domain_ports`, that the
   group may depend only on itself and `logging_port`, that it is matched before
@@ -3761,8 +3763,9 @@ The discovery path keeps each responsibility in its own module:
   selection and `next_revision` dating.
 - `episodic/cost/pricing_discovery.py` fetches one binding's OpenAPI and plans
   documents and builds its snapshot; `episodic/cost/sla4oai_reference.py`
-  resolves `info.x-sla`; `sla4oai_parsing.py`, `sla4oai_terms.py`, and
-  `sla4oai_pricing.py` enforce dialect and exact-pricing rules.
+  resolves `info.x-sla`; `sla4oai_parsing.py`, `sla4oai_terms.py`,
+  `sla4oai_pricing.py`, and `sla4oai_refusals.py` enforce dialect,
+  exact-pricing rules, and their shared refusal shape.
 - The `episodic/cost/pricing_catalogue/` adapters decode strictly in
   `_decoding.py`, validate origins in `_origins.py`, fetch over HTTP in
   `http_fetcher.py`, and load bindings in `evaluator_bindings.py`.

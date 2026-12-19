@@ -141,39 +141,24 @@ def _validate_limit_tree(
     pointer: tuple[str | int, ...],
 ) -> None:
     """Validate the path, method, metric, limit-list shape."""
-    items = _mapping_items(value, pointer=pointer, label="expected a mapping")
-    for path, methods in items:
-        _validate_methods(methods, pointer=(*pointer, path))
-
-
-def _validate_methods(
-    value: object,
-    *,
-    pointer: tuple[str | int, ...],
-) -> None:
-    """Validate the method mapping at one path."""
-    items = _mapping_items(
-        value,
-        pointer=pointer,
-        label="expected a mapping of methods",
-    )
-    for method, metrics in items:
-        _validate_metrics(metrics, pointer=(*pointer, method))
-
-
-def _validate_metrics(
-    value: object,
-    *,
-    pointer: tuple[str | int, ...],
-) -> None:
-    """Validate the metric mapping for one method."""
-    items = _mapping_items(
-        value,
-        pointer=pointer,
-        label="expected a mapping of metrics",
-    )
-    for metric, limits in items:
-        _validate_limit_list(limits, pointer=(*pointer, metric))
+    paths = _mapping_items(value, pointer=pointer, label="expected a mapping")
+    for path, methods in paths:
+        method_items = _mapping_items(
+            methods,
+            pointer=(*pointer, path),
+            label="expected a mapping of methods",
+        )
+        for method, metrics in method_items:
+            metric_items = _mapping_items(
+                metrics,
+                pointer=(*pointer, path, method),
+                label="expected a mapping of metrics",
+            )
+            for metric, limits in metric_items:
+                _validate_limit_list(
+                    limits,
+                    pointer=(*pointer, path, method, metric),
+                )
 
 
 def _validate_limit_list(

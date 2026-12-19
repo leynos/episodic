@@ -215,26 +215,43 @@ class DiscoveringPricingCatalogue:
         ValueError
             If the resolution instant is not timezone-aware.
         """  # ruff: ignore[docstring-extraneous-exception]  # Delegates to the shared selector.
-        view = self._view
-        state = view.states.get(subject)
+        state = self._view.states.get(subject)
         if state is None:
             return await self._rate_cards.resolve(subject, at=at)
-        instant = self._now() if at is None else at
-        if instant.tzinfo is None:
-            raise ValueError(_TIMESTAMP_TIMEZONE_ERROR)
+        instant = _resolve_instant(at, self._now)
         binding_name = self._binding_names[subject]
-        if _is_refused_at(state, instant):
-            raise PricingDiscoveryRefusedError(
-                binding_name,
-                category=state.refusal_category or "refused",
-                detail=state.refusal_detail,
-            )
-        if not state.revisions:
-            raise PricingDiscoveryPendingError(
-                binding_name,
-                category=state.status.value,
-            )
+        _require_published_state(state, binding_name, instant)
         return select_effective_snapshot(state.revisions, subject, instant)
+
+
+def _resolve_instant(
+    at: dt.datetime | None,
+    clock: cabc.Callable[[], dt.datetime],
+) -> dt.datetime:
+    """Resolve a timezone-aware instant from an explicit value or the clock."""
+    instant = clock() if at is None else at
+    if instant.tzinfo is None:
+        raise ValueError(_TIMESTAMP_TIMEZONE_ERROR)
+    return instant
+
+
+def _require_published_state(
+    state: BindingState,
+    binding_name: str,
+    instant: dt.datetime,
+) -> None:
+    """Refuse a refused or warming binding before selecting a revision."""
+    if _is_refused_at(state, instant):
+        raise PricingDiscoveryRefusedError(
+            binding_name,
+            category=state.refusal_category or "refused",
+            detail=state.refusal_detail,
+        )
+    if not state.revisions:
+        raise PricingDiscoveryPendingError(
+            binding_name,
+            category=state.status.value,
+        )
 
 
 def _is_refused_at(state: BindingState, instant: dt.datetime) -> bool:

@@ -1,6 +1,7 @@
 """Success-path when and then steps for pricing-source discovery scenarios."""
 
 import asyncio  # ruff: ignore[typing-only-standard-library-import]  # pytest-bdd evaluates step annotations.
+import dataclasses as dc
 import datetime as dt
 import typing as typ
 
@@ -231,20 +232,44 @@ def two_stored_revisions(
     _assert_revision_count(pricing_context, _function_scoped_runner, 2)
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _CostExpectation:
+    """Run identity and expected charge for one recorded request."""
+
+    run_id: str
+    label: str
+    expected_minor: int
+    reason: str
+
+
+def _record_and_assert_cost(
+    context: PricingDiscoveryContext,
+    runner: asyncio.Runner,
+    expectation: _CostExpectation,
+) -> None:
+    """Record one evaluator request and assert its charged amount."""
+    recorded = runner.run(
+        record_evaluator(context, run_id=expectation.run_id, label=expectation.label)
+    )
+    assert recorded.cost_minor == expectation.expected_minor, expectation.reason
+
+
 @then("the pinned run still prices one request at 1 minor unit")
 def pinned_run_keeps_first_price(
     pricing_context: PricingDiscoveryContext,
     _function_scoped_runner: asyncio.Runner,
 ) -> None:
     """Record a pinned run's request and assert the original price."""
-    recorded = _function_scoped_runner.run(
-        record_evaluator(
-            pricing_context,
+    _record_and_assert_cost(
+        pricing_context,
+        _function_scoped_runner,
+        _CostExpectation(
             run_id=pricing_context.run_id,
             label="pinned-after-change",
-        )
+            expected_minor=1,
+            reason="a pinned run must keep its first revision",
+        ),
     )
-    assert recorded.cost_minor == 1, "a pinned run must keep its first revision"
 
 
 @then("an evaluator request captured before the change prices at 1 minor unit")
@@ -271,14 +296,16 @@ def new_run_uses_changed_price(
     _function_scoped_runner: asyncio.Runner,
 ) -> None:
     """Record an unpinned new run and assert the changed price."""
-    recorded = _function_scoped_runner.run(
-        record_evaluator(
-            pricing_context,
+    _record_and_assert_cost(
+        pricing_context,
+        _function_scoped_runner,
+        _CostExpectation(
             run_id=AFTER_CHANGE_RUN_ID,
             label="after-change",
-        )
+            expected_minor=2,
+            reason="a new run must use the changed revision",
+        ),
     )
-    assert recorded.cost_minor == 2, "a new run must use the changed revision"
 
 
 def _assert_revision_count(

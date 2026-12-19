@@ -12,8 +12,14 @@ import types
 import typing as typ
 
 from episodic.cost.pricing_amounts import MINOR_UNIT_EXPONENTS
-from episodic.cost.primitives import CostAccountingError, CurrencyCode
+from episodic.cost.primitives import CurrencyCode
 from episodic.cost.sla4oai_document import Sla4OaiDocument, Sla4OaiPlan, json_pointer
+from episodic.cost.sla4oai_refusals import (
+    Sla4OaiPricingError,
+    _at,
+    _RefusalExtra,
+    _refuse,
+)
 
 __all__ = [
     "EffectivePlanTerms",
@@ -30,57 +36,6 @@ class PlanBinding:
     plan: str
     path: str
     method: str
-
-
-class Sla4OaiPricingError(CostAccountingError):
-    """Raised when a plan cannot be priced exactly by today's engine.
-
-    Attributes
-    ----------
-    plan : str
-        Plan key that was being priced.
-    path : str
-        Bound OpenAPI path.
-    method : str
-        Bound lower-case HTTP method.
-    operation : str
-        ``METHOD path`` of the bound operation.
-    metric : str
-        Metric that failed, or ``"-"`` when no metric applies.
-    pointer : str
-        RFC 6901 JSON pointer into the plans document.
-    reason : str
-        Deterministic snake-case reason code.
-    category : str
-        Bounded refusal category, equal to ``reason``.
-    """
-
-    # pylint: disable-next=too-many-arguments  # Refusal context mirrors Sla4OaiPricingError attributes.
-    def __init__(  # ruff: ignore[too-many-arguments]  # Refusal context mirrors Sla4OaiPricingError attributes.
-        self,
-        *,
-        plan: str,
-        path: str,
-        method: str,
-        metric: str | None,
-        pointer: str,
-        reason: str,
-        detail: str | None = None,
-    ) -> None:
-        """Record the refusal location and reason in the message."""
-        self.plan = plan
-        self.path = path
-        self.method = method
-        self.operation = f"{method.upper()} {path}"
-        self.metric = metric if metric is not None else "-"
-        self.pointer = pointer
-        self.reason = reason
-        self.category = reason
-        message = detail if detail is not None else reason.replace("_", " ")
-        super().__init__(
-            f"SLA4OAI plan {plan!r} cannot price {self.operation} for metric "
-            f"{self.metric!r} at {pointer or '/'}: {message} ({reason})."
-        )
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -111,30 +66,47 @@ class EffectivePlanTerms:
     rate_pointers: cabc.Mapping[str, str]
 
 
-# pylint: disable-next=too-many-arguments  # Refusal context fields are the error contract.
-def _refuse(  # ruff: ignore[too-many-arguments]  # Refusal context fields are the error contract.
+def _include_global_pricing(
+    document: Sla4OaiDocument,
+    merged: dict[str, object],
+    pointers: dict[str, str],
+) -> None:
+    """Copy non-null global pricing fields into the merged mapping."""
+    for key, value in document.pricing.items():
+        if value is not None:
+            merged[key] = value
+            pointers[key] = json_pointer("pricing", key)
+
+
+def _require_plan_covers_global(
+    document: Sla4OaiDocument,
+    plan_pricing: cabc.Mapping[str, object],
     binding: PlanBinding,
-    *,
-    reason: str,
-    pointer: str,
-    metric: str | None = None,
-    detail: str | None = None,
-) -> typ.NoReturn:
-    """Raise the typed pricing refusal for one binding."""
-    raise Sla4OaiPricingError(
-        plan=binding.plan,
-        path=binding.path,
-        method=binding.method,
-        metric=metric,
-        pointer=pointer,
-        reason=reason,
-        detail=detail,
-    )
+    plan_pointer: str,
+) -> None:
+    """Refuse a plan that omits a global pricing field instead of overriding it."""
+    for key in document.pricing:
+        if document.pricing[key] is not None and key not in plan_pricing:
+            _refuse(
+                binding,
+                reason="pricing_ambiguous",
+                pointer=_at(plan_pointer, key),
+                extra=_RefusalExtra(
+                    detail=f"plan pricing omits the global {key!r} field"
+                ),
+            )
 
 
-def _at(pointer: str, *tokens: str | int) -> str:
-    """Append JSON pointer tokens to an existing pointer."""
-    return f"{pointer}{json_pointer(*tokens)}"
+def _include_plan_pricing(
+    plan_pricing: cabc.Mapping[str, object],
+    plan_pointer: str,
+    merged: dict[str, object],
+    pointers: dict[str, str],
+) -> None:
+    """Copy plan pricing fields into the merged mapping with plan pointers."""
+    for key, value in plan_pricing.items():
+        merged[key] = value
+        pointers[key] = _at(plan_pointer, key)
 
 
 def _merge_pricing(
@@ -145,24 +117,13 @@ def _merge_pricing(
     """Merge global and plan pricing field by field, refusing ambiguity."""
     merged: dict[str, object] = {}
     pointers: dict[str, str] = {}
-    for key, value in document.pricing.items():
-        if value is not None:
-            merged[key] = value
-            pointers[key] = json_pointer("pricing", key)
-    if plan.pricing is None:
+    _include_global_pricing(document, merged, pointers)
+    plan_pricing = plan.pricing
+    if plan_pricing is None:
         return merged, pointers
     plan_pointer = json_pointer("plans", binding.plan, "pricing")
-    for key, value in document.pricing.items():
-        if value is not None and key not in plan.pricing:
-            _refuse(
-                binding,
-                reason="pricing_ambiguous",
-                pointer=_at(plan_pointer, key),
-                detail=f"plan pricing omits the global {key!r} field",
-            )
-    for key, value in plan.pricing.items():
-        merged[key] = value
-        pointers[key] = _at(plan_pointer, key)
+    _require_plan_covers_global(document, plan_pricing, binding, plan_pointer)
+    _include_plan_pricing(plan_pricing, plan_pointer, merged, pointers)
     return merged, pointers
 
 
@@ -181,14 +142,16 @@ def _effective_currency(
             binding,
             reason="pricing_invalid",
             pointer=pointer,
-            detail="pricing.currency must be a string",
+            extra=_RefusalExtra(detail="pricing.currency must be a string"),
         )
     if raw not in MINOR_UNIT_EXPONENTS:
         _refuse(
             binding,
             reason="unsupported_currency",
             pointer=pointer,
-            detail=f"currency {raw!r} has no supported minor-unit exponent",
+            extra=_RefusalExtra(
+                detail=f"currency {raw!r} has no supported minor-unit exponent"
+            ),
         )
     return CurrencyCode(raw)
 
@@ -208,15 +171,56 @@ def _validate_pricing_custom(
             binding,
             reason="pricing_invalid",
             pointer=pointer,
-            detail="pricing.custom must be a boolean",
+            extra=_RefusalExtra(detail="pricing.custom must be a boolean"),
         )
     if custom:
         _refuse(
             binding,
             reason="pricing_custom",
             pointer=pointer,
-            detail="custom pricing is not supported",
+            extra=_RefusalExtra(detail="custom pricing is not supported"),
         )
+
+
+def _reject_custom_pricing_cost(
+    binding: PlanBinding,
+    cost: object,
+    pointer: str,
+) -> None:
+    """Refuse the explicit ``custom`` pricing-cost spelling."""
+    if type(cost) is str and cost == "custom":
+        _refuse(
+            binding,
+            reason="pricing_cost_custom",
+            pointer=pointer,
+            extra=_RefusalExtra(detail="custom pricing is not supported"),
+        )
+
+
+def _refuse_pricing_invalid(binding: PlanBinding, pointer: str, detail: str) -> None:
+    """Refuse invalid pricing with a concise explanation."""
+    _refuse(
+        binding,
+        reason="pricing_invalid",
+        pointer=pointer,
+        extra=_RefusalExtra(detail=detail),
+    )
+
+
+def _require_numeric_pricing_cost(
+    binding: PlanBinding,
+    cost: object,
+    pointer: str,
+) -> None:
+    """Require a finite integer or Decimal pricing cost."""
+    if type(cost) is bool or not isinstance(cost, (int, decimal.Decimal)):
+        _refuse_pricing_invalid(
+            binding,
+            pointer,
+            "pricing.cost must be a number or 'custom'",
+        )
+    if isinstance(cost, decimal.Decimal) and not cost.is_finite():
+        _refuse_pricing_invalid(binding, pointer, "pricing.cost must be finite")
 
 
 def _validate_pricing_cost(
@@ -229,33 +233,14 @@ def _validate_pricing_cost(
     if cost is None:
         return
     pointer = pointers.get("cost", json_pointer("pricing", "cost"))
-    if type(cost) is str and cost == "custom":
-        _refuse(
-            binding,
-            reason="pricing_cost_custom",
-            pointer=pointer,
-            detail="custom pricing is not supported",
-        )
-    if type(cost) is bool or not isinstance(cost, (int, decimal.Decimal)):
-        _refuse(
-            binding,
-            reason="pricing_invalid",
-            pointer=pointer,
-            detail="pricing.cost must be a number or 'custom'",
-        )
-    if isinstance(cost, decimal.Decimal) and not cost.is_finite():
-        _refuse(
-            binding,
-            reason="pricing_invalid",
-            pointer=pointer,
-            detail="pricing.cost must be finite",
-        )
+    _reject_custom_pricing_cost(binding, cost, pointer)
+    _require_numeric_pricing_cost(binding, cost, pointer)
     if cost != 0:
         _refuse(
             binding,
             reason="pricing_cost_nonzero",
             pointer=pointer,
-            detail="pricing.cost must be absent or zero",
+            extra=_RefusalExtra(detail="pricing.cost must be absent or zero"),
         )
 
 
@@ -278,6 +263,16 @@ def _glob_matches(pattern: str, path: str) -> bool:
     return re.fullmatch(regex, path) is not None
 
 
+def _method_metric_maps(
+    methods: cabc.Mapping[str, object],
+    binding: PlanBinding,
+) -> cabc.Iterator[tuple[str, cabc.Mapping[str, object]]]:
+    """Yield the bound method and ``all`` metric mappings when present."""
+    for key in (binding.method, "all"):
+        if key in methods and isinstance(methods[key], cabc.Mapping):
+            yield key, typ.cast("cabc.Mapping[str, object]", methods[key])
+
+
 def _method_metrics(
     methods: cabc.Mapping[str, object],
     binding: PlanBinding,
@@ -285,28 +280,25 @@ def _method_metrics(
 ) -> dict[str, tuple[tuple[cabc.Mapping[str, object], ...], str]]:
     """Return limits and pointers for the bound method at one path level."""
     entries: dict[str, tuple[tuple[cabc.Mapping[str, object], ...], str]] = {}
-    for key in (binding.method, "all"):
-        if key not in methods:
-            continue
-        metrics = methods[key]
-        if not isinstance(metrics, cabc.Mapping):
-            continue
-        metric_map = typ.cast("cabc.Mapping[str, object]", metrics)
+    for key, metric_map in _method_metric_maps(methods, binding):
         for metric, limits in metric_map.items():
-            if metric in entries:
+            name = str(metric)
+            if name in entries:
                 _refuse(
                     binding,
                     reason="method_ambiguous",
-                    metric=metric,
-                    pointer=json_pointer(*tokens, key, metric),
-                    detail=(
-                        f"both method {binding.method!r} and 'all' define "
-                        f"metric {metric!r}"
+                    pointer=json_pointer(*tokens, key, name),
+                    extra=_RefusalExtra(
+                        metric=name,
+                        detail=(
+                            f"both method {binding.method!r} and 'all' define "
+                            f"metric {name!r}"
+                        ),
                     ),
                 )
-            entries[metric] = (
+            entries[name] = (
                 tuple(typ.cast("cabc.Sequence[cabc.Mapping[str, object]]", limits)),
-                json_pointer(*tokens, key, metric),
+                json_pointer(*tokens, key, name),
             )
     return entries
 
@@ -326,7 +318,9 @@ def _level_metrics(
                 binding,
                 reason="path_glob_match",
                 pointer=json_pointer(*tokens, path_key),
-                detail=f"globbed path {path_key!r} matches the bound path",
+                extra=_RefusalExtra(
+                    detail=f"globbed path {path_key!r} matches the bound path"
+                ),
             )
     if exact is None:
         return {}
@@ -380,7 +374,7 @@ def effective_plan_terms(
             binding,
             reason="plan_missing",
             pointer=json_pointer("plans"),
-            detail=f"plan {binding.plan!r} is not defined",
+            extra=_RefusalExtra(detail=f"plan {binding.plan!r} is not defined"),
         )
     pricing, pricing_pointers = _merge_pricing(document, plan, binding)
     currency = _validate_pricing(binding, pricing, pricing_pointers)

@@ -10,6 +10,7 @@ rows never appear as a binding's revisions.
 """
 
 import contextlib
+import dataclasses as dc
 import hashlib
 import typing as typ
 import uuid
@@ -165,39 +166,40 @@ class _SqlAlchemySubjectRevisions:
         return snapshot
 
 
+@dc.dataclass(frozen=True, slots=True)
+class PricingRevisionLedgerOptions:
+    """Optional telemetry and identifier sources for the revision ledger."""
+
+    metrics: MetricsPort | None = None
+    tracer: TracerPort | None = None
+    clock: MonotonicClockPort | None = None
+    uuid_factory: cabc.Callable[[], uuid.UUID] = uuid.uuid7
+
+
 class SqlAlchemyPricingRevisionLedger:
     """SQLAlchemy implementation of `PricingRevisionLedgerPort`."""
 
-    # pylint: disable-next=too-many-arguments  # Explicit dependency injection for ledger collaborators.
-    def __init__(  # ruff: ignore[too-many-arguments]  # Explicit dependency injection for ledger collaborators.
+    def __init__(
         self,
         session_factory: SessionFactory,
         *,
-        metrics: MetricsPort | None = None,
-        tracer: TracerPort | None = None,
-        clock: MonotonicClockPort | None = None,
-        uuid_factory: cabc.Callable[[], uuid.UUID] = uuid.uuid7,
+        options: PricingRevisionLedgerOptions | None = None,
     ) -> None:
-        """Store the session factory and telemetry sinks used per call.
+        """Store the session factory and optional telemetry options.
 
         Parameters
         ----------
         session_factory : collections.abc.Callable[[], AsyncSession]
             Factory producing one short-lived session per ledger operation.
-        metrics : MetricsPort | None, optional
-            Metrics sink forwarded to the snapshot store telemetry wrapper.
-        tracer : TracerPort | None, optional
-            Span sink forwarded to the snapshot store telemetry wrapper.
-        clock : MonotonicClockPort | None, optional
-            Latency clock forwarded to the snapshot store telemetry wrapper.
-        uuid_factory : collections.abc.Callable[[], uuid.UUID], optional
-            Identifier source for newly archived snapshot rows.
+        options : PricingRevisionLedgerOptions or None, optional
+            Telemetry sinks and identifier source forwarded to the store.
         """
+        resolved = PricingRevisionLedgerOptions() if options is None else options
         self._session_factory = session_factory
-        self._metrics = metrics
-        self._tracer = tracer
-        self._clock = clock
-        self._uuid_factory = uuid_factory
+        self._metrics = resolved.metrics
+        self._tracer = resolved.tracer
+        self._clock = resolved.clock
+        self._uuid_factory = resolved.uuid_factory
         self._verified_snapshots: dict[str, PricingSnapshot] = {}
 
     @contextlib.asynccontextmanager

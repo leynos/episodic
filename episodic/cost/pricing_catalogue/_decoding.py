@@ -90,6 +90,49 @@ def _prepare_text(document: bytes | str) -> str:
     return text
 
 
+def _require_media_type_text(media_type: object) -> str:
+    """Return a non-empty media-type string or refuse it."""
+    if not isinstance(media_type, str) or not media_type.strip():
+        msg = "media type must be a non-empty string."
+        raise PricingDocumentDecodeError(msg)
+    return media_type
+
+
+def _validate_media_parameter(parameter: str) -> None:
+    """Accept only a UTF-8 charset parameter."""
+    name, separator, value = parameter.partition("=")
+    if not separator or name.strip().lower() != "charset":
+        msg = f"unsupported media-type parameter {parameter!r}."
+        raise PricingDocumentDecodeError(msg)
+    charset = value.strip().strip('"').lower()
+    if charset != "utf-8":
+        msg = f"unsupported charset {charset!r}; only UTF-8 is accepted."
+        raise PricingDocumentDecodeError(msg)
+
+
+def _validate_media_parameters(parts: list[str]) -> None:
+    """Validate every parameter after the media-type essence."""
+    for parameter in parts[1:]:
+        _validate_media_parameter(parameter)
+
+
+def _media_essence(media_type: str) -> str:
+    """Return the lower-case media type essence after validating parameters."""
+    parts = [part.strip() for part in media_type.split(";")]
+    _validate_media_parameters(parts)
+    return parts[0].lower()
+
+
+def _decoder_for_essence(essence: str) -> tuple[str, bool]:
+    """Map a bare media type to its decoder or refuse it."""
+    if essence in _JSON_MEDIA_TYPES:
+        return essence, True
+    if essence in _YAML_MEDIA_TYPES:
+        return essence, False
+    msg = f"unsupported media type {essence!r}."
+    raise PricingDocumentDecodeError(msg)
+
+
 def parse_media_type(media_type: str) -> tuple[str, bool]:
     """Return the bare media type and whether it selects the JSON decoder.
 
@@ -107,27 +150,9 @@ def parse_media_type(media_type: str) -> tuple[str, bool]:
     ------
     PricingDocumentDecodeError
         If the media type or one of its parameters is unsupported.
-    """
-    if not isinstance(media_type, str) or not media_type.strip():
-        msg = "media type must be a non-empty string."
-        raise PricingDocumentDecodeError(msg)
-    parts = [part.strip() for part in media_type.split(";")]
-    essence = parts[0].lower()
-    for parameter in parts[1:]:
-        name, separator, value = parameter.partition("=")
-        if not separator or name.strip().lower() != "charset":
-            msg = f"unsupported media-type parameter {parameter!r}."
-            raise PricingDocumentDecodeError(msg)
-        charset = value.strip().strip('"').lower()
-        if charset != "utf-8":
-            msg = f"unsupported charset {charset!r}; only UTF-8 is accepted."
-            raise PricingDocumentDecodeError(msg)
-    if essence in _JSON_MEDIA_TYPES:
-        return essence, True
-    if essence in _YAML_MEDIA_TYPES:
-        return essence, False
-    msg = f"unsupported media type {essence!r}."
-    raise PricingDocumentDecodeError(msg)
+    """  # ruff: ignore[docstring-extraneous-exception]  # Raised by helpers.
+    essence = _media_essence(_require_media_type_text(media_type))
+    return _decoder_for_essence(essence)
 
 
 def _reject_json_constant(token: str) -> typ.NoReturn:
@@ -201,19 +226,29 @@ def _construct_strict_int(loader: _UniqueKeyLoader, node: yaml.ScalarNode) -> in
         raise PricingDocumentDecodeError(msg) from exc
 
 
+def _reject_non_finite_yaml_number(value: str) -> None:
+    """Refuse a YAML token naming infinity or NaN."""
+    if value.lower() in _NON_FINITE_TOKENS:
+        msg = f"non-finite YAML number {value!r} is not allowed."
+        raise PricingDocumentDecodeError(msg)
+
+
+def _parse_decimal_number(value: str) -> decimal.Decimal:
+    """Parse one decimal scalar, translating syntax errors to decode errors."""
+    try:
+        return decimal.Decimal(value)
+    except decimal.InvalidOperation as exc:
+        msg = f"invalid decimal number {value!r}: {exc}"
+        raise PricingDocumentDecodeError(msg) from exc
+
+
 def _construct_strict_float(
     loader: _UniqueKeyLoader, node: yaml.ScalarNode
 ) -> decimal.Decimal:
     """Construct a finite decimal from a YAML float scalar."""
     value = loader.construct_scalar(node)
-    if value.lower() in _NON_FINITE_TOKENS:
-        msg = f"non-finite YAML number {value!r} is not allowed."
-        raise PricingDocumentDecodeError(msg)
-    try:
-        number = decimal.Decimal(value)
-    except decimal.InvalidOperation as exc:
-        msg = f"invalid decimal number {value!r}: {exc}"
-        raise PricingDocumentDecodeError(msg) from exc
+    _reject_non_finite_yaml_number(value)
+    number = _parse_decimal_number(value)
     if not number.is_finite():
         msg = f"non-finite YAML number {value!r} is not allowed."
         raise PricingDocumentDecodeError(msg)

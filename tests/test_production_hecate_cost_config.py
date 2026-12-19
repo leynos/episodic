@@ -34,6 +34,7 @@ EXPECTED_PRODUCTION_COST_GROUPS = {
     "episodic.cost.sla4oai_parsing": "domain_ports",
     "episodic.cost.sla4oai_pricing": "domain_ports",
     "episodic.cost.sla4oai_reference": "domain_ports",
+    "episodic.cost.sla4oai_refusals": "domain_ports",
     "episodic.cost.sla4oai_terms": "domain_ports",
     "episodic.cost.uri_policy": "domain_ports",
     "episodic.cost.storage": "outbound_adapter",

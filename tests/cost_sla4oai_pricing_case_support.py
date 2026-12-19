@@ -11,17 +11,17 @@ BINDING_OPERATION = ("metered", "/evaluations", "post")
 class PriceCase:
     """One generated D4 pricing scenario and its independent expectation."""
 
-    limits: str
-    max_value: str
-    custom_flag: str
-    other_metric: str
-    requests: str
-    pricing: str
-    rate_cost: str
-    path_form: str
-    method_form: str
-    overage_count: str
-    overage_cost: str
+    limits: str = "one"
+    max_value: str = "0"
+    custom_flag: str = "absent"
+    other_metric: str = "none"
+    requests: str = "present"
+    pricing: str = "zero"
+    rate_cost: str = "none"
+    path_form: str = "exact"
+    method_form: str = "exact"
+    overage_count: str = "1"
+    overage_cost: str = "0.01"
 
 
 def oracle(case: PriceCase) -> str:

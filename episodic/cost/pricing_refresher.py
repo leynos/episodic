@@ -45,31 +45,41 @@ if typ.TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
+@dc.dataclass(frozen=True, slots=True)
+class RefreshRuntime:
+    """Runtime services and policy injected into the discovery refresher."""
+
+    policy: RefreshPolicy
+    metrics: ValueMetricsPort
+    clock: cabc.Callable[[], dt.datetime]
+    sleep: cabc.Callable[[float], cabc.Awaitable[None]]
+    rng: random.Random
+
+
 class PricingDiscoveryRefresher:
     """Supervise discovery passes and archive rate cards in the background."""
 
-    # pylint: disable-next=too-many-arguments  # Close collaboration with explicitly injected runtime services.
-    def __init__(  # ruff: ignore[too-many-arguments]  # Close collaboration with explicitly injected runtime services.
+    def __init__(
         self,
         catalogue: DiscoveringPricingCatalogue,
         sources: cabc.Iterable[Sla4OaiPricingSource],
         ledger: PricingRevisionLedgerPort,
         *,
-        policy: RefreshPolicy,
-        metrics: ValueMetricsPort,
-        clock: cabc.Callable[[], dt.datetime],
-        sleep: cabc.Callable[[float], cabc.Awaitable[None]],
-        rng: random.Random,
+        runtime: RefreshRuntime,
     ) -> None:
-        """Store the catalogue, sources, ledger, policy, and runtime services."""
+        """Store the catalogue, sources, ledger, and runtime services."""
         self._catalogue = catalogue
         self._sources = {source.binding.name: source for source in sources}
-        self._cache = RevisionLedgerCache(ledger, policy=policy, metrics=metrics)
-        self._policy = policy
-        self._metrics = metrics
-        self._clock = clock
-        self._sleep = sleep
-        self._rng = rng
+        self._cache = RevisionLedgerCache(
+            ledger,
+            policy=runtime.policy,
+            metrics=runtime.metrics,
+        )
+        self._policy = runtime.policy
+        self._metrics = runtime.metrics
+        self._clock = runtime.clock
+        self._sleep = runtime.sleep
+        self._rng = runtime.rng
         self._pass_lock = asyncio.Lock()
         self._generation = 0
         self._states: dict[str, BindingState] = {
@@ -78,7 +88,7 @@ class PricingDiscoveryRefresher:
         self._schedules: dict[str, BindingSchedule] = {
             binding.name: BindingSchedule() for binding in catalogue.bindings
         }
-        self._started_at = clock()
+        self._started_at = runtime.clock()
         self._archived_hashes: set[str] = set()
 
     def start(self) -> asyncio.Task[None]:

@@ -80,18 +80,55 @@ def reject_unsafe_uri_text(
     --------
     >>> reject_unsafe_uri_text("plans.yaml", what="reference", error=ValueError)
     """  # ruff: ignore[docstring-extraneous-exception]  # Raises the caller's error type.
+    text = _require_text(value, what, error)
+    _reject_whitespace(text, what, error)
+    _reject_control_characters(text, what, error)
+    _reject_backslash(text, what, error)
+
+
+def _require_text(
+    value: object,
+    what: str,
+    error: cabc.Callable[[str], Exception],
+) -> str:
+    """Return non-empty text or raise the caller's error type."""
     if not isinstance(value, str) or not value:
         msg = f"{what} must be a non-empty string."
         raise error(msg)
-    if any(character.isspace() for character in value):
+    return value
+
+
+def _reject_whitespace(
+    text: str,
+    what: str,
+    error: cabc.Callable[[str], Exception],
+) -> None:
+    """Refuse any whitespace character in *text*."""
+    if any(character.isspace() for character in text):
         msg = f"{what} must not contain whitespace."
         raise error(msg)
+
+
+def _reject_control_characters(
+    text: str,
+    what: str,
+    error: cabc.Callable[[str], Exception],
+) -> None:
+    """Refuse any ASCII control or delete character in *text*."""
     if any(
         ord(character) <= _CONTROL_CHAR_MAX or ord(character) == _DELETE_CHAR
-        for character in value
+        for character in text
     ):
         msg = f"{what} must not contain control characters."
         raise error(msg)
-    if "\\" in value:
+
+
+def _reject_backslash(
+    text: str,
+    what: str,
+    error: cabc.Callable[[str], Exception],
+) -> None:
+    """Refuse backslash characters in *text*."""
+    if "\\" in text:
         msg = f"{what} must not contain backslashes."
         raise error(msg)

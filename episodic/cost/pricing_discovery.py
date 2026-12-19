@@ -11,16 +11,19 @@ from episodic.cost.pricing_discovery_ports import (
     EvaluatorPricingBinding,
     FetchPolicy,
     PricingDiscoveryRefusalError,
+    PricingDocument,
     PricingDocumentFetcherPort,
 )
 from episodic.cost.pricing_snapshot import PricingSnapshot, SourceDocument
 from episodic.cost.sla4oai_document import (
+    Sla4OaiDocument,
     Sla4OaiDocumentError,
     Sla4OaiUnsupportedDialectError,
 )
 from episodic.cost.sla4oai_parsing import parse_sla4oai_document
 from episodic.cost.sla4oai_pricing import (
     PlanBinding,
+    PlanSnapshotProvenance,
     Sla4OaiPricingError,
     snapshot_from_plan,
 )
@@ -93,59 +96,82 @@ class Sla4OaiPricingSource:
         binding = self._binding
         openapi = await self._fetcher.fetch(
             binding.openapi_uri,
-            policy=FetchPolicy(
-                allowed_origins=binding.allowed_origins,
-                max_bytes=OPENAPI_MAX_BYTES,
-                timeout_seconds=timeout_seconds,
-            ),
+            policy=_document_policy(binding, OPENAPI_MAX_BYTES, timeout_seconds),
         )
-        try:
-            reference = sla_reference_of(openapi.data)
-            sla_uri = resolve_sla_uri(openapi.retrieval_uri, reference)
-        except Sla4OaiReferenceError as exc:
-            raise PricingDiscoveryRefusalError(
-                "reference_refused",
-                str(exc),
-                retryable=False,
-            ) from exc
+        sla_uri = _resolve_plans_uri(openapi)
         plans = await self._fetcher.fetch(
             sla_uri,
-            policy=FetchPolicy(
-                allowed_origins=binding.allowed_origins,
-                max_bytes=PLANS_MAX_BYTES,
-                timeout_seconds=timeout_seconds,
-            ),
+            policy=_document_policy(binding, PLANS_MAX_BYTES, timeout_seconds),
         )
-        try:
-            document = parse_sla4oai_document(plans.data)
-        except Sla4OaiUnsupportedDialectError as exc:
-            raise PricingDiscoveryRefusalError(
-                "unsupported_dialect",
-                str(exc),
-                retryable=False,
-            ) from exc
-        except Sla4OaiDocumentError as exc:
-            raise PricingDiscoveryRefusalError(
-                "document_invalid",
-                str(exc),
-                retryable=False,
-            ) from exc
-        try:
-            return snapshot_from_plan(
-                document,
-                self._plan_binding,
-                subject=binding.subject,
-                source_document=SourceDocument(
-                    media_type=plans.media_type,
-                    content=plans.text,
-                ),
-                openapi_uri=binding.openapi_uri,
-                sla_uri=sla_uri,
-                retrieved_at=plans.retrieved_at,
-            )
-        except Sla4OaiPricingError as exc:
-            raise PricingDiscoveryRefusalError(
-                exc.reason,
-                str(exc),
-                retryable=False,
-            ) from exc
+        document = _parse_plans_document(plans)
+        provenance = PlanSnapshotProvenance(
+            subject=binding.subject,
+            source_document=SourceDocument(
+                media_type=plans.media_type,
+                content=plans.text,
+            ),
+            openapi_uri=binding.openapi_uri,
+            sla_uri=sla_uri,
+            retrieved_at=plans.retrieved_at,
+        )
+        return _snapshot_with_refusals(document, self._plan_binding, provenance)
+
+
+def _document_policy(
+    binding: EvaluatorPricingBinding,
+    max_bytes: int,
+    timeout_seconds: float,
+) -> FetchPolicy:
+    """Build the fetch policy for one document of a binding."""
+    return FetchPolicy(
+        allowed_origins=binding.allowed_origins,
+        max_bytes=max_bytes,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def _resolve_plans_uri(openapi: PricingDocument) -> str:
+    """Read the OpenAPI reference and resolve it against the retrieval URI."""
+    try:
+        reference = sla_reference_of(openapi.data)
+        return resolve_sla_uri(openapi.retrieval_uri, reference)
+    except Sla4OaiReferenceError as exc:
+        raise PricingDiscoveryRefusalError(
+            "reference_refused",
+            str(exc),
+            retryable=False,
+        ) from exc
+
+
+def _parse_plans_document(plans: PricingDocument) -> Sla4OaiDocument:
+    """Parse a plans document, translating dialect and shape refusals."""
+    try:
+        return parse_sla4oai_document(plans.data)
+    except Sla4OaiUnsupportedDialectError as exc:
+        raise PricingDiscoveryRefusalError(
+            "unsupported_dialect",
+            str(exc),
+            retryable=False,
+        ) from exc
+    except Sla4OaiDocumentError as exc:
+        raise PricingDiscoveryRefusalError(
+            "document_invalid",
+            str(exc),
+            retryable=False,
+        ) from exc
+
+
+def _snapshot_with_refusals(
+    document: Sla4OaiDocument,
+    plan_binding: PlanBinding,
+    provenance: PlanSnapshotProvenance,
+) -> PricingSnapshot:
+    """Build the snapshot, translating pricing refusals to discovery errors."""
+    try:
+        return snapshot_from_plan(document, plan_binding, provenance)
+    except Sla4OaiPricingError as exc:
+        raise PricingDiscoveryRefusalError(
+            exc.reason,
+            str(exc),
+            retryable=False,
+        ) from exc

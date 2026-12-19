@@ -31,7 +31,11 @@ from episodic.cost.pricing_discovery_ports import (
     EvaluatorPricingBinding,
     PricingDiscoveryPendingError,
 )
-from episodic.cost.pricing_refresher import PricingDiscoveryRefresher, RefreshPolicy
+from episodic.cost.pricing_refresher import (
+    PricingDiscoveryRefresher,
+    RefreshPolicy,
+    RefreshRuntime,
+)
 from tests.cost_pricing_refresher_support import (
     BOUND_SUBJECT,
     FakeLedger,
@@ -154,48 +158,38 @@ class _RevisionProtocol(RuleBasedStateMachine):
             catalogue,
             (typ.cast("Sla4OaiPricingSource", _Source(self._binding, self, index)),),
             self._ledger,
-            policy=RefreshPolicy(
-                refresh_interval_seconds=60.0,
-                discovery_timeout_seconds=5.0,
-                max_revisions_per_day=10_000,
+            runtime=RefreshRuntime(
+                policy=RefreshPolicy(
+                    refresh_interval_seconds=60.0,
+                    discovery_timeout_seconds=5.0,
+                    max_revisions_per_day=10_000,
+                ),
+                metrics=RecordingMetrics(),
+                clock=clock,
+                sleep=no_sleep,
+                rng=random.Random(1234),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
             ),
-            metrics=RecordingMetrics(),
-            clock=clock,
-            sleep=no_sleep,
-            rng=random.Random(1234),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
         )
         return _Handle(catalogue=catalogue, refresher=refresher)
 
     def _record_expected_revision(self, index: int) -> None:
         """Append the revision a discovery at the current clock must store."""
-        instant = self._clocks[index]
-        if self._timeline:
-            latest = self._timeline[-1]
-            if latest.amount == self._published:
-                _event("reuse")
-                return
-            if latest.effective_from is not None and instant <= latest.effective_from:
-                instant = latest.effective_from + _MICROSECOND
-                _event("clamped_backwards")
-            snapshot = make_snapshot(
-                BOUND_SUBJECT,
-                amount=self._published,
-                retrieved_at=instant,
-                effective_from=instant,
-            )
-            effective = instant
-        else:
-            snapshot = make_snapshot(
-                BOUND_SUBJECT,
-                amount=self._published,
-                retrieved_at=instant,
-                effective_from=None,
-            )
-            effective = None
-        if any(item.amount == self._published for item in self._timeline):
-            _event("return_to_earlier_content")
-        else:
-            _event("content_change")
+        if self._timeline and self._timeline[-1].amount == self._published:
+            _event("reuse")
+            return
+        effective = self._next_effective_instant(index)
+        instant = self._clocks[index] if effective is None else effective
+        snapshot = make_snapshot(
+            BOUND_SUBJECT,
+            amount=self._published,
+            retrieved_at=instant,
+            effective_from=effective,
+        )
+        _event(
+            "return_to_earlier_content"
+            if any(item.amount == self._published for item in self._timeline)
+            else "content_change"
+        )
         self._timeline.append(
             _Revision(
                 amount=self._published,
@@ -203,6 +197,17 @@ class _RevisionProtocol(RuleBasedStateMachine):
                 snapshot=snapshot,
             )
         )
+
+    def _next_effective_instant(self, index: int) -> dt.datetime | None:
+        """Return the dated effective instant for the next revision, if any."""
+        if not self._timeline:
+            return None
+        instant = self._clocks[index]
+        latest = self._timeline[-1]
+        if latest.effective_from is not None and instant <= latest.effective_from:
+            _event("clamped_backwards")
+            return latest.effective_from + _MICROSECOND
+        return instant
 
     def _check_ledger(self) -> None:
         """Assert the ledger equals the expected timeline."""

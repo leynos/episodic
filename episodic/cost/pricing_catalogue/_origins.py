@@ -37,33 +37,67 @@ class OriginError(ValueError):
     """Raised when a URI or origin fails the fetch policy's origin rules."""
 
 
-def _canonical_host(host: str) -> str:
-    """Return a lowercase IDNA-encoded host or raise for unsafe spellings."""
+def _reject_empty_host(host: str) -> None:
+    """Refuse a URI that omits its host."""
     if not host:
         msg = "URI must include a host."
         raise OriginError(msg)
+
+
+def _reject_ideographic_stops(host: str) -> None:
+    """Refuse hosts containing an ideographic full stop."""
     if any(stop in host for stop in _IDEOGRAPHIC_FULL_STOPS):
         msg = f"host {host!r} contains an ideographic full stop."
         raise OriginError(msg)
+
+
+def _reject_trailing_dot(host: str) -> None:
+    """Refuse a host ending in a trailing dot."""
     if host.endswith("."):
         msg = f"host {host!r} must not end with a trailing dot."
         raise OriginError(msg)
+
+
+def _reject_percent_encoded_host(host: str) -> None:
+    """Refuse a percent-encoded host."""
     if "%" in host:
         msg = f"host {host!r} must not be percent-encoded."
         raise OriginError(msg)
+
+
+def _reject_unsafe_host_spelling(host: str) -> None:
+    """Refuse empty, non-ASCII dotted, trailing-dot, or percent-encoded hosts."""
+    _reject_empty_host(host)
+    _reject_ideographic_stops(host)
+    _reject_trailing_dot(host)
+    _reject_percent_encoded_host(host)
+
+
+def _idna_host(host: str) -> str:
+    """Return the ASCII IDNA spelling of a non-IP host, or the IP unchanged."""
     try:
         ipaddress.ip_address(host.strip("[]"))
     except ValueError:
         try:
-            encoded = host.encode("idna").decode("ascii")
+            return host.encode("idna").decode("ascii")
         except UnicodeError as exc:
             msg = f"host {host!r} cannot be IDNA-encoded: {exc}"
             raise OriginError(msg) from exc
-        host = encoded
-    host = host.lower()
+    return host
+
+
+def _require_host_characters(host: str) -> None:
+    """Refuse an empty host or one containing reserved delimiter characters."""
     if not host or any(character in host for character in "/@: "):
         msg = f"host {host!r} is not valid."
         raise OriginError(msg)
+
+
+def _canonical_host(host: str) -> str:
+    """Return a lowercase IDNA-encoded host or raise for unsafe spellings."""
+    _reject_unsafe_host_spelling(host)
+    host = _idna_host(host).lower()
+    _require_host_characters(host)
     return host
 
 
@@ -74,22 +108,33 @@ def _has_userinfo(parts: urllib.parse.SplitResult) -> bool:
     return parts.username is not None or parts.password is not None
 
 
+def _allowed_scheme(raw_scheme: str) -> str:
+    """Return the lower-case allowed scheme or refuse an unsupported one."""
+    scheme = raw_scheme.lower()
+    if scheme not in _ALLOWED_SCHEMES:
+        msg = f"URI scheme {raw_scheme!r} is not allowed; use https or loopback http."
+        raise OriginError(msg)
+    return scheme
+
+
+def _parsed_port(parts: urllib.parse.SplitResult) -> int | None:
+    """Return the explicit port, translating malformed ports to OriginError."""
+    try:
+        return parts.port
+    except ValueError as exc:
+        msg = f"URI port is invalid: {exc}"
+        raise OriginError(msg) from exc
+
+
 def _split_uri(uri: str) -> tuple[str, str, int, bool]:
     """Return scheme, canonical host, port, and whether a port was explicit."""
     reject_unsafe_uri_text(uri, what="URI", error=OriginError)
     parts = urllib.parse.urlsplit(uri)
-    scheme = parts.scheme.lower()
-    if scheme not in _ALLOWED_SCHEMES:
-        msg = f"URI scheme {parts.scheme!r} is not allowed; use https or loopback http."
-        raise OriginError(msg)
+    scheme = _allowed_scheme(parts.scheme)
     if _has_userinfo(parts):
         msg = "URI must not carry userinfo."
         raise OriginError(msg)
-    try:
-        port = parts.port
-    except ValueError as exc:
-        msg = f"URI port is invalid: {exc}"
-        raise OriginError(msg) from exc
+    port = _parsed_port(parts)
     explicit = port is not None
     host = _canonical_host(parts.hostname or "")
     return scheme, host, port or _DEFAULT_PORTS[scheme], explicit

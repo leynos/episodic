@@ -42,7 +42,6 @@ _SUBJECT = PricingSubject(
 # pylint: disable-next=too-many-arguments  # Independent knobs for snapshot variants.
 def _discovered_snapshot(
     *,
-    subject: PricingSubject = _SUBJECT,
     amount_minor: int = 1,
     effective_from: dt.datetime | None = None,
     retrieved_at: dt.datetime = dt.datetime(2026, 6, 1, tzinfo=dt.UTC),
@@ -59,10 +58,10 @@ def _discovered_snapshot(
     if source_metadata is not None:
         metadata = source_metadata
     return PricingSnapshot(
-        service_kind=subject.service_kind,
-        provider_name=subject.provider_name,
-        model=subject.model,
-        operation=subject.operation,
+        service_kind=_SUBJECT.service_kind,
+        provider_name=_SUBJECT.provider_name,
+        model=_SUBJECT.model,
+        operation=_SUBJECT.operation,
         source_kind=PricingSourceKind.SLA4OAI_PLAN,
         currency=CurrencyCode("USD"),
         rates={

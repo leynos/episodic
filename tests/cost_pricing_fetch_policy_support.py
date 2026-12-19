@@ -120,27 +120,30 @@ def policy(case: FetchCase) -> FetchPolicy:
     )
 
 
-# pylint: disable-next=too-many-arguments  # Scenario table row factory.
-def refused(  # ruff: ignore[too-many-arguments]  # Scenario table row factory.
-    *,
-    label: str,
-    uri: str,
-    category: str,
-    allowed_origins: frozenset[str],
-    forbidden_uri: str | None = None,
-    expects_no_request: bool = False,
-    expects_body_read: bool = False,
-) -> FetchCase:
+@dc.dataclass(frozen=True, slots=True)
+class RefusedRow:
+    """Specification for one permanent fetch-refusal table row."""
+
+    label: str
+    uri: str
+    category: str
+    allowed_origins: frozenset[str]
+    forbidden_uri: str | None = None
+    expects_no_request: bool = False
+    expects_body_read: bool = False
+
+
+def refused(row: RefusedRow) -> FetchCase:
     """Build a permanent fetch-refusal row."""
     return FetchCase(
-        label=label,
-        uri=uri,
-        allowed_origins=allowed_origins,
+        label=row.label,
+        uri=row.uri,
+        allowed_origins=row.allowed_origins,
         error_type=PricingDocumentFetchRefusedError,
-        category=category,
-        forbidden_uri=forbidden_uri,
-        expects_no_request=expects_no_request,
-        expects_body_read=expects_body_read,
+        category=row.category,
+        forbidden_uri=row.forbidden_uri,
+        expects_no_request=row.expects_no_request,
+        expects_body_read=row.expects_body_read,
     )
 
 
@@ -161,9 +164,8 @@ def redirect_chain() -> tuple[tuple[str, Reply], ...]:
     return tuple(routes)
 
 
-def cases() -> tuple[FetchCase, ...]:
-    """Return every fetch-policy truth-table row."""
-    chain = redirect_chain()
+def _allowed_cases() -> tuple[FetchCase, ...]:
+    """Return rows where an allowed request is followed and normalised."""
     return (
         FetchCase(
             label="same-origin redirect is followed",
@@ -196,97 +198,98 @@ def cases() -> tuple[FetchCase, ...]:
             routes=(("/openapi.json", Reply()),),
             expected_uri=f"{_LOOPBACK}/openapi.json",
         ),
+    )
+
+
+def _refused_cases() -> tuple[FetchCase, ...]:
+    """Return permanent origin-refusal rows."""
+    return (
         refused(
-            label="userinfo is refused",
-            uri="https://user:secret@api.example/openapi.json",
-            category="origin_refused",
-            allowed_origins=frozenset({_API}),
-            forbidden_uri="https://user:secret@api.example/openapi.json",
-            expects_no_request=True,
-        ),
-        refused(
-            label="foreign origin is refused",
-            uri="https://other.example/openapi.json",
-            category="origin_refused",
-            allowed_origins=frozenset({_API}),
-            forbidden_uri="https://other.example/openapi.json",
-            expects_no_request=True,
-        ),
-        refused(
-            label="ideographic full stop is refused",
-            uri="https://api。example/openapi.json",
-            category="origin_refused",
-            allowed_origins=frozenset({_API}),
-            forbidden_uri="https://api。example/openapi.json",
-            expects_no_request=True,
+            RefusedRow(
+                label="userinfo is refused",
+                uri="https://user:secret@api.example/openapi.json",
+                category="origin_refused",
+                allowed_origins=frozenset({_API}),
+                forbidden_uri="https://user:secret@api.example/openapi.json",
+                expects_no_request=True,
+            )
         ),
         refused(
-            label="trailing dot is refused",
-            uri="https://api.example./openapi.json",
-            category="origin_refused",
-            allowed_origins=frozenset({_API}),
-            forbidden_uri="https://api.example./openapi.json",
-            expects_no_request=True,
+            RefusedRow(
+                label="foreign origin is refused",
+                uri="https://other.example/openapi.json",
+                category="origin_refused",
+                allowed_origins=frozenset({_API}),
+                forbidden_uri="https://other.example/openapi.json",
+                expects_no_request=True,
+            )
         ),
         refused(
-            label="non-https scheme is refused",
-            uri="ftp://api.example/openapi.json",
-            category="origin_refused",
-            allowed_origins=frozenset({_API}),
-            forbidden_uri="ftp://api.example/openapi.json",
-            expects_no_request=True,
+            RefusedRow(
+                label="ideographic full stop is refused",
+                uri="https://api。example/openapi.json",
+                category="origin_refused",
+                allowed_origins=frozenset({_API}),
+                forbidden_uri="https://api。example/openapi.json",
+                expects_no_request=True,
+            )
         ),
         refused(
-            label="non-loopback http is refused even when listed",
-            uri="http://api.example/openapi.json",
-            category="origin_refused",
-            allowed_origins=frozenset({"http://api.example:80"}),
-            forbidden_uri="http://api.example/openapi.json",
-            expects_no_request=True,
+            RefusedRow(
+                label="trailing dot is refused",
+                uri="https://api.example./openapi.json",
+                category="origin_refused",
+                allowed_origins=frozenset({_API}),
+                forbidden_uri="https://api.example./openapi.json",
+                expects_no_request=True,
+            )
         ),
-        FetchCase(
-            label="gzip content encoding is refused",
-            uri=f"{_API}/openapi.json",
-            allowed_origins=frozenset({_API}),
-            routes=(
-                (
-                    "/openapi.json",
-                    Reply(
-                        200,
-                        b"{}",
-                        (
-                            ("Content-Type", "application/json"),
-                            ("Content-Encoding", "gzip"),
-                        ),
-                    ),
-                ),
-            ),
-            error_type=PricingDocumentFetchRefusedError,
-            category="content_encoding_refused",
-            expects_body_read=False,
+        refused(
+            RefusedRow(
+                label="non-https scheme is refused",
+                uri="ftp://api.example/openapi.json",
+                category="origin_refused",
+                allowed_origins=frozenset({_API}),
+                forbidden_uri="ftp://api.example/openapi.json",
+                expects_no_request=True,
+            )
         ),
-        FetchCase(
-            label="oversized declared Content-Length is refused before reading",
-            uri=f"{_API}/openapi.json",
-            allowed_origins=frozenset({_API}),
-            routes=(
-                (
-                    "/openapi.json",
-                    Reply(
-                        200,
-                        b"{}",
-                        (
-                            ("Content-Type", "application/json"),
-                            ("Content-Length", "9999"),
-                        ),
-                    ),
-                ),
-            ),
-            error_type=PricingDocumentFetchRefusedError,
-            category="document_too_large",
-            expects_body_read=False,
-            max_bytes=4,
+        refused(
+            RefusedRow(
+                label="non-loopback http is refused even when listed",
+                uri="http://api.example/openapi.json",
+                category="origin_refused",
+                allowed_origins=frozenset({"http://api.example:80"}),
+                forbidden_uri="http://api.example/openapi.json",
+                expects_no_request=True,
+            )
         ),
+    )
+
+
+def _header_refusal_case(
+    label: str,
+    *,
+    headers: tuple[tuple[str, str], ...],
+    category: str,
+    max_bytes: int = 1024,
+) -> FetchCase:
+    """Return a refusal row triggered by a response header before body reads."""
+    return FetchCase(
+        label=label,
+        uri=f"{_API}/openapi.json",
+        allowed_origins=frozenset({_API}),
+        routes=(("/openapi.json", Reply(200, b"{}", headers)),),
+        error_type=PricingDocumentFetchRefusedError,
+        category=category,
+        expects_body_read=False,
+        max_bytes=max_bytes,
+    )
+
+
+def _size_and_charset_cases() -> tuple[FetchCase, ...]:
+    """Return the streamed-size and charset refusal rows."""
+    return (
         FetchCase(
             label="oversized streamed body is refused",
             uri=f"{_API}/openapi.json",
@@ -314,6 +317,12 @@ def cases() -> tuple[FetchCase, ...]:
             category="media_type_refused",
             expects_body_read=False,
         ),
+    )
+
+
+def _redirect_cases(chain: tuple[tuple[str, Reply], ...]) -> tuple[FetchCase, ...]:
+    """Return redirect-chain and foreign-hop refusal rows."""
+    return (
         FetchCase(
             label="a fourth redirect is refused without requesting its target",
             uri=f"{_API}/0",
@@ -343,14 +352,47 @@ def cases() -> tuple[FetchCase, ...]:
             forbidden_uri="https://other.example/plans.yaml",
             expects_body_read=False,
         ),
-        FetchCase(
-            label="a trickling body hits the overall deadline",
-            uri=f"{_API}/openapi.json",
-            allowed_origins=frozenset({_API}),
-            routes=(("/openapi.json", Reply(200, b"0123456789", _JSON, 1, 0.05)),),
-            error_type=PricingDocumentFetchTransientError,
-            category="timeout",
-            is_transient=True,
-            timeout_seconds=0.15,
+    )
+
+
+def _trickle_case() -> FetchCase:
+    """Return the trickling-body timeout row."""
+    return FetchCase(
+        label="a trickling body hits the overall deadline",
+        uri=f"{_API}/openapi.json",
+        allowed_origins=frozenset({_API}),
+        routes=(("/openapi.json", Reply(200, b"0123456789", _JSON, 1, 0.05)),),
+        error_type=PricingDocumentFetchTransientError,
+        category="timeout",
+        is_transient=True,
+        timeout_seconds=0.15,
+    )
+
+
+def cases() -> tuple[FetchCase, ...]:
+    """Return every fetch-policy truth-table row."""
+    chain = redirect_chain()
+    return (
+        *_allowed_cases(),
+        *_refused_cases(),
+        _header_refusal_case(
+            "gzip content encoding is refused",
+            headers=(
+                ("Content-Type", "application/json"),
+                ("Content-Encoding", "gzip"),
+            ),
+            category="content_encoding_refused",
         ),
+        _header_refusal_case(
+            "oversized declared Content-Length is refused before reading",
+            headers=(
+                ("Content-Type", "application/json"),
+                ("Content-Length", "9999"),
+            ),
+            category="document_too_large",
+            max_bytes=4,
+        ),
+        *_size_and_charset_cases(),
+        *_redirect_cases(chain),
+        _trickle_case(),
     )

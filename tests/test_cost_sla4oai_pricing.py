@@ -19,6 +19,7 @@ from episodic.cost.pricing_snapshot import (
 from episodic.cost.sla4oai_parsing import parse_sla4oai_document
 from episodic.cost.sla4oai_pricing import (
     PlanBinding,
+    PlanSnapshotProvenance,
     effective_plan_terms,
     plan_rates,
     snapshot_from_plan,
@@ -142,11 +143,13 @@ def test_snapshot_from_plan_records_provenance_and_verbatim_document() -> None:
     snapshot = snapshot_from_plan(
         document,
         _BINDING,
-        subject=_SUBJECT,
-        source_document=source_document,
-        openapi_uri="https://pedante.internal.example/openapi.json",
-        sla_uri="https://pedante.internal.example/sla/plans.yaml",
-        retrieved_at=_NOW,
+        PlanSnapshotProvenance(
+            subject=_SUBJECT,
+            source_document=source_document,
+            openapi_uri="https://pedante.internal.example/openapi.json",
+            sla_uri="https://pedante.internal.example/sla/plans.yaml",
+            retrieved_at=_NOW,
+        ),
     )
 
     assert snapshot.source_document is source_document, (
@@ -182,14 +185,16 @@ def test_snapshot_matches_the_pinned_canonical_form(
     pricing_snapshot = snapshot_from_plan(
         document,
         _BINDING,
-        subject=_SUBJECT,
-        source_document=SourceDocument(
-            media_type="application/yaml",
-            content=plan_text,
+        PlanSnapshotProvenance(
+            subject=_SUBJECT,
+            source_document=SourceDocument(
+                media_type="application/yaml",
+                content=plan_text,
+            ),
+            openapi_uri="https://pedante.internal.example/openapi.json",
+            sla_uri="https://pedante.internal.example/sla/metered-plans.yaml",
+            retrieved_at=_NOW,
         ),
-        openapi_uri="https://pedante.internal.example/openapi.json",
-        sla_uri="https://pedante.internal.example/sla/metered-plans.yaml",
-        retrieved_at=_NOW,
     )
 
     assert snapshot == {

@@ -11,7 +11,11 @@ import json
 import pathlib
 import typing as typ
 
-from episodic.api.pricing_runtime import _build_pricing_runtime, _PricingRuntime
+from episodic.api.pricing_runtime import (
+    PricingRuntimeDependencies,
+    _build_pricing_runtime,
+    _PricingRuntime,
+)
 from episodic.api.runtime_config import RuntimeConfig
 from episodic.cost.engine import PricingEngine
 from episodic.cost.pricing_snapshot import (
@@ -208,20 +212,27 @@ def start_second_origin_evaluator(context: PricingDiscoveryContext) -> None:
     context.plans_bytes = METERED_PLANS
 
 
-# pylint: disable-next=too-many-arguments  # Each keyword names an independent binding field.
+@dc.dataclass(frozen=True, slots=True)
+class BindingSpec:
+    """Plan, subject operation, and allowed origins for one binding file."""
+
+    plan: str
+    operation: str = "evaluate"
+    allowed_origins: cabc.Sequence[str] | None = None
+
+
 def configure_binding(
     context: PricingDiscoveryContext,
     monkeypatch: pytest.MonkeyPatch,
-    *,
-    plan: str,
-    operation: str = "evaluate",
-    allowed_origins: cabc.Sequence[str] | None = None,
+    spec: BindingSpec,
 ) -> None:
     """Write the binding file and point the runtime environment at it."""
+    plan = spec.plan
+    operation = spec.operation
     origins = (
         (context.primary_base_url,)
-        if allowed_origins is None
-        else tuple(allowed_origins)
+        if spec.allowed_origins is None
+        else tuple(spec.allowed_origins)
     )
     lines = [
         "schema_version: 1",
@@ -269,10 +280,9 @@ async def start_api_process(context: PricingDiscoveryContext) -> None:
     """Build a fresh API pricing runtime and complete one refresher pass."""
     runtime = _build_pricing_runtime(
         _runtime_config(context),
-        context.session_factory,
-        context.metrics,
-        NoopTracer(),
-        autostart=False,
+        PricingRuntimeDependencies(
+            context.session_factory, context.metrics, NoopTracer(), autostart=False
+        ),
     )
     context.runtime = runtime
     context.runtimes.append(runtime)
@@ -287,25 +297,28 @@ async def run_refresher_pass(context: PricingDiscoveryContext) -> None:
     await runtime.refresher.run_pass()
 
 
-# pylint: disable-next=too-many-arguments  # Each keyword selects an independent discovery variant.
+@dc.dataclass(frozen=True, slots=True)
+class DiscoverSpec:
+    """Plan, plans document, and pinning choice for one discovery setup."""
+
+    plan: str = "metered"
+    plans: bytes = METERED_PLANS
+
+
 async def discover_plan(
     context: PricingDiscoveryContext,
     monkeypatch: pytest.MonkeyPatch,
-    *,
-    plan: str = "metered",
-    plans: bytes = METERED_PLANS,
-    pin_run: bool = False,
+    spec: DiscoverSpec | None = None,
 ) -> None:
     """Publish, bind, discover, and optionally pin one evaluator plan."""
-    start_relative_evaluator(context, plans=plans)
-    context.plans_bytes = plans
-    context.plan_name = plan
-    configure_binding(context, monkeypatch, plan=plan)
+    chosen = DiscoverSpec() if spec is None else spec
+    start_relative_evaluator(context, plans=chosen.plans)
+    context.plans_bytes = chosen.plans
+    context.plan_name = chosen.plan
+    configure_binding(context, monkeypatch, BindingSpec(plan=chosen.plan))
     context.captured_at = dt.datetime.now(dt.UTC)
     await start_api_process(context)
     context.stored = await resolve_evaluator(context)
-    if pin_run:
-        await pin_evaluator_run(context, context.run_id)
 
 
 async def resolve_evaluator(

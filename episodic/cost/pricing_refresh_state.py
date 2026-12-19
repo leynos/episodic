@@ -36,6 +36,17 @@ _REFUSAL_STRIKES = 3
 _JITTER_FRACTION = 0.2
 
 
+_POSITIVE_TIMINGS = (
+    "refresh_interval_seconds",
+    "crash_backoff_seconds",
+    "discovery_timeout_seconds",
+    "max_staleness_seconds",
+    "transient_initial_backoff_seconds",
+    "retry_initial_seconds",
+    "retry_max_seconds",
+)
+
+
 @dc.dataclass(frozen=True, slots=True)
 class RefreshPolicy:
     """Timing and operational policy for the background pricing refresher.
@@ -74,30 +85,27 @@ class RefreshPolicy:
 
     def __post_init__(self) -> None:
         """Reject non-positive timings and limits that would spin the loop."""
-        for field_name in (
-            "refresh_interval_seconds",
-            "crash_backoff_seconds",
-            "discovery_timeout_seconds",
-            "max_staleness_seconds",
-            "transient_initial_backoff_seconds",
-            "retry_initial_seconds",
-            "retry_max_seconds",
-        ):
+        for field_name in _POSITIVE_TIMINGS:
             if getattr(self, field_name) <= 0:
                 msg = f"RefreshPolicy.{field_name} must be positive."
                 raise ValueError(msg)
-        if self.start_delay_seconds < 0:
-            msg = "RefreshPolicy.start_delay_seconds must be non-negative."
-            raise ValueError(msg)
-        if self.max_revisions_per_day < 1:
-            msg = "RefreshPolicy.max_revisions_per_day must be at least one."
-            raise ValueError(msg)
+        _validate_timing_bounds(self)
         if self.retry_max_seconds < self.retry_initial_seconds:
             msg = (
                 "RefreshPolicy.retry_max_seconds must be at least "
                 "retry_initial_seconds."
             )
             raise ValueError(msg)
+
+
+def _validate_timing_bounds(policy: RefreshPolicy) -> None:
+    """Reject a negative start delay or an empty daily revision limit."""
+    if policy.start_delay_seconds < 0:
+        msg = "RefreshPolicy.start_delay_seconds must be non-negative."
+        raise ValueError(msg)
+    if policy.max_revisions_per_day < 1:
+        msg = "RefreshPolicy.max_revisions_per_day must be at least one."
+        raise ValueError(msg)
 
 
 @dc.dataclass(frozen=True, slots=True)

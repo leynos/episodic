@@ -167,21 +167,43 @@ def major_amount_rate(
     >>> currency = CurrencyCode("USD")
     >>> major_amount_rate(decimal.Decimal("0.01"), 1, UsageUnit.REQUEST, currency)
     MeteredRate(amount_minor=1, per_units=1, unit=<UsageUnit.REQUEST: 'request'>)
-    """
+    """  # ruff: ignore[docstring-extraneous-exception]  # Raised by helpers.
+    exponent = _currency_exponent(currency)
+    _require_positive_count(n)
+    amount = _require_non_negative_amount(value)
+    numerator, denominator = decimal_fraction(_scaled_decimal(amount, exponent))
+    return _reduced_rate(numerator, denominator * n, unit)
+
+
+def _currency_exponent(currency: CurrencyCode) -> int:
+    """Return the minor-unit exponent or refuse an unsupported currency."""
     exponent = MINOR_UNIT_EXPONENTS.get(str(currency))
     if exponent is None:
         msg = f"currency {currency!r} has no supported minor-unit exponent."
         raise AmountRangeError(msg)
+    return exponent
+
+
+def _require_positive_count(n: int) -> None:
+    """Refuse a non-positive usage count."""
     if not _is_positive_int(n):
         msg = "n must be a positive integer."
         raise AmountRangeError(msg)
+
+
+def _require_non_negative_amount(value: object) -> decimal.Decimal:
+    """Validate and return a finite non-negative rate amount."""
     amount = _require_rate_amount(value)
     if amount < 0:
         msg = "amount must be non-negative."
         raise AmountRangeError(msg)
-    numerator, denominator = decimal_fraction(_scaled_decimal(amount, exponent))
+    return amount
+
+
+def _reduced_rate(numerator: int, denominator: int, unit: UsageUnit) -> MeteredRate:
+    """Build the reduced rate or translate its range error."""
     try:
-        return MeteredRate.reduced(numerator, denominator * n, unit)
+        return MeteredRate.reduced(numerator, denominator, unit)
     except ValueError as exc:
         msg = str(exc)
         raise AmountRangeError(msg) from exc

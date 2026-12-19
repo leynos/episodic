@@ -1,7 +1,7 @@
 """Churn-breaker and reverted-revision tests for operational policies."""
 
+import dataclasses as dc
 import datetime as dt
-import random
 import typing as typ
 
 import pytest
@@ -20,18 +20,22 @@ from tests.cost_pricing_refresher_support import (
     BOUND_SUBJECT,
     NOW,
     FakeLedger,
+    RefresherOptions,
     ScriptedSource,
     build_refresher,
     force_refresher_due,
     make_binding,
     make_snapshot,
+    seeded_rng,
 )
 from tests.generation_run_launcher_observation_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
     import pathlib
 
+    from episodic.cost.pricing_refresher import PricingDiscoveryRefresher
     from episodic.cost.pricing_snapshot import PricingSubject
+    from tests.cost_pricing_refresh_test_support import CaptureLogger
 
 
 def _stored(
@@ -53,25 +57,29 @@ def _stored(
     )
 
 
-@pytest.mark.asyncio
-# pylint: disable-next=too-many-locals  # Scenario spans seeded revisions, churn passes, and clear-window assertions.
-async def test_churn_breaker_blocks_recording_and_logs_every_attempt(  # ruff: ignore[too-many-locals]  # Scenario spans seeded revisions, churn passes, and clear-window assertions.
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The churn breaker stops recording, serves the last revision, and logs."""
-    logs = capture_refresher_logs(monkeypatch)
-    clock = MutableClock()
-    binding = make_binding("pedante", BOUND_SUBJECT)
-    older_at = NOW - dt.timedelta(hours=3)
-    newer_at = NOW - dt.timedelta(hours=2)
-    ledger = FakeLedger({
+def _metric_labels(metrics: RecordingMetrics, name: str) -> list[dict[str, str]]:
+    """Return the label mappings observed for one metric name."""
+    return [
+        observation.labels
+        for observation in metrics.observations
+        if observation.name == name
+    ]
+
+
+def _two_revision_ledger(
+    *,
+    older_effective_from: dt.datetime | None,
+    older_recorded_at: dt.datetime,
+    newer_at: dt.datetime,
+) -> FakeLedger:
+    """Return a ledger seeded with two revisions for the bound subject."""
+    return FakeLedger({
         BOUND_SUBJECT: (
             _stored(
                 BOUND_SUBJECT,
                 amount=1,
-                effective_from=older_at,
-                recorded_at=older_at,
+                effective_from=older_effective_from,
+                recorded_at=older_recorded_at,
             ),
             _stored(
                 BOUND_SUBJECT,
@@ -81,20 +89,25 @@ async def test_churn_breaker_blocks_recording_and_logs_every_attempt(  # ruff: i
             ),
         )
     })
-    source = ScriptedSource(binding, clock=clock, amount=3)
-    metrics = RecordingMetrics()
-    refresher = build_refresher(
-        tmp_path,
-        ledger,
-        bindings=(binding,),
-        sources=(source,),
-        metrics=metrics,
-        policy=make_policy(max_revisions_per_day=2),
-        clock=clock,
-        rng=random.Random(41),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
-    )
-    await refresher.run_pass()
 
+
+@dc.dataclass(slots=True)
+class _ChurnFixture:
+    """Collaborators shared by the churn-breaker scenario steps."""
+
+    refresher: PricingDiscoveryRefresher
+    ledger: FakeLedger
+    logs: CaptureLogger
+    source: ScriptedSource
+    metrics: RecordingMetrics
+    clock: MutableClock
+
+
+async def _assert_first_churn_pass(run: _ChurnFixture) -> None:
+    """Assert the first blocked pass keeps the last revision and logs an error."""
+    ledger = run.ledger
+    logs = run.logs
+    refresher = run.refresher
     assert not ledger.recorded, "the churn breaker must not record a new revision"
     assert len(ledger.count_recent_calls) == 1, "recording checks the rolling window"
     assert ledger.count_recent_calls[0] == (
@@ -111,6 +124,13 @@ async def test_churn_breaker_blocks_recording_and_logs_every_attempt(  # ruff: i
         "churn blocking must log an error"
     )
 
+
+async def _assert_second_churn_pass(run: _ChurnFixture) -> None:
+    """Assert a second blocked pass logs again and rechecks its own day."""
+    ledger = run.ledger
+    logs = run.logs
+    refresher = run.refresher
+    clock = run.clock
     clock.advance(minutes=1)
     force_refresher_due(refresher)
     await refresher.run_pass()
@@ -118,20 +138,23 @@ async def test_churn_breaker_blocks_recording_and_logs_every_attempt(  # ruff: i
     assert len(churn_errors) == 2, "every blocked pass must log an error"
     assert not ledger.recorded, "no revision may be recorded while capped"
     assert len(ledger.count_recent_calls) == 2, "each attempt checks the rolling day"
-    assert ledger.count_recent_calls[0] == (
-        BOUND_SUBJECT,
-        NOW - dt.timedelta(hours=24),
-    ), "the first attempt checks the day ending at its instant"
     assert ledger.count_recent_calls[1] == (
         BOUND_SUBJECT,
         NOW + dt.timedelta(minutes=1) - dt.timedelta(hours=24),
     ), "the second attempt checks the day ending at its instant"
 
+
+async def _assert_cleared_churn_pass(run: _ChurnFixture) -> None:
+    """Assert recording resumes after the window clears and metrics reflect churn."""
+    ledger = run.ledger
+    metrics = run.metrics
+    refresher = run.refresher
+    source = run.source
+    clock = run.clock
     clock.advance(days=2)
     source.publish(1)
     force_refresher_due(refresher)
     await refresher.run_pass()
-
     assert len(ledger.recorded) == 1, "recording resumes after the window clears"
     assert ledger.recorded[0].effective_from == clock.now, (
         "the new revision is dated at the clearing attempt"
@@ -143,22 +166,12 @@ async def test_churn_breaker_blocks_recording_and_logs_every_attempt(  # ruff: i
         BOUND_SUBJECT,
         NOW + dt.timedelta(days=2, minutes=1) - dt.timedelta(hours=24),
     ), "the cleared window is evaluated at the later attempt"
-    reverted = [
-        observation.labels
-        for observation in metrics.observations
-        if observation.name == "pricing_revision_reverted_total"
-    ]
-    assert reverted == [{"binding": "pedante"}], (
-        "returning to older content increments the reverted counter"
-    )
-    created = [
-        observation.labels
-        for observation in metrics.observations
-        if observation.name == "pricing_discovery_revisions_created_total"
-    ]
-    assert created == [{"binding": "pedante"}], (
-        "only the post-window revision must be counted as created"
-    )
+    assert _metric_labels(metrics, "pricing_revision_reverted_total") == [
+        {"binding": "pedante"}
+    ], "returning to older content increments the reverted counter"
+    assert _metric_labels(metrics, "pricing_discovery_revisions_created_total") == [
+        {"binding": "pedante"}
+    ], "only the post-window revision must be counted as created"
     outcomes = [
         observation.labels["outcome"]
         for observation in metrics.observations
@@ -178,79 +191,94 @@ async def test_churn_breaker_blocks_recording_and_logs_every_attempt(  # ruff: i
 
 
 @pytest.mark.asyncio
-# pylint: disable-next=too-many-locals  # Scenario spans stored revisions, two passes, and metric assertions.
-async def test_reverted_revision_counter_increments(  # ruff: ignore[too-many-locals]  # Scenario spans stored revisions, two passes, and metric assertions.
+async def test_churn_breaker_blocks_recording_and_logs_every_attempt(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The churn breaker stops recording, serves the last revision, and logs."""
+    logs = capture_refresher_logs(monkeypatch)
+    clock = MutableClock()
+    binding = make_binding("pedante", BOUND_SUBJECT)
+    older_at = NOW - dt.timedelta(hours=3)
+    newer_at = NOW - dt.timedelta(hours=2)
+    ledger = _two_revision_ledger(
+        older_effective_from=older_at,
+        older_recorded_at=older_at,
+        newer_at=newer_at,
+    )
+    source = ScriptedSource(binding, clock=clock, amount=3)
+    metrics = RecordingMetrics()
+    refresher = build_refresher(
+        tmp_path,
+        ledger,
+        options=RefresherOptions(
+            bindings=(binding,),
+            sources=(source,),
+            metrics=metrics,
+            policy=make_policy(max_revisions_per_day=2),
+            clock=clock,
+            rng=seeded_rng(41),
+        ),
+    )
+    await refresher.run_pass()
+    run = _ChurnFixture(
+        refresher=refresher,
+        ledger=ledger,
+        logs=logs,
+        source=source,
+        metrics=metrics,
+        clock=clock,
+    )
+    await _assert_first_churn_pass(run)
+    await _assert_second_churn_pass(run)
+    await _assert_cleared_churn_pass(run)
+
+
+@pytest.mark.asyncio
+async def test_reverted_revision_counter_increments(
     tmp_path: pathlib.Path,
 ) -> None:
     """Returning to an older non-latest price increments the reverted counter."""
     clock = MutableClock()
     binding = make_binding("pedante", BOUND_SUBJECT)
-    newer_at = NOW - dt.timedelta(hours=2)
-    ledger = FakeLedger({
-        BOUND_SUBJECT: (
-            _stored(
-                BOUND_SUBJECT,
-                amount=1,
-                effective_from=None,
-                recorded_at=NOW - dt.timedelta(hours=3),
-            ),
-            _stored(
-                BOUND_SUBJECT,
-                amount=2,
-                effective_from=newer_at,
-                recorded_at=newer_at,
-            ),
-        )
-    })
+    ledger = _two_revision_ledger(
+        older_effective_from=None,
+        older_recorded_at=NOW - dt.timedelta(hours=3),
+        newer_at=NOW - dt.timedelta(hours=2),
+    )
     source = ScriptedSource(binding, clock=clock, amount=1)
     metrics = RecordingMetrics()
     refresher = build_refresher(
         tmp_path,
         ledger,
-        bindings=(binding,),
-        sources=(source,),
-        metrics=metrics,
-        policy=make_policy(),
-        clock=clock,
-        rng=random.Random(47),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
+        options=RefresherOptions(
+            bindings=(binding,),
+            sources=(source,),
+            metrics=metrics,
+            policy=make_policy(),
+            clock=clock,
+            rng=seeded_rng(47),
+        ),
     )
     await refresher.run_pass()
-
-    reverted = [
-        observation.labels
-        for observation in metrics.observations
-        if observation.name == "pricing_revision_reverted_total"
-    ]
-    assert reverted == [{"binding": "pedante"}], (
-        "a candidate matching an older revision must increment reverted"
-    )
-    created = [
-        observation.labels
-        for observation in metrics.observations
-        if observation.name == "pricing_discovery_revisions_created_total"
-    ]
-    assert created == [{"binding": "pedante"}], "the reverted revision is still stored"
+    assert _metric_labels(metrics, "pricing_revision_reverted_total") == [
+        {"binding": "pedante"}
+    ], "a candidate matching an older revision must increment reverted"
+    assert _metric_labels(metrics, "pricing_discovery_revisions_created_total") == [
+        {"binding": "pedante"}
+    ], "the reverted revision is still stored"
     assert len(ledger.recorded) == 1, "the reverted revision must be recorded"
 
     source.publish(3)
     clock.advance(hours=1)
     force_refresher_due(refresher)
     await refresher.run_pass()
-
-    reverted_after = [
-        observation.labels
-        for observation in metrics.observations
-        if observation.name == "pricing_revision_reverted_total"
-    ]
-    assert reverted_after == [{"binding": "pedante"}], (
-        "new content must not increment the reverted counter again"
-    )
-    created_after = [
-        observation.labels
-        for observation in metrics.observations
-        if observation.name == "pricing_discovery_revisions_created_total"
-    ]
-    assert len(created_after) == 2, "each non-duplicate change creates a revision"
+    assert _metric_labels(metrics, "pricing_revision_reverted_total") == [
+        {"binding": "pedante"}
+    ], "new content must not increment the reverted counter again"
+    assert (
+        len(_metric_labels(metrics, "pricing_discovery_revisions_created_total")) == 2
+    ), "each non-duplicate change creates a revision"
     assert len(ledger.recorded) == 2, "both changed candidates must be recorded"
 
 
@@ -266,11 +294,13 @@ async def test_ledger_unavailable_on_count_recent_is_transient(
     refresher = build_refresher(
         tmp_path,
         ledger,
-        bindings=(binding,),
-        sources=(source,),
-        policy=make_policy(),
-        clock=clock,
-        rng=random.Random(43),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
+        options=RefresherOptions(
+            bindings=(binding,),
+            sources=(source,),
+            policy=make_policy(),
+            clock=clock,
+            rng=seeded_rng(43),
+        ),
     )
     await refresher.run_pass()
     stored = await refresher._catalogue.resolve(BOUND_SUBJECT)

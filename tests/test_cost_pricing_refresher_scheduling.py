@@ -3,7 +3,6 @@
 import asyncio
 import dataclasses as dc
 import datetime as dt
-import random
 import typing as typ
 
 import pytest
@@ -22,10 +21,12 @@ from tests.cost_pricing_refresher_support import (
     NOW,
     SECOND_SUBJECT,
     FakeLedger,
+    RefresherOptions,
     ScriptedSource,
     build_refresher,
     force_refresher_due,
     make_binding,
+    seeded_rng,
 )
 from tests.generation_run_launcher_observation_support import RecordingMetrics
 
@@ -63,11 +64,13 @@ async def test_failing_binding_does_not_change_another(  # ruff: ignore[too-many
     refresher = build_refresher(
         tmp_path,
         FakeLedger(),
-        bindings=(pedante, chrono),
-        sources=(pedante_source, chrono_source),
-        policy=make_policy(),
-        clock=clock,
-        rng=random.Random(11),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
+        options=RefresherOptions(
+            bindings=(pedante, chrono),
+            sources=(pedante_source, chrono_source),
+            policy=make_policy(),
+            clock=clock,
+            rng=seeded_rng(11),
+        ),
     )
     await refresher.run_pass()
     chrono_state = refresher._states["chrono"]
@@ -126,11 +129,13 @@ async def test_backoff_window_allows_one_attempt_per_binding(
     refresher = build_refresher(
         tmp_path,
         FakeLedger(),
-        bindings=(binding,),
-        sources=(source,),
-        policy=make_policy(),
-        clock=clock,
-        rng=random.Random(23),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
+        options=RefresherOptions(
+            bindings=(binding,),
+            sources=(source,),
+            policy=make_policy(),
+            clock=clock,
+            rng=seeded_rng(23),
+        ),
     )
     await refresher.run_pass()
     assert source.calls == 1, "the first pass must attempt discovery"
@@ -180,14 +185,16 @@ async def test_staleness_error_logs_once_per_stale_period(
     refresher = build_refresher(
         tmp_path,
         FakeLedger(),
-        bindings=(binding,),
-        sources=(source,),
-        policy=make_policy(
-            refresh_interval_seconds=60.0,
-            max_staleness_seconds=100.0,
+        options=RefresherOptions(
+            bindings=(binding,),
+            sources=(source,),
+            policy=make_policy(
+                refresh_interval_seconds=60.0,
+                max_staleness_seconds=100.0,
+            ),
+            clock=clock,
+            rng=seeded_rng(5),
         ),
-        clock=clock,
-        rng=random.Random(5),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
     )
     source.failures.append(_transient())
     await refresher.run_pass()
@@ -237,11 +244,13 @@ async def test_cancelled_refresher_leaves_last_installed_view(
     refresher = build_refresher(
         tmp_path,
         FakeLedger(),
-        bindings=(binding,),
-        sources=(source,),
-        policy=make_policy(),
-        clock=clock,
-        rng=random.Random(31),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
+        options=RefresherOptions(
+            bindings=(binding,),
+            sources=(source,),
+            policy=make_policy(),
+            clock=clock,
+            rng=seeded_rng(31),
+        ),
     )
     await refresher.run_pass()
     installed = await refresher._catalogue.resolve(BOUND_SUBJECT)
@@ -273,12 +282,14 @@ async def test_age_observation_emitted_every_pass(tmp_path: pathlib.Path) -> Non
     refresher = build_refresher(
         tmp_path,
         FakeLedger(),
-        bindings=(binding,),
-        sources=(source,),
-        metrics=metrics,
-        policy=make_policy(),
-        clock=clock,
-        rng=random.Random(37),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
+        options=RefresherOptions(
+            bindings=(binding,),
+            sources=(source,),
+            metrics=metrics,
+            policy=make_policy(),
+            clock=clock,
+            rng=seeded_rng(37),
+        ),
     )
     await refresher.run_pass()
     clock.advance(minutes=30)
@@ -316,11 +327,13 @@ async def test_run_forever_sleeps_until_earliest_next_attempt(
     refresher = build_refresher(
         tmp_path,
         FakeLedger(),
-        bindings=(pedante, chrono),
-        sources=(pedante_source, chrono_source),
-        policy=make_policy(),
-        clock=clock,
-        rng=random.Random(41),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Deterministic test jitter.
+        options=RefresherOptions(
+            bindings=(pedante, chrono),
+            sources=(pedante_source, chrono_source),
+            policy=make_policy(),
+            clock=clock,
+            rng=seeded_rng(41),
+        ),
     )
     sleeps: list[float] = []
     expected_delays: list[float] = []

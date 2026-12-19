@@ -7,7 +7,10 @@ import typing as typ
 import pytest
 import sqlalchemy as sa
 
-from episodic.api.pricing_runtime import _build_pricing_runtime
+from episodic.api.pricing_runtime import (
+    PricingRuntimeDependencies,
+    _build_pricing_runtime,
+)
 from episodic.api.runtime_config import RuntimeConfig
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
@@ -87,10 +90,9 @@ async def test_startup_archives_every_card_once_across_restarts(
 
     first = _build_pricing_runtime(
         config,
-        session_factory,
-        NoopValueMetrics(),
-        NoopTracer(),
-        autostart=False,
+        PricingRuntimeDependencies(
+            session_factory, NoopValueMetrics(), NoopTracer(), autostart=False
+        ),
     )
     await first.refresher.run_pass()
     async with session_factory() as session:
@@ -105,10 +107,9 @@ async def test_startup_archives_every_card_once_across_restarts(
 
     second = _build_pricing_runtime(
         config,
-        session_factory,
-        NoopValueMetrics(),
-        NoopTracer(),
-        autostart=False,
+        PricingRuntimeDependencies(
+            session_factory, NoopValueMetrics(), NoopTracer(), autostart=False
+        ),
     )
     await second.refresher.run_pass()
     async with session_factory() as session:
@@ -131,10 +132,9 @@ async def test_resolution_inside_open_unit_of_work_is_bounded(
     (cards / "openai.yaml").write_text(_CARD, encoding="utf-8")
     runtime = _build_pricing_runtime(
         _config(tmp_path, cards),
-        session_factory,
-        NoopValueMetrics(),
-        NoopTracer(),
-        autostart=False,
+        PricingRuntimeDependencies(
+            session_factory, NoopValueMetrics(), NoopTracer(), autostart=False
+        ),
     )
     await runtime.refresher.run_pass()
 
