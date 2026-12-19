@@ -427,6 +427,10 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
       middleware composition and header matching, conflicting header-name
       rejection, deferred selection metric, and private responsibility-module
       split.
+- [x] 2026-12-19 Follow-up assessment repair: reject secret-backed
+      `API_CORRELATION_HEADER_NAME` overrides while the chart stripping
+      middleware is enabled, and preserve httpx default connection-pool limits
+      when no explicit limits are configured.
 
 ## Surprises & discoveries
 
@@ -938,6 +942,17 @@ second local CodeScene delta pass on the repair found complexity in header
 validation and duplication in the new Helm tests; those were refactored, and
 `cs delta` reports no findings on the repaired working tree.
 
+**Follow-up assessment repair (2026-12-19).** The reassessment on `82527d41`
+identified two remaining defects, both repaired in the follow-up candidate.
+Helm rendering now fails when `secretEnvFromKeys` maps
+`API_CORRELATION_HEADER_NAME` while the ingress stripping middleware is
+enabled, because explicit secret environment variables override the ConfigMap
+and could desynchronize the stripped header; Helm tests cover rejection and the
+disabled-middleware case. `build_correlated_async_client` now omits
+`httpx.Limits` when no limits are configured so httpx's default 100-connection,
+20-keepalive pool limits remain in force, and a client test compares the
+default pool with a plain `httpx.AsyncClient`.
+
 **Non-vacuity evidence (2026-12-19).** Both previously unrecorded seeds were
 run against temporary local mutations and reverted before committing:
 
@@ -978,7 +993,7 @@ folded in.
 `falcon-correlate#335`, `#336`, and `#337` remain open. The identifier is not
 persisted on generation runs or included in the API error envelope, and
 WebSocket connections carry no identifier; these limits are recorded in ADR
-0035. The full local test gate on the repaired tree reported 3265 passed and 11
+0035. The full local test gate on the repaired tree reported 3268 passed and 11
 skipped; the skips are environment-gated PostgreSQL and Docker smoke checks.
 
 ## Context and orientation
@@ -2305,8 +2320,8 @@ while the denial line still ended with `request_correlation_id=<value>`.
 Gate evidence: `make fmt`, `make check-fmt`, `make typecheck`, `make lint`
 (including interrogate 100%, hecate, skylos, duplication, ruff, pylint),
 `make markdownlint` (including the spelling gate), and `make nixie` exited
-zero; the full `make test` gate reported 3265 passed and 11 skipped
-(environment-gated PostgreSQL and Docker smoke checks) in 519.68 s, with 95
+zero; the full `make test` gate reported 3268 passed and 11 skipped
+(environment-gated PostgreSQL and Docker smoke checks) in 662.21 s, with 95
 snapshots passed.
 
 ## Interfaces and dependencies

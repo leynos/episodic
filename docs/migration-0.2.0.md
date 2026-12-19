@@ -413,8 +413,9 @@ pod CIDR is not supported. The Helm chart's Traefik `Middleware` removes any
 client-supplied header at the edge when ingress is enabled; it composes with
 existing `traefik.ingress.kubernetes.io/router.middlewares` annotations and
 requires `ingress.correlationMiddleware.headerName` to match
-`config.API_CORRELATION_HEADER_NAME`. Disable it when another edge component
-generates the header you trust.
+`config.API_CORRELATION_HEADER_NAME` and rejects a `secretEnvFromKeys` entry for
+`API_CORRELATION_HEADER_NAME` while the middleware is enabled. Disable it when
+another edge component generates the header you trust.
 
 A Celery worker configured with an `rpc://` result backend now refuses to start
 until `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true` is set, because

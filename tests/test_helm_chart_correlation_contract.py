@@ -138,6 +138,57 @@ def test_ingress_operator_annotations_survive_when_middleware_disabled(
     assert "Middleware" not in resources, "disabled middleware must not render"
 
 
+def test_middleware_rejects_secret_backed_header_override(
+    tmp_path: pl.Path,
+) -> None:
+    """Secret env overrides cannot desynchronize the stripping header."""
+    result = _render(
+        tmp_path,
+        {
+            "secretEnvFromKeys": {
+                "API_CORRELATION_HEADER_NAME": {"key": "api-correlation-header"}
+            }
+        },
+        expect_success=False,
+    )
+
+    assert result.returncode != 0, "a secret-backed header override must fail rendering"
+    assert re.search(
+        r"secretEnvFromKeys\.API_CORRELATION_HEADER_NAME.*"
+        r"ingress\.correlationMiddleware\.enabled",
+        result.stderr,
+    ), f"expected a secret-override error, got {result.stderr!r}"
+
+
+def test_secret_backed_header_override_allowed_without_stripping(
+    tmp_path: pl.Path,
+) -> None:
+    """Disabling the stripping middleware permits a secret-backed header."""
+    result = _render(
+        tmp_path,
+        {
+            "ingress": {"correlationMiddleware": {"enabled": False}},
+            "secretEnvFromKeys": {
+                "API_CORRELATION_HEADER_NAME": {"key": "api-correlation-header"}
+            },
+        },
+    )
+    resources = _resources(result.stdout)
+    deployment = resources["Deployment"]
+    spec = typ.cast("dict[str, object]", deployment["spec"])
+    template = typ.cast("dict[str, object]", spec["template"])
+    pod_spec = typ.cast("dict[str, object]", template["spec"])
+    containers = typ.cast("list[dict[str, object]]", pod_spec["containers"])
+    env = typ.cast("list[dict[str, object]]", containers[0]["env"])
+
+    assert {
+        entry["name"]
+        for entry in env
+        if entry.get("name") == "API_CORRELATION_HEADER_NAME"
+    } == {"API_CORRELATION_HEADER_NAME"}, "the secret-backed env override must render"
+    assert "Middleware" not in resources, "disabled middleware must not render"
+
+
 def test_middleware_rejects_header_name_mismatch(tmp_path: pl.Path) -> None:
     """The chart refuses a stripping header that differs from the API header."""
     result = _render(

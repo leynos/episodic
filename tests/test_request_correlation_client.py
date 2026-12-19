@@ -131,6 +131,19 @@ async def test_correlate_client_does_not_overwrite_caller_header() -> None:
     )
 
 
+def test_build_correlated_async_client_keeps_default_connection_limits() -> None:
+    """Omitting limits preserves httpx's default connection pool limits."""
+    default_pool = _inner_pool(httpx.AsyncClient())
+    pool = _inner_pool(build_correlated_async_client())
+
+    assert pool._max_connections == default_pool._max_connections, (
+        "the default maximum connection count must match plain httpx"
+    )
+    assert pool._max_keepalive_connections == default_pool._max_keepalive_connections, (
+        "the default keepalive connection count must match plain httpx"
+    )
+
+
 def test_build_correlated_async_client_applies_inner_transport_settings() -> None:
     """Transport-level settings reach the inner httpx transport."""
     limits = httpx.Limits(max_connections=7, max_keepalive_connections=5)

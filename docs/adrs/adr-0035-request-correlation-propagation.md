@@ -122,8 +122,9 @@ Configuration rejects malformed HTTP header names and names that collide with
 W3C trace headers or standard transport, authentication, or provider headers
 such as `Authorization` and `Content-Type`. Outbound clients accept an injected
 identifier provider, defaulting to `current_request_correlation_id`, and build
-the native `httpx.AsyncClient` transport so environment proxy routing is
-preserved. The owned and retrofitted paths share one request-hook injector.
+the native `httpx.AsyncClient` transport so environment proxy routing and
+default connection-pool limits are preserved. The owned and retrofitted paths
+share one request-hook injector.
 
 The Falcon correlation middleware is registered **first**, ahead of
 `AuthorizationMiddleware`, so the identifier exists before any authorization
@@ -175,7 +176,10 @@ ensures that even a trusted ingress cannot supply a hostile value. When an
 operator already sets `traefik.ingress.kubernetes.io/router.middlewares`, the
 chart prepends its stripping middleware to that list instead of dropping the
 reference, and rendering fails if the middleware's `headerName` differs from
-`config.API_CORRELATION_HEADER_NAME` (case-insensitively).
+`config.API_CORRELATION_HEADER_NAME` (case-insensitively) or if
+`secretEnvFromKeys` maps `API_CORRELATION_HEADER_NAME`, because an explicit
+secret environment variable would override the ConfigMap and could
+desynchronize the stripping header.
 
 The identifier is never a metric label (D7): it is a per-request UUID and the
 highest-cardinality value in the system. Metric labels stay bounded; the

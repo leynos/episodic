@@ -821,8 +821,10 @@ There are two honest deployment options:
   `traefik.ingress.kubernetes.io/router.middlewares`, the chart prepends its
   stripping middleware to your list. The chart also refuses to render when
   `ingress.correlationMiddleware.headerName` differs from
-  `config.API_CORRELATION_HEADER_NAME` (compared case-insensitively) while the
-  middleware is enabled.
+  `config.API_CORRELATION_HEADER_NAME` (compared case-insensitively), and when
+  `secretEnvFromKeys` maps `API_CORRELATION_HEADER_NAME`, while the middleware
+  is enabled. Configure the header through `config.API_CORRELATION_HEADER_NAME`
+  or disable the middleware instead of using a secret override.
 
 The worker runtime refuses to start with an `rpc://` Celery result backend
 unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`, because that

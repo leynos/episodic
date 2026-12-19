@@ -1,4 +1,7 @@
 {{- if and .Values.ingress.enabled .Values.ingress.correlationMiddleware.enabled -}}
+{{- if hasKey (.Values.secretEnvFromKeys | default dict) "API_CORRELATION_HEADER_NAME" -}}
+{{- fail "secretEnvFromKeys.API_CORRELATION_HEADER_NAME is not supported while ingress.correlationMiddleware.enabled is true; configure config.API_CORRELATION_HEADER_NAME so the ingress stripping header matches the API" -}}
+{{- end -}}
 {{- $apiHeader := include "episodic.correlationHeaderName" . -}}
 {{- $middlewareHeader := trim .Values.ingress.correlationMiddleware.headerName -}}
 {{- if ne (lower $middlewareHeader) (lower $apiHeader) -}}

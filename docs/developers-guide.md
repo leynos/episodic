@@ -4090,11 +4090,13 @@ request time.
 native `httpx.AsyncClient` instead of supplying an explicit transport unless
 the caller supplies one. This preserves httpx's environment proxy mounts, so
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` keep working for
-provider calls. Correlation is injected by a request event hook shared with
-`correlate_client`. Both accept an `identifier_provider` callable defaulting to
-`current_request_correlation_id`, which makes tests deterministic and keeps the
-ambient dependency explicit. The owned client still sets `transport` when
-`OpenAICompatibleLLMConfig.transport` is supplied for mock tests.
+provider calls, and omitting `limits` preserves httpx's default connection-pool
+limits instead of replacing them with unbounded ones. Correlation is injected
+by a request event hook shared with `correlate_client`. Both accept an
+`identifier_provider` callable defaulting to `current_request_correlation_id`,
+which makes tests deterministic and keeps the ambient dependency explicit. The
+owned client still sets `transport` when `OpenAICompatibleLLMConfig.transport`
+is supplied for mock tests.
 
 **Helm edge composition.** The chart's Ingress merges its Traefik stripping
 middleware into any operator-supplied
@@ -4102,8 +4104,11 @@ middleware into any operator-supplied
 chart entry unless it is already present. When the middleware and ingress are
 enabled, `ingress.correlationMiddleware.headerName` must match
 `config.API_CORRELATION_HEADER_NAME` case-insensitively; Helm fails rendering
-otherwise. Operators who generate the header at another edge component still
-disable the chart middleware and configure `API_CORRELATION_TRUSTED_SOURCES`.
+otherwise. It also fails rendering if `secretEnvFromKeys` maps
+`API_CORRELATION_HEADER_NAME`, because Kubernetes explicit `env` values override
+`envFrom` and a secret could desynchronize the stripping header from the API.
+Operators who generate the header at another edge component still disable the
+chart middleware and configure `API_CORRELATION_TRUSTED_SOURCES`.
 
 **Naming rule.** Log records and configuration use `request_correlation_id`.
 The domain and orchestration layer already use `correlation_id` for workflow
