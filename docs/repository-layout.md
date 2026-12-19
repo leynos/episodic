@@ -76,7 +76,9 @@ The `episodic/` package is grouped by feature and boundary:
   document functionality.
 - `episodic/cost/` contains cost-accounting ports, the pricing engine, exact
   metered rates, content-addressed pricing snapshots and their SQLAlchemy
-  store, the file-backed pricing catalogue, and the cost recorder.
+  store, the file-backed pricing catalogue, the discovering catalogue and
+  revision refresher, SLA4OAI ingestion and OpenAPI document fetching, the
+  evaluator bindings loader, the revision ledger, and the cost recorder.
 - `episodic/generation/` contains generation services for show notes, chapter
   markers, guest biographies, draft scripts, generation-run launching, and Text
   Encoding Initiative (TEI) payloads.
@@ -118,9 +120,13 @@ scheme.
 The `tests/` directory mirrors the system's test surfaces:
 
 - `tests/features/` stores behavioural feature files.
-- `tests/steps/` stores pytest-bdd step implementations.
+- `tests/steps/` stores pytest-bdd step implementations, including the
+  pricing-snapshot and pricing-source discovery scenarios and their support
+  modules.
 - `tests/steps/no_qa_generation_slice_support.py` owns the live Vidai Mock and
   application-stack support for the source-to-script behavioural slice.
+- `tests/pricing_document_server_support.py` provides the threaded loopback
+  document server shared by runtime and behavioural pricing-discovery tests.
 - `tests/fixtures/` stores shared fixture data and architecture-check fixtures.
 - `tests/canonical_storage/` stores persistence-focused tests for canonical
   storage behaviour.

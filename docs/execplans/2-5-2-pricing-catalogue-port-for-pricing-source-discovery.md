@@ -402,7 +402,14 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   catalogue-state tests; check-fmt, typecheck and lint pass; a full `make test`
   run was left to CI on a shared host averaging about 49 load after the earlier
   py-pglite timeouts; committed with this plan update).
-- [ ] `EP-M7` Behavioural scenarios, documentation, ADR, and roadmap.
+- [x] `EP-M7` Behavioural scenarios, documentation, ADR, and roadmap
+  (11-scenario Gherkin feature and BDD harness over real loopback document
+  servers, py-pglite, the real recorder, and the real SLA4OAI discovery path;
+  refusal detail names the included quota; ADR-0036 records D1–D15; ADR-0028
+  and ADR-0032 amended; design, users, developers, repository-layout, roadmap,
+  contents, and chart values updated; focused discovery and adjacent suites 52
+  passed; Markdown, architecture, duplication, lint, typecheck, migration, and
+  formatting gates clean; committed with this plan update).
 
 ## Surprises & discoveries
 
@@ -444,6 +451,15 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `docs/adrs/adr-0032-cost-accounting-ports-and-pricing-engine.md`, and the
   number 0029 is unused on `main` but taken on an open branch, as is 0033.
   Impact: references updated; the ADR number is chosen in EP-M7.
+- Observation: the first hosted CI run for `c5f94c11` failed
+  `test_plan_rates_matches_the_d4_oracle` on a Hypothesis-generated case with
+  `overage_count='0'`. The independent oracle in
+  `tests/cost_sla4oai_pricing_case_support.py` checked `absent` and `invalid`
+  but omitted `0`, so it expected rate granularity or acceptance while the
+  implementation correctly refused `invalid_overage` first. Evidence: GitHub
+  Actions run 50529148189, job 155911455939. Impact: the oracle now treats `0`
+  as `invalid_overage`, and deterministic cases cover a zero count with a
+  sub-cent cost and the oracle's ordering.
 
 ## Decision log
 
@@ -770,8 +786,96 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
 
 ## Outcomes & retrospective
 
-Not started. Record per-milestone outcomes, the final size counts against the
-tolerances, and lessons here.
+Completed 2026-12-19. All seven milestones landed as vertical slices. The
+`PricingSnapshot` schema-version-1 canonical form and content hash are
+unchanged, `PricingCataloguePort.resolve` stays pure and synchronous, rate-card
+selection preserves its behaviour, the handwritten `sla4oai_plan` card form is
+retired with a pointed error, and no temporary Skylos exception was added.
+Runtime OpenAPI `info.x-sla` discovery and SLA4OAI ingestion now run in the
+supervised background refresher, archive rate cards at start-up, store
+deduplicated dated revisions under a subject advisory lock, and install an
+immutable catalogue view that `resolve` reads without I/O. The eleven
+behavioural scenarios pass against real loopback document servers, the real
+recorder, and py-pglite, and the earlier loopback end-to-end test passes over
+real sockets.
+
+Per-milestone outcomes (non-ExecPlan files, with net code lines; configuration
+and documentation are counted separately):
+
+- `EP-M1` commit `88dc78a6`: 8 files, 582 code lines (181 production, 401
+  test), 13 configuration lines. Shared amount and selection helpers extracted
+  with behaviour preserved; 63 focused tests plus existing catalogue and hash
+  suites passed.
+- `EP-M2` commit `e7b8cce0`: 30 files, 2,880 code lines (1,277 production,
+  1,603 test), 45 configuration lines. Discovering catalogue, revision ledger,
+  index migration, and supervised archival refresher landed. Full `make test`:
+  3,141 passed, 11 skipped, with one load-sensitive telemetry flake passing on
+  isolated re-run.
+- `EP-M3` commit `e529edc3`: 45 files, 6,546 code lines (3,592 production,
+  2,954 test), 179 configuration lines. Full discovery path, strict decoders,
+  bindings, settings, HTTP fetcher, and loopback end-to-end test landed. Full
+  `make test`: 3,289 passed, 11 skipped.
+- `EP-M4` commit `f776cbae`: 14 files, 1,251 code lines (all tests), 241
+  configuration lines (mostly SLA4OAI fixtures). Complete research-dialect
+  ingestion rules and property evidence landed. Focused property and fixture
+  suites passed 232 tests; a full `make test` attempt under host load about 55
+  reached 2,424 passed with only pytest-timeout expiries above 180 seconds in
+  py-pglite fixtures.
+- `EP-M5` commit `3b84471e`: 6 files, 814 code lines (36 production, 778 test).
+  Fetch hardening (origin checks, redirects, streamed caps, deadlines, and
+  reference policy) landed. OB-7 truth table and real loopback suites passed 46
+  focused tests.
+- `EP-M6` commit `c5f94c11`: 18 files, 1,802 code lines (412 production, 1,390
+  test), 9 configuration lines. Per-binding scheduling, jitter, three-strike
+  hysteresis, churn breaker, reverted-revision telemetry, staleness alarm, and
+  age observation landed; focused policy, runtime, ledger, and adapter tests
+  passed.
+- `EP-M7` (this commit): 21 files, 1,507 code lines (3 production, 1,504 test),
+  685 documentation lines, 10 configuration lines. Eleven-scenario feature and
+  BDD harness, included-quota refusal detail, ADR-0036, ADR-0028 and ADR-0032
+  amendments, and updated design, user, developer, layout, roadmap, contents,
+  and chart documentation landed. Focused discovery and adjacent suites: 52
+  passed.
+
+Final size counts against `Tolerances` (base `e35f94f7`, the current merge base
+with `origin/main`):
+
+- Files: 105 non-ExecPlan files, exceeding the 95-file limit by 10.
+- Code: 15,382 net lines (5,501 production, 9,881 test), exceeding the
+  9,000-line limit by 6,382.
+- Configuration: 497 net lines, within the 550-line limit (the zero-net
+  `uv.lock` metadata rewrite is excluded from the line count as specified).
+- Documentation: 685 net lines, within the 1,200-line limit.
+
+Variance: `EP-M3` landed 6,546 code lines in one commit, above the 3,000-line
+per-milestone limit, and the cumulative file and code limits were already
+exceeded before `EP-M7` began. Retrieving the overrun would mean dropping
+substantive production or test coverage or rewriting already-pushed milestone
+history; it is recorded here rather than hidden. The implementation itself
+remains within the functional, persistence, dependency, architecture, and
+pricing tolerances. A future plan should measure these counts before each
+milestone commit and split work before committing, not only at closure.
+
+Lessons:
+
+- Relative `info.x-sla` references resolve against the OpenAPI retrieval URI,
+  not the service root: `./sla/plans.yaml` in `/docs/openapi.json` resolves to
+  `/docs/sla/plans.yaml` (RFC 3986). The first BDD run exposed this as a 404.
+- Keeping every code file below 400 lines required splitting discovery test
+  support and step definitions into focused modules registered through
+  `pytest_plugins`. The shared loopback server moved to
+  `tests/pricing_document_server_support.py` so the runtime test and BDD
+  scenarios mutate and observe the same real-socket fixture without duplication.
+- Reusing the existing pricing-snapshot steps required a superset context and
+  a `typing.cast` for the shared completion helper; pytest-bdd needs the Python
+  3.14 runtime `pytest` import in step modules for annotation evaluation, while
+  purely typing-only names belong under `TYPE_CHECKING`.
+- py-pglite timeouts above 180 seconds under shared-host load are contention,
+  not functional failures; re-running the focused suite alone passed 52 tests
+  in 19 seconds.
+- Check ADR numbers across all local remote refs before choosing one: ADR-0034
+  was on `main`, and ADR-0035 was claimed on another open branch, so this item
+  took ADR-0036.
 
 ## Context and orientation
 

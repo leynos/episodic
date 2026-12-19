@@ -109,6 +109,9 @@ or delivery planning.
   - source-intake upload storage and idempotency port decisions.
 - [ADR 034: Source-intake cancellation claim release](adrs/adr-0034-source-intake-cancellation-claim-release.md)
   - cancellation-release policy and at-least-once retry trade-off.
+- [ADR 036: Pricing-source discovery](adrs/adr-0036-pricing-source-discovery.md)
+  - OpenAPI and SLA4OAI discovery, revision dating, refusal policy, fetcher
+    safety, and evaluator bindings.
 - [ADR 0031: Generation-run port split](adrs/adr-0031-generation-run-port-split.md)
   - generation-run port split decision.
 - [ADR 0032: Cost accounting ports and pricing engine](adrs/adr-0032-cost-accounting-ports-and-pricing-engine.md)

@@ -289,10 +289,10 @@ future path to standalone evaluator services with explicit pricing contracts.
     billing.
   - Preserve room for future helper-service pricing documents.
   - Version snapshots so historical run costs remain reproducible.
-- [ ] 2.5.2. Add `PricingCataloguePort` for pricing-source discovery.
+- [x] 2.5.2. Add `PricingCataloguePort` for pricing-source discovery.
   - Load pinned provider rate cards for internal LangGraph billing.
-  - Support future OpenAPI `info.x-sla` discovery and SLA4OAI plan ingestion
-    for standalone evaluator services.
+  - Support OpenAPI `info.x-sla` discovery and SLA4OAI plan ingestion for
+    standalone evaluator services.
   - Persist pricing snapshots for historical reference.
 - [ ] 2.5.3. Add `PricingEngine` with concurrency-safe metering.
   - Implement `MeteringPort` for usage recording.
@@ -367,6 +367,11 @@ enables real-time visibility into generation progress.
     session rather than racing it.
   - Covers `FOR UPDATE SKIP LOCKED`, which is likewise unobservable there, and
     the single-writer equivalence limit of the in-memory adapter.
+  - Covers the pricing revision advisory-lock race between two API processes:
+    two processes reading the same old latest revision can otherwise insert
+    equal content with different `retrieved_at` values and therefore different
+    content hashes. OB-11 records this cross-process race as a residual gap
+    from `2.5.2`.
   - Use the existing but unused `slow` marker, excluded from `make test`.
   - Note in the port docstring that adapters may impose length limits: `node`
     is `String(160)` and `responded_by` is `String(240)` in SQL while the

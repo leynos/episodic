@@ -46,7 +46,7 @@ def oracle(case: PriceCase) -> str:
         (case.custom_flag == "true", "limit_custom"),
         (case.max_value != "0", "limit_max"),
         (case.overage_count == "absent", "missing_overage"),
-        (case.overage_count == "invalid", "invalid_overage"),
+        (case.overage_count in {"invalid", "0"}, "invalid_overage"),
         (
             case.overage_cost in {"negative", "not-a-number"},
             "invalid_cost",

@@ -113,7 +113,10 @@ def _validate_limit_flags(
             reason="limit_max",
             metric=_OPERATION_METRIC,
             pointer=_at(limit_pointer, "max"),
-            detail="requests quota max must be the integer 0",
+            detail=(
+                "included quota is not supported: requests quota max must be "
+                "the integer 0"
+            ),
         )
 
 

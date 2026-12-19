@@ -1595,10 +1595,12 @@ snapshot pinning strategy, and deterministic pricing rules for this design.
 
 #### Internal evaluator metering and deterministic pricing
 
-- `PricingCataloguePort` abstracts where pricing inputs come from. Today it
-  reads schema-version-1 provider rate cards for internal evaluator and
-  generation calls; later it can ingest helper-service pricing documents
-  without changing the ledger model.
+- `PricingCataloguePort` abstracts where pricing inputs come from.
+  `FilePricingCatalogue` reads schema-version-1 provider rate cards for
+  internal evaluator and generation calls, and `DiscoveringPricingCatalogue`
+  delegates every subject not owned by a binding to it while resolving bound
+  evaluator subjects from an immutable view of stored revisions. `resolve`
+  performs no I/O and awaits nothing, so costing never blocks on discovery.
 - Evaluator nodes return typed findings plus normalized usage metadata from the
   underlying `LLMPort` call.
 - Chrono records estimator name, estimator version, input character count,
@@ -1630,21 +1632,83 @@ snapshot pinning strategy, and deterministic pricing rules for this design.
   findings and usage DTOs can be retained whilst adding service-specific
   discovery or billing contracts at the adapter edge.
 
-#### Future service-oriented pricing contracts
+#### Service-oriented pricing discovery
 
 If Pedante, Bromide, Chiltern, Anthem, Caesura, Chrono, or successor services
-move behind their own network boundary, the preferred contract remains:
+move behind their own network boundary, the contract is:
 
 - `GET /openapi.json` (or `/openapi.yaml`)
 - `info.x-sla: <URI to SLA document>` (relative URIs permitted)
 - `GET /sla/plans.yaml` (or similar), serving an SLA4OAI plan document
 
-In that model, `PricingCataloguePort` fetches and pins immutable pricing
-snapshots from those documents exactly as it pins provider rate cards today.
-The fetched document is stored verbatim in the snapshot, so a later change to
-the remote plan does not alter a historical cost. The current internal
-LangGraph implementation simply uses the same abstraction with a local pricing
-source instead of a remote service hop.
+The runtime implements that contract through an optional bindings file named by
+`PRICING_EVALUATOR_BINDINGS`. Its schema version 1 lists evaluators with a
+unique name, OpenAPI URI, canonical allowed origins, plan name, priced subject,
+and OpenAPI path and method. Invalid bindings fail start-up. With no bindings
+file, discovery is wired but idle; setting it in a deployment without an LLM
+also fails start-up. The six settings are the bindings path, refresh interval
+(3,600 seconds), discovery timeout (30 seconds), maximum staleness (86,400
+seconds), maximum revisions per rolling day (6), and optional private CA
+bundle. The timeout must be below the refresh interval, and maximum staleness
+at least the refresh interval.
+
+One `PricingDiscoveryRefresher` runs per API process behind an injected clock,
+sleeper, and random source. A serialized pass first loads stored revisions and
+installs an immutable view so stored prices serve before any network call, then
+discovers each due binding concurrently inside its own timeout, records changed
+candidates one at a time under the revision ledger lock, installs the updated
+view, and archives loaded rate cards. A successful attempt schedules the next
+after the refresh interval with ±20 percent jitter. A transient
+failure—timeout, connection error, HTTP 5xx or 429, or an unavailable
+ledger—keeps the stored revisions, marks the binding stale, and retries from 15
+seconds, doubling up to the refresh interval with jitter. A permanent failure
+refuses a binding with no stored revision at once, because there is no old
+price to keep serving. A binding with a valid revision is refused only after
+three consecutive permanent outcomes, retried after 60 seconds, so a brief 404
+during a redeploy does not cut billing off. Refused and warming bindings back
+off from 60 seconds to 15 minutes.
+
+Revisions follow a pure protocol: the first revision carries no
+`effective_from` and so applies to earlier calls, unchanged pricing content
+stores nothing, and a changed revision is dated at its fetch instant, clamped
+to one microsecond after its predecessor when clocks skew. An unpinned call
+resolves at the instant it was captured, so a change never reprices earlier
+calls; a pinned run keeps the snapshot it pinned. A refused binding refuses
+only at or after its refusal instant, so instants captured under the old
+contract still resolve. A publication is visible in each process only at its
+next successful refresh, at most about 1.2 times the refresh interval later, so
+evaluators should announce price changes ahead of that lag.
+
+A churn breaker stops recording after more than six revisions become effective
+in a rolling 24 hours, keeps serving the last revision, and logs an error on
+each blocked pass; a candidate reverting to older content increments
+`pricing_revision_reverted_total`. Passes emit
+`pricing_discovery_pass_total{outcome}`, per-binding refresh outcomes and
+categories, last-success age through `ValueMetricsPort.observe_value`,
+`pricing_discovery_revisions_created_total`, and
+`pricing_snapshot_archive_failures_total`. Logs are written on state
+transitions; a binding stale beyond the configured limit logs an error once per
+stale period. The staleness clock resets on restart, so operators alert on
+missing heartbeats and on the cluster-wide absence of successful refreshes.
+
+The accepted SLA4OAI subset is deliberately narrow. Only the research dialect
+(0.10.0) is read; draft 1.0.0 documents are refused. Only the `requests` metric
+is priced, and its single limit must have `max: 0` with a whole-minor-unit
+per-request overage price. Included quotas, custom pricing, non-zero flat plan
+fees, costed throughput limits, other metrics, ambiguous global or plan
+pricing, and globbed paths are refused before ingestion. The plans document is
+stored verbatim in the snapshot, and provenance metadata records the configured
+OpenAPI URI, the resolved plans URI before redirects, plan, path, and method.
+HTTP fetching is restricted to canonical allowed origins, uses no credentials
+or proxy environment, follows at most three redirects, and caps document sizes.
+
+At start-up and on later passes, the refresher archives every loaded rate card
+into `pricing_snapshots` even when no run prices it. Content addressing makes
+this idempotent across restarts, so an unused card is stored once and a restart
+adds no row. The handwritten `sla4oai_plan` rate-card form is retired: a card
+naming that source kind fails with an error pointing at evaluator bindings, so
+plan snapshots always carry the evaluator's own document. ADR-0036 records the
+full decision set and consequences.
 
 #### Hierarchical cost ledger entries
 

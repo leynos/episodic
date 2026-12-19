@@ -738,11 +738,31 @@ Runtime environment:
   respectively. The token setting becomes the output-token cap passed to the
   LLM request; the byte setting is enforced against the UTF-8 provider response
   before the generated JSON is parsed.
+- `PRICING_SNAPSHOT_DIRECTORY` names the immutable rate-card directory and
+  defaults to `config/pricing-snapshots`. The LLM-configured runtime builds a
+  `DiscoveringPricingCatalogue` over it, and the optional discovery settings
+  live in `episodic/api/pricing_runtime.py`: `PRICING_EVALUATOR_BINDINGS`
+  (unset), `PRICING_DISCOVERY_REFRESH_SECONDS` (3600),
+  `PRICING_DISCOVERY_TIMEOUT_SECONDS` (30),
+  `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (86400),
+  `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (6), and
+  `PRICING_DISCOVERY_CA_BUNDLE` (unset). Numeric values must be positive
+  integers; the timeout must be less than the refresh interval and maximum
+  staleness at least the refresh interval. Setting `PRICING_EVALUATOR_BINDINGS`
+  without an LLM fails start-up with an error saying the bindings cannot take
+  effect.
 - When the OpenAI settings are configured, startup builds an
-  `OpenAICompatibleLLMAdapter` and an `InProcessGenerationRunLauncher`. When
-  they are not configured, generation-run creation returns
-  `503 Service Unavailable` because no launcher is available.
-- During shutdown, the runtime shuts down the launcher (cancelling and
+  `OpenAICompatibleLLMAdapter`, an `InProcessGenerationRunLauncher`, and the
+  pricing discovery runtime. `_build_pricing_runtime(...)` returns the
+  catalogue, refresher, `startup_hooks`, and `shutdown_hooks`; the startup hook
+  launches and keeps a strong reference to the supervised refresher task, and
+  `autostart=False` lets tests drive `run_pass()` directly. When the OpenAI
+  settings are not configured, generation-run creation returns
+  `503 Service Unavailable` because no launcher is available, and no pricing
+  discovery runtime is built.
+- During shutdown, the runtime runs the pricing discovery shutdown hook first
+  (cancelling and draining the refresher under a five-second timeout and
+  closing its HTTP client), then shuts down the launcher (cancelling and
   draining its scheduled tasks) before closing the provider client.
 
 Health contract:
@@ -1529,11 +1549,21 @@ The enforced groups are:
   `episodic.cost.pricing_snapshot` and its `_hash`, `_ports`, and `_values`
   siblings the snapshot identity and integrity rules, and
   `episodic.json_canonicalization` the shared canonical encoding those hashes
-  depend on. `tests/test_production_hecate_cost_config.py` is the regression
-  guard: it asserts each of those modules is still grouped as `domain_ports`,
-  that the group may depend only on itself and `logging_port`, that it is
-  matched before `outbound_adapter`, and that every cost module — adapters and
-  the catalogue included — keeps its intended group.
+  depend on. Pricing discovery also keeps its domain rules there:
+  `pricing_discovery_ports`, `pricing_selection`, `pricing_amounts`, and the
+  `sla4oai_document`, `sla4oai_parsing`, `sla4oai_pricing`, `sla4oai_reference`,
+  `sla4oai_terms`, and `uri_policy` modules.
+  `tests/test_production_hecate_cost_config.py` is the regression guard: it
+  asserts each of those modules is still grouped as `domain_ports`, that the
+  group may depend only on itself and `logging_port`, that it is matched before
+  `outbound_adapter`, and that every cost module — adapters and the catalogue
+  included — keeps its intended group. `discovering_catalogue`,
+  `pricing_discovery`, `pricing_refresh_state`, `pricing_refresh_ledger`,
+  `pricing_refresher`, and `recorder` are in `application`; `pricing_catalogue`
+  (including `http_fetcher`, `evaluator_bindings`, `_decoding`, `_origins`,
+  `_errors`, and `_document`) and `storage` are in `outbound_adapter`; and
+  `episodic.api.pricing_runtime` is in `composition_root`. Keep the production
+  cost-config expectation map in step with those registrations.
 - `application`: canonical services, profile/template workflows,
   reference-document workflows, generation services, and the QA evaluator
   runtimes (`episodic.qa.chrono` with its LangGraph adapters), which adapt
@@ -3085,8 +3115,10 @@ preserves the same effective-date precedence the catalogue used to resolve it.
 `PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
 `config/pricing-snapshots`; a configured relative path is resolved from the
 repository root, and startup rejects a path that is not an existing directory.
-The runtime constructs `FilePricingCatalogue` from the validated directory, so
-the same pricing source is used when costs are recorded.
+The runtime constructs `FilePricingCatalogue` from the validated directory and
+wraps it in `DiscoveringPricingCatalogue` through
+`episodic.api.pricing_runtime`, so non-evaluator subjects resolve exactly as
+before and bound evaluator subjects resolve from the installed revision view.
 
 Generation input is bounded before it reaches the draft provider. The optional
 `GENERATION_MAX_SOURCE_COUNT`, `GENERATION_MAX_SOURCE_BYTES`,
@@ -3719,6 +3751,87 @@ recorder tests. `tests/steps/pricing_snapshots_support.py` writes temporary
 cards and drives the real recorder over py-pglite for the behavioural
 scenarios, and `tests/test_shipped_pricing_cards.py` loads the shipped
 directory and asserts the corrected cached-input rate.
+
+### Pricing-source discovery
+
+The discovery path keeps each responsibility in its own module:
+
+- `episodic/cost/discovering_catalogue.py` owns the immutable view and pure
+  resolution; `episodic/cost/pricing_selection.py` owns shared effective-date
+  selection and `next_revision` dating.
+- `episodic/cost/pricing_discovery.py` fetches one binding's OpenAPI and plans
+  documents and builds its snapshot; `episodic/cost/sla4oai_reference.py`
+  resolves `info.x-sla`; `sla4oai_parsing.py`, `sla4oai_terms.py`, and
+  `sla4oai_pricing.py` enforce dialect and exact-pricing rules.
+- The `episodic/cost/pricing_catalogue/` adapters decode strictly in
+  `_decoding.py`, validate origins in `_origins.py`, fetch over HTTP in
+  `http_fetcher.py`, and load bindings in `evaluator_bindings.py`.
+- `episodic/cost/storage/pricing_revision_ledger.py` implements the revision
+  ledger port. `episodic/cost/pricing_refresh_state.py`,
+  `pricing_refresh_ledger.py`, and `pricing_refresher.py` own scheduling,
+  recording policy, and the background pass. `episodic/api/pricing_runtime.py`
+  is the composition root and reads the discovery settings described under
+  "Runtime environment".
+
+The revision protocol is D7 in
+[ADR-0036](adrs/adr-0036-pricing-source-discovery.md). `next_revision` stores
+unchanged content as no revision, leaves the first revision undated, and dates
+a changed revision at its fetch instant, clamped one microsecond after its
+predecessor when clocks skew. The ledger port owns short transactions with
+five-, ten-, and fifteen-second lock, statement, and idle timeouts.
+`subject_revisions` takes `pg_advisory_xact_lock` using a stable 64-bit key
+derived from SHA-256 of the canonical JSON of the subject's four fields; never
+use Python's salted `hash()`. A binding's revisions filter on its subject,
+`source_kind='sla4oai_plan'`, and the presence of `openapi_uri` metadata, so
+archived rate cards and legacy handwritten rows never appear. SQLSTATE `55P03`
+and `57014` and connection errors map to the transient
+`PricingLedgerUnavailableError`; `PricingSnapshotIntegrityError` remains
+permanent. The additive index `ix_pricing_snapshots_subject_effective` comes
+from Alembic revision `20261218_000020`. A real concurrent advisory-lock race
+needs two live PostgreSQL backends and remains tracked by roadmap item `2.6.7`.
+
+The strict decoder uses `decimal.Decimal` for JSON floats, rejects duplicate
+keys and non-finite constants, and configures PyYAML with a unique-key loader
+restricted to the YAML 1.2 core subset. Anchors, aliases, explicit tags,
+non-string keys, NUL characters, timestamps, sexagesimal, octal, hexadecimal,
+merge, and value resolution are refused. Text must be UTF-8 without a
+byte-order mark. Accepted JSON and YAML media types and the 1 MiB OpenAPI and
+262,144-byte plans caps are in D6 and D10 of ADR-0036; `httpx.MockTransport`
+covers adapter edge cases, while real loopback sockets cover the runtime path.
+
+`PricingDiscoveryRefresher` is built only through
+`_build_pricing_runtime(..., autostart=True)` in the LLM-configured runtime.
+The composition root's `startup_hooks` launch `run_forever` and keep a strong
+task reference; `shutdown_hooks` cancel and drain the task and close the HTTP
+client before the database engine disposes. `autostart=False` is the test seam.
+The refresher has Skylos entry-point rules for its class and methods and for
+`RevisionLedgerCache`, `DiscoveringPricingCatalogue`,
+`SqlAlchemyPricingRevisionLedger`, and their protocol-dispatched methods
+(including `_SqlAlchemySubjectRevisions` and dynamic private helpers). Those
+rules record real callers through protocol seams or `asyncio.create_task`;
+there is no temporary whitelist exception for this work (D15).
+
+Behavioural coverage lives in `tests/features/pricing_source_discovery.feature`
+with scenarios in `tests/steps/test_pricing_source_discovery_steps.py`. Step
+definitions are registered as pytest plugins from `tests/conftest.py` and split
+across `pricing_source_discovery_given_steps.py`,
+`pricing_source_discovery_step_definitions.py`, and
+`pricing_source_discovery_failure_step_definitions.py` to keep each module
+under 400 lines; `pricing_source_discovery_support.py` composes the runtime and
+bindings, while `pricing_source_discovery_evidence.py` holds ledger and
+archival assertions. Shared loopback document servers live in
+`tests/pricing_document_server_support.py` and are also used by the runtime
+loopback tests. SLA4OAI fixtures live under `tests/fixtures/sla4oai/`, and the
+state-machine and policy tests use the fake ledger and scripted sources in
+`tests/cost_pricing_refresher_support.py` and
+`tests/cost_pricing_refresh_test_support.py`.
+
+Vidai Mock serves the inference path that exists: a chat completion through the
+OpenAI-compatible adapter priced from an archived rate card. Vidai Mock 0.3.1
+rejects `GET`, so it cannot serve OpenAPI or plans documents; those come from
+loopback `ThreadingHTTPServer` fixtures over real sockets. Evaluator requests
+are recorded directly as `ProviderCallRecord` values because no evaluator
+client exists yet.
 
 ## LLM adapter boundary
 

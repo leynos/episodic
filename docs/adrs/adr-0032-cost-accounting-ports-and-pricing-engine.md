@@ -6,6 +6,10 @@ Renumbered from 0015 on 2026-11-23 (duplicate number).
 
 Accepted.
 
+> **Amended by ADR-0036 (2026-12-19):** `sla4oai_plan` is no longer a reserved
+> snapshot kind; runtime OpenAPI discovery and SLA4OAI plan ingestion provide
+> it, recorded under [Amendments](#amendments).
+
 ## Context
 
 Roadmap item `2.4.4` instruments per-call cost accounting for structured
@@ -221,6 +225,22 @@ described above no longer exist. Migration `20261110_000017` converts the
 The TTS consequence also changes. TTS pricing is now representable in a
 snapshot, but no TTS adapter or usage producer exercises it yet, so the
 reservation recorded above is a live shape rather than a reserved name.
+
+## Amendments
+
+### Pricing-source discovery (2026-12-19)
+
+Amended by [ADR-0036](adr-0036-pricing-source-discovery.md). `sla4oai_plan` is
+now a live snapshot kind rather than a reserved name: an optional bindings file
+names evaluator services, and a background refresher discovers their OpenAPI
+`info.x-sla` and SLA4OAI plans, stores schema-version-1 snapshots through the
+revision ledger, and delegates rate-card-priced subjects unchanged. The
+catalogue port shape, pinning behaviour, and deterministic pricing rules remain
+as decided above. ADR-0036 records the bindings, accepted research-dialect
+subset, dating, refusal hysteresis, fetcher safety rules, and operational
+policy. The outstanding decision recorded in ADR-028 about listing and plan
+names is closed by ADR-0036: listing stays off `PricingCataloguePort`, and the
+revision ledger provides the subject's ordered revisions.
 
 ## References
 
