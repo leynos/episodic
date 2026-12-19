@@ -44,6 +44,7 @@ _MALFORMED_BODY = "speech provider returned a malformed body"
 _UNAVAILABLE = "speech provider request is unavailable"
 _REJECTED = "speech provider rejected the request"
 _RATE_LIMITED = "speech provider rate limited the request"
+_TIMEOUT = "speech provider request timed out"
 _NO_RESUME = "probe adapter does not support resuming queued renders"
 
 
@@ -204,25 +205,35 @@ def unsupported_resume_error(call: ProbeCall) -> SpeechPermanentError:
     return SpeechPermanentError(_NO_RESUME, failure=failure)
 
 
+def transport_error(call: ProbeCall, *, is_timeout: bool) -> SpeechTransientError:
+    """Map a transport failure to an unknown-billing contract error."""
+    evidence = ProviderEvidence(declared_billing=SpeechBillingState.UNKNOWN)
+    reason = (
+        SpeechFailureReason.TIMEOUT if is_timeout else SpeechFailureReason.UNAVAILABLE
+    )
+    message = _TIMEOUT if is_timeout else _UNAVAILABLE
+    failure = call.failure(evidence, SpeechFailureCategory.TRANSPORT, reason)
+    return SpeechTransientError(message, failure=failure)
+
+
 def status_error(call: ProbeCall, status_code: int) -> SpeechSynthesisError:
     """Map a non-200 provider status to a contract synthesis error."""
-    evidence = not_billed_evidence()
     if status_code == 429:
         failure = call.failure(
-            evidence,
+            not_billed_evidence(),
             SpeechFailureCategory.PROVIDER,
             SpeechFailureReason.RATE_LIMITED,
         )
         return SpeechTransientError(_RATE_LIMITED, failure=failure)
     if status_code >= 500:
         failure = call.failure(
-            evidence,
+            ProviderEvidence(declared_billing=SpeechBillingState.UNKNOWN),
             SpeechFailureCategory.PROVIDER,
             SpeechFailureReason.UNAVAILABLE,
         )
         return SpeechTransientError(_UNAVAILABLE, failure=failure)
     failure = call.failure(
-        evidence,
+        not_billed_evidence(),
         SpeechFailureCategory.PROVIDER,
         SpeechFailureReason.CONTENT_REJECTED,
     )

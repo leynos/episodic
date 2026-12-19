@@ -1,5 +1,6 @@
 """Run the shared speech port scenarios against the fake and the HTTP probe."""
 
+import inspect
 import typing as typ
 
 import httpx
@@ -7,8 +8,17 @@ import pytest
 
 from episodic.canonical.object_store import PayloadTooLargeError, StoredObject
 from episodic.canonical.storage.filesystem_object_store import FilesystemObjectStore
-from episodic.speech.contracts import SpeechBillingState, TTSPort
+from episodic.speech.contracts import (
+    SpeechBillingState,
+    SpeechFailureCategory,
+    SpeechFailureReason,
+    SpeechTransientError,
+    TTSPort,
+    speech_request_fingerprint,
+    speech_submission,
+)
 from tests import speech_port_contract_scenarios as scenarios
+from tests import speech_support as support
 from tests.speech_in_memory_adapter import (
     InMemorySpeechAdapter,
     SpeechAdapterBehaviour,
@@ -64,6 +74,13 @@ def _in_memory_factory(store: FilesystemObjectStore) -> scenarios.AdapterFactory
     return build
 
 
+def _assert_port_coroutines(adapter: TTSPort) -> None:
+    """Assert each port method is a coroutine function."""
+    message = "Each port method is a coroutine function."
+    for name in ("synthesize", "resume"):
+        assert inspect.iscoroutinefunction(getattr(adapter, name)), message
+
+
 def test_in_memory_adapter_fits_the_port(tmp_path: pathlib.Path) -> None:
     """The in-memory adapter satisfies the runtime-checkable port."""
     store = FilesystemObjectStore(tmp_path / "objects")
@@ -71,6 +88,7 @@ def test_in_memory_adapter_fits_the_port(tmp_path: pathlib.Path) -> None:
     assert isinstance(adapter, TTSPort), (
         "The in-memory adapter satisfies the runtime-checkable port"
     )
+    _assert_port_coroutines(adapter)
     assert adapter.provider_calls == 0, (
         "The in-memory adapter satisfies the runtime-checkable port"
     )
@@ -227,8 +245,78 @@ async def test_probe_adapter_fits_the_port(
     )
     try:
         assert isinstance(adapter, TTSPort), "speech contract assertion failed"
+        _assert_port_coroutines(adapter)
     finally:
         await _close_clients(clients)
+
+
+def _probe_with_transport(
+    store: FilesystemObjectStore,
+    handler: cabc.Callable[[httpx.Request], httpx.Response],
+) -> tuple[ProbeSpeechAdapter, httpx.AsyncClient]:
+    """Return a probe adapter and client backed by *handler*."""
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    config = ProbeSpeechConfig(base_url="http://probe.test/v1")
+    return ProbeSpeechAdapter(client, store, config), client
+
+
+def _raise_read_timeout(request: httpx.Request) -> httpx.Response:
+    """Raise a read timeout for an ambiguous provider exchange."""
+    msg = "simulated read timeout"
+    raise httpx.ReadTimeout(msg, request=request)
+
+
+def _unavailable_response(_request: httpx.Request) -> httpx.Response:
+    """Return an ambiguous provider 503 response."""
+    return httpx.Response(503, json={"error": {"status": 503}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "category", "reason"),
+    [
+        pytest.param(
+            _raise_read_timeout,
+            SpeechFailureCategory.TRANSPORT,
+            SpeechFailureReason.TIMEOUT,
+            id="transport-timeout",
+        ),
+        pytest.param(
+            _unavailable_response,
+            SpeechFailureCategory.PROVIDER,
+            SpeechFailureReason.UNAVAILABLE,
+            id="server-error",
+        ),
+    ],
+)
+async def test_probe_ambiguous_failures_use_unknown_billing(
+    tmp_path: pathlib.Path,
+    handler: cabc.Callable[[httpx.Request], httpx.Response],
+    category: SpeechFailureCategory,
+    reason: SpeechFailureReason,
+) -> None:
+    """Probe failures preserve call evidence with unknown billing."""
+    message = "Probe failures preserve call evidence with unknown billing."
+    store = FilesystemObjectStore(tmp_path / "objects")
+    adapter, client = _probe_with_transport(store, handler)
+    request = scenarios.contract_request()
+    submission = speech_submission(request)
+    try:
+        with pytest.raises(SpeechTransientError) as excinfo:
+            await adapter.synthesize(request)
+    finally:
+        await client.aclose()
+    failure = excinfo.value.failure
+    assert failure.category is category, message
+    assert failure.reason is reason, message
+    assert failure.billing_state is SpeechBillingState.UNKNOWN, message
+    assert failure.idempotency_key == request.idempotency_key, message
+    assert failure.request_fingerprint == speech_request_fingerprint(submission), (
+        message
+    )
+    assert failure.attempt == request.attempt, message
+    assert failure.route == support.make_route(), message
+    assert adapter.provider_calls == 1, message
 
 
 @pytest.mark.asyncio

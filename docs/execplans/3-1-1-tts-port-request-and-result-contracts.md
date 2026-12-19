@@ -391,6 +391,12 @@ and must be cut or split, not that the limit should move.
   covered by tests; all local gates and the full test suite pass on the
   repaired tree, while the size breach remains recorded under
   `Outcomes & retrospective` for the maintainer's decision.
+- [x] (2026-12-19) Second assessment repairs. CodeRabbit's follow-up assessment
+  on `7936e9a4` confirmed the six repairs and reported two remaining defects:
+  ambiguous HTTP transport and 5xx failures in the probe lacked unknown-billing
+  evidence, and adapter coroutine checks were missing. Both are repaired and
+  covered by tests; the recorded size breach remains for the maintainer's
+  decision.
 
 ## Surprises & discoveries
 
@@ -551,6 +557,14 @@ and must be cut or split, not that the limit should move.
   scenarios, and timing cases plus mutation factories are added; and ADR-035
   now names the caller. The same assessment flagged the recorded tolerance
   breach for maintainer decision.
+- Observation: CodeRabbit's follow-up assessment on `7936e9a4` confirmed those
+  six repairs and reported two further defects: probe transport and 5xx
+  failures were not wrapped with unknown-billing evidence, and the adapters
+  lacked the planned coroutine-function checks. Evidence: issue comment
+  `7875157702`. Impact: probe transport failures now raise transient
+  `transport` failures and 5xx responses report `unknown` billing, both with
+  echoed call evidence; both adapters assert coroutine methods; the size breach
+  remains recorded for maintainer decision.
 
 ## Decision log
 
@@ -959,14 +973,14 @@ with generated Syrupy snapshots excluded from line counts but counted as files:
   `Tolerances`). The breach is mostly the module splits forced by the 400-line
   ceiling: the fake adapter, probe support, conformance cases, BDD steps,
   assertions, and wire payload are separate modules.
-- Code: about 10,661 net lines including tests, against a limit of 4,700; about
+- Code: about 10,781 net lines including tests, against a limit of 4,700; about
   2,738 net lines under `episodic/`, against a limit of 1,800 (a breach of
   about 1.5 times in the production package and 2.3 times including tests).
 - Configuration: 46 net lines against a limit of 60, within tolerance. The
   configuration changes are the Hecate prefix, the speech Skylos rules, the
   duplication exceptions, and the `tests/speech_port_contract_scenarios.py`
   Ruff per-file `assert` ignore.
-- Documentation: 439 net non-ExecPlan lines against a limit of 750, within
+- Documentation: 440 net non-ExecPlan lines against a limit of 750, within
   tolerance.
 - Interface: no existing public symbol outside `episodic.speech` changed, and
   `TTSPort` has exactly `synthesize` and `resume`.
@@ -983,8 +997,8 @@ The scenarios forced no contract change to the values or conformance policy.
 One test-tooling finding was recorded: the wire snapshot and the behavioural
 step modules added 433 net test lines after EP-M2, pushing the code count above
 tolerance; the contract itself did not grow beyond the roadmap bullet. The full
-`make test` gate passed after the assessment repairs (`3496 passed, 11 skipped`
-in 581.32 seconds); focused speech suites pass 409 tests, and all lint,
+`make test` gate passed after the assessment repairs (`3498 passed, 11 skipped`
+in 690.93 seconds); focused speech suites pass 411 tests, and all lint,
 typecheck, format, Markdown, spelling, and Mermaid gates passed.
 `docs/users-guide.md` needed no change because this item adds internal
 contracts only and changes no user-visible behaviour.
@@ -2589,3 +2603,10 @@ modules. No dependency is added or changed.
   starts, and the exact boundary, and ADR-035 assigns conformance to the
   caller. The recorded tolerance breach remains under
   `Outcomes & retrospective`.
+- 2026-12-19 (second assessment repair): CodeRabbit's follow-up assessment on
+  `7936e9a4` reported ambiguous HTTP failure evidence in the test probe and
+  missing adapter coroutine checks. Probe transport failures now raise transient
+  `transport` failures with `unknown` billing, 5xx responses report `unknown`
+  billing, and both adapters assert `inspect.iscoroutinefunction` for
+  `synthesize` and `resume`. The recorded tolerance breach remains under
+  `Outcomes & retrospective` for the maintainer's decision.
