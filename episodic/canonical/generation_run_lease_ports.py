@@ -72,9 +72,10 @@ class GenerationRunLeaseReclamationPort(typ.Protocol):
         limit : int
             Maximum number of runs to reclaim in this call. Must be positive.
             A full batch means more eligible runs may remain; a short or empty
-            batch does not establish that the backlog is exhausted, because the
-            post-lock checkpoint recheck can remove selected candidates. Do not
-            use the returned count alone as a completion signal.
+            batch does not establish that the backlog is exhausted, because a
+            locked candidate is skipped and the post-lock checkpoint recheck
+            can remove selected candidates. Do not use the returned count alone
+            as a completion signal.
 
         Returns
         -------

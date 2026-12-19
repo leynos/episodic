@@ -39,7 +39,7 @@ if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 _LEASE_ERROR_CATEGORY = "launcher.lease_expired"
-_LEASE_ERROR_MESSAGE = "Generation lease expired; failed manually."
+_LEASE_ERROR_MESSAGE = "Generation lease expired before the run finished."
 
 
 class GenerationRunLeaseHost(typ.Protocol):
@@ -98,12 +98,13 @@ def expired_lease_candidates(
     committed during the wait. ``fail_expired_leases`` therefore rechecks the
     candidates once the lock is held; see ``_drop_checkpointed_candidates``.
 
-    ``FOR UPDATE`` is retained: it is what the manual runbook relies on to stop
-    a second operator acting on a row being reclaimed. ``SKIP LOCKED`` is
-    deliberately absent -- under ``py-pglite`` one WebAssembly PostgreSQL
-    backend serializes every session, so the clause can never be shown to skip
-    a locked row, and shipping it would assert a concurrency guarantee nothing
-    in this repository demonstrates.
+    ``FOR UPDATE SKIP LOCKED`` keeps a candidate some other transaction has
+    locked from delaying or blocking the rest of the batch: the locked row is
+    skipped and the next eligible row is selected instead. Without it, one
+    stalled worker transaction would hold the whole sweep behind its lock.
+    Under ``py-pglite`` one WebAssembly PostgreSQL backend serializes every
+    session, so the skipping itself is exercised against real PostgreSQL 17;
+    a compiled-SQL assertion runs everywhere.
     """
     open_checkpoint = (
         sa
@@ -128,7 +129,7 @@ def expired_lease_candidates(
             GenerationRunRecord.id,
         )
         .limit(limit)
-        .with_for_update()
+        .with_for_update(skip_locked=True)
     )
 
 
@@ -159,9 +160,10 @@ class GenerationRunLeaseReclamationMixin(_MixinBase):
         limit : int
             Maximum number of runs to reclaim in this call. Must be positive.
             A full batch means more eligible runs may remain; a short or empty
-            batch does not establish that the backlog is exhausted, because the
-            post-lock checkpoint recheck can remove selected candidates. Do not
-            use the returned count alone as a completion signal.
+            batch does not establish that the backlog is exhausted, because a
+            locked candidate is skipped and the post-lock checkpoint recheck
+            can remove selected candidates. Do not use the returned count alone
+            as a completion signal.
 
         Returns
         -------
@@ -186,13 +188,13 @@ class GenerationRunLeaseReclamationMixin(_MixinBase):
             expired_lease_candidates(now=now, limit=limit)
         )
         candidates = await self._drop_checkpointed_candidates(list(result.scalars()))
+        reclaimed = [await self._fail_run(record, now=now) for record in candidates]
         _log_event(
             "info",
             "sql_generation_run_store.fail_expired_leases",
-            reclaimed=len(candidates),
+            reclaimed=len(reclaimed),
             limit=limit,
         )
-        reclaimed = [await self._fail_run(record, now=now) for record in candidates]
         return tuple(reclaimed)
 
     async def _drop_checkpointed_candidates(

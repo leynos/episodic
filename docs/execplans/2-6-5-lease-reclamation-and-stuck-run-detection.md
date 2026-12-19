@@ -282,7 +282,10 @@ documents). Each is coherent on its own.
 - [x] (2026-12-19) `EP-M1` a lease bounds the work it covers, and costs survive
   failure. Delivered in three commits: outer deadline, provider start refusal,
   and draft cost retention with scenarios 3 to 5.
-- [ ] `EP-M2` reclamation is safe to run unattended.
+- [x] (2026-12-19) `EP-M2` reclamation is safe to run unattended. Reclamation
+  skips locked candidates, uses the new lease-expiry message, and logs after
+  failing; the sequence property, compiled-SQL assertion, and PostgreSQL 17
+  concurrency transcript are recorded.
 - [ ] `EP-M3` one command sweeps, reports, and remedies.
 - [ ] `EP-M4` findings and a heartbeat reach an alert provider.
 - [ ] `EP-M5` the sweep is scheduled, owned, and stoppable.
@@ -391,6 +394,13 @@ documents). Each is coherent on its own.
   `X-Mock-Status: 500` with `--latency 1500` answered after about 1.57 seconds.
   Impact: scenario 4's failed first attempt consumes its configured latency
   before the retry is refused.
+- Observation: the candidate query's checkpoint predicate and the post-lock
+  recheck both matter only when a sweep's `limit` can be consumed. Evidence: an
+  open checkpoint on the earlier-lease run plus another eligible run and a
+  `limit` of one; removing `~open_checkpoint` selects the reviewed run, the
+  recheck drops it, and the eligible run is not reclaimed. Impact: the pinned
+  reviewed-run sequence asserts this ordering and records both
+  `reviewed-run-spared` and `limit-below-eligible` events.
 
 ## Decision log
 
@@ -1870,6 +1880,44 @@ Sources: <https://docs.sentry.io/product/crons/getting-started/http/>,
 <https://kubernetes.io/docs/concepts/workloads/controllers/job/>,
 <https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/>, and
 <https://github.com/kubernetes/kube-state-metrics/tree/main/docs/metrics/workload>.
+
+### `EP-M2` reclamation contention (2026-12-19)
+
+Real-PostgreSQL transcript, run with CPython 3.14.7 against
+`docker.io/library/postgres:17-alpine` on `127.0.0.1:55432` (container removed
+afterwards):
+
+```text
+$ EPISODIC_TEST_POSTGRES_DSN=postgresql+psycopg://postgres:test@127.0.0.1:55432/episodic_test \
+  UV_PYTHON=3.14 uv run pytest tests/canonical_storage/test_generation_run_recovery_concurrency.py -q
+...                                                                      [100%]
+3 passed, 1 warning in 24.68s
+```
+
+The three tests are the compiled-SQL `FOR UPDATE SKIP LOCKED` assertion, the
+locked-oldest-candidate skip test, and the worker-failure/shutdown-write/sweep
+race. A `--hypothesis-show-statistics` run of the sequence property reported
+`reclaimed` 35.48%, `late-write-refused` 32.26%, `reviewed-run-spared` 19.35%,
+and `limit-below-eligible` 16.13% across 30 generated examples; the three
+pinned examples cover the same scenarios directly. The focused suite passed:
+`21 passed, 9 skipped` (the nine skips are the PostgreSQL-only race tests
+without a DSN plus existing conditional skips).
+
+Negative controls, each applied, observed and reverted:
+
+1. Remove the terminal guard in `_require_mutable_run`: the sequence property
+   failed at `operation 2 (EndRun(...))` with
+   `expected 'already_terminal', got 'updated'`.
+2. Remove `~open_checkpoint` from `expired_lease_candidates`: the sequence
+   property failed at `operation 5 (Sweep(limit=1, repeat=False))`, where the
+   reviewed run consumed the limit slot and the eligible run was spared.
+3. Write the status before the event in `_fail_run`: the sequence property
+   failed at `operation 3 (Sweep(limit=1, repeat=True))` with
+   `expected ((UUID(...)),), got 'already_terminal'`.
+4. Drop `skip_locked=True` from `with_for_update`: the compiled-SQL assertion
+   failed, the locked-candidate test failed with a lock-timeout failure naming
+   the held candidate, and the three-way race test failed by timing out on the
+   held lock.
 
 ## Interfaces and dependencies
 

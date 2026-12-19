@@ -34,7 +34,7 @@ if typ.TYPE_CHECKING:
 EXPIRED_LEASE = NOW - dt.timedelta(minutes=15)
 FUTURE_LEASE = NOW + dt.timedelta(minutes=15)
 LEASE_ERROR_CATEGORY = "launcher.lease_expired"
-LEASE_ERROR_MESSAGE = "Generation lease expired; failed manually."
+LEASE_ERROR_MESSAGE = "Generation lease expired before the run finished."
 
 
 def checkpoint_for(run_id: uuid.UUID) -> Checkpoint:
