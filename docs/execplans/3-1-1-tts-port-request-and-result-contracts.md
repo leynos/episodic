@@ -372,8 +372,13 @@ and must be cut or split, not that the limit should move.
   entry-point blocks covering five construction-boundary symbols in
   `failures.py` and `results.py`. The full shared-host `make test` gate is
   pending (see the Granian fixture timeout under `Surprises & discoveries`).
-- [ ] `EP-M3` shared contract suite, behavioural scenarios, and the Vidai Mock
-  wire slice.
+- [x] (2026-12-19) `EP-M3` shared contract suite, behavioural scenarios, and
+  the Vidai Mock wire slice. Implementation complete: the shared scenarios run
+  against the in-memory fake and the HTTP probe (9 tests), all 24 behavioural
+  feature scenarios pass against the fake and live Vidai Mock, the wire
+  snapshot is generated, and all 396 speech tests pass. `make check-fmt`,
+  `make typecheck`, and `make lint` pass; the file count exceeds the tolerance
+  as recorded under `Surprises & discoveries`.
 - [ ] `EP-M4` documentation, ADR, roadmap tick, and delivery closure.
 
 ## Surprises & discoveries
@@ -480,6 +485,32 @@ and must be cut or split, not that the limit should move.
   `/tmp/test-timeout-recheck-ep-m1.out`. Impact: local full-suite acceptance
   awaits a quieter host; the focused speech suites and all other gates are
   green.
+- Observation: the planned single in-memory adapter module and single
+  behavioural step module both exceeded the 400-line ceiling (475 and 773
+  lines). Evidence: EP-M3 line counts before reformatting. Impact: the fake
+  adapter is split across `tests/speech_in_memory_adapter.py` and
+  `tests/speech_in_memory_adapter_support.py` (because
+  `tests/speech_support.py` was already 379 lines); the probe's wire payload,
+  execution, and failure mapping live in `tests/steps/speech_probe_support.py`
+  while `ProbeSpeechAdapter` stays at 86 lines; and the BDD steps are split
+  across `tests/steps/test_speech_port_contract_steps.py`,
+  `speech_port_contract_when_steps.py`, `speech_port_contract_then_steps.py`,
+  and their support and assertion modules, with the test module registering the
+  latter two through `pytest_plugins`. Every module is below 400 lines, but the
+  number of changed files exceeds the file-count tolerance.
+- Observation: `vidaimock` 0.5.0 renders Tera `headers | get(...)` with an
+  empty value when the header is absent, even when a `default` argument is
+  supplied, and `X-Mock-Status: 429` returns the provider template body with
+  status 429 while `X-Vidai-Chaos-Malformed: 100` returns HTTP 200 with a
+  non-JSON body. Evidence: manual probe of the fixture on 2026-12-19. Impact:
+  the probe adapter always sends `X-Speech-Duration-Ms`, and the response
+  template falls back to 1000 through an `{% if duration_ms %}` guard.
+- Observation: the df12 Pylint pass requires every `assert` to carry a failure
+  message (`C9102`) and Pylint 4 rejected the probe constructor's six arguments
+  (`R0913`). Evidence: EP-M3 lint runs. Impact: all new test assertions carry
+  messages, the probe options are grouped in `ProbeSpeechConfig`, and
+  `pyproject.toml` adds the `assert` per-file ignore for
+  `tests/speech_port_contract_scenarios.py`.
 
 ## Decision log
 
