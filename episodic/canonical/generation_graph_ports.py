@@ -21,6 +21,7 @@ from .generation_quality import QaStatus, QualityMode
 if typ.TYPE_CHECKING:
     import uuid
 
+    from .execution_deadline import ExecutionDeadline
     from .generation_routing import GenerationTerminal, QualityVerdict
 
 
@@ -38,12 +39,15 @@ class EvaluationSubject:
         Generated TEI-P5 script.
     content_hash : str
         Content hash recorded for the generated draft.
+    deadline : ExecutionDeadline | None
+        Execution deadline an evaluator must fit before starting.
     """
 
     run_id: uuid.UUID
     episode_id: uuid.UUID
     tei_xml: str
     content_hash: str
+    deadline: ExecutionDeadline | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -156,10 +160,13 @@ class ContentGenerationRequest:
         Generation run being executed.
     quality_mode : QualityMode
         Requested QA policy, which selects the graph branch.
+    deadline : ExecutionDeadline | None
+        Execution deadline the run's work must finish before.
     """
 
     run_id: uuid.UUID
     quality_mode: QualityMode
+    deadline: ExecutionDeadline | None = None
 
 
 class ContentGenerationSteps(typ.Protocol):

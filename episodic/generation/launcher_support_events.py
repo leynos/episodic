@@ -44,7 +44,9 @@ from episodic.generation.draft_script import (
     DraftScriptTokenBudgetError,
     DraftScriptTransientProviderError,
 )
+from episodic.generation.launcher_deadline import GenerationExecutionTimeoutError
 from episodic.generation.launcher_support_sources import GenerationSourceLimitError
+from episodic.llm.ports import LLMDeadlineExceededError
 
 if typ.TYPE_CHECKING:
     import datetime as dt
@@ -119,10 +121,27 @@ class ProviderCallRecordRequest:
     recorded_at: dt.datetime
 
 
-def draft_generated_payload(result: DraftScriptResult) -> JsonMapping:
-    """Build the draft-generated event payload."""
+def draft_generated_payload(
+    result: DraftScriptResult,
+    *,
+    provider_name: str,
+    provider_operation: str,
+) -> JsonMapping:
+    """Build the draft-generated event payload.
+
+    The provider metadata is recorded alongside the response so the event
+    alone is enough to price the call later, even if the run fails before a
+    successful persistence transaction.
+
+    Returns
+    -------
+    JsonMapping
+        The draft-generated event payload.
+    """
     return {
         "model": result.model,
+        "provider_name": provider_name,
+        "provider_operation": provider_operation,
         "provider_response_id": result.provider_response_id,
         "finish_reason": result.finish_reason,
         "content_hash": result.content_hash,
@@ -174,6 +193,8 @@ _FAILURE_CATEGORIES: tuple[
     ...,
 ] = (
     (QualityEvaluationUnavailableError, "qa.unavailable", False, False),
+    (GenerationExecutionTimeoutError, "launcher.execution_timeout", False, False),
+    (LLMDeadlineExceededError, "launcher.execution_timeout", False, False),
     (ContentGenerationGraphError, "orchestration.incomplete", False, False),
     (EpisodeRevisionConflictError, "episode.persistence_conflict", False, True),
     (EpisodeNotFoundError, "episode.not_found", False, True),

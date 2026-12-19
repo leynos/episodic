@@ -11,6 +11,7 @@ import typing as typ
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.cost.ports import UsageSource
 
 
@@ -115,6 +116,9 @@ class LLMRequest:
     # This does not define or validate a schema; callers validate the result's
     # shape separately. Adapters must honor the request or fail if unsupported.
     json_response: bool = False
+    # When present, no provider attempt may begin unless its whole timeout
+    # fits before this execution deadline.
+    deadline: ExecutionDeadline | None = None
 
 
 class LLMError(Exception):
@@ -131,6 +135,10 @@ class LLMProviderResponseError(LLMError):
 
 class LLMTransientProviderError(LLMError):
     """Raised when a provider fails transiently after retries are exhausted."""
+
+
+class LLMDeadlineExceededError(LLMError):
+    """Raised when a provider attempt cannot finish before the run deadline."""
 
 
 @typ.runtime_checkable

@@ -30,6 +30,7 @@ from episodic.canonical.generation_routing import (
     route_after_evaluation,
     route_quality_mode,
 )
+from episodic.llm.ports import LLMDeadlineExceededError
 from episodic.logging import get_logger, log_error
 from episodic.observability import (  # ruff: ignore[typing-only-first-party-import]  # Dataclass annotations are evaluated at runtime.
     MonotonicClockPort,
@@ -189,6 +190,12 @@ async def _invoke_evaluator(
     timeout_seconds: float,
 ) -> QualityEvaluation:
     """Invoke one evaluator, converting every failure into an inconclusive verdict."""
+    if subject.deadline is not None and not subject.deadline.admits(timeout_seconds):
+        msg = (
+            "Evaluator cannot finish before the run's execution deadline; "
+            "the evaluator was not started."
+        )
+        raise LLMDeadlineExceededError(msg)
     run_id = str(subject.run_id)
     try:
         async with asyncio.timeout(timeout_seconds) as scope:

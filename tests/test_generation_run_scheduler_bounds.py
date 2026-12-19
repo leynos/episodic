@@ -34,9 +34,14 @@ class _StalledCancellation:
     release: asyncio.Event = dc.field(default_factory=asyncio.Event)
     calls: int = 0
 
-    async def record(self, run_id: uuid.UUID, claim: object) -> ClaimToken:
+    async def record(
+        self,
+        run_id: uuid.UUID,
+        claim: object,
+        draft: object = None,
+    ) -> ClaimToken:
         """Signal entry, then block until the test releases the write."""
-        _ = claim
+        _ = (claim, draft)
         self.calls += 1
         self.started.set()
         await self.release.wait()

@@ -58,6 +58,7 @@ from episodic.runtime_providers import Clock
 
 if typ.TYPE_CHECKING:
     from episodic.canonical.domain import CanonicalEpisode, GenerationRun
+    from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.cost.recorder import CostRecorderPort
 
@@ -229,6 +230,7 @@ def draft_request(
     claimed: ClaimedRun,
     clock: Clock,
     id_factory_factory: DraftIdFactoryFactory,
+    deadline: ExecutionDeadline | None = None,
 ) -> DraftScriptRequest:
     """Build a draft-generation request from claimed run data."""
     return DraftScriptRequest(
@@ -239,4 +241,5 @@ def draft_request(
         presenter_profiles=claimed.presenter_profiles,
         clock=clock,
         id_factory=id_factory_factory(),
+        deadline=deadline,
     )

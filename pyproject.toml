@@ -1048,6 +1048,10 @@ top = 0
 # when the gate reports them as stale.
 [tool.duplication_gate]
 
+[[tool.duplication_gate.allow]]
+members = ["episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/launcher_claim.py", "episodic/generation/run_creation.py", "episodic/canonical/generation_persistence.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_support.py"]
+reason = "Annotation-only TYPE_CHECKING import blocks: each module imports the domain, port and typing names its own signatures use; an import list cannot be factored into a shared helper."
+
 
 [[tool.duplication_gate.allow]]
 unit = "episodic/api/resources/*.py::__init__"
@@ -1439,7 +1443,7 @@ reason = "A one-line docstring terminator coincidence in two pure policy modules
 members = ["episodic/api/handlers.py", "episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_checkpoint_ports.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_event_log.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/storage/metering.py", "episodic/generation/checkpoint_submission.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py", "episodic/generation/launcher_session.py", "episodic/generation/run_offers.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_metrics.py", "episodic/orchestration/_planning_orchestrator.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py"]
 reason = "Annotation-only TYPE_CHECKING import blocks: each module imports the domain, port and observability names its own signatures use. An import list cannot be factored into a helper, and a re-export facade would add a hop every reader must follow."
 [[tool.duplication_gate.allow]]
-members = ["episodic/generation/launcher_claim.py::ClaimerRuntime", "episodic/generation/launcher_runtime_views.py::_ClaimerHost"]
+members = ["episodic/generation/launcher_claim_context.py::ClaimerRuntime", "episodic/generation/launcher_runtime_views.py::_ClaimerHost"]
 reason = "Two protocol declarations listing the launcher fields their own view reads: the claimer runtime names the collaborators the claim component consumes, and the claim view host names the subset its rendering step forwards. The property set is the port layout, and both are structural declarations with no behaviour to share."
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/profile_templates/types.py::_EpisodeTemplateRepository", "episodic/canonical/profile_templates/types.py::_SeriesProfileRepository", "episodic/generation/launcher_session.py::SessionPersistenceSteps"]
@@ -1552,6 +1556,7 @@ prefixes = [
     "episodic.canonical.ingestion_ports",
     "episodic.canonical.entity_protocols",
     "episodic.canonical.episode_errors",
+    "episodic.canonical.execution_deadline",
     "episodic.canonical.generation_checkpoint_ports",
     "episodic.canonical.generation_graph_ports",
     "episodic.canonical.generation_quality",

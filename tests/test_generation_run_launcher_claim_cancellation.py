@@ -337,9 +337,10 @@ async def test_a_timed_out_cancellation_leaves_the_run_claimable(
     async def never_writes(
         run_id: uuid.UUID,
         claim: RunClaim,
+        draft: object = None,
     ) -> ClaimToken | None:
         """Never finish the write, recording that it was called."""
-        _ = (run_id, claim)
+        _ = (run_id, claim, draft)
         await stalled.wait()
         return None
 

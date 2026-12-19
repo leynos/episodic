@@ -9,6 +9,7 @@ import pytest
 
 from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.generation.launcher_scheduling import (
+    CancellationRecorder,
     ExecutionOutcome,
     GenerationRunAdmissionError,
     GenerationRunScheduler,
@@ -97,9 +98,10 @@ class _RecordingCancellation:
         self,
         run_id: uuid.UUID,
         claim: object,
+        draft: object = None,
     ) -> ClaimToken:
         """Record one cancellation and report its authority."""
-        _ = claim
+        _ = (claim, draft)
         self.run_ids += [run_id]
         return ClaimToken(run_id)
 
@@ -128,7 +130,7 @@ def _scheduler(
         [uuid.UUID, object],
         cabc.Awaitable[ExecutionOutcome],
     ],
-    recorder: cabc.Callable[[uuid.UUID, object], cabc.Awaitable[ClaimToken]],
+    recorder: CancellationRecorder,
 ) -> GenerationRunScheduler:
     """Build a scheduler around explicit executor and recorder seams.
 
