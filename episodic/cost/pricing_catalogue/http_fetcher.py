@@ -11,8 +11,10 @@ Examples
 >>> document = await fetcher.fetch(uri, policy=policy)
 """
 
+import asyncio
 import datetime as dt
 import typing as typ
+import urllib.parse
 
 import httpx
 
@@ -39,6 +41,8 @@ _TRANSIENT_STATUS_MIN = 500
 _TOO_MANY_REQUESTS = 429
 _ERROR_STATUS_MIN = 400
 _REDIRECT_STATUS_MIN = 300
+_MAX_REDIRECTS = 3
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
 def _is_transient_status(status_code: int) -> bool:
@@ -152,6 +156,18 @@ def _check_duplicate_headers(response: httpx.Response) -> None:
             raise _refusal(msg, category="header_refused")
 
 
+def _redirect_target(response: httpx.Response, base_uri: str) -> str:
+    """Return the resolved Location of a redirect response or refuse it."""
+    if _has_duplicate_header(response.headers, "location"):
+        msg = "response repeats the Location header."
+        raise _refusal(msg, category="header_refused")
+    location = response.headers.get("location")
+    if not location:
+        msg = f"redirect status {response.status_code} from {base_uri} lacks Location."
+        raise _refusal(msg, category="redirect_refused")
+    return urllib.parse.urljoin(base_uri, location)
+
+
 class HttpPricingDocumentFetcher:
     """Fetch and strictly decode pricing documents over HTTP."""
 
@@ -207,7 +223,35 @@ class HttpPricingDocumentFetcher:
             If the origin is disallowed, the request fails, the response is a
             redirect or error status, or the document cannot be decoded.
         """  # ruff: ignore[docstring-extraneous-exception]  # Raised through _transient_error and _refusal.
-        _check_origin(uri, policy=policy)
+        try:
+            async with asyncio.timeout(policy.timeout_seconds):
+                return await self._fetch_chain(uri, policy=policy)
+        except TimeoutError as exc:
+            msg = f"timed out fetching {uri}."
+            error = _transient_error(msg, category="timeout")
+            raise error from exc
+
+    async def _fetch_chain(self, uri: str, *, policy: FetchPolicy) -> PricingDocument:
+        """Follow up to three allow-listed redirects, then parse the response."""
+        current_uri = uri
+        redirects = 0
+        while True:
+            _check_origin(current_uri, policy=policy)
+            response = await self._send(current_uri, policy=policy)
+            try:
+                if response.status_code in _REDIRECT_STATUSES:
+                    if redirects >= _MAX_REDIRECTS:
+                        msg = f"too many redirects fetching {uri}."
+                        raise _refusal(msg, category="redirect_refused")
+                    current_uri = _redirect_target(response, current_uri)
+                    redirects += 1
+                    continue
+                return await self._parse_response(response, uri=uri, policy=policy)
+            finally:
+                await response.aclose()
+
+    async def _send(self, uri: str, *, policy: FetchPolicy) -> httpx.Response:
+        """Send one GET request for *uri* and return its streaming response."""
         try:
             self._client.cookies.clear()
             request = self._client.build_request(
@@ -223,7 +267,7 @@ class HttpPricingDocumentFetcher:
                 cookies={},
                 timeout=policy.timeout_seconds,
             )
-            response = await self._client.send(request, stream=True)
+            return await self._client.send(request, stream=True)
         except httpx.TimeoutException as exc:
             msg = f"timed out fetching {uri}: {exc}"
             error = _transient_error(msg, category="timeout")
@@ -232,14 +276,6 @@ class HttpPricingDocumentFetcher:
             msg = f"connection failed fetching {uri}: {exc}"
             error = _transient_error(msg, category="connection")
             raise error from exc
-        try:
-            return await self._parse_response(
-                response,
-                uri=uri,
-                policy=policy,
-            )
-        finally:
-            await response.aclose()
 
     async def _parse_response(
         self,
@@ -250,8 +286,8 @@ class HttpPricingDocumentFetcher:
     ) -> PricingDocument:
         """Validate one completed response and decode its body."""
         status = response.status_code
-        if _REDIRECT_STATUS_MIN <= status < _REDIRECT_STATUS_MIN + 100:
-            msg = f"redirect status {status} from {uri} is not followed."
+        if _REDIRECT_STATUS_MIN <= status < _ERROR_STATUS_MIN:
+            msg = f"unsupported redirect status {status} from {uri}."
             raise _refusal(msg, category="redirect_refused")
         if status >= _ERROR_STATUS_MIN:
             message = f"HTTP {status} fetching {uri}."
