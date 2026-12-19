@@ -53,6 +53,8 @@ class BindingState:
         Instant from which resolution must refuse the current contract.
     refusal_category : str or None
         Bounded category of the refusal in force.
+    refusal_detail : str or None
+        Operator-facing detail of the refusal in force.
     """
 
     revisions: tuple[PricingSnapshot, ...] = ()
@@ -60,6 +62,7 @@ class BindingState:
     last_success_at: dt.datetime | None = None
     refused_since: dt.datetime | None = None
     refusal_category: str | None = None
+    refusal_detail: str | None = None
 
     def __post_init__(self) -> None:
         """Freeze the revision sequence so the state is immutable."""
@@ -224,6 +227,7 @@ class DiscoveringPricingCatalogue:
             raise PricingDiscoveryRefusedError(
                 binding_name,
                 category=state.refusal_category or "refused",
+                detail=state.refusal_detail,
             )
         if not state.revisions:
             raise PricingDiscoveryPendingError(

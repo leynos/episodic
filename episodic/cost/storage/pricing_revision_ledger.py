@@ -10,6 +10,7 @@ rows never appear as a binding's revisions.
 """
 
 import contextlib
+import hashlib
 import typing as typ
 import uuid
 
@@ -25,6 +26,7 @@ from episodic.cost.pricing_snapshot_ports import (
     SnapshotEnsureOutcome,
 )
 from episodic.cost.primitives import PricingSourceKind
+from episodic.json_canonicalization import canonical_json_bytes
 
 from .models import PricingSnapshotRecord
 from .pricing_snapshot_store import (
@@ -39,7 +41,9 @@ if typ.TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from episodic.cost.pricing_discovery_ports import SubjectRevisions
     from episodic.cost.pricing_snapshot import PricingSnapshot, PricingSubject
+    from episodic.cost.pricing_snapshot_ports import EnsuredPricingSnapshot
     from episodic.observability import (
         MetricsPort,
         MonotonicClockPort,
@@ -47,6 +51,10 @@ if typ.TYPE_CHECKING:
     )
 
     type SessionFactory = cabc.Callable[[], AsyncSession]
+    type VerifySnapshot = cabc.Callable[[PricingSnapshotRecord], PricingSnapshot]
+    type RecordSnapshot = cabc.Callable[
+        [AsyncSession, PricingSnapshot], cabc.Awaitable[EnsuredPricingSnapshot]
+    ]
 
 _LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '5s'"
 _STATEMENT_TIMEOUT_SQL = "SET LOCAL statement_timeout = '10s'"
@@ -80,6 +88,74 @@ def _transient_failure(exc: BaseException) -> PricingLedgerUnavailableError | No
     ):
         return PricingLedgerUnavailableError(str(exc))
     return None
+
+
+def _subject_lock_key(subject: PricingSubject) -> int:
+    """Return the stable 64-bit advisory lock key for a priced subject."""
+    payload = {
+        "service_kind": str(subject.service_kind),
+        "provider_name": subject.provider_name,
+        "model": subject.model,
+        "operation": subject.operation,
+    }
+    digest = hashlib.sha256(canonical_json_bytes(payload)).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def _subject_revisions_statement(
+    subject: PricingSubject,
+) -> sa.Select[tuple[PricingSnapshotRecord]]:
+    """Select a subject's discovered revisions, excluding rate cards and legacy rows."""
+    return sa.select(PricingSnapshotRecord).where(
+        PricingSnapshotRecord.service_kind == str(subject.service_kind),
+        PricingSnapshotRecord.provider_name == subject.provider_name,
+        PricingSnapshotRecord.model == subject.model,
+        PricingSnapshotRecord.operation == subject.operation,
+        PricingSnapshotRecord.source_kind == PricingSourceKind.SLA4OAI_PLAN.value,
+        typ.cast(
+            "sa.ColumnElement[bool]",
+            PricingSnapshotRecord.source_metadata[_OPENAPI_URI_KEY].is_not(None),
+        ),
+    )
+
+
+class _SqlAlchemySubjectRevisions:
+    """Revision operations bound to one advisory-locked session."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        subject: PricingSubject,
+        *,
+        verify: VerifySnapshot,
+        record: RecordSnapshot,
+    ) -> None:
+        """Store the session, subject, and ledger callbacks."""
+        self._session = session
+        self._subject = subject
+        self._verify = verify
+        self._record = record
+
+    async def latest(self) -> PricingSnapshot | None:
+        """Return the subject's latest revision in selection order."""
+        statement = (
+            _subject_revisions_statement(self._subject)
+            .order_by(
+                PricingSnapshotRecord.effective_from.desc().nullslast(),
+                PricingSnapshotRecord.retrieved_at.desc(),
+                PricingSnapshotRecord.content_hash.desc(),
+            )
+            .limit(1)
+        )
+        record = (await self._session.execute(statement)).scalar_one_or_none()
+        if record is None:
+            return None
+        return self._verify(record)
+
+    async def record(self, snapshot: PricingSnapshot) -> PricingSnapshot:
+        """Ensure *snapshot* is stored and return it."""
+        await self._record(self._session, snapshot)
+        return snapshot
 
 
 class SqlAlchemyPricingRevisionLedger:
@@ -148,6 +224,23 @@ class SqlAlchemyPricingRevisionLedger:
         self._verified_snapshots[record.content_hash] = snapshot
         return snapshot
 
+    async def _record_in_session(
+        self,
+        session: AsyncSession,
+        snapshot: PricingSnapshot,
+    ) -> EnsuredPricingSnapshot:
+        """Ensure one snapshot using a caller-owned session."""
+        repository = InstrumentedPricingSnapshotRepository(
+            SqlAlchemyPricingSnapshotStore(
+                session,
+                uuid_factory=self._uuid_factory,
+            ),
+            metrics=self._metrics,
+            tracer=self._tracer,
+            clock=self._clock,
+        )
+        return await repository.ensure(snapshot)
+
     async def revisions(
         self,
         subject: PricingSubject,
@@ -177,28 +270,10 @@ class SqlAlchemyPricingRevisionLedger:
         PricingSnapshotIntegrityError
             If a stored row no longer matches its content hash.
         """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _transaction and verification.
-        statement = (
-            sa
-            .select(PricingSnapshotRecord)
-            .where(
-                PricingSnapshotRecord.service_kind == str(subject.service_kind),
-                PricingSnapshotRecord.provider_name == subject.provider_name,
-                PricingSnapshotRecord.model == subject.model,
-                PricingSnapshotRecord.operation == subject.operation,
-                PricingSnapshotRecord.source_kind
-                == PricingSourceKind.SLA4OAI_PLAN.value,
-                typ.cast(
-                    "sa.ColumnElement[bool]",
-                    PricingSnapshotRecord.source_metadata[_OPENAPI_URI_KEY].is_not(
-                        None
-                    ),
-                ),
-            )
-            .order_by(
-                PricingSnapshotRecord.effective_from.asc().nullsfirst(),
-                PricingSnapshotRecord.retrieved_at.asc(),
-                PricingSnapshotRecord.content_hash.asc(),
-            )
+        statement = _subject_revisions_statement(subject).order_by(
+            PricingSnapshotRecord.effective_from.asc().nullsfirst(),
+            PricingSnapshotRecord.retrieved_at.asc(),
+            PricingSnapshotRecord.content_hash.asc(),
         )
         if recorded_after is not None:
             statement = statement.where(
@@ -212,6 +287,44 @@ class SqlAlchemyPricingRevisionLedger:
                     recorded_at=record.recorded_at,
                 )
                 for record in records
+            )
+
+    @contextlib.asynccontextmanager
+    async def subject_revisions(
+        self,
+        subject: PricingSubject,
+    ) -> cabc.AsyncGenerator[SubjectRevisions]:
+        """Serialize one subject's revision protocol inside a transaction.
+
+        Parameters
+        ----------
+        subject : PricingSubject
+            Priced subject whose revisions are read and recorded.
+
+        Yields
+        ------
+        SubjectRevisions
+            ``latest()`` and ``record(snapshot)`` inside the advisory-locked
+            transaction.
+
+        Raises
+        ------
+        PricingLedgerUnavailableError
+            If the database cannot be reached or a lock or statement timeout
+            cancels the transaction.
+        PricingSnapshotIntegrityError
+            If a stored row no longer matches its content hash.
+        """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _transaction and verification.
+        async with self._transaction() as session:
+            await session.execute(
+                sa.text("SELECT pg_advisory_xact_lock(:key)"),
+                {"key": _subject_lock_key(subject)},
+            )
+            yield _SqlAlchemySubjectRevisions(
+                session,
+                subject,
+                verify=self._verified_snapshot,
+                record=self._record_in_session,
             )
 
     async def archive(self, snapshot: PricingSnapshot) -> SnapshotEnsureOutcome:
@@ -236,14 +349,5 @@ class SqlAlchemyPricingRevisionLedger:
             If the insert conflicts without a matching stored content hash.
         """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _transaction and the snapshot store.
         async with self._transaction() as session:
-            repository = InstrumentedPricingSnapshotRepository(
-                SqlAlchemyPricingSnapshotStore(
-                    session,
-                    uuid_factory=self._uuid_factory,
-                ),
-                metrics=self._metrics,
-                tracer=self._tracer,
-                clock=self._clock,
-            )
-            ensured = await repository.ensure(snapshot)
+            ensured = await self._record_in_session(session, snapshot)
             return ensured.outcome

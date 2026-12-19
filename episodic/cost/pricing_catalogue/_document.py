@@ -23,12 +23,11 @@ from episodic.cost.pricing_snapshot import (
     MeteredRate,
     PricedService,
     PricingSnapshot,
-    SourceDocument,
     UsageUnit,
 )
 from episodic.cost.primitives import CurrencyCode, PricingSourceKind
 
-from ._errors import PricingCatalogueError
+from ._errors import PricingCatalogueError, fail_catalogue_file
 from ._yaml_loader import _UniqueKeyLoader
 
 if typ.TYPE_CHECKING:
@@ -60,8 +59,7 @@ _TIMESTAMP_ERROR = "pricing snapshot timestamps must include timezone informatio
 
 def _fail(path: pathlib.Path, message: str) -> typ.NoReturn:
     """Raise a catalogue error naming the offending file."""
-    msg = f"Pricing snapshot {path}: {message}"
-    raise PricingCatalogueError(msg)
+    fail_catalogue_file(path, message, label="Pricing snapshot")
 
 
 def _require_mapping(
@@ -271,12 +269,16 @@ def _reject_unknown_keys(data: cabc.Mapping[str, object], path: pathlib.Path) ->
 
 def _source_document(
     data: cabc.Mapping[str, object],
-    raw_text: str,
-) -> SourceDocument | None:
-    """Return the verbatim document for a service-level agreement card."""
-    if data.get("source_kind") != PricingSourceKind.SLA4OAI_PLAN.value:
-        return None
-    return SourceDocument(media_type="application/yaml", content=raw_text)
+    path: pathlib.Path,
+) -> None:
+    """Refuse the retired handwritten SLA4OAI card form."""
+    if data.get("source_kind") == PricingSourceKind.SLA4OAI_PLAN.value:
+        _fail(
+            path,
+            "source_kind sla4oai_plan has been retired; configure "
+            "PRICING_EVALUATOR_BINDINGS so pricing discovery ingests the "
+            "evaluator's plan.",
+        )
 
 
 def _read_card(path: pathlib.Path) -> str:
@@ -318,7 +320,6 @@ def _reject_missing_keys(data: cabc.Mapping[str, object], path: pathlib.Path) ->
 
 def _build_snapshot(
     data: cabc.Mapping[str, object],
-    raw_text: str,
     path: pathlib.Path,
 ) -> PricingSnapshot:
     """Construct the snapshot, naming the file when a value is rejected."""
@@ -334,7 +335,7 @@ def _build_snapshot(
             source_metadata=_string_mapping(data, "source_metadata", path),
             retrieved_at=_require_instant_field(data, "retrieved_at", path),
             effective_from=_optional_instant_field(data, "effective_from", path),
-            source_document=_source_document(data, raw_text),
+            source_document=_source_document(data, path),
             schema_version=_require_int(data, "schema_version", path),
         )
     except PricingCatalogueError:
@@ -366,4 +367,4 @@ def load_snapshot(path: pathlib.Path) -> PricingSnapshot:
     _reject_legacy_document(data, path)
     _reject_unknown_keys(data, path)
     _reject_missing_keys(data, path)
-    return _build_snapshot(data, raw_text, path)
+    return _build_snapshot(data, path)

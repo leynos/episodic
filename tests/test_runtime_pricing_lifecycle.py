@@ -160,7 +160,7 @@ def _build_blocking_app(
     )
     monkeypatch.setattr(
         "episodic.api.pricing_runtime.RefreshPolicy",
-        lambda: RefreshPolicy(start_delay_seconds=0.0),
+        lambda **kwargs: RefreshPolicy(start_delay_seconds=0.0, **kwargs),
     )
     return runtime_module.create_app_from_env()
 

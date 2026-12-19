@@ -310,6 +310,13 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
     )
     offers = RunOfferRegistry()
     if llm_port is None:
+        if os.environ.get("PRICING_EVALUATOR_BINDINGS", "").strip():
+            msg = (
+                "PRICING_EVALUATOR_BINDINGS cannot take effect without an LLM; "
+                "configure OPENAI_BASE_URL and OPENAI_API_KEY or leave "
+                "PRICING_EVALUATOR_BINDINGS unset."
+            )
+            raise RuntimeConfigurationError(msg)
         launcher = None
         startup_hooks: tuple[StartupHook, ...] = ()
         shutdown_hooks = (shutdown_hook,)

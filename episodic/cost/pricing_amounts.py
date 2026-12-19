@@ -14,10 +14,25 @@ Examples
 (5, 1)
 """
 
+import decimal
 import typing as typ
 
+from episodic.cost.pricing_snapshot_values import MeteredRate
+
 if typ.TYPE_CHECKING:
-    import decimal
+    import collections.abc as cabc
+
+    from episodic.cost.pricing_snapshot_values import UsageUnit
+    from episodic.cost.primitives import CurrencyCode
+
+# ISO 4217 minor-unit exponents this engine can reproduce exactly. Anything not
+# listed is refused rather than guessed: the research SLA4OAI sample itself uses
+# "euro", which is not an ISO 4217 code.
+MINOR_UNIT_EXPONENTS: typ.Final[cabc.Mapping[str, int]] = {
+    "USD": 2,
+    "EUR": 2,
+    "GBP": 2,
+}
 
 # A decimal string can name an exponent far larger than any price: ``1e999999999``
 # would make ``as_integer_ratio`` build a billion-digit integer. No representable
@@ -83,3 +98,90 @@ def decimal_fraction(value: decimal.Decimal) -> tuple[int, int]:
         msg = "amount exponent is out of range."
         raise AmountRangeError(msg)
     return value.as_integer_ratio()
+
+
+def _scaled_decimal(value: decimal.Decimal, exponent: int) -> decimal.Decimal:
+    """Scale a finite decimal by a power of ten without context rounding."""
+    sign, digits, current = value.as_tuple()
+    if not isinstance(current, int):
+        msg = "amount must be finite."
+        raise AmountRangeError(msg)
+    return decimal.Decimal((sign, digits, current + exponent))
+
+
+def _require_rate_amount(value: object) -> decimal.Decimal:
+    """Validate a decoded major-unit amount and return it as a Decimal."""
+    if type(value) is bool or not isinstance(value, (int, decimal.Decimal)):
+        msg = "amount must be a finite number."
+        raise AmountRangeError(msg)
+    amount = value if isinstance(value, decimal.Decimal) else decimal.Decimal(value)
+    if not amount.is_finite():
+        msg = "amount must be finite."
+        raise AmountRangeError(msg)
+    return amount
+
+
+def _is_positive_int(value: object) -> bool:
+    """Return whether *value* is a positive integer, excluding booleans."""
+    if type(value) is bool or not isinstance(value, int):
+        return False
+    return value > 0
+
+
+def major_amount_rate(
+    value: object,
+    n: int,
+    unit: UsageUnit,
+    currency: CurrencyCode,
+) -> MeteredRate:
+    """Convert a major-unit price per *n* units into a minor-unit rate.
+
+    Parameters
+    ----------
+    value : object
+        Decoded major-unit amount: an ``int`` or finite non-negative
+        ``decimal.Decimal``.
+    n : int
+        Positive number of usage units the amount covers.
+    unit : UsageUnit
+        Usage quantity the rate meters.
+    currency : CurrencyCode
+        Currency whose minor-unit exponent scales the amount.
+
+    Returns
+    -------
+    MeteredRate
+        Exact reduced rate in minor units per usage unit.
+
+    Raises
+    ------
+    AmountRangeError
+        If the amount is not a representable finite non-negative number, the
+        currency has no known minor-unit exponent, ``n`` is not a positive
+        integer, or the reduced rate exceeds the snapshot rate bounds.
+
+    Examples
+    --------
+    >>> from episodic.cost.primitives import CurrencyCode
+    >>> from episodic.cost.pricing_snapshot_values import UsageUnit
+    >>> currency = CurrencyCode("USD")
+    >>> major_amount_rate(decimal.Decimal("0.01"), 1, UsageUnit.REQUEST, currency)
+    MeteredRate(amount_minor=1, per_units=1, unit=<UsageUnit.REQUEST: 'request'>)
+    """
+    exponent = MINOR_UNIT_EXPONENTS.get(str(currency))
+    if exponent is None:
+        msg = f"currency {currency!r} has no supported minor-unit exponent."
+        raise AmountRangeError(msg)
+    if not _is_positive_int(n):
+        msg = "n must be a positive integer."
+        raise AmountRangeError(msg)
+    amount = _require_rate_amount(value)
+    if amount < 0:
+        msg = "amount must be non-negative."
+        raise AmountRangeError(msg)
+    numerator, denominator = decimal_fraction(_scaled_decimal(amount, exponent))
+    try:
+        return MeteredRate.reduced(numerator, denominator * n, unit)
+    except ValueError as exc:
+        msg = str(exc)
+        raise AmountRangeError(msg) from exc

@@ -16,4 +16,11 @@ values = [
   '^c357cca0909f1a2aaf833a0d7f277925abb283937c2210525c374af9d61b9c0c$',
   '^912f19b822917adbaa268a6b08384fe8a101528a86733eb6ec39f43039c1e0d7$',
   '^31f5ede6303e271994e141b54203e510d97aa6b65ff3dc2179a6f3aa6f9d85c6$',
+  # The SLA4OAI discovery snapshot pins the checked-in metered-plans.yaml
+  # fixture: its document and snapshot content hashes, plus the RFC 2606
+  # reserved `.example` host the fixture's provenance URIs use.
+  '^e1097d0ade2ea7b2ab430b05221b384fdb3f2d3b6c09c7975f3e756075cc27a2$',
+  '^17975394d213cde183028dfbc25f3dd6c51cddc4bc83982f8d201bfcb6202000$',
+  '^https://pedante\.internal\.example/openapi\.json$',
+  '^https://pedante\.internal\.example/sla/metered-plans\.yaml$',
 ]
