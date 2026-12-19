@@ -5,17 +5,19 @@ import typing as typ
 
 import httpx
 
+from episodic.runtime_providers import Clock, utc_now
 from episodic.speech.contracts import (
     SpeechOutcome,
     SpeechRoute,
     speech_submission,
 )
 from tests import speech_support as support
+from tests.steps.speech_probe_payload import probe_outbound_payload
 from tests.steps.speech_probe_support import (
     ProbeCall,
+    ProbeTimestamps,
     execute_probe_success,
     malformed_body_error,
-    probe_outbound_payload,
     status_error,
     transport_error,
     unsupported_resume_error,
@@ -40,12 +42,15 @@ class ProbeSpeechConfig:
         Additional headers, such as Vidai Mock control headers.
     route : SpeechRoute | None
         Route attested in results; defaults to the canonical probe route.
+    clock : Clock
+        Time source for result provenance timestamps.
     """
 
     base_url: str
     duration_ms: int = 1_000
     extra_headers: tuple[tuple[str, str], ...] = ()
     route: SpeechRoute | None = None
+    clock: Clock = utc_now
 
 
 class ProbeSpeechAdapter:
@@ -64,6 +69,7 @@ class ProbeSpeechAdapter:
         self._duration_ms = config.duration_ms
         self._extra_headers = config.extra_headers
         self._route = config.route if config.route is not None else support.make_route()
+        self._clock = config.clock
         self._provider_calls = 0
 
     @property
@@ -76,9 +82,20 @@ class ProbeSpeechAdapter:
         submission = speech_submission(request)
         self._provider_calls += 1
         call = ProbeCall(submission=submission, route=self._route)
+        submitted_at = self._clock()
         response = await self._post_or_raise(request, call)
+        completed_at = self._clock()
         data = self._decoded_response(response, call)
-        return await execute_probe_success(self._store, call, data)
+        timestamps = ProbeTimestamps(
+            submitted_at=submitted_at,
+            completed_at=completed_at,
+        )
+        return await execute_probe_success(
+            self._store,
+            call,
+            data,
+            timestamps=timestamps,
+        )
 
     async def _post_or_raise(
         self, request: SpeechRequest, call: ProbeCall
@@ -101,7 +118,7 @@ class ProbeSpeechAdapter:
         """Decode a provider JSON object or raise a malformed-body error."""
         try:
             data = response.json()
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise malformed_body_error(call) from exc
         if not isinstance(data, dict):
             raise malformed_body_error(call)
