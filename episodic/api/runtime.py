@@ -3,6 +3,11 @@
 The composition root wires request-correlation settings, the logging context
 field provider, and warnings for risky trusted-source ranges while building
 the API runtime.
+
+``create_app_from_env`` loads environment configuration, builds the database
+engine and unit of work, observability, the content graph, the generation
+launcher wiring, and the pricing discovery runtime. It then assembles the
+``ApiDependencies`` and lifecycle hooks passed to ``create_app``.
 """
 
 import dataclasses as dc
