@@ -67,6 +67,27 @@ def _deep_nested_response(_request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, content=body)
 
 
+def _malformed_body_response(_request: httpx.Request) -> httpx.Response:
+    """Return an undecodable 200 response."""
+    return httpx.Response(200, content=b"not json")
+
+
+def _failing_completion_clock() -> Clock:
+    """Return a clock that yields one submission time and then fails."""
+    is_first = True
+
+    def clock() -> dt.datetime:
+        """Return the submission time once, then raise."""
+        nonlocal is_first
+        if is_first:
+            is_first = False
+            return _CLOCK_START
+        msg = "simulated clock failure"
+        raise RuntimeError(msg)
+
+    return clock
+
+
 def _two_tick_clock() -> Clock:
     """Return a clock yielding the submission and completion timestamps."""
     ticks = iter((_CLOCK_START, _CLOCK_END))
@@ -90,10 +111,12 @@ def _assert_probe_failure_evidence(
     failure: SpeechFailure,
     request: SpeechRequest,
     adapter: ProbeSpeechAdapter,
+    *,
+    billing_state: SpeechBillingState = SpeechBillingState.UNKNOWN,
 ) -> None:
-    """Assert failure evidence echoes the call with unknown billing."""
+    """Assert failure evidence echoes the call with the expected billing."""
     submission = speech_submission(request)
-    assert failure.billing_state is SpeechBillingState.UNKNOWN, _EVIDENCE_MESSAGE
+    assert failure.billing_state is billing_state, _EVIDENCE_MESSAGE
     assert failure.idempotency_key == request.idempotency_key, _EVIDENCE_MESSAGE
     assert failure.request_fingerprint == speech_request_fingerprint(submission), (
         _EVIDENCE_MESSAGE
@@ -182,3 +205,59 @@ async def test_probe_uses_injected_clock(tmp_path: pathlib.Path) -> None:
     assert outcome.provenance.completed_at == _CLOCK_END, (
         "Probe provenance timestamps come from the configured clock."
     )
+
+
+async def _clock_failure_outcome(
+    tmp_path: pathlib.Path,
+    handler: cabc.Callable[[httpx.Request], httpx.Response],
+) -> tuple[SpeechFailure, SpeechRequest, ProbeSpeechAdapter]:
+    """Run a failing completion clock over *handler* and return its failure."""
+    store = FilesystemObjectStore(tmp_path / "objects")
+    adapter, client = _probe_with_transport(
+        store,
+        handler,
+        clock=_failing_completion_clock(),
+    )
+    request = scenarios.contract_request()
+    try:
+        with pytest.raises(SpeechPermanentError) as excinfo:
+            await adapter.synthesize(request)
+    finally:
+        await client.aclose()
+    return excinfo.value.failure, request, adapter
+
+
+@pytest.mark.asyncio
+async def test_probe_completion_clock_failure_keeps_evidence(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A completion clock failure keeps evidence from a decodable response."""
+    failure, request, adapter = await _clock_failure_outcome(
+        tmp_path,
+        _success_response,
+    )
+    assert failure.category is SpeechFailureCategory.POST_RENDER, _EVIDENCE_MESSAGE
+    assert failure.reason is SpeechFailureReason.MALFORMED_RESPONSE, _EVIDENCE_MESSAGE
+    assert failure.provider_request_id == "req-clock", _EVIDENCE_MESSAGE
+    assert failure.usage is not None, _EVIDENCE_MESSAGE
+    _assert_probe_failure_evidence(
+        failure,
+        request,
+        adapter,
+        billing_state=SpeechBillingState.BILLED,
+    )
+
+
+@pytest.mark.asyncio
+async def test_probe_completion_clock_failure_without_body_uses_unknown_billing(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A completion clock failure without decodable evidence uses unknown billing."""
+    failure, request, adapter = await _clock_failure_outcome(
+        tmp_path,
+        _malformed_body_response,
+    )
+    assert failure.category is SpeechFailureCategory.POST_RENDER, _EVIDENCE_MESSAGE
+    assert failure.reason is SpeechFailureReason.MALFORMED_RESPONSE, _EVIDENCE_MESSAGE
+    assert failure.provider_request_id is None, _EVIDENCE_MESSAGE
+    _assert_probe_failure_evidence(failure, request, adapter)

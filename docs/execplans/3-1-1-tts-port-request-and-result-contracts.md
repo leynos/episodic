@@ -407,6 +407,13 @@ and must be cut or split, not that the limit should move.
   payload encoding moved to `tests/steps/speech_probe_payload.py` to keep
   `speech_probe_support.py` within the 400-line ceiling. The size breach
   remains for the maintainer's decision.
+- [x] (2026-12-20) Fourth assessment repairs. CodeRabbit's fourth assessment on
+  `4bc9ce0d` confirmed the recursion and clock repairs and reported that a
+  failure of the completion clock escaped the D22 failure wrappers. The probe
+  now wraps completion clock failures as `post_render` failures with response
+  evidence when the body decodes and unknown billing when it does not; two
+  regression tests cover both paths. The size breach remains for the
+  maintainer's decision.
 
 ## Surprises & discoveries
 
@@ -583,6 +590,13 @@ and must be cut or split, not that the limit should move.
   recursion failures to malformed-response evidence, the probe accepts an
   injected clock used for both provenance timestamps, and tests cover both
   paths; the size breach remains recorded for maintainer decision.
+- Observation: CodeRabbit's fourth assessment on `4bc9ce0d` confirmed those
+  repairs and reported that a raising completion clock could still escape the
+  D22 wrappers after a provider response. Evidence: issue comment `7876629851`.
+  Impact: a completion clock failure is now a post-render failure carrying
+  decoded provider evidence, or unknown billing when the body cannot be
+  decoded; regression tests cover both paths. The size breach remains recorded
+  for maintainer decision.
 
 ## Decision log
 
@@ -991,7 +1005,7 @@ with generated Syrupy snapshots excluded from line counts but counted as files:
   `Tolerances`). The breach is mostly the module splits forced by the 400-line
   ceiling: the fake adapter, probe support, conformance cases, BDD steps,
   assertions, and wire payload are separate modules.
-- Code: about 10,929 net lines including tests, against a limit of 4,700; about
+- Code: about 11,039 net lines including tests, against a limit of 4,700; about
   2,738 net lines under `episodic/`, against a limit of 1,800 (a breach of
   about 1.5 times in the production package and 2.3 times including tests).
 - Configuration: 46 net lines against a limit of 60, within tolerance. The
@@ -1015,8 +1029,8 @@ The scenarios forced no contract change to the values or conformance policy.
 One test-tooling finding was recorded: the wire snapshot and the behavioural
 step modules added 433 net test lines after EP-M2, pushing the code count above
 tolerance; the contract itself did not grow beyond the roadmap bullet. The full
-`make test` gate passed after the assessment repairs (`3500 passed, 11 skipped`
-in 688.35 seconds); focused speech suites pass 413 tests, and all lint,
+`make test` gate passed after the assessment repairs (`3502 passed, 11 skipped`
+in 569.06 seconds); focused speech suites pass 415 tests, and all lint,
 typecheck, format, Markdown, spelling, and Mermaid gates passed.
 `docs/users-guide.md` needed no change because this item adds internal
 contracts only and changes no user-visible behaviour.
@@ -2627,6 +2641,12 @@ modules. No dependency is added or changed.
   `transport` failures with `unknown` billing, 5xx responses report `unknown`
   billing, and both adapters assert `inspect.iscoroutinefunction` for
   `synthesize` and `resume`. The recorded tolerance breach remains under
+  `Outcomes & retrospective` for the maintainer's decision.
+- 2026-12-20 (fourth assessment repair): CodeRabbit's fourth assessment on
+  `4bc9ce0d` reported a raising completion clock escaping the D22 wrappers.
+  Completion clock failures now raise a post-render failure with decoded
+  provider evidence, or unknown billing when the body cannot be decoded, with
+  regression tests for both paths. The recorded tolerance breach remains under
   `Outcomes & retrospective` for the maintainer's decision.
 - 2026-12-19 (third assessment repair): CodeRabbit's third assessment on
   `8c7ae23d` reported JSON decoder recursion errors escaping without evidence
