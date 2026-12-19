@@ -8,7 +8,7 @@ from episodic.speech.contracts import (
     speech_submission,
 )
 from tests import speech_support as support
-from tests.steps.speech_probe_support import probe_outbound_payload
+from tests.steps.speech_probe_payload import probe_outbound_payload
 
 if typ.TYPE_CHECKING:
     from syrupy.assertion import SnapshotAssertion

@@ -397,6 +397,16 @@ and must be cut or split, not that the limit should move.
   evidence, and adapter coroutine checks were missing. Both are repaired and
   covered by tests; the recorded size breach remains for the maintainer's
   decision.
+- [x] (2026-12-19) Third assessment repairs. CodeRabbit's third assessment on
+  `8c7ae23d` confirmed those repairs and reported two further probe defects:
+  JSON decoder recursion errors escaped without evidence, and the probe read
+  the wall clock directly instead of using an injected clock. The probe now
+  wraps a `RecursionError` from JSON decoding as a malformed-response failure
+  and takes its provenance timestamps from a configurable `Clock` read before
+  and after the provider exchange; regression tests cover both, and outbound
+  payload encoding moved to `tests/steps/speech_probe_payload.py` to keep
+  `speech_probe_support.py` within the 400-line ceiling. The size breach
+  remains for the maintainer's decision.
 
 ## Surprises & discoveries
 
@@ -565,6 +575,14 @@ and must be cut or split, not that the limit should move.
   `transport` failures and 5xx responses report `unknown` billing, both with
   echoed call evidence; both adapters assert coroutine methods; the size breach
   remains recorded for maintainer decision.
+- Observation: CodeRabbit's third assessment on `8c7ae23d` confirmed the
+  second-round repairs and reported two further probe defects plus a saved Unit
+  Architecture clock finding: nested JSON could raise `RecursionError` outside
+  the failure contract, and provenance timestamps read the wall clock directly.
+  Evidence: issue comment `7875925114`. Impact: JSON decoding now maps
+  recursion failures to malformed-response evidence, the probe accepts an
+  injected clock used for both provenance timestamps, and tests cover both
+  paths; the size breach remains recorded for maintainer decision.
 
 ## Decision log
 
@@ -968,12 +986,12 @@ fixture, and the HTTP probe.
 Measured against `Tolerances`, from the `origin/main` merge base `e35f94f7`
 with generated Syrupy snapshots excluded from line counts but counted as files:
 
-- Files: 73 non-ExecPlan files changed against a limit of 46 (a breach of
+- Files: 75 non-ExecPlan files changed against a limit of 46 (a breach of
   about 1.6 times, matching the planning precedents recorded under
   `Tolerances`). The breach is mostly the module splits forced by the 400-line
   ceiling: the fake adapter, probe support, conformance cases, BDD steps,
   assertions, and wire payload are separate modules.
-- Code: about 10,781 net lines including tests, against a limit of 4,700; about
+- Code: about 10,929 net lines including tests, against a limit of 4,700; about
   2,738 net lines under `episodic/`, against a limit of 1,800 (a breach of
   about 1.5 times in the production package and 2.3 times including tests).
 - Configuration: 46 net lines against a limit of 60, within tolerance. The
@@ -997,8 +1015,8 @@ The scenarios forced no contract change to the values or conformance policy.
 One test-tooling finding was recorded: the wire snapshot and the behavioural
 step modules added 433 net test lines after EP-M2, pushing the code count above
 tolerance; the contract itself did not grow beyond the roadmap bullet. The full
-`make test` gate passed after the assessment repairs (`3498 passed, 11 skipped`
-in 690.93 seconds); focused speech suites pass 411 tests, and all lint,
+`make test` gate passed after the assessment repairs (`3500 passed, 11 skipped`
+in 688.35 seconds); focused speech suites pass 413 tests, and all lint,
 typecheck, format, Markdown, spelling, and Mermaid gates passed.
 `docs/users-guide.md` needed no change because this item adds internal
 contracts only and changes no user-visible behaviour.
@@ -2610,3 +2628,10 @@ modules. No dependency is added or changed.
   billing, and both adapters assert `inspect.iscoroutinefunction` for
   `synthesize` and `resume`. The recorded tolerance breach remains under
   `Outcomes & retrospective` for the maintainer's decision.
+- 2026-12-19 (third assessment repair): CodeRabbit's third assessment on
+  `8c7ae23d` reported JSON decoder recursion errors escaping without evidence
+  and a wall-clock read in the probe. The probe now maps JSON decoding
+  recursion failures to malformed-response failures with unknown billing, and
+  provenance timestamps come from an injected `Clock` read before and after the
+  provider call with regression tests for both paths. The recorded tolerance
+  breach remains under `Outcomes & retrospective` for the maintainer's decision.
