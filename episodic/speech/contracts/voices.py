@@ -71,8 +71,10 @@ class ReferenceAudioVoiceRef:
 
     def __post_init__(self) -> None:
         """Validate the clip reference and consent identifier."""
-        _validation.require_object_key(self.object_key, "object_key")
-        _validation.require_digest(self.content_hash, "content_hash")
+        _validation.require_content_address(
+            object_key=self.object_key,
+            content_hash=self.content_hash,
+        )
         _validation.require_token(self.consent_record_id, "consent_record_id")
 
 

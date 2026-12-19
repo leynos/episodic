@@ -13,6 +13,7 @@ from episodic.canonical.hashing import sha256_text
 from episodic.speech.contracts import (
     SpeechRequest,
     SpeechSubmission,
+    conformance,
     digests,
     speech_artefact_object_key,
     speech_render_key,
@@ -130,23 +131,27 @@ def test_submission_never_holds_or_renders_text() -> None:
     )
 
 
-def test_digest_functions_never_accept_a_request() -> None:
-    """Digest functions take a submission and never a SpeechRequest."""
+def test_digest_and_policy_functions_never_accept_a_request() -> None:
+    """Digest and policy functions take a submission, never a SpeechRequest."""
+    modules = (digests, conformance)
     functions = [
         member
-        for _name, member in inspect.getmembers(digests, inspect.isfunction)
-        if member.__module__ == digests.__name__
+        for module in modules
+        for _name, member in inspect.getmembers(module, inspect.isfunction)
+        if member.__module__ == module.__name__
     ]
 
-    assert functions, "Digest functions take a submission and never a SpeechRequest."
+    assert functions, (
+        "Digest and policy functions take a submission, never a SpeechRequest."
+    )
     for function in functions:
         signature = inspect.signature(function)
         for parameter in signature.parameters.values():
             assert parameter.annotation is not SpeechRequest, (
-                "Digest functions take a submission and never a SpeechRequest."
+                "Digest and policy functions take a submission, never a SpeechRequest."
             )
             assert "SpeechRequest" not in str(parameter.annotation), (
-                "Digest functions take a submission and never a SpeechRequest."
+                "Digest and policy functions take a submission, never a SpeechRequest."
             )
 
 

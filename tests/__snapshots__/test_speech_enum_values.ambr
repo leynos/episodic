@@ -1,0 +1,101 @@
+# serializer version: 1
+# name: test_enum_values_match_snapshot
+  dict({
+    'AudioCodec': dict({
+      'MP3': 'mp3',
+      'PCM_S16LE': 'pcm_s16le',
+    }),
+    'AudioContainer': dict({
+      'MP3': 'mp3',
+      'RAW': 'raw',
+      'WAV': 'wav',
+    }),
+    'FormatSubstitution': dict({
+      'ALLOWED': 'allowed',
+      'FORBIDDEN': 'forbidden',
+    }),
+    'SpeechBillingState': dict({
+      'BILLED': 'billed',
+      'NOT_BILLED': 'not_billed',
+      'UNKNOWN': 'unknown',
+    }),
+    'SpeechContractViolation': dict({
+      'ARTEFACT_KEY_MISMATCH': 'artefact_key_mismatch',
+      'ATTEMPT_MISMATCH': 'attempt_mismatch',
+      'FORMAT_SUBSTITUTION_FORBIDDEN': 'format_substitution_forbidden',
+      'IDEMPOTENCY_KEY_MISMATCH': 'idempotency_key_mismatch',
+      'PENDING_NOT_PERMITTED': 'pending_not_permitted',
+      'REQUEST_FINGERPRINT_MISMATCH': 'request_fingerprint_mismatch',
+      'RESUME_ROUTE_MISMATCH': 'resume_route_mismatch',
+      'SUBMISSION_MISMATCH': 'submission_mismatch',
+      'TEXT_NORMALIZATION_NOT_HONOURED': 'text_normalization_not_honoured',
+      'TRANSCRIPT_DRIFTED': 'transcript_drifted',
+      'VERBATIM_NOT_ASSURED': 'verbatim_not_assured',
+      'VERIFIED_TRANSCRIPT_MISSING': 'verified_transcript_missing',
+      'WORD_TIMINGS_MISSING': 'word_timings_missing',
+      'WORD_TIMINGS_OUT_OF_RANGE': 'word_timings_out_of_range',
+    }),
+    'SpeechDeviation': dict({
+      'EXECUTION_MODE_SUBSTITUTED': 'execution_mode_substituted',
+      'LANGUAGE_HINT_NOT_APPLIED': 'language_hint_not_applied',
+      'OUTPUT_FORMAT_SUBSTITUTED': 'output_format_substituted',
+      'RENDER_NOT_PINNED': 'render_not_pinned',
+      'TIMINGS_REFER_TO_NORMALIZED_TEXT': 'timings_refer_to_normalized_text',
+      'USAGE_ESTIMATED': 'usage_estimated',
+      'WORD_TIMINGS_UNAVAILABLE': 'word_timings_unavailable',
+    }),
+    'SpeechExecutionMode': dict({
+      'BLOCKING': 'blocking',
+      'QUEUED': 'queued',
+      'STREAMING': 'streaming',
+      'WEBHOOK_RESUMED': 'webhook_resumed',
+    }),
+    'SpeechFailureCategory': dict({
+      'CAPABILITY': 'capability',
+      'POST_RENDER': 'post_render',
+      'PROVIDER': 'provider',
+      'TRANSPORT': 'transport',
+    }),
+    'SpeechFailureReason': dict({
+      'AUTHENTICATION': 'authentication',
+      'CONTENT_REJECTED': 'content_rejected',
+      'JOB_EXPIRED': 'job_expired',
+      'MALFORMED_RESPONSE': 'malformed_response',
+      'QUOTA_EXHAUSTED': 'quota_exhausted',
+      'RATE_LIMITED': 'rate_limited',
+      'TIMEOUT': 'timeout',
+      'UNAVAILABLE': 'unavailable',
+      'UNSUPPORTED': 'unsupported',
+    }),
+    'SpeechWarningCode': dict({
+      'ACCENT_NOT_APPLIED': 'accent_not_applied',
+      'PROVIDER_ROUTE_SUBSTITUTED': 'provider_route_substituted',
+      'PROVIDER_TEXT_REPAIRED': 'provider_text_repaired',
+      'TIMINGS_ADJUSTED': 'timings_adjusted',
+    }),
+    'TextNormalizationPolicy': dict({
+      'AUTOMATIC': 'automatic',
+      'DISABLED': 'disabled',
+      'ENABLED': 'enabled',
+    }),
+    'TimingBasis': dict({
+      'NORMALIZED_TEXT': 'normalized_text',
+      'REQUEST_TEXT': 'request_text',
+    }),
+    'TimingRequirement': dict({
+      'NONE': 'none',
+      'PREFERRED': 'preferred',
+      'REQUIRED': 'required',
+    }),
+    'TranscriptVerification': dict({
+      'DRIFTED': 'drifted',
+      'MATCHED': 'matched',
+      'NOT_CHECKED': 'not_checked',
+    }),
+    'VerbatimRequirement': dict({
+      'BEST_EFFORT': 'best_effort',
+      'VERBATIM': 'verbatim',
+      'VERBATIM_VERIFIED': 'verbatim_verified',
+    }),
+  })
+# ---

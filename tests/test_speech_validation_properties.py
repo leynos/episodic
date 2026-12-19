@@ -1,20 +1,29 @@
 """Property tests for Unicode safety and the provider-text helpers."""
 
+import dataclasses as dc
 import pickle  # ruff: ignore[suspicious-pickle-import]
 import typing as typ
 
 import pytest
 from hypothesis import event, find, given, settings
 
+from episodic.cost.ports import UsageSource
 from episodic.cost.primitives import IdempotencyKey
 from episodic.speech.contracts import (
     LanguageHint,
     ManagedVoiceProfileRef,
     ProviderVoiceRef,
     ReferenceAudioVoiceRef,
+    SpeechUsage,
+    SpeechWarning,
+    SpeechWarningCode,
+    Transcript,
+    TranscriptVerification,
+    WordTiming,
     _validation,
     repair_provider_text,
 )
+from tests import speech_result_support as result_support
 from tests import speech_strategies as strategies
 from tests import speech_support as support
 
@@ -30,7 +39,7 @@ def _string_fields(value: object) -> cabc.Iterator[str]:
         case str():
             yield value
         case tuple():
-            for item in typ.cast("tuple[object, ...]", value):
+            for item in value:
                 yield from _string_fields(item)
         case _:
             fields = typ.cast(
@@ -78,6 +87,56 @@ _FIELD_BUILDERS: tuple[tuple[str, Builder], ...] = (
             object_key=raw,
             content_hash=support.TEI_CONTENT_HASH,
             consent_record_id="consent-1",
+        ),
+    ),
+    (
+        "transcript.text",
+        lambda raw: Transcript(
+            text=raw,
+            verification=TranscriptVerification.MATCHED,
+        ),
+    ),
+    (
+        "word_timing.text",
+        lambda raw: WordTiming(text=raw, start_ms=0, end_ms=1),
+    ),
+    (
+        "warning.detail",
+        lambda raw: SpeechWarning(
+            code=SpeechWarningCode.TIMINGS_ADJUSTED,
+            detail=raw,
+        ),
+    ),
+    (
+        "provenance.model_revision",
+        lambda raw: dc.replace(result_support.make_provenance(), model_revision=raw),
+    ),
+    (
+        "provenance.provider_request_id",
+        lambda raw: dc.replace(
+            result_support.make_provenance(),
+            provider_request_id=raw,
+        ),
+    ),
+    (
+        "pending.provider_job_id",
+        lambda raw: dc.replace(support.make_pending(), provider_job_id=raw),
+    ),
+    (
+        "route.model",
+        lambda raw: dc.replace(result_support.make_route(), model=raw),
+    ),
+    (
+        "failure.provider_request_id",
+        lambda raw: dc.replace(support.make_failure(), provider_request_id=raw),
+    ),
+    (
+        "usage.billable_name",
+        lambda raw: SpeechUsage(
+            billable=((raw, 1),),
+            observed=(),
+            source=UsageSource.PROVIDER,
+            is_complete=True,
         ),
     ),
 )

@@ -5,6 +5,7 @@ way. Error messages name the offending field and never echo the value, because
 the value may be script text or transcript text.
 """
 
+import datetime as dt
 import re
 import typing as typ
 import unicodedata
@@ -124,6 +125,28 @@ def is_idempotency_key(value: object) -> bool:
     )
 
 
+def require_bool(value: object, field: str) -> None:
+    """Require *value* to be a boolean, naming *field*."""
+    if not isinstance(value, bool):
+        _raise_invalid(field, "a boolean")
+
+
+def require_non_negative_int(value: object, field: str) -> None:
+    """Require *value* to be a non-negative integer, naming *field*."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        _raise_invalid(field, "a non-negative integer")
+    if value < 0:
+        _raise_invalid(field, "a non-negative integer")
+
+
+def require_timezone_aware(value: object, field: str) -> None:
+    """Require *value* to be a timezone-aware datetime, naming *field*."""
+    if not isinstance(value, dt.datetime):
+        _raise_invalid(field, "a timezone-aware datetime")
+    if value.tzinfo is None or value.utcoffset() is None:
+        _raise_invalid(field, "a timezone-aware datetime")
+
+
 def require_positive_int(value: object, field: str) -> None:
     """Require *value* to be a positive integer, naming *field*."""
     if not isinstance(value, int) or isinstance(value, bool):
@@ -139,15 +162,37 @@ def require_instance(value: object, expected: type, field: str) -> None:
         raise TypeError(msg)
 
 
+def require_optional_instance(value: object, expected: type, field: str) -> None:
+    """Require an instance when *value* is present, naming *field*."""
+    if value is not None:
+        require_instance(value, expected, field)
+
+
+def require_content_address(object_key: object, content_hash: object) -> None:
+    """Require an object key and its prefixed SHA-256 content digest."""
+    require_object_key(object_key, "object_key")
+    require_digest(content_hash, "content_hash")
+
+
+def require_provider_text(
+    value: object,
+    field: str,
+    *,
+    max_length: int,
+) -> None:
+    """Require provider-supplied script text within *max_length* code points."""
+    require_script_text(value, field, min_length=0, max_length=max_length)
+
+
 def require_label(value: object, field: str, *, max_length: int = 255) -> None:
     """Require *value* to be a label, naming *field*."""
     if not is_label(value, max_length=max_length):
         _raise_invalid(field, "a label without leading or trailing whitespace")
 
 
-def require_token(value: object, field: str) -> None:
+def require_token(value: object, field: str, *, max_length: int = 255) -> None:
     """Require *value* to be a token, naming *field*."""
-    if not is_token(value):
+    if not is_token(value, max_length=max_length):
         _raise_invalid(field, "a token without white space")
 
 
