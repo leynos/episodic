@@ -7,7 +7,9 @@ import httpx
 
 from episodic.runtime_providers import Clock, utc_now
 from episodic.speech.contracts import (
+    SpeechBillingState,
     SpeechOutcome,
+    SpeechPermanentError,
     SpeechRoute,
     speech_submission,
 )
@@ -16,8 +18,11 @@ from tests.steps.speech_probe_payload import probe_outbound_payload
 from tests.steps.speech_probe_support import (
     ProbeCall,
     ProbeTimestamps,
+    ProviderEvidence,
+    completion_clock_error,
     execute_probe_success,
     malformed_body_error,
+    provider_evidence,
     status_error,
     transport_error,
     unsupported_resume_error,
@@ -84,7 +89,11 @@ class ProbeSpeechAdapter:
         call = ProbeCall(submission=submission, route=self._route)
         submitted_at = self._clock()
         response = await self._post_or_raise(request, call)
-        completed_at = self._clock()
+        try:
+            completed_at = self._clock()
+        except Exception as exc:  # D22: wrap every post-provider failure.
+            evidence = self._response_evidence(response, call)
+            raise completion_clock_error(call, evidence) from exc
         data = self._decoded_response(response, call)
         timestamps = ProbeTimestamps(
             submitted_at=submitted_at,
@@ -109,6 +118,16 @@ class ProbeSpeechAdapter:
         if response.status_code != httpx.codes.OK:
             raise status_error(call, response.status_code)
         return response
+
+    def _response_evidence(
+        self, response: httpx.Response, call: ProbeCall
+    ) -> ProviderEvidence:
+        """Return provider evidence for *response*, or unknown when undecodable."""
+        try:
+            data = self._decoded_response(response, call)
+        except SpeechPermanentError:
+            return ProviderEvidence(declared_billing=SpeechBillingState.UNKNOWN)
+        return provider_evidence(data)
 
     def _decoded_response(
         self,

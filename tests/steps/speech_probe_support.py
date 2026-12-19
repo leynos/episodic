@@ -145,6 +145,18 @@ def malformed_body_error(call: ProbeCall) -> SpeechPermanentError:
     return SpeechPermanentError(_MALFORMED_BODY, failure=failure)
 
 
+def completion_clock_error(
+    call: ProbeCall, evidence: ProviderEvidence
+) -> SpeechPermanentError:
+    """Return the post-render failure for a completion clock error."""
+    failure = call.failure(
+        evidence,
+        SpeechFailureCategory.POST_RENDER,
+        SpeechFailureReason.MALFORMED_RESPONSE,
+    )
+    return SpeechPermanentError(_POST_RENDER, failure=failure)
+
+
 def unsupported_resume_error(call: ProbeCall) -> SpeechPermanentError:
     """Return the error for a resumed render the probe cannot fetch."""
     failure = call.failure(
