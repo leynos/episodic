@@ -2149,7 +2149,8 @@ default rendered format is unchanged. `make check-fmt`, `make typecheck` and
 `tests/steps/test_http_service_scaffold_steps.py::test_granian_serves_health_endpoints`
 under shared-host load; that test passed alone in 8.09s on an immediate
 re-run, confirming the failure was contention rather than the dependency
-upgrade.
+upgrade. The hosted `lint-test` job for this commit also passed (run
+50401933826), including its full-suite `Generate coverage` step.
 
 EP-M3b, 2026-12-19: the port now attaches ambient fields and renders them.
 `episodic/logging.py` adds keyword-only `context_fields` to
@@ -2220,7 +2221,8 @@ composition-root tests cannot leak it into later cases. Real-output logging
 tests now flush handlers instead of calling `reset_manager()`, which would
 strand logger handles imported by other modules, and
 `tests/test_runtime_metrics_wiring.py` asserts the provider forwarded by the
-API composition root.
+API composition root. Full `make test` at this commit: 3194 passed, 11 skipped,
+95 snapshots passed in 503.04s.
 
 EP-M4, 2026-12-19: the seam now re-exports `correlation_id_var`,
 `setup_correlation_id_in_worker`, and `clear_correlation_id_in_worker` from
@@ -2240,7 +2242,8 @@ identifier; eager mode records zero `before_task_publish` calls; worker-side
 setup/cleanup restores the ambient value; and the prefork sequence yields
 `["TASK-A", None, "TASK-C"]`, while suppressing `task_postrun` yields the
 expected stale `TASK-A`. `make check-fmt`, `make typecheck`, `make lint` and
-the full `make test` gates are run at the commit boundary.
+the full `make test` gates are run at the commit boundary. Full `make test` at
+this commit: 3214 passed, 11 skipped, 95 snapshots passed in 691.93s.
 
 EP-M5, 2026-12-19: `falcon-correlate#337` was re-checked and is still open, so
 `episodic.request_correlation_http` keeps the local `correlate_client` helper.
@@ -2259,7 +2262,8 @@ with and without an active identifier, custom headers, retrofitted injected
 clients including caller-set headers, config validation, and response
 normalization; the focused adapter/configuration/runtime run passed 116 tests
 with 4 snapshots. `make check-fmt`, `make typecheck`, `make lint`,
-`make markdownlint` and `make nixie` pass.
+`make markdownlint` and `make nixie` pass. Full `make test` at this commit:
+3228 passed, 11 skipped, 95 snapshots passed in 513.76s.
 
 EP-M6a, 2026-12-19: `tests/features/request_correlation.feature` carries the
 five header-contract scenarios from the plan verbatim, and
@@ -2323,6 +2327,33 @@ Gate evidence: `make fmt`, `make check-fmt`, `make typecheck`, `make lint`
 zero; the full `make test` gate reported 3268 passed and 11 skipped
 (environment-gated PostgreSQL and Docker smoke checks) in 662.21 s, with 95
 snapshots passed.
+
+**Milestone gate evidence (C6).** Each commit recorded below has a full-suite
+gate result. Where a local `make test` result was not recorded at the time, the
+hosted `lint-test` job for that commit passed the same full coverage suite
+alongside formatting, Markdown lint, repository lint, spelling, dead-code,
+duplication, and typecheck steps:
+
+| Milestone         | Commit     | Full-gate result                                                                                               |
+| ----------------- | ---------- | -------------------------------------------------------------------------------------------------------------- |
+| EP-M0             | `83cf1626` | Local full gates: 3088 passed, 11 skipped.                                                                     |
+| EP-M1             | `416b0c80` | Hosted `lint-test` run 50204253038 passed (full coverage suite).                                               |
+| EP-M2             | `e168dfcb` | Hosted `lint-test` run 50396799870 passed (full coverage suite).                                               |
+| EP-M3a            | `e506acbd` | Hosted `lint-test` run 50401933826 passed (full coverage suite).                                               |
+| EP-M3b            | `d3618c78` | Local `make test`: 3194 passed, 11 skipped, 95 snapshots, 503.04 s.                                            |
+| EP-M4             | `fc0cb864` | Local `make test`: 3214 passed, 11 skipped, 95 snapshots, 691.93 s (retry after shared-host timeout).          |
+| EP-M5             | `3680214f` | Local `make test`: 3228 passed, 11 skipped, 95 snapshots, 513.76 s.                                            |
+| EP-M6a            | `73245b6e` | Hosted `lint-test` run 50433870279 passed (full coverage suite).                                               |
+| EP-M6b            | `e1324635` | Hosted `lint-test` run 50435512177 passed (full coverage suite).                                               |
+| EP-M7             | `8cb4f39d` | Local `make test`: 3238 passed, 11 skipped, 95 snapshots, 704.94 s; hosted `lint-test` run 50492737221 passed. |
+| Assessment repair | `82527d41` | Local `make test`: 3265 passed, 11 skipped, 95 snapshots, 519.68 s; hosted `lint-test` run 50508311214 passed. |
+| Follow-up repair  | `f022be91` | Local `make test`: 3268 passed, 11 skipped, 95 snapshots, 662.21 s; hosted `lint-test` run 50511293981 passed. |
+
+The EP-M4 first full run timed out on
+`tests/test_runtime_object_store_wiring.py::test_create_app_from_env_wires_object_store_for_uploads`
+under shared-host load; the test passed alone in 3.63 s and the recorded full
+retry passed. The EP-M3a local timeout and isolated rerun are recorded above,
+with the hosted full-suite run supplying the independent milestone result.
 
 ## Interfaces and dependencies
 
