@@ -374,22 +374,21 @@ def start_vidaimock(launch: VidaiMockLaunch) -> VidaiMockServer:
 def start_vidaimock_process(
     context: VidaiMockProcessContext,
     config_dir: Path,
-    port: int | None = None,
     *,
     label: str = "the behavioural test",
+    latency_ms: int | None = None,
 ) -> None:
     """Start Vidai Mock and record its child, base URL, and stderr on *context*.
 
-    ``port`` is accepted for callers that already selected one. Port selection
-    belongs to the harness so a bind race can retry, so a supplied value is a
-    starting hint only and is not honoured as a fixed binding.
+    Port selection belongs to the harness so a bind race can retry. ``latency_ms``
+    forwards an artificial provider response delay for timing scenarios.
     """
-    del port  # The harness owns port selection so it can retry a bind race.
     server = start_vidaimock(
         VidaiMockLaunch(
             executable=resolve_vidaimock_executable(),
             config_dir=config_dir,
             label=label,
+            latency_ms=latency_ms,
         )
     )
     context.process = server.process

@@ -54,12 +54,14 @@ from episodic.generation.launcher_claim import (
     GenerationRunClaimer,
 )
 from episodic.generation.launcher_deadline import (
-    GenerationExecutionTimeoutError,
     LeaseSettings,
     run_within_lease,
 )
 from episodic.generation.launcher_failure import GenerationRunFailurePersistence
-from episodic.generation.launcher_observations import record_run_observations
+from episodic.generation.launcher_observations import (
+    record_run_observations,
+    record_timeout_cause,
+)
 from episodic.generation.launcher_persistence import GenerationRunPersistence
 from episodic.generation.launcher_runtime_views import (
     _LauncherClaimerRuntime,
@@ -93,7 +95,6 @@ from episodic.generation.launcher_support import (
     classify_failure,
     source_from_document,
 )
-from episodic.llm.ports import LLMDeadlineExceededError
 from episodic.observability import (
     MonotonicClockPort,
     NoopTracer,
@@ -113,6 +114,7 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import (
         DraftScriptGenerator,
+        DraftScriptResult,
         DraftScriptSource,
     )
 
@@ -120,8 +122,6 @@ __all__ = [
     "GenerationRunLauncher",
     "InProcessGenerationRunLauncher",
 ]
-
-_METRIC_EXECUTION_TIMEOUTS = "generation_run_execution_timeouts_total"
 
 
 class GenerationRunLauncher(typ.Protocol):
@@ -331,12 +331,21 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             # write rather than a tokenless duplicate.
             if session.token is not None:
                 claim.adopt(session.token)
-            await self._scheduler.record_cancellation_owned(run_id, claim)
+            await self._scheduler.record_cancellation_owned(
+                run_id,
+                claim,
+                draft=session.billable_draft,
+            )
             raise
         except Exception as exc:  # ruff: ignore[blind-except]  # Task boundary must persist unexpected failures.
-            self._record_timeout_cause(exc)
+            record_timeout_cause(self.metrics, exc)
             failure = classify_failure(exc)
-            result = await failures.record_failure(run_id, failure, claim=claim)
+            result = await failures.record_failure(
+                run_id,
+                failure,
+                claim=claim,
+                draft=session.billable_draft,
+            )
             if not result.written:
                 return ExecutionOutcome(outcome="not_claimed")
             return ExecutionOutcome(
@@ -357,19 +366,6 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             # sink out of the step port.
             record_run_observations(self.metrics, session.observations)
 
-    def _record_timeout_cause(self, exc: BaseException) -> None:
-        """Record the execution-timeout metric when *exc* names a timeout cause."""
-        if isinstance(exc, GenerationExecutionTimeoutError):
-            self.metrics.increment_counter(
-                _METRIC_EXECUTION_TIMEOUTS,
-                labels={"cause": "deadline"},
-            )
-        elif isinstance(exc, LLMDeadlineExceededError):
-            self.metrics.increment_counter(
-                _METRIC_EXECUTION_TIMEOUTS,
-                labels={"cause": "provider_start_refused"},
-            )
-
     async def _read_quality_mode(self, run_id: uuid.UUID) -> QualityMode | None:
         """Read a run's requested quality mode before the graph forks on it."""
         async with self.uow_factory() as uow:
@@ -380,6 +376,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         self,
         run_id: uuid.UUID,
         claim: RunClaim,
+        draft: DraftScriptResult | None = None,
     ) -> ClaimToken | None:
         """Record cancellation and report the authority the write used."""
         _claimer, _persistence, failures = self._components
@@ -390,6 +387,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 category="launcher.shutdown",
             ),
             claim=claim,
+            draft=draft,
         )
         return result.token if result.written else None
 

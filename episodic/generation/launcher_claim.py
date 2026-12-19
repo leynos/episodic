@@ -16,7 +16,7 @@ import typing as typ
 
 from episodic.canonical.generation_claim import ExecutionClaim
 from episodic.canonical.reference_documents import resolve_bindings
-from episodic.generation.launcher_claim_context import ClaimerContext
+from episodic.generation.launcher_claim_context import ClaimerContext, ClaimerRuntime
 from episodic.generation.launcher_claim_defaults import (
     DEFAULT_LEASE_SECONDS as DEFAULT_LEASE_SECONDS,
 )
@@ -31,9 +31,7 @@ from episodic.generation.launcher_support import (
     ClaimedRun,
     ClaimedRunResult,
     ClaimToken,
-    Clock,
     GenerationSourceLimitError,
-    GenerationSourceLimits,
     RunClaim,
     draft_request,
     project_presenter_profiles,
@@ -42,74 +40,18 @@ from episodic.generation.launcher_support import (
 from episodic.logging import get_logger, log_info
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
     import uuid
 
     from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import (
-        DraftScriptGenerator,
         DraftScriptResult,
     )
-    from episodic.generation.launcher_deadline import LeaseSettings
-    from episodic.observability import MonotonicClockPort, ValueMetricsPort
-from episodic.generation.launcher_support import (
-    DraftIdFactoryFactory,
-    GenerationSourceLoader,
-)
 
 _METRIC_DRAFT_LATENCY = "generation_run_draft_latency_ms"
 _METRIC_RECONCILE_TIMEOUT = "generation_run_claim_reconcile_timeouts_total"
 
 logger = get_logger(__name__)
-
-
-class ClaimerRuntime(typ.Protocol):
-    """Live claim-stage collaborators consulted at their use sites.
-
-    Properties rather than values keep the component's reads aligned with the
-    pre-split launcher, which read each field when it reached that stage.
-    """
-
-    @property
-    def uow_factory(self) -> cabc.Callable[[], CanonicalUnitOfWork]:
-        """Factory for the detached units of work used by claim and hydration."""
-
-    @property
-    def draft_generator(self) -> DraftScriptGenerator:
-        """Generator invoked with the hydrated draft request."""
-
-    @property
-    def source_loader(self) -> GenerationSourceLoader:
-        """Loader that bounds and hydrates canonical source documents."""
-
-    @property
-    def clock(self) -> Clock:
-        """Clock for claim timestamps, events, and draft requests."""
-
-    @property
-    def source_limits(self) -> GenerationSourceLimits:
-        """Count and byte bounds applied to the source bundle."""
-
-    @property
-    def metrics(self) -> ValueMetricsPort:
-        """Sink for QA-bypass and draft-latency metrics."""
-
-    @property
-    def monotonic_clock(self) -> MonotonicClockPort:
-        """Clock used to measure draft-generation latency."""
-
-    @property
-    def draft_id_factory_factory(self) -> DraftIdFactoryFactory:
-        """Factory for the per-request TEI identifier generator."""
-
-    @property
-    def lease(self) -> LeaseSettings:
-        """Lease settings used for the started run's claim."""
-
-    @property
-    def reconcile_timeout_seconds(self) -> float:
-        """Maximum time a cancelled claim waits for reconciliation."""
 
 
 @dc.dataclass(slots=True)

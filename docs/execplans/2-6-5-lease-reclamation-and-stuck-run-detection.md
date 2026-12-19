@@ -279,7 +279,9 @@ documents). Each is coherent on its own.
 - [x] (2026-12-18) Plan approved by the user.
 - [x] (2026-12-18) `EP-M0` feasibility probes: all five hold; transcripts under
   `Artefacts and notes`.
-- [ ] `EP-M1` a lease bounds the work it covers, and costs survive failure.
+- [x] (2026-12-19) `EP-M1` a lease bounds the work it covers, and costs survive
+  failure. Delivered in three commits: outer deadline, provider start refusal,
+  and draft cost retention with scenarios 3 to 5.
 - [ ] `EP-M2` reclamation is safe to run unattended.
 - [ ] `EP-M3` one command sweeps, reports, and remedies.
 - [ ] `EP-M4` findings and a heartbeat reach an alert provider.
@@ -359,6 +361,36 @@ documents). Each is coherent on its own.
 - Observation: 4.4.1 budgeted 65 files and 3,500 lines and merged at roughly
   120 files and 13,000 net lines. Impact: budgets here are set per milestone
   with the measured test-to-production ratio.
+- Observation: under D13, a slow provider answer is never in flight at the
+  deadline. Evidence: the adapter refuses an attempt whose timeout exceeds the
+  remaining execution time, and the evaluator node refuses an evaluator whose
+  timeout does not fit; both raise `LLMDeadlineExceededError`, classified as
+  `launcher.execution_timeout`. Impact: scenario 3 exercises the pre-attempt
+  refusal against a real slow Vidai Mock response, and scenario 5's evaluator
+  never returning is realized by a blocking test evaluator whose timeout
+  exceeds the remaining deadline at admission. Scenario 4 uses a real
+  four-second Vidai Mock latency with a forced first-request HTTP 500; the
+  second attempt is refused after the first answer, so exactly one request
+  reaches the provider. The outer `asyncio.timeout` backstop stays covered by
+  `tests/test_generation_run_deadline.py`.
+- Observation: scenario 3's final step reads the recovery report, which does
+  not exist until `EP-M3`. Evidence: the step skips with a message naming
+  `EP-M3`; the earlier assertions in the scenario still run and fail the test
+  if broken. Impact: `EP-M3` replaces the skip with the report assertion as the
+  plan's BDD note requires.
+- Observation: Vidai Mock `--latency` applies to forced error responses too.
+- Observation: the 400-line module limit forced small extraction refactors in
+  `EP-M1`. Evidence: `LeaseSettings` environment parsing moved to
+  `episodic/api/runtime_config_lease.py`, `OpenAICompatibleLLMConfig` to
+  `episodic/llm/openai_api/config.py`, `ClaimerRuntime` to
+  `episodic/generation/launcher_claim_context.py`, timeout-cause metric
+  recording to `episodic/generation/launcher_observations.py`, and the live
+  provider deadline tests to `tests/test_openai_adapter_deadline_live.py`.
+  Impact: behaviour is unchanged; the import paths used by callers stay
+  available through their existing modules. Evidence: probing 0.5.0,
+  `X-Mock-Status: 500` with `--latency 1500` answered after about 1.57 seconds.
+  Impact: scenario 4's failed first attempt consumes its configured latency
+  before the retry is refused.
 
 ## Decision log
 
@@ -477,7 +509,8 @@ documents). Each is coherent on its own.
   closes. That exists today at every timeout; this plan adds no new instance of
   it, counts it, and says so. The same rule applies to evaluators: one starts
   only if its timeout fits. Date/Author: 2026-12-18, planning agent, on the
-  user's review.
+  user's review. Addendum 2026-12-19: implemented in `EP-M1`; the behavioural
+  scenarios realize the refusal paths described under `Surprises`.
 - D14. Decision: record a draft's cost in the transaction that ends its run,
   on every path. Rationale: the ledger is written today only on success and on
   escalation. A session will remember the draft from the moment its usage is
@@ -1617,7 +1650,8 @@ the marker is removed) and passes after it:
 uv run pytest tests/test_generation_run_deadline.py \
   tests/test_runtime_config_lease.py \
   tests/test_openai_adapter_deadline.py \
-  tests/test_generation_run_failure_costs.py                        # EP-M1
+  tests/test_generation_run_failure_costs.py \
+  tests/steps/test_generation_run_recovery_steps.py                # EP-M1
 uv run pytest \
   tests/canonical_storage/test_generation_run_recovery_sequences.py # EP-M2
 uv run pytest tests/test_generation_run_liveness.py \

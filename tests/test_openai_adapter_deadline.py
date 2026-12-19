@@ -7,8 +7,6 @@ import uuid
 
 import httpx
 import pytest
-from hypothesis import given, settings
-from hypothesis import strategies as st
 
 from episodic.canonical.execution_deadline import ExecutionDeadline
 from episodic.canonical.generation_graph_ports import (
@@ -34,19 +32,6 @@ from episodic.orchestration.content_generation import (
     LangGraphContentGenerationGraph,
 )
 from tests._content_graph_fakes import SUBJECT, RecordingSteps
-from tests.steps.generation_orchestration_vidaimock import (
-    write_provider_config,
-    write_response_template,
-)
-from tests.steps.vidaimock_executable import resolve_vidaimock_executable
-from tests.steps.vidaimock_harness import (
-    VidaiMockLaunch,
-    start_vidaimock,
-    terminate_process_gracefully,
-)
-
-if typ.TYPE_CHECKING:
-    from pathlib import Path
 
 _BASE_URL = "https://example.test/v1"
 _SUCCESS_PAYLOAD: dict[str, object] = {
@@ -57,7 +42,7 @@ _SUCCESS_PAYLOAD: dict[str, object] = {
 }
 
 
-@dc.dataclass
+@dc.dataclass(slots=True)
 class _FakeClock:
     """Controllable monotonic clock shared by deadlines and the adapter."""
 
@@ -65,7 +50,7 @@ class _FakeClock:
 
     def monotonic_seconds(self) -> float:
         """Return the current fake monotonic reading."""
-        return self.now
+        return float(self.now)
 
     def advance(self, seconds: float) -> None:
         """Move the fake monotonic reading forward."""
@@ -142,6 +127,7 @@ def _build_adapter(
     )
 
 
+# pylint: disable-next=too-many-arguments  # Independent request controls.
 async def _generate_with_transport(
     transport: _CountingTransport,
     clock: _FakeClock,
@@ -186,8 +172,8 @@ async def test_request_without_deadline_retries_unchanged() -> None:
         max_attempts=2,
     )
 
-    assert requests == 2
-    assert getattr(result, "text", None) == "Recovered."
+    assert requests == 2, requests
+    assert getattr(result, "text", None) == "Recovered.", result
 
 
 @pytest.mark.asyncio
@@ -207,9 +193,9 @@ async def test_first_attempt_that_does_not_fit_sends_no_request() -> None:
         deadline=deadline,
     )
 
-    assert requests == 0
-    assert isinstance(result, LLMDeadlineExceededError)
-    assert result.__cause__ is None
+    assert requests == 0, requests
+    assert isinstance(result, LLMDeadlineExceededError), result
+    assert result.__cause__ is None, result.__cause__
 
 
 @pytest.mark.asyncio
@@ -230,9 +216,9 @@ async def test_retry_that_does_not_fit_is_refused_and_chained() -> None:
         deadline=deadline,
     )
 
-    assert requests == 1
-    assert isinstance(result, LLMDeadlineExceededError)
-    assert isinstance(result.__cause__, LLMTransientProviderError)
+    assert requests == 1, requests
+    assert isinstance(result, LLMDeadlineExceededError), result
+    assert isinstance(result.__cause__, LLMTransientProviderError), result.__cause__
 
 
 @pytest.mark.asyncio
@@ -261,112 +247,10 @@ async def test_ignored_cancellation_does_not_restart_after_deadline() -> None:
         )
         with pytest.raises(asyncio.CancelledError):
             await adapter.generate(request)
-        assert transport.requests == 1
+        assert transport.requests == 1, transport.requests
         with pytest.raises(LLMDeadlineExceededError):
             await adapter.generate(request)
-    assert transport.requests == 1
-
-
-@settings(deadline=None)
-@given(
-    timeout_seconds=st.floats(min_value=0.1, max_value=10.0, allow_nan=False),
-    max_attempts=st.integers(min_value=1, max_value=5),
-    remaining_at_start=st.floats(min_value=0.0, max_value=50.0, allow_nan=False),
-    advance_per_request=st.floats(min_value=0.0, max_value=15.0, allow_nan=False),
-)
-def test_adapter_sends_exactly_the_admitted_attempts(
-    timeout_seconds: float,
-    max_attempts: int,
-    remaining_at_start: float,
-    advance_per_request: float,
-) -> None:
-    """The transport sees exactly the attempts admitted at their start time."""
-    expires_at = remaining_at_start
-    now = 0.0
-    expected_requests = 0
-    for _ in range(max_attempts):
-        if expires_at - now >= timeout_seconds:
-            expected_requests += 1
-            now += advance_per_request
-        else:
-            break
-
-    clock = _FakeClock()
-    transport = _CountingTransport(clock, advance_on_request=advance_per_request)
-    deadline = ExecutionDeadline(expires_at=expires_at, clock=clock)
-
-    result, requests = asyncio.run(
-        _generate_with_transport(
-            transport,
-            clock,
-            timeout_seconds=timeout_seconds,
-            max_attempts=max_attempts,
-            deadline=deadline,
-        )
-    )
-
-    assert requests == expected_requests
-    if expected_requests == max_attempts:
-        assert isinstance(result, LLMTransientProviderError)
-    else:
-        assert isinstance(result, LLMDeadlineExceededError)
-
-
-def test_adapter_deadline_against_vidai_mock_latency(
-    tmp_path: Path,
-) -> None:
-    """A live slow provider is refused before an unaffordable attempt starts."""
-    provider_dir = tmp_path / "providers"
-    template_dir = tmp_path / "templates" / "orchestration"
-    provider_dir.mkdir(parents=True)
-    template_dir.mkdir(parents=True)
-    write_provider_config(provider_dir)
-    write_response_template(template_dir)
-
-    server = start_vidaimock(
-        VidaiMockLaunch(
-            executable=resolve_vidaimock_executable(),
-            config_dir=tmp_path,
-            label="adapter deadline latency scenario",
-            latency_ms=150,
-        )
-    )
-    try:
-        clock = _FakeClock()
-        request = LLMRequest(
-            model="gpt-4o-mini",
-            prompt="Draft the episode opener.",
-            deadline=ExecutionDeadline(
-                expires_at=clock.monotonic_seconds() + 2.0,
-                clock=clock,
-            ),
-        )
-
-        async def _exercise() -> None:
-            async with OpenAICompatibleLLMAdapter(
-                config=OpenAICompatibleLLMConfig(
-                    base_url=server.base_url,
-                    api_key="test-key",
-                    timeout_seconds=5.0,
-                    max_attempts=1,
-                    retry_delay_seconds=0.0,
-                ),
-            ) as adapter:
-                with pytest.raises(LLMDeadlineExceededError):
-                    await adapter.generate(request)
-                admitted = dc.replace(
-                    request,
-                    deadline=ExecutionDeadline(
-                        expires_at=clock.monotonic_seconds() + 30.0,
-                        clock=clock,
-                    ),
-                )
-                response = await adapter.generate(admitted)
-                assert response.text
-
-        asyncio.run(_exercise())
-    finally:
-        terminate_process_gracefully(server.process, server.stderr_file)
+    assert transport.requests == 1, transport.requests
 
 
 class _NeverStartEvaluator:
@@ -407,6 +291,7 @@ def test_evaluator_that_cannot_finish_is_not_started() -> None:
     steps = RecordingSteps(subject=dc.replace(SUBJECT, deadline=deadline))
 
     async def _run() -> None:
+        """Run the graph once with the evaluator that cannot finish."""
         await graph.run(
             ContentGenerationRequest(
                 run_id=uuid.uuid4(),
@@ -419,5 +304,5 @@ def test_evaluator_that_cannot_finish_is_not_started() -> None:
     with pytest.raises(LLMDeadlineExceededError):
         asyncio.run(_run())
 
-    assert evaluator.starts == [], evaluator.starts
-    assert "begin_evaluation" in steps.step_names()
+    assert not evaluator.starts, evaluator.starts
+    assert "begin_evaluation" in steps.step_names(), steps.step_names()

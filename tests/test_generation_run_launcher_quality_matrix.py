@@ -190,7 +190,7 @@ _MATRIX: dict[str, _Cell] = {
         expected_terminal="run.failed",
         expected_qa=QaStatus.PENDING,
         expected_category="launcher.shutdown",
-        expects_costs=False,
+        expects_costs=True,
         expected_draft_errors=1,
         expected_evaluator_errors=0,
     ),

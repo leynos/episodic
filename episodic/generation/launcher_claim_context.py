@@ -1,9 +1,9 @@
-"""Value-backed claimer runtime for direct construction and tests.
+"""Runtime views a generation-run claimer consumes.
 
-The live runtime view in :mod:`episodic.generation.launcher_claim` reads each
-collaborator from its host at use time. This module provides the frozen,
-value-backed alternative a test or a direct caller can construct without a
-launcher.
+:class:`ClaimerRuntime` is the live structural view the launcher satisfies,
+reading each collaborator from its host at use time. :class:`ClaimerContext`
+is the frozen, value-backed alternative a test or a direct caller can construct
+without a launcher.
 """
 
 import dataclasses as dc
@@ -35,6 +35,54 @@ from episodic.generation.launcher_support import (
     DraftIdFactoryFactory,
     GenerationSourceLoader,
 )
+
+
+class ClaimerRuntime(typ.Protocol):
+    """Live claim-stage collaborators consulted at their use sites.
+
+    Properties rather than values keep the component's reads aligned with the
+    pre-split launcher, which read each field when it reached that stage.
+    """
+
+    @property
+    def uow_factory(self) -> cabc.Callable[[], CanonicalUnitOfWork]:
+        """Factory for the detached units of work used by claim and hydration."""
+
+    @property
+    def draft_generator(self) -> DraftScriptGenerator:
+        """Generator invoked with the hydrated draft request."""
+
+    @property
+    def source_loader(self) -> GenerationSourceLoader:
+        """Loader that bounds and hydrates canonical source documents."""
+
+    @property
+    def clock(self) -> Clock:
+        """Clock for claim timestamps, events, and draft requests."""
+
+    @property
+    def source_limits(self) -> GenerationSourceLimits:
+        """Count and byte bounds applied to the source bundle."""
+
+    @property
+    def metrics(self) -> ValueMetricsPort:
+        """Sink for QA-bypass and draft-latency metrics."""
+
+    @property
+    def monotonic_clock(self) -> MonotonicClockPort:
+        """Clock used to measure draft-generation latency."""
+
+    @property
+    def draft_id_factory_factory(self) -> DraftIdFactoryFactory:
+        """Factory for the per-request TEI identifier generator."""
+
+    @property
+    def lease(self) -> LeaseSettings:
+        """Lease settings used for the started run's claim."""
+
+    @property
+    def reconcile_timeout_seconds(self) -> float:
+        """Maximum time a cancelled claim waits for reconciliation."""
 
 
 @dc.dataclass(frozen=True, slots=True)

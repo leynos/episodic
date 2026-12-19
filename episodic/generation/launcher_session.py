@@ -144,7 +144,11 @@ class _LauncherRunSession:
         Authority this session adopted from the claim, set by
         :meth:`initialize`. The session never writes the caller's claim.
     draft : DraftScriptResult | None
-        Generated draft, set by :meth:`generate_draft`.
+        Generated draft, set by :meth:`generate_draft` after TEI validation.
+    billable_draft : DraftScriptResult | None
+        Draft whose provider call is billable, set as soon as the
+        ``draft.generated`` event has committed and before TEI validation, so
+        every later terminal path can record its cost.
     deadline : ExecutionDeadline | None
         Execution deadline enforced by the deadline scope and carried on
         provider and evaluator requests.
@@ -159,6 +163,7 @@ class _LauncherRunSession:
     claim: RunClaim
     claimed: ClaimedRun | None = None
     draft: DraftScriptResult | None = None
+    billable_draft: DraftScriptResult | None = None
     token: ClaimToken | None = None
     deadline: ExecutionDeadline | None = None
     observations: list[RunObservation] = dc.field(default_factory=list)
@@ -195,6 +200,9 @@ class _LauncherRunSession:
         claimed = self._require_claimed()
         result = await self.claimer.generate(claimed, deadline=self.deadline)
         await self.persistence.record_draft_generated(claimed.run.id, result)
+        # The provider call is billable from this committed event onward,
+        # whatever ends the run before it can succeed.
+        self.billable_draft = result
         try:
             parse_tei_header(result.tei_xml)
         except (TypeError, ValueError) as exc:

@@ -13,6 +13,7 @@ import os
 import pathlib
 import typing as typ
 
+from episodic.api.runtime_config_lease import lease_settings_from_environment
 from episodic.generation import GenerationSourceLimits
 from episodic.generation.launcher_deadline import LeaseSettings
 from episodic.logging import get_logger, log_info, log_warning
@@ -25,8 +26,6 @@ _DEFAULT_LLM_TIMEOUT_SECONDS = 30.0
 # Matches ``OpenAICompatibleLLMConfig.max_attempts``; runtime wiring leaves the
 # adapter at its default, so the full retry schedule is that many timeouts.
 _DEFAULT_PROVIDER_MAX_ATTEMPTS = 3
-_DEFAULT_GENERATION_RUN_LEASE_SECONDS = 900.0
-_DEFAULT_GENERATION_RUN_LEASE_MARGIN_SECONDS = 60.0
 _DEFAULT_GENERATION_MAX_OUTPUT_TOKENS = 4_096
 _DEFAULT_GENERATION_MAX_RESPONSE_BYTES = 1_048_576
 _REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -289,50 +288,12 @@ def _llm_timeout_seconds(environment: cabc.Mapping[str, str]) -> float:
     return value
 
 
-def _optional_positive_float(
-    environment: cabc.Mapping[str, str],
-    name: str,
-    default: float,
-) -> float:
-    """Return an optional positive finite number setting or its default."""
-    raw = environment.get(name)
-    if raw is None:
-        return default
-    stripped = raw.strip()
-    if not stripped:
-        return default
-    try:
-        value = float(stripped)
-    except ValueError as exc:
-        msg = f"{name} must be a positive number."
-        raise RuntimeConfigurationError(msg) from exc
-    if not math.isfinite(value) or value <= 0:
-        msg = f"{name} must be a positive number."
-        raise RuntimeConfigurationError(msg)
-    return value
-
-
 def _generation_run_lease(environment: cabc.Mapping[str, str]) -> LeaseSettings:
     """Read and validate the generation-run lease settings."""
     try:
-        return LeaseSettings(
-            lease_seconds=_optional_positive_float(
-                environment,
-                "GENERATION_RUN_LEASE_SECONDS",
-                _DEFAULT_GENERATION_RUN_LEASE_SECONDS,
-            ),
-            margin_seconds=_optional_positive_float(
-                environment,
-                "GENERATION_RUN_LEASE_MARGIN_SECONDS",
-                _DEFAULT_GENERATION_RUN_LEASE_MARGIN_SECONDS,
-            ),
-        )
+        return lease_settings_from_environment(environment)
     except ValueError as exc:
-        msg = (
-            "GENERATION_RUN_LEASE_SECONDS and GENERATION_RUN_LEASE_MARGIN_SECONDS "
-            f"must define a positive execution window: {exc}"
-        )
-        raise RuntimeConfigurationError(msg) from exc
+        raise RuntimeConfigurationError(str(exc)) from exc
 
 
 def _validate_lease_admits_provider(

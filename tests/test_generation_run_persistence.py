@@ -49,6 +49,8 @@ async def test_record_draft_generated_writes_event_with_clock() -> None:
     run_id, kind, payload, occurred_at = uow.generation_runs.events[0]
     assert (run_id, kind, occurred_at) == (RUN_ID, "draft.generated", NOW), payload
     assert payload["model"] == "gpt-4o-mini", payload
+    assert payload["provider_name"] == "openai", payload
+    assert payload["provider_operation"] == "chat_completions", payload
     assert payload["provider_response_id"] == "resp-draft-1", payload
     assert payload["finish_reason"] == "stop", payload
     assert payload["content_hash"] == result().content_hash, payload
