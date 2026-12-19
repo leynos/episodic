@@ -58,16 +58,11 @@ async def test_launched_run_inherits_active_request_identifier() -> None:
     """A run launched under an active identifier observes it after reset."""
     executor = _IdentifierRecordingExecutor()
     scheduler = _scheduler(executor)
-    token = correlation_id_var.set("REQUEST-ACTIVE")
-    try:
+    with correlation_id_var.set("REQUEST-ACTIVE"):
         await scheduler.launch(uuid.uuid7())
-        correlation_id_var.reset(token)
-        assert current_request_correlation_id() is None, (
-            "the launching coroutine must have left the identifier scope"
-        )
-    except BaseException:
-        correlation_id_var.reset(token)
-        raise
+    assert current_request_correlation_id() is None, (
+        "the launching coroutine must have left the identifier scope"
+    )
     await scheduler.drain()
 
     assert executor.observed == ["REQUEST-ACTIVE"], executor.observed

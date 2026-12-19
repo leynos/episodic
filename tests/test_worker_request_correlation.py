@@ -255,27 +255,30 @@ def test_create_celery_app_allows_non_rpc_backends(
     assert not warnings, f"non-RPC backend emitted warnings: {warnings!r}"
 
 
-def test_create_celery_app_configures_celery_correlation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The runtime factory calls the seam's Celery configuration once."""
+def test_create_celery_app_publishes_active_identifier() -> None:
+    """The runtime factory publishes the active identifier on the wire."""
     runtime_module = importlib.import_module("episodic.worker.runtime")
-    configured: list[object] = []
-
-    def spy(app: object) -> object:
-        """Record the application passed to the seam."""
-        configured.append(app)
-        return app
-
-    monkeypatch.setattr(runtime_module, "configure_celery_correlation", spy)
     config = runtime_module.WorkerRuntimeConfig(
         broker_url="amqp://guest:guest@localhost:5672//",
     )
     app = runtime_module.create_celery_app(config)
 
-    assert configured == [app], (
+    with (
+        _capture_publish_properties() as seen,
+        correlation_id_var.set("REQUEST-RUNTIME"),
+        app.connection_for_write("memory://") as connection,
+    ):
+        result = app.send_task(
+            "episodic.test.task",
+            args=(),
+            connection=connection,
+        )
+
+    assert len(seen) == 1, "before_task_publish must fire exactly once"
+    assert seen[0].get("correlation_id") == "REQUEST-RUNTIME", (
         "create_celery_app must configure correlation on the returned app"
     )
+    assert result.id, "the published task must return an identifier"
 
 
 def test_create_celery_app_refuses_rpc_backend_by_default() -> None:

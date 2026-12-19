@@ -1,4 +1,10 @@
-"""Celery request-correlation propagation setup."""
+"""Celery request-correlation propagation setup.
+
+:func:`configure_celery_correlation` delegates to the upstream
+``_configure_celery_correlation`` hook re-exported by
+:mod:`episodic._request_correlation_backend`. Callers reach it through the
+public facade :mod:`episodic.request_correlation`.
+"""
 
 import typing as typ
 

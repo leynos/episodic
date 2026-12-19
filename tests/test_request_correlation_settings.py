@@ -41,6 +41,9 @@ def test_default_header_matches_upstream() -> None:
         pytest.param("abc def", False, id="space"),
         pytest.param("abc\n", False, id="newline"),
         pytest.param("abc method=GET", False, id="logfmt-injection"),
+        pytest.param("abc=def", False, id="equals"),
+        pytest.param("abc/def", False, id="slash"),
+        pytest.param("abc:def", False, id="colon"),
         pytest.param("0195f1d2-3c4b-7a8d-9e0f-112233445566", True, id="hyphenated"),
     ],
 )

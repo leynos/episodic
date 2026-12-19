@@ -25,7 +25,7 @@ generation-run API, and for consumers of episode TEI.
 | Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
 | Optional           | Generation metrics | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
 | Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
-| Optional           | Logging / ingress  | Configure the new `API_CORRELATION_*` variables and an edge middleware if you want trusted ingress identifiers; log lines may gain a trailing `request_correlation_id=` field.                                       |
+| Optional           | Logging / ingress  | Configure the new `API_CORRELATION_*` variables and an edge middleware when trusted ingress identifiers are required; log lines may gain a trailing `request_correlation_id=` field. |
 | Optional           | Celery workers     | An `rpc://` result backend now fails startup unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`.                                                                                                            |
 
 *Table 1: Obligations when moving to 0.2.0.*
@@ -473,8 +473,8 @@ trailing field; parsers that read the line as a whole should accept the
 optional suffix, and structured consumers should read the field. Records
 emitted outside a request are unchanged.
 
-New optional HTTP settings (all defaulted, no action required unless you want
-to tune them):
+New optional HTTP settings (all defaulted; configure them only to override the
+defaults):
 
 - `API_CORRELATION_HEADER_NAME` defaults to `X-Correlation-ID`; it must be a
   valid HTTP header token and cannot name `traceparent`, `tracestate`, or a
@@ -493,7 +493,7 @@ existing `traefik.ingress.kubernetes.io/router.middlewares` annotations and
 requires `ingress.correlationMiddleware.headerName` to match
 `config.API_CORRELATION_HEADER_NAME` and rejects a `secretEnvFromKeys` entry for
 `API_CORRELATION_HEADER_NAME` while the middleware is enabled. Disable it when
-another edge component generates the header you trust.
+another edge component generates the trusted header.
 
 A Celery worker configured with an `rpc://` result backend now refuses to start
 until `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true` is set, because

@@ -431,6 +431,11 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
       `API_CORRELATION_HEADER_NAME` overrides while the chart stripping
       middleware is enabled, and preserve httpx default connection-pool limits
       when no explicit limits are configured.
+- [x] 2026-12-19 Formal-review repair: exception-level logging no longer passes
+      `extra` to femtologging's strict `exception()` wrapper; property and
+      context-reset test fixes; docstyle, tested-example, module-docstring, and
+      developer-guide updates; Helm installed in CI; comprehensive formatter
+      and Celery runtime tests.
 
 ## Surprises & discoveries
 
@@ -953,6 +958,36 @@ disabled-middleware case. `build_correlated_async_client` now omits
 20-keepalive pool limits remain in force, and a client test compares the
 default pool with a plain `httpx.AsyncClient`.
 
+**Formal-review repair (2026-12-19).** The first formal CodeRabbit review on
+`60a62fca` requested changes. Exception-level logging (`log_exception` and
+`log_event("exception", ...)`) now dispatches through the backend's generic
+`log("ERROR", ...)` whenever ambient fields are present, keeping
+`request_correlation_id` on the record without passing `extra` to
+femtologging's strict `exception()` wrapper; a backend without a generic `log`
+entry point falls back to appending the fields to the message, so no
+`TypeError` reaches the caller. The property test now classifies and checks
+identifiers with an independent lexical predicate, and the hard-contract test
+explicitly rejects `abc=def`, `abc/def`, and `abc:def`. The launched-run test
+resets the context token with Python 3.14's token context manager.
+Documentation removes first- and second-person wording, adds the five
+`tested-example` markers, expands the four flagged module docstrings, and
+updates the developers' guide with the implemented state, dependency pins,
+worker configuration module, and Hecate group list. The CI and coverage
+workflows install Helm from a pinned `setup-helm` action so the chart contract
+tests run rather than skip. `tests/test_logging_output_format.py` and
+`tests/test_logging_format_chains.py` cover every formatter branch (escapes,
+cause and context chains, suppression, groups, nesting boundary, caret
+underlines, frame omissions, notes, and all truncation rules),
+`tests/test_logging_request_context.py` adds an end-to-end chained
+`log_exception` capture, and `tests/test_worker_request_correlation.py` now
+exercises a runtime-created Celery app publishing under an active identifier.
+The focused repair suite passed 146 tests. Ten seeded mutations of formatter
+branches (line-separator escaping, cause separator, suppressed context,
+exception-group members, nesting cap, caret underline, truncation summaries,
+frame omission, module prefix, and CRLF indentation) each caused the targeted
+formatter tests to fail; the source was restored byte-for-byte after every
+mutation.
+
 **Non-vacuity evidence (2026-12-19).** Both previously unrecorded seeds were
 run against temporary local mutations and reverted before committing:
 
@@ -998,8 +1033,8 @@ skipped; the skips are environment-gated PostgreSQL and Docker smoke checks.
 
 ## Context and orientation
 
-Read this section if you have never worked in this repository. Line numbers are
-as of `main` at `e35f94f7`.
+This section orients contributors who are new to the repository. Line numbers
+are as of `main` at `e35f94f7`.
 
 Episodic is a podcast-generation system written in Python 3.14 and managed with
 `uv`. It follows hexagonal architecture: a pure domain, ports declared as
@@ -1009,7 +1044,7 @@ enforces import boundaries, including third-party ones, from the groups in
 matching prefix, so a broad prefix placed early silently voids later groups
 while the check still passes; order new groups carefully.
 
-The pieces you will touch:
+Relevant components:
 
 - **The HTTP service.** `episodic/api/app.py:69` defines
   `create_app(dependencies, *, authorization_observer=None)`, a pure factory.

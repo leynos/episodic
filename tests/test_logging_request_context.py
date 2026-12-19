@@ -6,67 +6,17 @@ import typing as typ
 import pytest
 
 from episodic import logging as episodic_logging
+from tests.logging_support import (
+    CORRELATION_FIELD,
+    CORRELATION_ID,
+    RecordingLogger,
+    StrictExceptionLogger,
+    handle,
+    install_context_fields,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-_CORRELATION_FIELD = "request_correlation_id"
-_CORRELATION_ID = "0195f1d2-3c4b-7a8d-9e0f-112233445566"
-
-
-@pytest.fixture(autouse=True)
-def _restore_context_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Restore the process-wide context provider after each test."""
-    from episodic._logging_types import _context_fields
-
-    monkeypatch.setattr(_context_fields, "provider", _context_fields.provider)
-
-
-class _RecordingLogger:
-    """Capture every leveled backend call's message and keyword arguments."""
-
-    def __init__(self) -> None:
-        """Initialize empty call records."""
-        self.calls: list[tuple[str, str, dict[str, object]]] = []
-
-    def __getattr__(self, name: str) -> cabc.Callable[..., None]:
-        """Return a recorder for any supported level method."""
-        if name not in {"debug", "info", "warning", "error", "exception"}:
-            msg = f"unexpected logger method {name!r}"
-            raise AttributeError(msg)
-
-        def _record(message: str, /, **kwargs: object) -> None:
-            """Record one leveled call."""
-            self.calls.append((name, message, kwargs))
-
-        return _record
-
-
-class _StrictExceptionLogger:
-    """Mimic femtologging's exception wrapper, which rejects ``extra``."""
-
-    def __init__(self) -> None:
-        """Initialize empty call records."""
-        self.calls: list[tuple[str, str, dict[str, object]]] = []
-
-    def exception(
-        self,
-        message: str,
-        /,
-        *,
-        exc_info: object | None = None,
-        stack_info: bool = False,
-    ) -> None:
-        """Record an exception call that receives no extra keyword."""
-        self.calls.append((
-            "exception",
-            message,
-            {"exc_info": exc_info, "stack_info": stack_info},
-        ))
-
-    def log(self, level: object, message: str, /, **kwargs: object) -> None:
-        """Record a generic-logger call."""
-        self.calls.append(("log", message, {"level": level, **kwargs}))
 
 
 class _EmitterCase(typ.NamedTuple):
@@ -74,7 +24,6 @@ class _EmitterCase(typ.NamedTuple):
 
     name: str
     wrapper: cabc.Callable[..., None]
-    expected_level: str
     template: str
     args: tuple[object, ...]
     expected_message: str
@@ -85,7 +34,6 @@ _EMITTERS = tuple(
     _EmitterCase(
         name=name,
         wrapper=wrapper,
-        expected_level=name,
         template=f"{name} %s",
         args=(number,),
         expected_message=f"{name} {number}",
@@ -99,25 +47,6 @@ _EMITTERS = tuple(
         ("exception", episodic_logging.log_exception, 5),
     )
 )
-
-
-def _handle(backend: object) -> episodic_logging.LoggerHandle:
-    """Wrap a recording backend in a logging-port handle."""
-    return episodic_logging.LoggerHandle(typ.cast("typ.Any", backend))
-
-
-def _install_context_fields(
-    monkeypatch: pytest.MonkeyPatch,
-    provider: cabc.Callable[[], cabc.Mapping[str, str]] | None,
-) -> None:
-    """Configure the port with *provider* without touching backend state."""
-    monkeypatch.setattr(episodic_logging, "basicConfig", _ignore_basic_config)
-    episodic_logging.configure_logging("INFO", context_fields=provider)
-
-
-def _ignore_basic_config(**kwargs: object) -> None:
-    """Stand in for backend configuration in port unit tests."""
-    del kwargs
 
 
 def _emit_formatted_and_plain(
@@ -135,28 +64,31 @@ def test_emitters_attach_provider_fields_when_present(
     case: _EmitterCase,
 ) -> None:
     """Every emitter passes the provider mapping as ``extra`` when present."""
-    _install_context_fields(
+    install_context_fields(
         monkeypatch,
-        lambda: {_CORRELATION_FIELD: _CORRELATION_ID},
+        lambda: {CORRELATION_FIELD: CORRELATION_ID},
     )
-    backend = _RecordingLogger()
-    logger = _handle(backend)
+    backend = RecordingLogger()
+    logger = handle(backend)
 
     _emit_formatted_and_plain(case, logger)
 
     assert len(backend.calls) == 2, "each emitter must call the backend once per call"
-    levels = [level for level, _, _ in backend.calls]
+    methods = [method for method, _, _ in backend.calls]
     messages = [message for _, message, _ in backend.calls]
-    assert levels == [case.expected_level, case.expected_level], (
-        "each emitter must use its bound level"
+    expected_methods = ["log", "log"] if case.name == "exception" else [case.name] * 2
+    assert methods == expected_methods, (
+        "each emitter must use its compatible level call"
     )
     assert messages == [case.expected_message, case.plain_template], (
         "templates with and without arguments must be formatted once"
     )
     for _, _, kwargs in backend.calls:
-        assert kwargs.get("extra") == {_CORRELATION_FIELD: _CORRELATION_ID}, (
+        assert kwargs.get("extra") == {CORRELATION_FIELD: CORRELATION_ID}, (
             "the provider mapping must be forwarded as extra"
         )
+        if case.name == "exception":
+            assert kwargs.get("level") == "ERROR", "generic log must keep ERROR level"
 
 
 @pytest.mark.parametrize("case", _EMITTERS, ids=[case.name for case in _EMITTERS])
@@ -173,9 +105,9 @@ def test_emitters_omit_extra_when_provider_has_no_fields(
     provider: cabc.Callable[[], cabc.Mapping[str, str]] | None,
 ) -> None:
     """Without provider fields, no ``extra`` keyword reaches the backend."""
-    _install_context_fields(monkeypatch, provider)
-    backend = _RecordingLogger()
-    logger = _handle(backend)
+    install_context_fields(monkeypatch, provider)
+    backend = RecordingLogger()
+    logger = handle(backend)
 
     _emit_formatted_and_plain(case, logger)
 
@@ -188,7 +120,7 @@ def test_emitters_omit_extra_when_provider_has_no_fields(
     ("provider", "expected_method"),
     [
         pytest.param(
-            lambda: {_CORRELATION_FIELD: _CORRELATION_ID},
+            lambda: {CORRELATION_FIELD: CORRELATION_ID},
             "log",
             id="with-provider",
         ),
@@ -201,11 +133,11 @@ def test_log_exception_retains_extra_on_strict_backend(
     expected_method: str,
 ) -> None:
     """An exception wrapper rejecting extra falls back to the generic logger."""
-    _install_context_fields(monkeypatch, provider)
-    backend = _StrictExceptionLogger()
+    install_context_fields(monkeypatch, provider)
+    backend = StrictExceptionLogger()
 
     episodic_logging.log_exception(
-        _handle(backend),
+        handle(backend),
         "boom",
     )
 
@@ -218,7 +150,7 @@ def test_log_exception_retains_extra_on_strict_backend(
         assert "extra" not in kwargs, "no extra may be passed without a provider"
         return
     assert kwargs.get("level") == "ERROR", "generic log must keep ERROR level"
-    assert kwargs.get("extra") == {_CORRELATION_FIELD: _CORRELATION_ID}, (
+    assert kwargs.get("extra") == {CORRELATION_FIELD: CORRELATION_ID}, (
         "the fallback must still attach the provider fields"
     )
 
@@ -232,11 +164,11 @@ def test_provider_is_called_on_the_producer_thread(
     def provider() -> dict[str, str]:
         """Record the thread that captured the ambient field."""
         provider_threads.append(threading.get_ident())
-        return {_CORRELATION_FIELD: _CORRELATION_ID}
+        return {CORRELATION_FIELD: CORRELATION_ID}
 
-    _install_context_fields(monkeypatch, provider)
-    backend = _RecordingLogger()
-    logger = _handle(backend)
+    install_context_fields(monkeypatch, provider)
+    backend = RecordingLogger()
+    logger = handle(backend)
     emitting_threads: list[int] = []
 
     def emit() -> None:
@@ -253,7 +185,7 @@ def test_provider_is_called_on_the_producer_thread(
         "the provider must run once per emission on the emitting thread"
     )
     assert all(
-        kwargs.get("extra") == {_CORRELATION_FIELD: _CORRELATION_ID}
+        kwargs.get("extra") == {CORRELATION_FIELD: CORRELATION_ID}
         for _, _, kwargs in backend.calls
     ), "each emitted record must capture the provider value at emit time"
 
@@ -262,113 +194,17 @@ def test_configure_logging_without_provider_clears_ambient_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reconfiguring without a provider stops attaching fields."""
-    _install_context_fields(
+    install_context_fields(
         monkeypatch,
-        lambda: {_CORRELATION_FIELD: _CORRELATION_ID},
+        lambda: {CORRELATION_FIELD: CORRELATION_ID},
     )
     episodic_logging.configure_logging("INFO")
-    backend = _RecordingLogger()
+    backend = RecordingLogger()
 
-    episodic_logging.log_info(_handle(backend), "outside")
+    episodic_logging.log_info(handle(backend), "outside")
 
     assert "extra" not in backend.calls[0][2], (
         "configuration without a provider must disable ambient fields"
-    )
-
-
-def _use_event_backend(monkeypatch: pytest.MonkeyPatch) -> _RecordingLogger:
-    """Install a recording event logger and return it."""
-    backend = _RecordingLogger()
-    monkeypatch.setattr(episodic_logging, "_event_log", backend)
-    return backend
-
-
-def test_log_event_attaches_provider_fields_when_present(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Structured events carry provider fields beside their JSON message."""
-    _install_context_fields(
-        monkeypatch,
-        lambda: {_CORRELATION_FIELD: _CORRELATION_ID},
-    )
-    backend = _use_event_backend(monkeypatch)
-
-    episodic_logging.log_event("info", "generation.started", workflow_id="w-1")
-
-    assert len(backend.calls) == 1, "log_event must emit one record"
-    _, message, kwargs = backend.calls[0]
-    assert kwargs.get("extra") == {_CORRELATION_FIELD: _CORRELATION_ID}, (
-        "log_event must pass the provider mapping as extra"
-    )
-    assert '"workflow_id": "w-1"' in message, "event fields must stay in the message"
-
-
-def test_log_event_without_fields_attaches_provider_fields_when_present(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A plain event inside a request still carries the ambient field."""
-    _install_context_fields(
-        monkeypatch,
-        lambda: {_CORRELATION_FIELD: _CORRELATION_ID},
-    )
-    backend = _use_event_backend(monkeypatch)
-
-    episodic_logging.log_event("info", "generation.started")
-
-    assert backend.calls == [
-        (
-            "info",
-            "generation.started",
-            {"extra": {_CORRELATION_FIELD: _CORRELATION_ID}},
-        )
-    ], "log_event must emit the plain message with the provider extra"
-
-
-def test_log_event_keeps_domain_correlation_id_inside_the_json_message(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A domain correlation_id field must never be renamed or moved to extra."""
-    _install_context_fields(
-        monkeypatch,
-        lambda: {_CORRELATION_FIELD: _CORRELATION_ID},
-    )
-    backend = _use_event_backend(monkeypatch)
-
-    episodic_logging.log_event("info", "workflow.suspended", correlation_id="w-9")
-
-    _, message, kwargs = backend.calls[0]
-    assert '"correlation_id": "w-9"' in message, (
-        "the domain correlation_id must stay in the JSON message"
-    )
-    assert kwargs.get("extra") == {_CORRELATION_FIELD: _CORRELATION_ID}, (
-        "the ambient identifier must use the distinct request_correlation_id key"
-    )
-    assert _CORRELATION_FIELD not in message, (
-        "the request identifier must not be duplicated in the JSON message"
-    )
-
-
-@pytest.mark.parametrize(
-    "provider",
-    [
-        pytest.param(None, id="absent"),
-        pytest.param(lambda: {}, id="empty"),
-    ],
-)
-def test_log_event_omits_extra_when_provider_has_no_fields(
-    monkeypatch: pytest.MonkeyPatch,
-    provider: cabc.Callable[[], cabc.Mapping[str, str]] | None,
-) -> None:
-    """Structured events outside a request pass no extra keyword."""
-    _install_context_fields(monkeypatch, provider)
-    backend = _use_event_backend(monkeypatch)
-
-    episodic_logging.log_event("info", "generation.started", workflow_id="w-1")
-    episodic_logging.log_event("info", "generation.finished")
-
-    assert len(backend.calls) == 2, "log_event must emit each event once"
-    assert all("extra" not in kwargs for _, _, kwargs in backend.calls), (
-        "no extra may be passed when the provider is absent or empty"
     )
 
 
@@ -382,7 +218,7 @@ def test_configured_formatter_renders_active_identifier(
         episodic_logging.configure_logging(
             "INFO",
             force=True,
-            context_fields=lambda: {_CORRELATION_FIELD: _CORRELATION_ID},
+            context_fields=lambda: {CORRELATION_FIELD: CORRELATION_ID},
         )
         logger = episodic_logging.get_logger("episodic.format.context")
         episodic_logging.log_info(logger, "inside %s", "request")
@@ -394,6 +230,74 @@ def test_configured_formatter_renders_active_identifier(
 
     expected_line = (
         "episodic.format.context [INFO] inside request "
-        f"{_CORRELATION_FIELD}={_CORRELATION_ID}"
+        f"{CORRELATION_FIELD}={CORRELATION_ID}"
     )
     assert captured.err.splitlines() == [expected_line], captured.err
+
+
+def test_configured_log_exception_renders_chained_traceback_and_identifier(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """Real logging output carries the identifier and both chained tracebacks."""
+    import femtologging
+
+    try:
+        episodic_logging.configure_logging(
+            "INFO",
+            force=True,
+            context_fields=lambda: {CORRELATION_FIELD: CORRELATION_ID},
+        )
+        logger = episodic_logging.get_logger("episodic.format.exception")
+        try:
+            try:
+                raise KeyError("inner")
+            except KeyError as cause:
+                raise ValueError("outer") from cause
+        except ValueError:
+            episodic_logging.log_exception(logger, "handler failed")
+        femtologging.get_logger("episodic.format.exception").flush_handlers()
+        femtologging.get_logger("root").flush_handlers()
+        captured = capfd.readouterr()
+    finally:
+        episodic_logging.configure_logging("INFO", force=True)
+
+    lines = captured.err.splitlines()
+    assert lines[0] == (
+        "episodic.format.exception [ERROR] handler failed "
+        f"{CORRELATION_FIELD}={CORRELATION_ID}"
+    ), captured.err
+    assert "KeyError: 'inner'" in captured.err
+    assert "The above exception was the direct cause" in captured.err
+    assert captured.err.rstrip().endswith("ValueError: outer"), captured.err
+
+
+class _ExceptionOnlyLogger:
+    """Logger without a generic ``log`` entry point."""
+
+    def __init__(self) -> None:
+        """Initialize captured exception calls."""
+        self.calls: list[tuple[str, dict[str, object]]] = []
+
+    def exception(self, message: str, /, **kwargs: object) -> None:
+        """Record the exception message and keywords."""
+        self.calls.append((message, kwargs))
+
+
+def test_log_exception_inlines_fields_when_backend_has_no_generic_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A logless backend still emits the identifier without a TypeError."""
+    install_context_fields(
+        monkeypatch,
+        lambda: {CORRELATION_FIELD: CORRELATION_ID},
+    )
+    backend = _ExceptionOnlyLogger()
+
+    episodic_logging.log_exception(handle(backend), "boom")
+
+    assert backend.calls == [
+        (
+            f"boom {CORRELATION_FIELD}={CORRELATION_ID}",
+            {"exc_info": True, "stack_info": False},
+        )
+    ], backend.calls
