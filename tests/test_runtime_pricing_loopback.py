@@ -1,9 +1,6 @@
 """Loopback end-to-end pricing discovery and runtime lifecycle tests."""
 
-import contextlib
-import http.server
 import pathlib
-import threading
 import typing as typ
 
 import pytest
@@ -22,10 +19,11 @@ from episodic.generation import GenerationSourceLimits
 from episodic.observability import NoopTracer
 from tests.cost_pricing_refresher_support import force_refresher_due
 from tests.generation_run_launcher_observation_support import RecordingMetrics
+from tests.pricing_document_server_support import (
+    serve_documents,
+)
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     type SessionFactory = async_sessionmaker[AsyncSession]
@@ -43,66 +41,6 @@ _OPENAPI = (
     '"paths": {"/evaluations": {"post": {"responses": '
     '{"200": {"description": "Accepted"}}}}}}'
 )
-
-
-class _DocumentServer(http.server.ThreadingHTTPServer):
-    """Threaded loopback server holding mutable document routes."""
-
-    routes: dict[str, tuple[int, str, bytes]]
-    requests: list[str]
-
-
-class _Handler(http.server.BaseHTTPRequestHandler):
-    """Serve configured routes and record every requested path."""
-
-    def do_GET(self) -> None:  # BaseHTTPRequestHandler supplies this name.
-        """Record the path and answer with the configured route."""
-        server = typ.cast("_DocumentServer", self.server)
-        server.requests.append(self.path)
-        status, content_type, body = server.routes.get(
-            self.path,
-            (404, "text/plain", b"missing"),
-        )
-        try:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        except BrokenPipeError, ConnectionResetError:
-            pass
-
-    def log_message(  # ty: ignore[invalid-method-override]  # Mirrors the stdlib signature.
-        self,
-        message_format: str,
-        *args: object,
-    ) -> None:
-        """Silence the server's own request log."""
-        del message_format, args
-
-
-@contextlib.contextmanager
-def _serve(
-    routes: dict[str, tuple[int, str, bytes]],
-) -> cabc.Iterator[_DocumentServer]:
-    """Run a loopback HTTP server and yield it with its mutable routes."""
-    server = _DocumentServer(("127.0.0.1", 0), _Handler)
-    server.routes = routes
-    server.requests = []
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=10)
-
-
-def _base_url(server: _DocumentServer) -> str:
-    """Return the server's loopback base URL."""
-    host, port = typ.cast("tuple[str, int]", server.server_address[:2])
-    return f"http://{host}:{port}"
 
 
 def _write_bindings(path: pathlib.Path, base_url: str) -> None:
@@ -168,8 +106,8 @@ async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(  
     bindings = tmp_path / "bindings.yaml"
     metrics = RecordingMetrics()
 
-    with _serve(_routes(fixture_bytes)) as server:
-        base_url = _base_url(server)
+    with serve_documents(_routes(fixture_bytes)) as server:
+        base_url = server.base_url
         _write_bindings(bindings, base_url)
         monkeypatch.setenv("PRICING_EVALUATOR_BINDINGS", str(bindings))
         runtime = _build_pricing_runtime(
@@ -274,8 +212,8 @@ async def test_loopback_transient_and_permanent_failures_update_state(  # ruff: 
     bindings = tmp_path / "bindings.yaml"
     metrics = RecordingMetrics()
 
-    with _serve(_routes(fixture_bytes)) as server:
-        base_url = _base_url(server)
+    with serve_documents(_routes(fixture_bytes)) as server:
+        base_url = server.base_url
         _write_bindings(bindings, base_url)
         monkeypatch.setenv("PRICING_EVALUATOR_BINDINGS", str(bindings))
         runtime = _build_pricing_runtime(

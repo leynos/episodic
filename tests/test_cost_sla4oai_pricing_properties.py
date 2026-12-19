@@ -104,9 +104,19 @@ def _case(
     )
 
 
+def test_oracle_reports_zero_overage_count_before_granularity() -> None:
+    """The oracle records a zero overage count as invalid before granularity."""
+    for overage_cost in ("0.01", "sub-cent"):
+        case = _case(overage_count="0", overage_cost=overage_cost)
+        assert oracle(case) == "invalid_overage", (
+            f"zero overage count with {overage_cost} must be invalid_overage"
+        )
+
+
 @pytest.mark.parametrize(
     ("case", "reason"),
     [
+        (_case(overage_count="0", overage_cost="sub-cent"), "invalid_overage"),
         (_case(max_value="20"), "limit_max"),
         (_case(max_value="unlimited"), "limit_max"),
         (_case(overage_cost="sub-cent"), "rate_granularity"),

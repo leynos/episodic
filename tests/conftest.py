@@ -43,6 +43,9 @@ pytest_plugins: list[str] = [
     # defining module, so the module must be loaded as a plugin.
     "tests.steps.pricing_snapshots_step_definitions",
     "tests.steps.generation_run_recovery_sweep_steps",
+    "tests.steps.pricing_source_discovery_given_steps",
+    "tests.steps.pricing_source_discovery_step_definitions",
+    "tests.steps.pricing_source_discovery_failure_step_definitions",
     "tests.steps.generation_slice_shared_steps",
 ]
 

@@ -62,7 +62,17 @@ container:
     timeoutSeconds: 3
     failureThreshold: 3
 
+# Non-secret environment variables rendered into the ConfigMap. Pricing
+# discovery is optional; uncomment and supply a mounted bindings file when
+# evaluator price discovery is wanted. A bindings file needs a read-only volume
+# because the container runs with readOnlyRootFilesystem.
 config: {}
+#   PRICING_EVALUATOR_BINDINGS: /etc/episodic/pricing-bindings.yaml
+#   PRICING_DISCOVERY_REFRESH_SECONDS: "3600"
+#   PRICING_DISCOVERY_TIMEOUT_SECONDS: "30"
+#   PRICING_DISCOVERY_MAX_STALENESS_SECONDS: "86400"
+#   PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY: "6"
+#   PRICING_DISCOVERY_CA_BUNDLE: /etc/ssl/private-ca.pem
 
 existingSecretName: ""
 allowMissingSecret: true

@@ -112,6 +112,9 @@ or delivery planning.
 - [ADR 035: Request-correlation propagation](adrs/adr-0035-request-correlation-propagation.md)
   - request correlation identifier seam, trusted-source model, and propagation
     across HTTP, Celery, launched runs, and outbound provider calls.
+- [ADR 041: Pricing-source discovery](adrs/adr-0041-pricing-source-discovery.md)
+  - OpenAPI and SLA4OAI discovery, revision dating, refusal policy, fetcher
+    safety, and evaluator bindings.
 - [ADR 037: Async keyset adapter](adrs/adr-0037-async-keyset-adapter.md)
 - [ADR 038: Public cursor and consistency contract](
   adrs/adr-0038-cursor-contract.md)

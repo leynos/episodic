@@ -4,6 +4,10 @@
 
 Accepted on 2026-11-11.
 
+> **Amended by ADR-0041 (2026-12-19):** the outstanding decision on listing and
+> plan names is closed by pricing-source discovery, recorded under
+> [Amendments](#amendments).
+
 ## Date
 
 2026-11-10.
@@ -328,6 +332,19 @@ table is empty.
   human-readable revision number; Git history is the authoring trail.
 
 ## Amendments
+
+### Pricing-source discovery (2026-12-19)
+
+Amended by [ADR-0041](adr-0041-pricing-source-discovery.md). Pricing-source
+discovery closes the first outstanding decision: neither listing nor plan names
+are added to `PricingCataloguePort`. `DiscoveringPricingCatalogue` keeps the
+port to resolution, and the revision ledger provides the ordered revisions for
+a subject when discovery needs them. Schema version 1 and its canonical form
+and content hash are unchanged; discovered SLA4OAI plans use the existing
+`sla4oai_plan` source kind and carry the binding provenance in
+`source_metadata` as recorded in ADR-0041. The second outstanding decision
+about adding `service_kind` to the run pin key remains open for the first TTS
+adapter.
 
 ### Draft pricing-pin transaction boundary (2026-12-29)
 
