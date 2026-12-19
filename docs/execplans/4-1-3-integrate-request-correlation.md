@@ -417,7 +417,7 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
 - [x] 2026-12-19 EP-M5 Outbound provider-call correlation.
 - [x] 2026-12-19 EP-M6a Header-contract behavioural scenarios (no inference
       server).
-- [ ] EP-M6b Provider echo-back scenario against Vidai Mock.
+- [x] 2026-12-19 EP-M6b Provider echo-back scenario against Vidai Mock.
 - [ ] EP-M7 Documentation, ADR 0035, Traefik middleware, roadmap tick.
 
 ## Surprises & discoveries
@@ -2062,6 +2062,25 @@ and `("10.0.0.1", 5000)` for the trusted ingress. Parameterized steps use
 functions as typed arguments. Red/green:
 `uv run pytest tests/steps/test_request_correlation_steps.py -v` reports 5
 passed with no skips.
+
+EP-M6b, 2026-12-19: `tests/features/request_correlation_provider.feature` has
+one scenario echoing the correlation header through a live Vidai Mock. The Tera
+template reads `headers['x-correlation-id']` (built from the configured header
+name lowercased) with `default(value='ABSENT')`, and embeds the value as the
+draft title so it persists into the TEI attachment. `configure_vidaimock`
+gained an optional `response_template` keyword so the template is written
+before the server starts; `start_vidaimock_process` retains its own
+`find_free_port`-based port selection. The scenario asserts equality of the
+provider-observed title and the response `X-Correlation-ID`, and that the
+identifier satisfies the contract and is UUID-form. Red/green:
+`uv run pytest tests/steps/test_request_correlation_provider_steps.py -v`
+reports 1 passed; the no-QA slice regression run reports 8 passed. Seeding the
+template with the wrong header key fails the scenario at the provider-observed
+assertion.
+
+Also added `tests/test_generation_run_request_correlation.py` for INV-11 (two
+passing cases); a seeded empty `contextvars.Context()` on the scheduled task
+fails the inheritance case with `observed == [None]`.
 
 ## Interfaces and dependencies
 
