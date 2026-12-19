@@ -1,0 +1,300 @@
+# serializer version: 1
+# name: test_digest_vectors_for_voice_kinds_and_modes
+  list([
+    tuple(
+      'voice:provider_voice',
+      dict({
+        'artefact_key': 'speech/renders/c6103cbb686b06a9b3b2b9f637ce180bf812c437481930f02f21d3c5affec971/4cb145a06058da79162ab65b52923ce07cbaa40cd6f3c7b6ffac54fa49d23b03/attempt-0',
+        'fingerprint': 'sha256:4cb145a06058da79162ab65b52923ce07cbaa40cd6f3c7b6ffac54fa49d23b03',
+        'payload': dict({
+          'contract_version': 1,
+          'execution_mode': 'blocking',
+          'language': dict({
+            'text_language': 'en-GB',
+          }),
+          'output': dict({
+            'channel_count': 1,
+            'codec': 'pcm_s16le',
+            'container': 'wav',
+            'sample_rate_hz': 48000,
+            'substitution': 'forbidden',
+            'word_timings': 'required',
+          }),
+          'source': dict({
+            'episode_id': '018f3a1c-7b2e-7c4d-9a51-3f2b6c1d0e9a',
+            'kind': 'tei_turn',
+            'speaker_id': 'Ada',
+            'tei_content_hash': 'sha256:abababababababababababababababababababababababababababababababab',
+            'tei_revision': 7,
+            'turn_id': 'u-12',
+          }),
+          'text': dict({
+            'characters': 25,
+            'sha256': 'sha256:81763b132cc752cc82e6cb5cef8eb8a5a8a5528f91e84ae2cb85e8be232ce4ff',
+          }),
+          'text_normalization': 'disabled',
+          'verbatim': 'verbatim',
+          'voice': dict({
+            'catalogue': 'inworld',
+            'kind': 'provider_voice',
+            'voice_id': 'Ashley',
+          }),
+        }),
+        'render_key': 'sha256:05a3db480679ebccbec755a272029a457c343bb80133ddd0b07497f819ad556b',
+      }),
+    ),
+    tuple(
+      'voice:managed_voice_profile',
+      dict({
+        'artefact_key': 'speech/renders/c6103cbb686b06a9b3b2b9f637ce180bf812c437481930f02f21d3c5affec971/0e641aff94addaa9757c70bfc9c1f94c9d26b1a97134a5c064c1af963cd93311/attempt-0',
+        'fingerprint': 'sha256:0e641aff94addaa9757c70bfc9c1f94c9d26b1a97134a5c064c1af963cd93311',
+        'payload': dict({
+          'contract_version': 1,
+          'execution_mode': 'blocking',
+          'language': dict({
+            'text_language': 'en-GB',
+          }),
+          'output': dict({
+            'channel_count': 1,
+            'codec': 'pcm_s16le',
+            'container': 'wav',
+            'sample_rate_hz': 48000,
+            'substitution': 'forbidden',
+            'word_timings': 'required',
+          }),
+          'source': dict({
+            'episode_id': '018f3a1c-7b2e-7c4d-9a51-3f2b6c1d0e9a',
+            'kind': 'tei_turn',
+            'speaker_id': 'Ada',
+            'tei_content_hash': 'sha256:abababababababababababababababababababababababababababababababab',
+            'tei_revision': 7,
+            'turn_id': 'u-12',
+          }),
+          'text': dict({
+            'characters': 25,
+            'sha256': 'sha256:81763b132cc752cc82e6cb5cef8eb8a5a8a5528f91e84ae2cb85e8be232ce4ff',
+          }),
+          'text_normalization': 'disabled',
+          'verbatim': 'verbatim',
+          'voice': dict({
+            'kind': 'managed_voice_profile',
+            'profile_id': 'narrator',
+            'profile_revision': 1,
+          }),
+        }),
+        'render_key': 'sha256:b8a0e5eb526edd5344135df2c9c28867b12bad37a81b34e002a948a56ecf9a77',
+      }),
+    ),
+    tuple(
+      'voice:reference_audio',
+      dict({
+        'artefact_key': 'speech/renders/c6103cbb686b06a9b3b2b9f637ce180bf812c437481930f02f21d3c5affec971/5a72a4ad8a7c5b0cf9f0723874c0e047360d8936c25d0009e13cf32e23183cc2/attempt-0',
+        'fingerprint': 'sha256:5a72a4ad8a7c5b0cf9f0723874c0e047360d8936c25d0009e13cf32e23183cc2',
+        'payload': dict({
+          'contract_version': 1,
+          'execution_mode': 'blocking',
+          'language': dict({
+            'text_language': 'en-GB',
+          }),
+          'output': dict({
+            'channel_count': 1,
+            'codec': 'pcm_s16le',
+            'container': 'wav',
+            'sample_rate_hz': 48000,
+            'substitution': 'forbidden',
+            'word_timings': 'required',
+          }),
+          'source': dict({
+            'episode_id': '018f3a1c-7b2e-7c4d-9a51-3f2b6c1d0e9a',
+            'kind': 'tei_turn',
+            'speaker_id': 'Ada',
+            'tei_content_hash': 'sha256:abababababababababababababababababababababababababababababababab',
+            'tei_revision': 7,
+            'turn_id': 'u-12',
+          }),
+          'text': dict({
+            'characters': 25,
+            'sha256': 'sha256:81763b132cc752cc82e6cb5cef8eb8a5a8a5528f91e84ae2cb85e8be232ce4ff',
+          }),
+          'text_normalization': 'disabled',
+          'verbatim': 'verbatim',
+          'voice': dict({
+            'consent_record_id': 'consent-42',
+            'content_hash': 'sha256:abababababababababababababababababababababababababababababababab',
+            'kind': 'reference_audio',
+            'object_key': 'clips/ada.wav',
+          }),
+        }),
+        'render_key': 'sha256:7c75801a7be49e9707094d08f61b2487380969fa27e312ffc95bd2b1cfec6131',
+      }),
+    ),
+    tuple(
+      'mode:blocking',
+      dict({
+        'artefact_key': 'speech/renders/c6103cbb686b06a9b3b2b9f637ce180bf812c437481930f02f21d3c5affec971/4cb145a06058da79162ab65b52923ce07cbaa40cd6f3c7b6ffac54fa49d23b03/attempt-0',
+        'fingerprint': 'sha256:4cb145a06058da79162ab65b52923ce07cbaa40cd6f3c7b6ffac54fa49d23b03',
+        'payload': dict({
+          'contract_version': 1,
+          'execution_mode': 'blocking',
+          'language': dict({
+            'text_language': 'en-GB',
+          }),
+          'output': dict({
+            'channel_count': 1,
+            'codec': 'pcm_s16le',
+            'container': 'wav',
+            'sample_rate_hz': 48000,
+            'substitution': 'forbidden',
+            'word_timings': 'required',
+          }),
+          'source': dict({
+            'episode_id': '018f3a1c-7b2e-7c4d-9a51-3f2b6c1d0e9a',
+            'kind': 'tei_turn',
+            'speaker_id': 'Ada',
+            'tei_content_hash': 'sha256:abababababababababababababababababababababababababababababababab',
+            'tei_revision': 7,
+            'turn_id': 'u-12',
+          }),
+          'text': dict({
+            'characters': 25,
+            'sha256': 'sha256:81763b132cc752cc82e6cb5cef8eb8a5a8a5528f91e84ae2cb85e8be232ce4ff',
+          }),
+          'text_normalization': 'disabled',
+          'verbatim': 'verbatim',
+          'voice': dict({
+            'catalogue': 'inworld',
+            'kind': 'provider_voice',
+            'voice_id': 'Ashley',
+          }),
+        }),
+        'render_key': 'sha256:05a3db480679ebccbec755a272029a457c343bb80133ddd0b07497f819ad556b',
+      }),
+    ),
+    tuple(
+      'mode:queued',
+      dict({
+        'artefact_key': 'speech/renders/c6103cbb686b06a9b3b2b9f637ce180bf812c437481930f02f21d3c5affec971/a33ae0d53eb4896aec2e66b296e080cc98571eb288618068846698c32e08efa0/attempt-0',
+        'fingerprint': 'sha256:a33ae0d53eb4896aec2e66b296e080cc98571eb288618068846698c32e08efa0',
+        'payload': dict({
+          'contract_version': 1,
+          'execution_mode': 'queued',
+          'language': dict({
+            'text_language': 'en-GB',
+          }),
+          'output': dict({
+            'channel_count': 1,
+            'codec': 'pcm_s16le',
+            'container': 'wav',
+            'sample_rate_hz': 48000,
+            'substitution': 'forbidden',
+            'word_timings': 'required',
+          }),
+          'source': dict({
+            'episode_id': '018f3a1c-7b2e-7c4d-9a51-3f2b6c1d0e9a',
+            'kind': 'tei_turn',
+            'speaker_id': 'Ada',
+            'tei_content_hash': 'sha256:abababababababababababababababababababababababababababababababab',
+            'tei_revision': 7,
+            'turn_id': 'u-12',
+          }),
+          'text': dict({
+            'characters': 25,
+            'sha256': 'sha256:81763b132cc752cc82e6cb5cef8eb8a5a8a5528f91e84ae2cb85e8be232ce4ff',
+          }),
+          'text_normalization': 'disabled',
+          'verbatim': 'verbatim',
+          'voice': dict({
+            'catalogue': 'inworld',
+            'kind': 'provider_voice',
+            'voice_id': 'Ashley',
+          }),
+        }),
+        'render_key': 'sha256:05a3db480679ebccbec755a272029a457c343bb80133ddd0b07497f819ad556b',
+      }),
+    ),
+    tuple(
+      'mode:streaming',
+      dict({
+        'artefact_key': 'speech/renders/c6103cbb686b06a9b3b2b9f637ce180bf812c437481930f02f21d3c5affec971/deb0647bb4700327e08fda22b06cc7f69c52f2dfd6fc76b515a7b96c3aebd634/attempt-0',
+        'fingerprint': 'sha256:deb0647bb4700327e08fda22b06cc7f69c52f2dfd6fc76b515a7b96c3aebd634',
+        'payload': dict({
+          'contract_version': 1,
+          'execution_mode': 'streaming',
+          'language': dict({
+            'text_language': 'en-GB',
+          }),
+          'output': dict({
+            'channel_count': 1,
+            'codec': 'pcm_s16le',
+            'container': 'wav',
+            'sample_rate_hz': 48000,
+            'substitution': 'forbidden',
+            'word_timings': 'required',
+          }),
+          'source': dict({
+            'episode_id': '018f3a1c-7b2e-7c4d-9a51-3f2b6c1d0e9a',
+            'kind': 'tei_turn',
+            'speaker_id': 'Ada',
+            'tei_content_hash': 'sha256:abababababababababababababababababababababababababababababababab',
+            'tei_revision': 7,
+            'turn_id': 'u-12',
+          }),
+          'text': dict({
+            'characters': 25,
+            'sha256': 'sha256:81763b132cc752cc82e6cb5cef8eb8a5a8a5528f91e84ae2cb85e8be232ce4ff',
+          }),
+          'text_normalization': 'disabled',
+          'verbatim': 'verbatim',
+          'voice': dict({
+            'catalogue': 'inworld',
+            'kind': 'provider_voice',
+            'voice_id': 'Ashley',
+          }),
+        }),
+        'render_key': 'sha256:05a3db480679ebccbec755a272029a457c343bb80133ddd0b07497f819ad556b',
+      }),
+    ),
+    tuple(
+      'mode:webhook_resumed',
+      dict({
+        'artefact_key': 'speech/renders/c6103cbb686b06a9b3b2b9f637ce180bf812c437481930f02f21d3c5affec971/39e0c12a96aa08b5b9e6d26f3a79409b66a8b93155709d4df0c37b934054b7cb/attempt-0',
+        'fingerprint': 'sha256:39e0c12a96aa08b5b9e6d26f3a79409b66a8b93155709d4df0c37b934054b7cb',
+        'payload': dict({
+          'contract_version': 1,
+          'execution_mode': 'webhook_resumed',
+          'language': dict({
+            'text_language': 'en-GB',
+          }),
+          'output': dict({
+            'channel_count': 1,
+            'codec': 'pcm_s16le',
+            'container': 'wav',
+            'sample_rate_hz': 48000,
+            'substitution': 'forbidden',
+            'word_timings': 'required',
+          }),
+          'source': dict({
+            'episode_id': '018f3a1c-7b2e-7c4d-9a51-3f2b6c1d0e9a',
+            'kind': 'tei_turn',
+            'speaker_id': 'Ada',
+            'tei_content_hash': 'sha256:abababababababababababababababababababababababababababababababab',
+            'tei_revision': 7,
+            'turn_id': 'u-12',
+          }),
+          'text': dict({
+            'characters': 25,
+            'sha256': 'sha256:81763b132cc752cc82e6cb5cef8eb8a5a8a5528f91e84ae2cb85e8be232ce4ff',
+          }),
+          'text_normalization': 'disabled',
+          'verbatim': 'verbatim',
+          'voice': dict({
+            'catalogue': 'inworld',
+            'kind': 'provider_voice',
+            'voice_id': 'Ashley',
+          }),
+        }),
+        'render_key': 'sha256:05a3db480679ebccbec755a272029a457c343bb80133ddd0b07497f819ad556b',
+      }),
+    ),
+  ])
+# ---

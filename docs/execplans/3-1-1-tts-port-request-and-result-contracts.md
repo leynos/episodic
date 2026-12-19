@@ -361,7 +361,10 @@ and must be cut or split, not that the limit should move.
   artefact ownership, queued-job recovery, render reuse, billing safety, branch
   drift, and validation rules; see `Revision note`.
 - [x] (2026-12-18) Plan approved for implementation by the user.
-- [ ] `EP-M1` request-side contracts, digests, and gate wiring.
+- [ ] `EP-M1` request-side contracts, digests, and gate wiring. Implementation
+  and focused tests are complete: 205 passed, one snapshot verified, the plan's
+  literal digest vector reproduced exactly, and Skylos reports zero speech
+  entries. Milestone gates and CodeRabbit review are pending.
 - [ ] `EP-M2` result-side contracts, failures, port, and conformance policy.
 - [ ] `EP-M3` shared contract suite, behavioural scenarios, and the Vidai Mock
   wire slice.
@@ -436,6 +439,19 @@ and must be cut or split, not that the limit should move.
   9.2.0 and pytest-bdd 9.0.1 while this plan was in review. Evidence:
   `git log bfa9cca4..e35f94f7`, `uv.lock`. Impact: the ADR is numbered at
   `EP-M4`; no test convention this plan relies on changed.
+- Observation: the artefact key length is `154 + len(str(attempt)) - 1`, not
+  a flat 154. At the documented maximum attempt of 9,999 the key is 157
+  characters. Evidence: `tests/test_speech_artefact_key.py`; recomputation of
+  the literal vector. Impact: the key rule is unchanged and stays below the
+  512-character object-key limit; the test asserts the exact length formula and
+  the 157-character maximum.
+- Observation: Python 3.14 lazy annotations are evaluated from module globals
+  when Hypothesis `st.builds` or pytest inspects a function signature. Evidence:
+  `NameError` from `SpeechRequest`/`SpeechSubmission` construction during the
+  first focused run. Impact: annotation-only types are imported at runtime in
+  the contract modules with targeted Ruff ignores (the same pattern as
+  `episodic/generation/launcher_quality.py`), so introspection works without
+  changing the public API.
 
 ## Decision log
 
@@ -1833,6 +1849,17 @@ POST with X-Vidai-Chaos-Malformed   -> 200 "This is not valid JSON { missing_bra
 ```
 
 Custom response headers, `GET`, and raw binary bodies were not honoured.
+
+Hecate negative control for `EP-M1` (2026-12-18): with the prefix not yet in
+`pyproject.toml`, `hecate: architecture check passed`; after adding
+`episodic.speech.contracts` to `domain_ports` and temporarily adding
+`import httpx` to its `__init__.py`:
+
+```plaintext
+ARCH001: episodic.speech.contracts:3 imports forbidden module httpx (domain_ports -> external_libraries)
+```
+
+The temporary import was removed and the check passed again.
 
 Skylos planning probe (skylos 4.33.2) on a scratch package with two value
 modules, a port, and a conformance module:
