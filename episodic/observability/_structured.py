@@ -29,7 +29,11 @@ if typ.TYPE_CHECKING:
 _TELEMETRY_LEVELS = frozenset({LogLevel.TRACE, LogLevel.DEBUG, LogLevel.INFO})
 
 
-def configure_structured_logging(level: str | None) -> LogLevel:
+def configure_structured_logging(
+    level: str | None,
+    *,
+    context_fields: cabc.Callable[[], cabc.Mapping[str, str]] | None = None,
+) -> LogLevel:
     """Configure the process logger the structured sinks write through.
 
     femtologging's logger registry starts with no handlers, so a structured
@@ -41,6 +45,8 @@ def configure_structured_logging(level: str | None) -> LogLevel:
     ----------
     level : str | None
         Requested level; ``None`` selects the logging port's default.
+    context_fields : Callable[[], Mapping[str, str]] | None, optional
+        Provider of ambient structured fields for each emitted record.
 
     Returns
     -------
@@ -52,7 +58,7 @@ def configure_structured_logging(level: str | None) -> LogLevel:
     >>> configure_structured_logging("INFO")  # doctest: +SKIP
     <LogLevel.INFO: 'INFO'>
     """
-    effective, _ = configure_logging(level)
+    effective, _ = configure_logging(level, context_fields=context_fields)
     return effective
 
 
@@ -225,6 +231,8 @@ class StructuredLogTracer:
 
 def configure_structured_observability(
     level: str | None,
+    *,
+    context_fields: cabc.Callable[[], cabc.Mapping[str, str]] | None = None,
 ) -> tuple[ValueMetricsPort, TracerPort]:
     """Configure logging and select its matching metrics and trace sinks.
 
@@ -233,13 +241,18 @@ def configure_structured_observability(
     level : str | None
         Requested logging level. Missing or invalid values use the logging
         port's default.
+    context_fields : Callable[[], Mapping[str, str]] | None, optional
+        Provider of ambient structured fields for each emitted record.
 
     Returns
     -------
     tuple[ValueMetricsPort, TracerPort]
         Structured sinks when INFO telemetry is enabled, otherwise no-op sinks.
     """
-    effective_level = configure_structured_logging(level)
+    effective_level = configure_structured_logging(
+        level,
+        context_fields=context_fields,
+    )
     if admits_telemetry(effective_level):
         return StructuredLogMetrics(), StructuredLogTracer()
     return NoopValueMetrics(), NoopTracer()

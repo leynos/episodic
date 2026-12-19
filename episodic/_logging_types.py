@@ -6,6 +6,9 @@ import enum
 import inspect
 import typing as typ
 
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
 
 class LogLevel(enum.StrEnum):
     """Supported log levels for femtologging.
@@ -124,6 +127,7 @@ def _method_rejects_logging_call(
     message: str,
     *,
     exc_info: object | None,
+    extra: cabc.Mapping[str, object] | None = None,
 ) -> bool:
     """Return whether an inspectable method rejects the helper arguments."""
     if not callable(method):
@@ -136,8 +140,11 @@ def _method_rejects_logging_call(
         )
     except (TypeError, ValueError):  # fmt: skip
         return False
+    kwargs: dict[str, object] = {"exc_info": exc_info, "stack_info": False}
+    if extra is not None:
+        kwargs["extra"] = extra
     try:
-        signature.bind(message, exc_info=exc_info, stack_info=False)
+        signature.bind(message, **kwargs)
     except TypeError:
         return True
     return False
@@ -193,4 +200,95 @@ class _NamedLoggerRegistry:
             typ.cast("_SettableLevelLogger", logger).set_level(level)
 
 
+class _BackendLogKwargs(typ.TypedDict, total=False):
+    """Keyword arguments the logging port may forward to the backend."""
+
+    exc_info: object | None
+    stack_info: bool
+    extra: cabc.Mapping[str, object]
+
+
+class _DispatchContext(typ.NamedTuple):
+    """Per-call state for retrying a rejected convenience emission."""
+
+    backend: object
+    method: object
+    level: int
+    level_name: str
+    message: str
+    exc_info: object | None
+    extra: cabc.Mapping[str, object] | None
+    kwargs: _BackendLogKwargs
+
+
+class _RetryPlan(typ.NamedTuple):
+    """Level and keyword arguments for a generic ``log`` fallback."""
+
+    level: object
+    kwargs: _BackendLogKwargs
+
+
+def _call_generic_log(
+    backend: object,
+    level: object,
+    message: str,
+    kwargs: _BackendLogKwargs,
+) -> bool:
+    """Call the backend's generic ``log`` method when it is available."""
+    log_method = getattr(backend, "log", None)
+    if not callable(log_method):
+        return False
+    log_method(level, message, **kwargs)
+    return True
+
+
+def _retry_after_type_error(context: _DispatchContext) -> _RetryPlan | None:
+    """Choose a generic ``log`` fallback after a signature-mismatch ``TypeError``."""
+    if context.extra is not None and _method_rejects_logging_call(
+        context.method,
+        context.message,
+        exc_info=context.exc_info,
+        extra=context.extra,
+    ):
+        if not callable(getattr(context.backend, "log", None)):
+            return None
+        return _RetryPlan(context.level_name, context.kwargs)
+    # Limit the DEBUG compatibility retry to signature mismatches so an
+    # internal TypeError after emission cannot duplicate a record.
+    if context.level_name != LogLevel.DEBUG or not _method_rejects_logging_call(
+        context.method,
+        context.message,
+        exc_info=context.exc_info,
+    ):
+        return None
+    if not callable(getattr(context.backend, "log", None)):
+        return None
+    return _RetryPlan(
+        context.level,
+        {"exc_info": context.exc_info, "stack_info": False},
+    )
+
+
+class _ContextFieldsRegistry:
+    """Hold the process-wide provider of ambient structured log fields."""
+
+    provider: cabc.Callable[[], cabc.Mapping[str, str]] | None = None
+
+    def configure(
+        self,
+        provider: cabc.Callable[[], cabc.Mapping[str, str]] | None,
+    ) -> None:
+        """Replace the active provider; ``None`` removes ambient fields."""
+        self.provider = provider
+
+    def current(self) -> dict[str, str] | None:
+        """Capture the provider's fields on the producer thread, or ``None``."""
+        provider = self.provider
+        if provider is None:
+            return None
+        fields = dict(provider())
+        return fields or None
+
+
 _named_loggers = _NamedLoggerRegistry()
+_context_fields = _ContextFieldsRegistry()

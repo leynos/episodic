@@ -989,6 +989,9 @@ Required environment:
 - `EPISODIC_CELERY_BROKER_URL` must point at RabbitMQ using an AMQP URL such
   as `amqp://guest:guest@localhost:5672//`.
 - `EPISODIC_CELERY_RESULT_BACKEND` is optional in this scaffold slice.
+- `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true` acknowledges that an
+  `rpc://` result backend disables request-correlation propagation; without it
+  the worker refuses such a backend.
 - `EPISODIC_CELERY_IO_POOL` and `EPISODIC_CELERY_CPU_POOL` override the
   default pool choices (`gevent` and `prefork` respectively).
 - `EPISODIC_CELERY_IO_CONCURRENCY` and `EPISODIC_CELERY_CPU_CONCURRENCY`
@@ -4014,6 +4017,7 @@ def configure_logging(
     level: str | None,
     *,
     force: bool = False,
+    context_fields: Callable[[], Mapping[str, str]] | None = None,
 ) -> tuple[LogLevel, bool]: ...
 ```
 
@@ -4024,6 +4028,93 @@ or unrecognized. The first element is always a `LogLevel` member; because
 `LogLevel` is a `StrEnum`, those values are also `str` instances. Passing
 `"WARN"` (any case) normalizes to `WARNING` and emits a `DeprecationWarning`.
 The `force` parameter is forwarded directly to `femtologging.basicConfig`.
+`context_fields` is an optional provider of ambient structured fields, called
+on the producer thread for each emitted record; `None` disables ambient fields.
+Composition roots pass
+`episodic.request_correlation.request_correlation_log_fields`, which returns
+`{"request_correlation_id": <id>}` inside a request and an empty mapping
+otherwise. The port never imports the correlation seam: the provider is
+injected so the logging port's dependency direction stays one-way.
+
+`_emit` and `log_event` attach the provider's non-empty mapping as `extra=`, so
+the field reaches femtologging's `key_values`. A port-owned callable formatter
+renders `request_correlation_id=<id>` as a trailing suffix only when the field
+is present, leaving records emitted outside a request unchanged.
+
+### Request correlation
+
+`episodic.request_correlation` is the single import boundary for
+`falcon-correlate`. Hecate enforces it with the `request_correlation` group
+(prefixes `episodic.request_correlation` and
+`episodic.request_correlation_http`) and the `request_correlation_backend`
+group for `falcon_correlate`, which only `request_correlation` may import. The
+`outbound_adapter` group allows the seam so the OpenAI-compatible adapter can
+build or retrofit its client; no domain or application module may import it.
+
+The seam owns the settings (`load_correlation_settings`), the hard contract
+(`CORRELATION_ID_PATTERN`, `^[A-Za-z0-9_-]{1,64}$`), the ambient read
+(`current_request_correlation_id`), the logging provider
+(`request_correlation_log_fields`), the Falcon middleware factory, the Celery
+configuration call, and the outbound client helpers (`CorrelatedClientConfig`,
+`build_correlated_async_client`, `correlate_client`). The Falcon middleware is
+registered first in `episodic/api/app.py`, ahead of authorization, so the
+identifier exists when a denial is logged. `AsyncCorrelationIDTransport` is not
+an `isinstance` of `httpx.AsyncBaseTransport` at runtime; it works by duck
+typing, so re-check it on every pin bump rather than adding an `isinstance`
+guard.
+
+**Naming rule.** Log records and configuration use `request_correlation_id`.
+The domain and orchestration layer already use `correlation_id` for workflow
+and generation-run identifiers (see
+[ADR-015](adrs/adr-0015-upload-and-idempotency-ports.md)); never rename that or
+reuse its key for the HTTP identifier. The two have different lifetimes and
+meanings.
+
+**Eager-mode trap.** With `task_always_eager=True` Celery never publishes, so
+`before_task_publish` does not fire and the task body runs in the caller's
+context, where the variable is already set regardless of whether any
+integration exists. A test that only runs an eager task proves nothing. The
+Celery propagation tests use a non-eager `memory://` application and publish
+through `send_task`, with a negative control that omits
+`configure_celery_correlation`. Celery signals are process-global once any
+application in a process is configured, so do not mix configured and
+unconfigured applications in one test process.
+
+**Concurrency boundaries where correlation ends.**
+
+- `asyncio.create_task`, `asyncio.to_thread`, and the generation-run launcher
+  inherit the active context; launched runs keep the launching request's
+  identifier.
+- `gevent.spawn` starts with a fresh empty context.
+- A bare `threading.Thread` does not inherit the context variable.
+- Subinterpreters (`episodic/concurrent_interpreters.py`) cannot carry context
+  variables.
+- Celery's `prefork` pool copies no context, so a missed `task_postrun` would
+  leak a stale identifier into the next task in that child; the seam's
+  `configure_celery_correlation` installs the clearing signal.
+- WebSocket connections carry no identifier: the upstream ASGI middleware
+  defines no WebSocket hooks.
+
+**Local debugging workflow.** Run the service locally with the standard
+environment (or `make local-k8s-up`), then send a request and read the response
+header. The header value is the same identifier that appears as the trailing
+`request_correlation_id=` field on every log line emitted while handling it.
+
+```shell
+curl -i http://127.0.0.1:8080/health/live
+curl -i -H 'Authorization: Bearer wrong' http://127.0.0.1:8080/v1/series-profiles
+```
+
+To confirm the identifier reaches a provider, inspect the provider request or
+the captured log line for the provider call; the outbound client sends the
+configured header. To inspect a denial or unmapped error, grep the captured
+stderr for the header value. Setting
+`API_CORRELATION_ECHO_RESPONSE_HEADER=false` removes the response header while
+keeping the identifier on log records, which is useful for confirming log-only
+correlation. When testing trusted ingress propagation locally, remember the
+peer address is the TCP source; an `httpx.ASGITransport` test with a configured
+client address is the reliable way to exercise the trusted-source path without
+a real gateway.
 
 ### Internal protocol interfaces
 

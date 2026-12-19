@@ -38,8 +38,9 @@ def test_configure_logging_normalizes_levels(
     """configure_logging should normalize levels before delegating to femtologging."""
     recorded_calls: list[tuple[str, bool]] = []
 
-    def _fake_basic_config(*, level: str, force: bool) -> None:
+    def _fake_basic_config(*, level: str, force: bool, handlers: object) -> None:
         """Record the level and force flag passed to basicConfig."""
+        del handlers
         recorded_calls.append((level, force))
 
     monkeypatch.setattr(episodic_logging, "basicConfig", _fake_basic_config)
@@ -71,8 +72,9 @@ def test_configure_logging_uses_false_as_default_force_value(
     """configure_logging should forward `force=False` when omitted."""
     recorded_calls: list[tuple[str, bool]] = []
 
-    def _fake_basic_config(*, level: str, force: bool) -> None:
+    def _fake_basic_config(*, level: str, force: bool, handlers: object) -> None:
         """Record the level and force flag passed to basicConfig."""
+        del handlers
         recorded_calls.append((level, force))
 
     monkeypatch.setattr(episodic_logging, "basicConfig", _fake_basic_config)
@@ -92,9 +94,9 @@ def test_configure_logging_applies_level_to_registered_loggers(
 ) -> None:
     """configure_logging must apply the normalized level to port loggers."""
 
-    def _ignore_basic_config(*, level: str, force: bool) -> None:
+    def _ignore_basic_config(*, level: str, force: bool, handlers: object) -> None:
         """Stand in for the backend configuration call."""
-        del level, force
+        del level, force, handlers
 
     monkeypatch.setattr(episodic_logging, "basicConfig", _ignore_basic_config)
     registry = _RecordingRegistry()

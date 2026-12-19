@@ -24,3 +24,13 @@ target Secret rendered by `templates/externalsecret.yaml` through
 `include "episodic.secretName" .` is owned by the ExternalSecret and is deleted
 when that ExternalSecret is removed. Use `Merge` or `None` when the Secret
 lifecycle should be managed outside this release.
+
+When `ingress.enabled` is true, the chart also renders a Traefik `Middleware`
+named `<fullname>-correlation` and references it from the Ingress. The
+middleware removes any client-supplied correlation header (`X-Correlation-ID`
+by default, configurable through `ingress.correlationMiddleware.headerName`) so
+the API generates a fresh identifier unless its trusted-source range accepts
+one. Set `ingress.correlationMiddleware.enabled` to `false` when another edge
+component generates the header. If `ingress.annotations` already sets
+`traefik.ingress.kubernetes.io/router.middlewares`, the chart keeps the
+operator's value rather than overwriting it.
