@@ -437,8 +437,9 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
       developer-guide updates; Helm installed in CI; comprehensive formatter
       and Celery runtime tests.
 - [x] 2026-12-19 Formal-review follow-up: addressed hosted Ruff findings in the
-      logging and property test modules and hosted CodeScene complexity and
-      duplication findings in the logging port and event tests.
+      logging and property test modules, hosted CodeScene complexity and
+      duplication findings in the logging port and event tests, and the
+      CodeRabbit context-chain order assertion gap.
 
 ## Surprises & discoveries
 
@@ -1005,6 +1006,22 @@ messages or named expectations. `episodic/logging.py` is 398 lines and
 `test_logging_event_context.py`. On this repair tree, `make check-fmt`,
 `make markdownlint`, `make nixie`, `make lint`, `make typecheck`, and
 `make test` passed (3311 passed, 11 skipped, 3 warnings, 95 snapshots).
+
+CodeRabbit's pre-merge reconciliation then identified that the context-chain
+test checked for the separator and inner exception but not their order relative
+to the outer exception. The context-rendered branch now asserts the exact
+rendered chain (inner traceback, context separator, outer traceback), and the
+explicit-cause branch also asserts that the context exception is absent. A
+temporary mutation reversing `_render_exception`'s chain and traceback order
+failed the context-rendered case while the suppression and explicit-cause cases
+passed; `episodic/_logging_format.py` was restored byte-for-byte (SHA-256
+`18fe318012ba08546119e4159e6593a6d9bca8e57bfc7dcb2388d611d82d94d2`). On the
+following commit, `make check-fmt`, `make markdownlint`, `make nixie`,
+`make lint`, and `make typecheck` passed, and the focused formatter tests
+passed 32 tests. A full `make test` run on the loaded host reported 3309
+passed, 11 skipped, 95 snapshots, and two `pytest-timeout` fixture-setup errors
+in `tests/test_env_runtime_wiring.py`; that file passed 10 tests alone in 11.57
+s, so the timeouts were host contention and not a regression.
 
 **Non-vacuity evidence (2026-12-19).** Both previously unrecorded seeds were
 run against temporary local mutations and reverted before committing:

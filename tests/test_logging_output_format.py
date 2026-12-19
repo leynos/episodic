@@ -209,9 +209,18 @@ def test_formatter_renders_context_only_when_exception_shows_it(
     )
     assert has_separator is expect_context, rendered
     if expect_context:
-        assert "KeyError: inner" in rendered, rendered
+        expected = (
+            "probe [ERROR] failed\n"
+            "Traceback (most recent call last):\n"
+            "KeyError: inner\n"
+            "\nDuring handling of the above exception, another exception occurred:\n\n"
+            "Traceback (most recent call last):\n"
+            "ValueError: outer\n"
+        )
+        assert rendered == expected, rendered
     elif has_cause:
         assert "LookupError: cause-inner" in rendered, rendered
+        assert "KeyError: inner" not in rendered, rendered
     else:
         assert "KeyError: inner" not in rendered, rendered
 
