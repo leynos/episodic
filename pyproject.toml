@@ -985,6 +985,8 @@ type = "function"
 full_name = [
     "episodic.speech.contracts.failures._validate_fields",
     "episodic.speech.contracts.failures._validate_coherence",
+    "episodic.speech.contracts.failures._reject_post_render_unbilled",
+    "episodic.speech.contracts.failures._validate_pending_owner",
     "episodic.speech.contracts.failures._reject_unbilled_evidence",
     "episodic.speech.contracts.results._require_warnings",
 ]

@@ -54,17 +54,23 @@ def _require_metric_pairs(value: object, field: str) -> None:
         raise TypeError(msg)
     previous = ""
     for entry in value:
-        if not isinstance(entry, tuple) or len(entry) != _METRIC_PAIR_LENGTH:
-            msg = f"{field} entries must be (name, value) tuples."
-            raise TypeError(msg)
-        name = typ.cast("str", entry[0])
-        amount = typ.cast("int", entry[1])
-        _validation.require_identifier(name, field)
-        _validation.require_non_negative_int(amount, field)
+        name = _validated_metric_name(entry, field)
         if name <= previous:
             msg = f"{field} metric names must be sorted and unique."
             raise ValueError(msg)
         previous = name
+
+
+def _validated_metric_name(entry: object, field: str) -> str:
+    """Validate one (name, value) metric pair and return its name."""
+    if not isinstance(entry, tuple) or len(entry) != _METRIC_PAIR_LENGTH:
+        msg = f"{field} entries must be (name, value) tuples."
+        raise TypeError(msg)
+    name = typ.cast("str", entry[0])
+    amount = typ.cast("int", entry[1])
+    _validation.require_identifier(name, field)
+    _validation.require_non_negative_int(amount, field)
+    return name
 
 
 @dc.dataclass(frozen=True, slots=True, kw_only=True)

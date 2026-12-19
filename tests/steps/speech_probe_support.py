@@ -313,6 +313,17 @@ async def execute_probe_success(
 ) -> SpeechResult:
     """Capture provider evidence, store bytes, then build a result."""
     evidence = provider_evidence(data)
+    audio_bytes = _probe_audio_bytes(call, evidence, data)
+    stored = await _store_probe_audio_or_raise(store, call, evidence, audio_bytes)
+    return _probe_result_or_raise(call, dc.replace(evidence, stored_audio=stored))
+
+
+def _probe_audio_bytes(
+    call: ProbeCall,
+    evidence: ProviderEvidence,
+    data: dict[str, object],
+) -> bytes:
+    """Decode base64 audio or raise a malformed post-render failure."""
     raw_audio = data.get("audio_base64")
     if not isinstance(raw_audio, str):
         raise _post_render_error(
@@ -322,7 +333,7 @@ async def execute_probe_success(
             is_permanent=True,
         )
     try:
-        audio_bytes = base64.b64decode(raw_audio, validate=True)
+        return base64.b64decode(raw_audio, validate=True)
     except ValueError as exc:
         raise _post_render_error(
             call,
@@ -330,8 +341,17 @@ async def execute_probe_success(
             SpeechFailureReason.MALFORMED_RESPONSE,
             is_permanent=True,
         ) from exc
+
+
+async def _store_probe_audio_or_raise(
+    store: ObjectStorePort,
+    call: ProbeCall,
+    evidence: ProviderEvidence,
+    audio_bytes: bytes,
+) -> StoredAudio:
+    """Store audio or raise an unavailable post-render failure."""
     try:
-        stored = await store_probe_audio(store, call.submission, audio_bytes)
+        return await store_probe_audio(store, call.submission, audio_bytes)
     except OSError as exc:
         raise _post_render_error(
             call,
@@ -339,7 +359,13 @@ async def execute_probe_success(
             SpeechFailureReason.UNAVAILABLE,
             is_permanent=False,
         ) from exc
-    evidence = dc.replace(evidence, stored_audio=stored)
+
+
+def _probe_result_or_raise(
+    call: ProbeCall,
+    evidence: ProviderEvidence,
+) -> SpeechResult:
+    """Build a result or raise a malformed post-render failure."""
     try:
         return _probe_result(call, evidence)
     except (TypeError, ValueError) as exc:

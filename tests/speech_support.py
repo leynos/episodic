@@ -129,6 +129,11 @@ def make_submission(request: SpeechRequest | None = None) -> SpeechSubmission:
     return speech_submission(request if request is not None else make_request())
 
 
+def make_changed_submission(**changes: object) -> SpeechSubmission:
+    """Return the canonical submission with *changes* applied."""
+    return dc.replace(make_submission(), **changes)
+
+
 def replace_request(**changes: object) -> SpeechRequest:
     """Return the canonical request with *changes* applied."""
     return dc.replace(make_request(), **changes)
@@ -174,6 +179,60 @@ def _variant_language(language: LanguageHint | None) -> LanguageHint:
     return LanguageHint(text_language="fr")
 
 
+def _changed_source(request: SpeechRequest) -> SpeechRequest:
+    """Return *request* with a newer TEI revision."""
+    source = dc.replace(
+        request.source,
+        tei_revision=request.source.tei_revision + 1,
+    )
+    return dc.replace(request, source=source)
+
+
+def _changed_voice(request: SpeechRequest) -> SpeechRequest:
+    """Return *request* with a different voice reference."""
+    voice = typ.cast("VoiceReference", _variant_voice(request.voice))
+    return dc.replace(request, voice=voice)
+
+
+def _changed_output(request: SpeechRequest) -> SpeechRequest:
+    """Return *request* with different output preferences."""
+    output = dc.replace(
+        request.output,
+        word_timings=typ.cast(
+            "TimingRequirement",
+            _cycle(TimingRequirement, request.output.word_timings),
+        ),
+    )
+    return dc.replace(request, output=output)
+
+
+def _changed_mode(request: SpeechRequest) -> SpeechRequest:
+    """Return *request* with a different execution mode."""
+    mode = typ.cast(
+        "SpeechExecutionMode",
+        _cycle(SpeechExecutionMode, request.execution_mode),
+    )
+    return dc.replace(request, execution_mode=mode)
+
+
+def _changed_normalization(request: SpeechRequest) -> SpeechRequest:
+    """Return *request* with a different normalization policy."""
+    policy = typ.cast(
+        "TextNormalizationPolicy",
+        _cycle(TextNormalizationPolicy, request.text_normalization),
+    )
+    return dc.replace(request, text_normalization=policy)
+
+
+def _changed_verbatim(request: SpeechRequest) -> SpeechRequest:
+    """Return *request* with a different verbatim requirement."""
+    verbatim = typ.cast(
+        "VerbatimRequirement",
+        _cycle(VerbatimRequirement, request.verbatim),
+    )
+    return dc.replace(request, verbatim=verbatim)
+
+
 def changed_request_variants(
     request: SpeechRequest,
 ) -> tuple[tuple[str, str, SpeechRequest], ...]:
@@ -186,73 +245,13 @@ def changed_request_variants(
         and a request differing from *request* only in that field.
     """
     return (
-        (
-            "source",
-            "fp_only",
-            dc.replace(
-                request,
-                source=dc.replace(
-                    request.source,
-                    tei_revision=request.source.tei_revision + 1,
-                ),
-            ),
-        ),
+        ("source", "fp_only", _changed_source(request)),
         ("text", "both", dc.replace(request, text=f"{request.text}x")),
-        (
-            "voice",
-            "both",
-            dc.replace(
-                request,
-                voice=typ.cast("VoiceReference", _variant_voice(request.voice)),
-            ),
-        ),
-        (
-            "output",
-            "both",
-            dc.replace(
-                request,
-                output=dc.replace(
-                    request.output,
-                    word_timings=typ.cast(
-                        "TimingRequirement",
-                        _cycle(TimingRequirement, request.output.word_timings),
-                    ),
-                ),
-            ),
-        ),
-        (
-            "execution_mode",
-            "fp_only",
-            dc.replace(
-                request,
-                execution_mode=typ.cast(
-                    "SpeechExecutionMode",
-                    _cycle(SpeechExecutionMode, request.execution_mode),
-                ),
-            ),
-        ),
-        (
-            "text_normalization",
-            "both",
-            dc.replace(
-                request,
-                text_normalization=typ.cast(
-                    "TextNormalizationPolicy",
-                    _cycle(TextNormalizationPolicy, request.text_normalization),
-                ),
-            ),
-        ),
-        (
-            "verbatim",
-            "both",
-            dc.replace(
-                request,
-                verbatim=typ.cast(
-                    "VerbatimRequirement",
-                    _cycle(VerbatimRequirement, request.verbatim),
-                ),
-            ),
-        ),
+        ("voice", "both", _changed_voice(request)),
+        ("output", "both", _changed_output(request)),
+        ("execution_mode", "fp_only", _changed_mode(request)),
+        ("text_normalization", "both", _changed_normalization(request)),
+        ("verbatim", "both", _changed_verbatim(request)),
         (
             "idempotency_key",
             "neither",
@@ -264,18 +263,12 @@ def changed_request_variants(
         (
             "attempt",
             "neither",
-            dc.replace(
-                request,
-                attempt=(request.attempt + 1) % 10_000,
-            ),
+            dc.replace(request, attempt=(request.attempt + 1) % 10_000),
         ),
         (
             "language",
             "both",
-            dc.replace(
-                request,
-                language=_variant_language(request.language),
-            ),
+            dc.replace(request, language=_variant_language(request.language)),
         ),
     )
 

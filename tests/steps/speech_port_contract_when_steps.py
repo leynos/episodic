@@ -13,6 +13,25 @@ from episodic.speech.contracts import (
 from tests.steps import speech_port_contract_support as contract
 
 
+def _render_output(
+    ctx: contract.SpeechContractContext,
+    *,
+    execution_mode: SpeechExecutionMode | None = None,
+    word_timings: TimingRequirement = TimingRequirement.PREFERRED,
+    substitution: FormatSubstitution = FormatSubstitution.FORBIDDEN,
+) -> None:
+    """Render the baseline turn with output and optional execution changes."""
+    changes: dict[str, object] = {
+        "output": contract.output_preferences(
+            word_timings=word_timings,
+            substitution=substitution,
+        )
+    }
+    if execution_mode is not None:
+        changes["execution_mode"] = execution_mode
+    contract.render_turn(ctx, **changes)
+
+
 @when("the turn is rendered in blocking mode with a provider voice")
 def render_blocking(speech_contract_context: contract.SpeechContractContext) -> None:
     """Render the baseline turn in blocking mode."""
@@ -58,12 +77,7 @@ def render_requiring_timings(
     speech_contract_context: contract.SpeechContractContext,
 ) -> None:
     """Render the turn with required word timings."""
-    contract.render_turn(
-        speech_contract_context,
-        output=contract.output_preferences(
-            word_timings=TimingRequirement.REQUIRED,
-        ),
-    )
+    _render_output(speech_contract_context, word_timings=TimingRequirement.REQUIRED)
 
 
 @when("the turn is rendered preferring word timings")
@@ -71,12 +85,7 @@ def render_preferring_timings(
     speech_contract_context: contract.SpeechContractContext,
 ) -> None:
     """Render the turn with preferred word timings."""
-    contract.render_turn(
-        speech_contract_context,
-        output=contract.output_preferences(
-            word_timings=TimingRequirement.PREFERRED,
-        ),
-    )
+    _render_output(speech_contract_context, word_timings=TimingRequirement.PREFERRED)
 
 
 @when("the turn is rendered with text normalization disabled")
@@ -107,12 +116,7 @@ def render_wav_forbidden(
     speech_contract_context: contract.SpeechContractContext,
 ) -> None:
     """Render the turn requiring WAV audio and forbidding substitution."""
-    contract.render_turn(
-        speech_contract_context,
-        output=contract.output_preferences(
-            substitution=FormatSubstitution.FORBIDDEN,
-        ),
-    )
+    _render_output(speech_contract_context, substitution=FormatSubstitution.FORBIDDEN)
 
 
 @when("the turn is rendered requiring verified verbatim speech")
@@ -160,12 +164,10 @@ def render_queued_timings(
     speech_contract_context: contract.SpeechContractContext,
 ) -> None:
     """Render in queued mode requiring word timings."""
-    contract.render_turn(
+    _render_output(
         speech_contract_context,
         execution_mode=SpeechExecutionMode.QUEUED,
-        output=contract.output_preferences(
-            word_timings=TimingRequirement.REQUIRED,
-        ),
+        word_timings=TimingRequirement.REQUIRED,
     )
 
 
