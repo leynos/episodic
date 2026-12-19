@@ -147,10 +147,37 @@ class IngressSpec(typ.TypedDict):
     rules: list[IngressRule]
 
 
-class Ingress(typ.TypedDict):
-    """Rendered Ingress with its spec."""
+class IngressMetadata(typ.TypedDict):
+    """Ingress metadata with its operator-facing annotations."""
 
+    name: str
+    annotations: dict[str, str]
+
+
+class Ingress(typ.TypedDict):
+    """Rendered Ingress with its metadata and spec."""
+
+    metadata: IngressMetadata
     spec: IngressSpec
+
+
+class TraefikHeaders(typ.TypedDict):
+    """Traefik headers middleware options."""
+
+    customRequestHeaders: dict[str, str]
+
+
+class TraefikMiddlewareSpec(typ.TypedDict):
+    """Traefik Middleware spec with its headers strategy."""
+
+    headers: TraefikHeaders
+
+
+class TraefikMiddleware(typ.TypedDict):
+    """Rendered Traefik Middleware resource."""
+
+    metadata: Metadata
+    spec: TraefikMiddlewareSpec
 
 
 class LocalResources(typ.TypedDict):
@@ -159,3 +186,4 @@ class LocalResources(typ.TypedDict):
     ConfigMap: ConfigMap
     Deployment: Deployment
     Ingress: Ingress
+    Middleware: TraefikMiddleware

@@ -8,6 +8,7 @@ import pytest
 from falcon_correlate import correlation_id_var
 
 from episodic.request_correlation import (
+    CorrelatedClientConfig,
     build_correlated_async_client,
     correlate_client,
 )
@@ -40,7 +41,9 @@ async def test_build_correlated_async_client_sends_active_identifier() -> None:
     transport, seen = _capture_transport()
     token = correlation_id_var.set("0195f1d2-3c4b-7a8d-9e0f-112233445566")
     try:
-        async with build_correlated_async_client(transport=transport) as client:
+        async with build_correlated_async_client(
+            CorrelatedClientConfig(transport=transport)
+        ) as client:
             await client.post("http://provider.test/v1/chat/completions")
     finally:
         correlation_id_var.reset(token)
@@ -54,7 +57,9 @@ async def test_build_correlated_async_client_sends_active_identifier() -> None:
 async def test_build_correlated_async_client_omits_header_without_identifier() -> None:
     """No header is sent when no identifier is active."""
     transport, seen = _capture_transport()
-    async with build_correlated_async_client(transport=transport) as client:
+    async with build_correlated_async_client(
+        CorrelatedClientConfig(transport=transport)
+    ) as client:
         await client.post("http://provider.test/v1/chat/completions")
 
     assert "x-correlation-id" not in seen[0].headers, (
@@ -69,8 +74,10 @@ async def test_build_correlated_async_client_honours_custom_header() -> None:
     token = correlation_id_var.set("CID-1")
     try:
         async with build_correlated_async_client(
-            header_name="X-Trace-ID",
-            transport=transport,
+            CorrelatedClientConfig(
+                header_name="X-Trace-ID",
+                transport=transport,
+            )
         ) as client:
             await client.post("http://provider.test/v1/chat/completions")
     finally:
@@ -130,9 +137,11 @@ def test_build_correlated_async_client_applies_inner_transport_settings() -> Non
     proxy = "http://proxy.internal:3128"
 
     client = build_correlated_async_client(
-        verify=verify,
-        limits=limits,
-        proxy=proxy,
+        CorrelatedClientConfig(
+            verify=verify,
+            limits=limits,
+            proxy=proxy,
+        )
     )
 
     pool = _inner_pool(client)
@@ -152,8 +161,10 @@ def test_build_correlated_async_client_applies_inner_transport_settings() -> Non
 def test_build_correlated_async_client_supports_timeout_and_base_url() -> None:
     """Timeout and base URL are accepted by the factory."""
     client = build_correlated_async_client(
-        base_url="http://provider.test",
-        timeout=5.0,
+        CorrelatedClientConfig(
+            base_url="http://provider.test",
+            timeout=5.0,
+        )
     )
 
     assert str(client.base_url).rstrip("/") == "http://provider.test", (

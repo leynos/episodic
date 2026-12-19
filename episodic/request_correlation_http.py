@@ -9,9 +9,13 @@ Examples
 --------
 Build a correlated client with an injected mock transport:
 
->>> client = build_correlated_async_client(transport=httpx.MockTransport(handler))
+>>> transport = httpx.MockTransport(lambda _request: httpx.Response(200))
+>>> client = build_correlated_async_client(
+...     CorrelatedClientConfig(transport=transport)
+... )
 """
 
+import dataclasses as dc
 import typing as typ
 
 import httpx
@@ -46,18 +50,9 @@ def _build_inner_transport(
     )
 
 
-# pylint: disable-next=too-many-arguments  # Explicit httpx transport seam.
-def build_correlated_async_client(  # ruff: ignore[too-many-arguments]  # Explicit httpx transport settings form the seam contract.
-    *,
-    header_name: str = DEFAULT_CORRELATION_HEADER_NAME,
-    transport: httpx.AsyncBaseTransport | None = None,
-    timeout: httpx.Timeout | float | None = None,
-    base_url: httpx.URL | str = "",
-    verify: ssl.SSLContext | str | bool = True,
-    limits: httpx.Limits | None = None,
-    proxy: httpx.Proxy | str | None = None,
-) -> httpx.AsyncClient:
-    """Build an ``httpx.AsyncClient`` whose requests carry the active identifier.
+@dc.dataclass(frozen=True, slots=True)
+class CorrelatedClientConfig:
+    """Settings for :func:`build_correlated_async_client`.
 
     Parameters
     ----------
@@ -77,6 +72,27 @@ def build_correlated_async_client(  # ruff: ignore[too-many-arguments]  # Explic
         Connection limits forwarded to the inner transport.
     proxy : httpx.Proxy | str | None, optional
         Proxy setting forwarded to the inner transport.
+    """
+
+    header_name: str = DEFAULT_CORRELATION_HEADER_NAME
+    transport: httpx.AsyncBaseTransport | None = None
+    timeout: httpx.Timeout | float | None = None
+    base_url: httpx.URL | str = ""
+    verify: ssl.SSLContext | str | bool = True
+    limits: httpx.Limits | None = None
+    proxy: httpx.Proxy | str | None = None
+
+
+def build_correlated_async_client(
+    config: CorrelatedClientConfig | None = None,
+) -> httpx.AsyncClient:
+    """Build an ``httpx.AsyncClient`` whose requests carry the active identifier.
+
+    Parameters
+    ----------
+    config : CorrelatedClientConfig | None, optional
+        Client settings. Defaults to :class:`CorrelatedClientConfig` when
+        omitted.
 
     Returns
     -------
@@ -85,24 +101,30 @@ def build_correlated_async_client(  # ruff: ignore[too-many-arguments]  # Explic
 
     Examples
     --------
-    >>> client = build_correlated_async_client(base_url="http://provider.test")
+    >>> client = build_correlated_async_client(
+    ...     CorrelatedClientConfig(base_url="http://provider.test")
+    ... )
     >>> client.base_url
     URL('http://provider.test')
     """
-    resolved_header = _validate_header_name(header_name)
+    resolved = CorrelatedClientConfig() if config is None else config
+    resolved_header = _validate_header_name(resolved.header_name)
     inner = _build_inner_transport(
-        transport=transport,
-        verify=verify,
-        limits=limits,
-        proxy=proxy,
+        transport=resolved.transport,
+        verify=resolved.verify,
+        limits=resolved.limits,
+        proxy=resolved.proxy,
     )
     correlated = AsyncCorrelationIDTransport(inner, resolved_header)
-    if timeout is None:
-        return httpx.AsyncClient(transport=correlated, base_url=base_url)
+    if resolved.timeout is None:
+        return httpx.AsyncClient(
+            transport=correlated,
+            base_url=resolved.base_url,
+        )
     return httpx.AsyncClient(
         transport=correlated,
-        timeout=timeout,
-        base_url=base_url,
+        timeout=resolved.timeout,
+        base_url=resolved.base_url,
     )
 
 
@@ -147,6 +169,7 @@ def correlate_client(
 
 
 __all__ = (
+    "CorrelatedClientConfig",
     "build_correlated_async_client",
     "correlate_client",
 )

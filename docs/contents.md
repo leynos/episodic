@@ -109,6 +109,9 @@ or delivery planning.
   - source-intake upload storage and idempotency port decisions.
 - [ADR 034: Source-intake cancellation claim release](adrs/adr-0034-source-intake-cancellation-claim-release.md)
   - cancellation-release policy and at-least-once retry trade-off.
+- [ADR 035: Request-correlation propagation](adrs/adr-0035-request-correlation-propagation.md)
+  - request correlation identifier seam, trusted-source model, and propagation
+    across HTTP, Celery, launched runs, and outbound provider calls.
 - [ADR 037: Async keyset adapter](adrs/adr-0037-async-keyset-adapter.md)
 - [ADR 038: Public cursor and consistency contract](
   adrs/adr-0038-cursor-contract.md)

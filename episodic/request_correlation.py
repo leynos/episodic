@@ -45,6 +45,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.observability import MetricsPort
     from episodic.request_correlation_http import (
+        CorrelatedClientConfig,
         build_correlated_async_client,
         correlate_client,
     )
@@ -315,7 +316,11 @@ def build_correlation_middleware(
 
 def __getattr__(name: str) -> object:
     """Resolve the lazily imported outbound client factories."""
-    if name in {"build_correlated_async_client", "correlate_client"}:
+    if name in {
+        "CorrelatedClientConfig",
+        "build_correlated_async_client",
+        "correlate_client",
+    }:
         from episodic import request_correlation_http
 
         return getattr(request_correlation_http, name)
@@ -344,6 +349,7 @@ __all__ = (
     "CORRELATION_ID_PATTERN",
     "DEFAULT_CORRELATION_HEADER_NAME",
     "REQUEST_CORRELATION_LOG_FIELD",
+    "CorrelatedClientConfig",
     "CorrelationConfigurationError",
     "CorrelationSettings",
     "build_correlated_async_client",

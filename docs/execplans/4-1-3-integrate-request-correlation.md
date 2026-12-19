@@ -5,9 +5,10 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & Retrospective`, `Conformance Basis`, and `Verification Plan` must
 be kept up to date as work proceeds.
 
-Status: APPROVED — approved for implementation on 2026-12-18; re-baselined on
+Status: COMPLETE — all milestones EP-M0 through EP-M7 implemented and verified
+on 2026-12-19. Approved for implementation on 2026-12-18; re-baselined on
 2026-12-17 against `main` at `e35f94f7`, after a six-lens design review of the
-first draft. See `Design review outcomes`.
+first draft. See `Design review outcomes` and `Outcomes & retrospective`.
 
 ## Purpose / big picture
 
@@ -265,10 +266,12 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   Severity: high. Likelihood: high if the feature is enabled as documented.
   Mitigation: keep the empty default; enforce the hard contract unconditionally
   (D9) so that trusting the ingress cannot yield a hostile value; ship a Traefik
-  `Middleware` in the chart that overwrites the header at the edge (EP-M7);
-  and say in the users' guide that listing the pod CIDR is not a supported
-  configuration. Granian populates `scope["client"]`, so Falcon's `127.0.0.1`
-  fallback does not fire under the deployed server.
+  `Middleware` in the chart that removes any client-supplied header at the
+  edge (EP-M7; stock Traefik Headers middleware cannot generate a per-request
+  value, so the API generates one); and say in the users' guide that listing
+  the pod CIDR is not a supported configuration. Granian populates
+  `scope["client"]`, so Falcon's `127.0.0.1` fallback does not fire under the
+  deployed server.
 
 - **Risk R3: an `rpc://` Celery result backend disables task propagation.**
   `falcon-correlate` 0.2.0 now resolves the publishing application correctly
@@ -418,7 +421,8 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
 - [x] 2026-12-19 EP-M6a Header-contract behavioural scenarios (no inference
       server).
 - [x] 2026-12-19 EP-M6b Provider echo-back scenario against Vidai Mock.
-- [ ] EP-M7 Documentation, ADR 0035, Traefik middleware, roadmap tick.
+- [x] 2026-12-19 EP-M7 Documentation, ADR 0035, Traefik middleware, roadmap
+      tick.
 
 ## Surprises & discoveries
 
@@ -766,6 +770,9 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   finding. It constructs
   `httpx.AsyncHTTPTransport(verify=..., limits=..., proxy=...)` itself before
   wrapping it in `AsyncCorrelationIDTransport`. Date/Author: 2026-08-23.
+  Revised 2026-12-19: the settings moved into a frozen `CorrelatedClientConfig`
+  value object so the factory takes one argument and clears CodeScene's Excess
+  Arguments rule; behaviour is unchanged.
 
 - **D13. Upgrade femtologging to 0.2.0b1 from PyPI, as its own milestone.**
   Rationale: D5 needs `extra=` and `key_values`, which the current pin lacks.
@@ -796,11 +803,75 @@ signals registered at import time, and the submodule-import non-fix (fixed by
 
 ## Outcomes & retrospective
 
-To be completed at EP-M7. Before setting this plan to `COMPLETE`, reconcile
-every discovery against `docs/roadmap.md`,
-`docs/episodic-podcast-generation-system-design.md`,
-`docs/episodic-tui-api-design.md`, `docs/infrastructure-design.md`, and ADR
-0035, and record any remaining deviation here.
+Status: COMPLETE, 2026-12-19. Every milestone EP-M0 through EP-M7 is delivered
+and verified.
+
+- **Dependency and seam (EP-M0, EP-M1):** `falcon-correlate[celery,httpx]`
+  0.2.0 is pinned from PyPI. `episodic/request_correlation.py` is the single
+  import boundary, enforced by Hecate's `request_correlation` and
+  `request_correlation_backend` groups; `episodic/request_correlation_http.py`
+  owns outbound client helpers. The hard identifier contract is unconditional.
+- **HTTP boundary (EP-M2):** the Falcon correlation middleware is registered
+  first, ahead of authorization, so health, denial, error, and resource traffic
+  all carry the identifier. Response headers echo it by default, including on
+  `401` denials, and the selection counter uses bounded labels only.
+- **Logging (EP-M3a, EP-M3b):** femtologging is upgraded to 0.2.0b1 from PyPI,
+  and the logging port attaches ambient fields through the injected
+  `context_fields` provider. Rendered records gain a trailing
+  `request_correlation_id=<id>` suffix only when the field is present; the
+  structured field is also present in `key_values`.
+- **Celery and launcher (EP-M4, INV-11):** publish and worker context
+  propagation is configured in the worker composition root, with an `rpc://`
+  guard acknowledged only by `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND`.
+  Launched generation runs inherit the launching request's identifier, verified
+  by a non-vacuous context-emptying seed.
+- **Outbound provider calls (EP-M5):** the OpenAI-compatible adapter builds an
+  owned correlated client and can retrofit an injected client with
+  `correlate_client`; the no-QA slice uses that retrofit.
+- **Behavioural coverage (EP-M6a, EP-M6b):** the five header-contract scenarios
+  and the live Vidai Mock echo-back scenario pass; both were seeded to fail
+  before being restored.
+- **Documentation and chart (EP-M7):** ADR 0035 is added and indexed; ADR 0025
+  carries the amendment; the users' and developers' guides, migration guide,
+  infrastructure design, system design, resources docstring, and roadmap item
+  4.1.3 reflect the implementation.
+
+**CodeScene remediation (2026-12-19).** All six files flagged by the hosted
+code-health review were refactored rather than suppressed: the outbound client
+settings moved into a frozen `CorrelatedClientConfig` value object so
+`build_correlated_async_client` takes one argument; the worker configuration
+parsers use lookup tables and small converters to lower mean cyclomatic
+complexity; `RaisingMetrics` shares one failure helper; the runtime wiring test
+uses a captured stub class and environment helper instead of nested closures;
+the two retrofitted-client adapter tests are parameterized; and the BDD steps
+share request and header-comparison helpers. Each file now scores 10.00 under
+`cs review`.
+
+**Recorded deviation.** The chart's Traefik `Middleware` removes any
+client-supplied correlation header (Traefik treats an empty
+`customRequestHeaders` value as removal) instead of writing a new value.
+Traefik's stock Headers middleware has no per-request identifier generator, so
+a static value would collapse every request onto one identifier. The API
+generates a fresh UUIDv7 whenever the header is absent; an operator who
+overwrites the header with a generating proxy or plugin disables the chart
+middleware and configures `API_CORRELATION_TRUSTED_SOURCES`. ADR 0035 and the
+users' guide state this model.
+
+**Reconciliation.** `docs/roadmap.md` item 4.1.3 is ticked and its dependency
+bullet now names the published `0.2.0` release. The two obsolete paragraphs in
+`docs/episodic-podcast-generation-system-design.md` are replaced with the
+implemented state. `docs/infrastructure-design.md` records the Traefik pod-IP
+peer address and the absence of a NetworkPolicy restricting pod-to-Service
+traffic. `docs/episodic-tui-api-design.md` makes no request-correlation claim
+that requires an edit.
+
+**Remaining non-blocking items.** `femtologging` remains pinned to the
+`0.2.0b1` pre-release until `0.2.0` final ships. Upstream issues
+`falcon-correlate#335`, `#336`, and `#337` remain open. The identifier is not
+persisted on generation runs or included in the API error envelope, and
+WebSocket connections carry no identifier; these limits are recorded in ADR
+0035. The full local test gate at the EP-M6b commit reported 3236 passed and 11
+skipped; the skips are environment-gated PostgreSQL and Docker smoke checks.
 
 ## Context and orientation
 
@@ -1176,7 +1247,8 @@ imports neither.**
 
 **INV-10 — The client factory honours transport-level settings.**
 
-- Obligation: `build_correlated_async_client(verify=…, limits=…, proxy=…)`
+- Obligation:
+  `build_correlated_async_client(CorrelatedClientConfig(verify=…, limits=…, proxy=…))`
   applies those settings to the inner transport.
 - Artefact: `tests/test_request_correlation_client.py`.
 - Non-vacuity: a naive factory that passes them to `AsyncClient` alongside
@@ -1334,15 +1406,19 @@ then run the whole gate suite once more.
   ) -> object: ...
 
 
+  @dc.dataclass(frozen=True, slots=True)
+  class CorrelatedClientConfig:
+      header_name: str = DEFAULT_CORRELATION_HEADER_NAME
+      transport: httpx.AsyncBaseTransport | None = None
+      timeout: httpx.Timeout | float | None = None
+      base_url: httpx.URL | str = ""
+      verify: ssl.SSLContext | str | bool = True
+      limits: httpx.Limits | None = None
+      proxy: httpx.Proxy | str | None = None
+
+
   def build_correlated_async_client(
-      *,
-      header_name: str = DEFAULT_CORRELATION_HEADER_NAME,
-      transport: httpx.AsyncBaseTransport | None = None,
-      timeout: httpx.Timeout | float | None = None,
-      base_url: httpx.URL | str = "",
-      verify: ssl.SSLContext | str | bool = True,
-      limits: httpx.Limits | None = None,
-      proxy: httpx.Proxy | str | None = None,
+      config: CorrelatedClientConfig | None = None,
   ) -> httpx.AsyncClient: ...
 
 
@@ -1386,8 +1462,9 @@ then run the whole gate suite once more.
     `clear_correlation_id_in_worker`, and `correlation_id_var` re-export
     upstream, so worker-side tests and callers can drive the library's
     documented signals without importing `falcon_correlate`.
-  - `build_correlated_async_client` builds `httpx.AsyncHTTPTransport` itself
-    (D12) and wraps it in `AsyncCorrelationIDTransport`.
+  - `build_correlated_async_client` takes a `CorrelatedClientConfig`, builds
+    `httpx.AsyncHTTPTransport` itself (D12), and wraps it in
+    `AsyncCorrelationIDTransport`.
   - Keep the module under 400 lines (C8); split client factories into
     `episodic/request_correlation_http.py` if needed, inside the same hecate
     group. Give every public symbol a NumPy-style docstring.
@@ -1419,9 +1496,9 @@ then run the whole gate suite once more.
   (`episodic.llm.openai_api`). Do **not** add it to `logging_port` (C9), to
   `cli`, or to `application`. Then add the INV-9 fixtures.
 - **Skylos:** `transport`, `verify`, `limits`, and `proxy` on
-  `build_correlated_async_client` are supplied only by tests, and tests are
-  outside the dead-code roots. Expect `df12-skylos` parameter findings. After
-  verifying each, add a precise typed entry-point rule naming the test caller in
+  `CorrelatedClientConfig` are supplied only by tests, and tests are outside
+  the dead-code roots. Expect `df12-skylos` parameter findings. After verifying
+  each, add a precise typed entry-point rule naming the test caller in
   `[tool.df12_skylos]`, as `AGENTS.md` requires.
 - **Red tests:** `tests/test_request_correlation_settings.py`,
   `tests/test_request_correlation_client.py`, new cases in
@@ -1608,10 +1685,9 @@ then run the whole gate suite once more.
     (`episodic/llm/openai_api/utils_config.py:131-166`), because upstream
     raises `ValueError` from a third-party constructor otherwise.
   - `adapter.py:170`: build the owned client with
-    `build_correlated_async_client(header_name=config.correlation_header_name,
-    transport=config.transport)`. Leave `_owns_client` untouched. Document in
-    the `client` parameter that an injected client is the caller's
-    responsibility.
+    `build_correlated_async_client(CorrelatedClientConfig(header_name=…,
+    transport=…))`. Leave `_owns_client` untouched. Document in the `client`
+    parameter that an injected client is the caller's responsibility.
   - `episodic/api/runtime.py:100-123`, `_build_llm_port`: pass
     `correlation_header_name=config.correlation.header_name`.
   - `tests/steps/no_qa_generation_slice_support.py:284-293`: wrap the injected
@@ -2042,7 +2118,8 @@ EP-M5, 2026-12-19: `falcon-correlate#337` was re-checked and is still open, so
 seam's `_validate_header_name` (rejecting empty, whitespace, `traceparent`,
 `tracestate`, and non-strings), and the config-rejection log snapshot now
 includes `correlation_header_name`. The adapter builds an owned client through
-`build_correlated_async_client(header_name=..., transport=...)`, leaves
+`build_correlated_async_client(CorrelatedClientConfig(...))` (the config object
+replaced the original keyword parameters during CodeScene remediation), leaves
 `_owns_client` unchanged, and documents injected clients as caller-owned for
 correlation. `_build_llm_port` forwards `config.correlation.header_name` and
 the no-QA slice wraps its injected client with `correlate_client`.
@@ -2081,6 +2158,39 @@ assertion.
 Also added `tests/test_generation_run_request_correlation.py` for INV-11 (two
 passing cases); a seeded empty `contextvars.Context()` on the scheduled task
 fails the inheritance case with `observed == [None]`.
+
+EP-M7, 2026-12-19: documentation, ADR, chart, and roadmap delivered. Added ADR
+0035 (and the ADR 0025 amendment note), the users' guide request-correlation
+section with the environment table and `curl -i` transcripts, the developers'
+guide seam, Hecate, naming, eager-mode, concurrency, and debugging guidance,
+the 0.2.0 migration guide rows and section, the infrastructure-design peer
+address and NetworkPolicy facts, the replaced system-design paragraphs, the
+resources package docstring, the ADR index entry, and the ticked roadmap item
+4.1.3. The chart adds a Traefik `Middleware`
+(`charts/episodic/templates/middleware.yaml`) that removes any client-supplied
+`X-Correlation-ID` at the edge via an empty `customRequestHeaders` value,
+referenced from the Ingress annotation
+`traefik.ingress.kubernetes.io/router.middlewares`; the header name and enable
+toggle live under `ingress.correlationMiddleware`. Helm contract tests cover
+the rendered Middleware, the Ingress reference, and the disabled default. The
+Helm contract tests (`tests/test_helm_chart_contract.py` and
+`tests/test_helm_external_secret_contract.py`) passed 12 tests under
+`UV_PYTHON=3.14 uv run pytest`.
+
+Manual acceptance against Granian with an unreachable database (health and
+authorization paths only), default empty trusted sources: `GET /health/live`
+returned `200` with a UUIDv7 `x-correlation-id`; a wrong bearer
+`GET /v1/series-profiles` returned `401` with a different identifier, and
+stderr carried the authorization denial record for `GET /v1/series-profiles`,
+ending with `request_correlation_id=<same value>`. With
+`API_CORRELATION_ECHO_RESPONSE_HEADER=false`, both responses omitted the header
+while the denial line still ended with `request_correlation_id=<value>`.
+
+Gate evidence: `make fmt`, `make check-fmt`, `make typecheck`, `make lint`
+(including interrogate 100%, hecate, skylos, duplication, ruff, pylint),
+`make markdownlint` (including the spelling gate), and `make nixie` exited
+zero; the full `make test` gate reported 3238 passed and 11 skipped
+(environment-gated PostgreSQL and Docker smoke checks).
 
 ## Interfaces and dependencies
 

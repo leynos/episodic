@@ -154,9 +154,15 @@ locally using act and pytest as defined in
 
 - DOKS clusters use a system node pool (Flux and platform services) and a
   workload node pool (episodic services), each with autoscaling enabled.
-- Network policies restrict cross-namespace traffic by default.
+- Network policies restrict cross-namespace traffic by default; no policy
+  restricts pod-to-Service traffic within the episodic namespace.
 - Traefik provides ingress and is configured via HelmRelease in the GitOps
-  repository.
+  repository. The Falcon HTTP service observes the TCP peer address, which
+  behind Traefik is a Traefik pod IP from the cluster pod CIDR rather than the
+  end client. Pod IPs change on rollout, restart, or autoscale, and listing the
+  pod CIDR as a request-correlation trusted source would trust every pod in
+  every namespace; see
+  [ADR-035](adrs/adr-0035-request-correlation-propagation.md).
 - cert-manager issues Transport Layer Security (TLS) certificates via Let's
   Encrypt.
 

@@ -58,7 +58,13 @@ class RecordingMetrics:
 
 
 class RaisingMetrics(NoopMetrics):
-    """Metrics sink that raises from every operation."""
+    """Metrics sink whose counter increments raise."""
+
+    @staticmethod
+    def _raise_unavailable() -> typ.NoReturn:
+        """Raise the shared metrics-sink failure."""
+        msg = "metrics sink unavailable"
+        raise RuntimeError(msg)
 
     @typ.override
     def increment_counter(
@@ -69,21 +75,7 @@ class RaisingMetrics(NoopMetrics):
     ) -> None:
         """Raise from a counter increment."""
         del name, labels
-        msg = "metrics sink unavailable"
-        raise RuntimeError(msg)
-
-    @typ.override
-    def observe_latency_ms(
-        self,
-        name: str,
-        value: float,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Raise from a latency observation."""
-        del name, value, labels
-        msg = "metrics sink unavailable"
-        raise RuntimeError(msg)
+        self._raise_unavailable()
 
 
 class ContextProbeMiddleware:
