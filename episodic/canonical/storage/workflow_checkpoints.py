@@ -124,7 +124,7 @@ class SqlAlchemyWorkflowCheckpointStore:
         try:
             return _map_checkpoint(record)
         except TypeError:
-            # Workflow ids are built from request correlation ids at suspension.
+            # Workflow ids are domain identifiers, independent of request correlation.
             _log_event(
                 "error",
                 "sql_checkpoint_store.checkpoint_payload_rejected",

@@ -7,7 +7,11 @@ import typing as typ
 import httpx
 
 from episodic.api import ApiDependencies, create_app
-from episodic.api.authorization import AuthorizationPort, PermitAll
+from episodic.api.authorization import (
+    AuthorizationDecision,
+    AuthorizationPort,
+    PermitAll,
+)
 from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.observability import NoopMetrics
 from episodic.request_correlation import CorrelationSettings
@@ -19,6 +23,7 @@ if typ.TYPE_CHECKING:
     from falcon import asgi
     from httpx._transports.asgi import _ASGIApp
 
+    from episodic.api.authorization import AuthorizationContext
     from episodic.observability import MetricsPort
 
 UNTRUSTED_REMOTE_ADDRESS = ("203.0.113.9", 5000)
@@ -96,6 +101,22 @@ class ContextProbeMiddleware:
         """Capture ``req.context.correlation_id`` for the current request."""
         del resp
         self._observed.append(getattr(req.context, "correlation_id", None))
+
+
+class RecordingAuthorization:
+    """Authorization adapter that records the active correlation identifier."""
+
+    def __init__(self) -> None:
+        """Initialize the observed-identifier list."""
+        self.observed: list[str | None] = []
+
+    async def decide(self, context: AuthorizationContext) -> AuthorizationDecision:
+        """Record the active identifier and permit the request."""
+        del context
+        from episodic.request_correlation import current_request_correlation_id
+
+        self.observed.append(current_request_correlation_id())
+        return AuthorizationDecision.PERMIT
 
 
 def build_correlation_dependencies(
