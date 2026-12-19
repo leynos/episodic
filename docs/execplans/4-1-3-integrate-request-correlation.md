@@ -415,7 +415,8 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
 - [x] 2026-12-19 EP-M4 Celery publish and worker propagation, and the `rpc://`
       guard.
 - [x] 2026-12-19 EP-M5 Outbound provider-call correlation.
-- [ ] EP-M6a Header-contract behavioural scenarios (no inference server).
+- [x] 2026-12-19 EP-M6a Header-contract behavioural scenarios (no inference
+      server).
 - [ ] EP-M6b Provider echo-back scenario against Vidai Mock.
 - [ ] EP-M7 Documentation, ADR 0035, Traefik middleware, roadmap tick.
 
@@ -2051,6 +2052,16 @@ clients including caller-set headers, config validation, and response
 normalization; the focused adapter/configuration/runtime run passed 116 tests
 with 4 snapshots. `make check-fmt`, `make typecheck`, `make lint`,
 `make markdownlint` and `make nixie` pass.
+
+EP-M6a, 2026-12-19: `tests/features/request_correlation.feature` carries the
+five header-contract scenarios from the plan verbatim, and
+`tests/steps/test_request_correlation_steps.py` drives the application through
+`httpx.ASGITransport` with `client=(203.0.113.9, 5000)` for the untrusted peer
+and `("10.0.0.1", 5000)` for the trusted ingress. Parameterized steps use
+`pytest_bdd.parsers.parse` so quoted and numeric values reach the step
+functions as typed arguments. Red/green:
+`uv run pytest tests/steps/test_request_correlation_steps.py -v` reports 5
+passed with no skips.
 
 ## Interfaces and dependencies
 
