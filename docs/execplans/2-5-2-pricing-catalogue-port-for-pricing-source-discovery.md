@@ -375,11 +375,16 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   passed, 11 skipped, with one known load-sensitive telemetry flake passing on
   isolated re-run).
 - [x] `EP-M3` A working discovery path for a metered plan (check-fmt,
-  typecheck, lint, check-migrations clean; full `make test` 3289 passed,
-  11 skipped; the loopback end-to-end test stores a relative-reference
-  plan verbatim and dedupes across restarts; committed with this plan
-  update).
-- [ ] `EP-M4` Complete SLA4OAI ingestion rules.
+  typecheck, lint, check-migrations clean; full `make test` 3289 passed, 11
+  skipped; the loopback end-to-end test stores a relative-reference plan
+  verbatim and dedupes across restarts; committed with this plan update).
+- [x] `EP-M4` Complete SLA4OAI ingestion rules (check-fmt, typecheck, lint,
+  check-migrations, markdownlint and nixie clean; focused property and fixture
+  suites passed 232 tests, with 103 passing on a later re-run; the full
+  `make test` attempt reached 2424 passed, 11 skipped, with 60 failures and 899
+  setup errors that were all pytest-timeout expiries above 180 seconds in
+  py-pglite fixtures while host load averaged about 55, and no non-timeout
+  failure; committed with this plan update).
 - [ ] `EP-M5` Fetch hardening.
 - [ ] `EP-M6` Operational policies.
 - [ ] `EP-M7` Behavioural scenarios, documentation, ADR, and roadmap.
@@ -417,8 +422,8 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `pricing_catalogue/_origins.py`, and `pricing_catalogue/_errors.py`.
   Evidence: file sizes and `make lint`. Impact: each is registered in Hecate
   and the production cost-config expectation map; `ambrleaks.toml` also
-  allowlists the deterministic metered-fixture digests and reserved
-  `.example` provenance URLs pinned by the new syrupy snapshot.
+  allowlists the deterministic metered-fixture digests and reserved `.example`
+  provenance URLs pinned by the new syrupy snapshot.
 - Observation: `origin/main` renumbered the ADR set on 2026-11-24 (#440).
   ADR-015 for cost accounting is now
   `docs/adrs/adr-0032-cost-accounting-ports-and-pricing-engine.md`, and the

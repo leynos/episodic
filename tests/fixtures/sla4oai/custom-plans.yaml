@@ -1,0 +1,46 @@
+# Research-dialect fixture for unsupported pricing objects: custom pricing,
+# custom cost, and a non-zero flat fee.
+context:
+  id: custom-plans
+  version: "0.10"
+  type: plans
+plans:
+  custom:
+    pricing:
+      custom: true
+      currency: USD
+    quotas:
+      /evaluations:
+        post:
+          requests:
+            - max: 0
+              cost:
+                overage:
+                  overage: 1
+                  cost: 0.01
+  cost_custom:
+    pricing:
+      cost: custom
+      currency: USD
+    quotas:
+      /evaluations:
+        post:
+          requests:
+            - max: 0
+              cost:
+                overage:
+                  overage: 1
+                  cost: 0.01
+  flat_fee:
+    pricing:
+      cost: 50
+      currency: USD
+    quotas:
+      /evaluations:
+        post:
+          requests:
+            - max: 0
+              cost:
+                overage:
+                  overage: 1
+                  cost: 0.01

@@ -217,11 +217,8 @@ class _RevisionProtocol(RuleBasedStateMachine):
         view = self._views[index]
         catalogue = self._handles[index].catalogue
         try:
-            resolved = typ.cast(
-                "PricingSnapshot",
-                self._loop.run_until_complete(
-                    catalogue.resolve(BOUND_SUBJECT, at=instant)
-                ),
+            resolved = self._loop.run_until_complete(
+                catalogue.resolve(BOUND_SUBJECT, at=instant)
             )
         except PricingDiscoveryPendingError:
             assert not view, "a pending error is only valid with no installed view"
