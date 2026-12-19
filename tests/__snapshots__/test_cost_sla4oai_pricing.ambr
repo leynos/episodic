@@ -1,0 +1,35 @@
+# serializer version: 1
+# name: test_snapshot_matches_the_pinned_canonical_form
+  dict({
+    'canonical': dict({
+      'currency': 'USD',
+      'effective_from': None,
+      'model': 'default',
+      'operation': 'evaluate',
+      'provider_name': 'pedante-service',
+      'rates': dict({
+        'requests': dict({
+          'amount_minor': 1,
+          'per_units': 1,
+          'unit': 'request',
+        }),
+      }),
+      'retrieved_at': '2026-06-04T00:00:00.000000Z',
+      'schema_version': 1,
+      'service_kind': 'helper_service',
+      'source_document': dict({
+        'media_type': 'application/yaml',
+        'sha256': 'sha256:e1097d0ade2ea7b2ab430b05221b384fdb3f2d3b6c09c7975f3e756075cc27a2',
+      }),
+      'source_kind': 'sla4oai_plan',
+      'source_metadata': dict({
+        'openapi_uri': 'https://pedante.internal.example/openapi.json',
+        'sla4oai_method': 'post',
+        'sla4oai_path': '/evaluations',
+        'sla4oai_plan': 'metered',
+        'sla_uri': 'https://pedante.internal.example/sla/metered-plans.yaml',
+      }),
+    }),
+    'content_hash': 'sha256:17975394d213cde183028dfbc25f3dd6c51cddc4bc83982f8d201bfcb6202000',
+  })
+# ---

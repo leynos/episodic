@@ -130,6 +130,11 @@ async def test_runtime_lifespan_shuts_down_generation_before_database(
         await asyncio.sleep(0)
         events.append("launcher.shutdown")
 
+    async def shutdown_pricing() -> None:
+        """Record the pricing refresher shutdown before generation stops."""
+        await asyncio.sleep(0)
+        events.append("pricing_refresher.shutdown")
+
     async def close_llm() -> None:
         """Record the LLM port close during shutdown."""
         await asyncio.sleep(0)
@@ -150,13 +155,27 @@ async def test_runtime_lifespan_shuts_down_generation_before_database(
     launcher.shutdown.side_effect = shutdown_launcher
     llm_port = mock.Mock()
     llm_port.aclose.side_effect = close_llm
+    pricing_runtime = mock.Mock()
+    pricing_runtime.catalogue = mock.Mock()
+    pricing_runtime.startup_hooks = ()
+    pricing_runtime.shutdown_hooks = (shutdown_pricing,)
     with (
         mock.patch.object(
             runtime_module,
             "_build_database_probe",
-            return_value=(probe, unit_of_work_factory, shutdown_database),
+            return_value=(
+                probe,
+                unit_of_work_factory,
+                object,
+                shutdown_database,
+            ),
         ),
         mock.patch.object(runtime_module, "_build_llm_port", return_value=llm_port),
+        mock.patch.object(
+            runtime_module,
+            "_build_pricing_runtime",
+            return_value=pricing_runtime,
+        ),
         mock.patch.object(
             runtime_module,
             "_build_generation_launcher",
@@ -174,6 +193,7 @@ async def test_runtime_lifespan_shuts_down_generation_before_database(
     )
 
     assert events == [
+        "pricing_refresher.shutdown",
         "launcher.shutdown",
         "llm_port.aclose",
         "database.dispose",
@@ -182,6 +202,75 @@ async def test_runtime_lifespan_shuts_down_generation_before_database(
         {"type": "lifespan.startup.complete"},
         {"type": "lifespan.shutdown.complete"},
     ], f"unexpected lifespan events: {sent_events!r}"
+
+
+@pytest.mark.asyncio
+async def test_create_app_runs_startup_hooks_in_order() -> None:
+    """Run startup hooks sequentially during ASGI startup."""
+    from episodic.api import ApiDependencies, create_app
+
+    calls: list[str] = []
+    first_completed = False
+
+    async def first_startup_hook() -> None:
+        """Record the first startup hook and mark it completed."""
+        nonlocal first_completed
+        await asyncio.sleep(0)
+        calls.append("first")
+        first_completed = True
+
+    async def second_startup_hook() -> None:
+        """Record the second startup hook after checking the first finished."""
+        await asyncio.sleep(0)
+        assert first_completed, "startup hooks must not run concurrently"
+        calls.append("second")
+
+    app = create_app(
+        ApiDependencies(
+            offers=RunOfferRegistry(),
+            uow_factory=scaffold_support.unexpected_uow_factory,
+            startup_hooks=(first_startup_hook, second_startup_hook),
+        )
+    )
+    sent_events = await scaffold_support.run_asgi_lifespan(
+        typ.cast("_ASGIApp", app),
+        (
+            {"type": "lifespan.startup"},
+            {"type": "lifespan.shutdown"},
+        ),
+    )
+
+    assert calls == ["first", "second"], calls
+    assert sent_events == [
+        {"type": "lifespan.startup.complete"},
+        {"type": "lifespan.shutdown.complete"},
+    ], "run_asgi_lifespan must send both completion events"
+
+
+@pytest.mark.asyncio
+async def test_startup_hook_failure_fails_lifespan_startup() -> None:
+    """A failing startup hook aborts the ASGI lifespan startup."""
+    from episodic.api import ApiDependencies, create_app
+
+    async def failing_startup() -> None:
+        """Raise a startup failure."""
+        await asyncio.sleep(0)
+        msg = "startup hook failed"
+        raise RuntimeError(msg)
+
+    app = create_app(
+        ApiDependencies(
+            offers=RunOfferRegistry(),
+            uow_factory=scaffold_support.unexpected_uow_factory,
+            startup_hooks=(failing_startup,),
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="startup hook failed"):
+        await scaffold_support.run_asgi_lifespan(
+            typ.cast("_ASGIApp", app),
+            ({"type": "lifespan.startup"},),
+        )
 
 
 @pytest.mark.asyncio

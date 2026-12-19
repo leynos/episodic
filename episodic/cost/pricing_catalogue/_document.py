@@ -18,16 +18,16 @@ import typing as typ
 import yaml
 
 from episodic.cost._time import parse_instant
+from episodic.cost.pricing_amounts import AmountRangeError, decimal_fraction
 from episodic.cost.pricing_snapshot import (
     MeteredRate,
     PricedService,
     PricingSnapshot,
-    SourceDocument,
     UsageUnit,
 )
 from episodic.cost.primitives import CurrencyCode, PricingSourceKind
 
-from ._errors import PricingCatalogueError
+from ._errors import PricingCatalogueError, fail_catalogue_file
 from ._yaml_loader import _UniqueKeyLoader
 
 if typ.TYPE_CHECKING:
@@ -55,17 +55,11 @@ _REQUIRED_KEYS = frozenset({
 _OPTIONAL_KEYS = frozenset({"source_metadata", "effective_from"})
 _RATE_KEYS = frozenset({"amount_minor", "per_units", "unit"})
 _TIMESTAMP_ERROR = "pricing snapshot timestamps must include timezone information."
-# A decimal string can name an exponent far larger than any price: ``1e999999999``
-# would make ``as_integer_ratio`` build a billion-digit integer. No representable
-# rate needs more than a few dozen decimal places, so a larger exponent is a
-# malformed card rather than a price.
-_MAX_DECIMAL_EXPONENT = 30
 
 
 def _fail(path: pathlib.Path, message: str) -> typ.NoReturn:
     """Raise a catalogue error naming the offending file."""
-    msg = f"Pricing snapshot {path}: {message}"
-    raise PricingCatalogueError(msg)
+    fail_catalogue_file(path, message, label="Pricing snapshot")
 
 
 def _require_mapping(
@@ -145,24 +139,6 @@ def _string_mapping(
     return typ.cast("dict[str, str]", value)
 
 
-def _is_representable_amount(value: decimal.Decimal) -> bool:
-    """Return whether *value* fits the decimal scale a rate may hold."""
-    _sign, digits, exponent = value.as_tuple()
-    if not isinstance(exponent, int):  # Non-finite amounts are rejected earlier.
-        return False
-    trailing_zeros = 0
-    for digit in reversed(digits):
-        if digit != 0:
-            break
-        trailing_zeros += 1
-    # Trailing zeros are insignificant: ``1.000…0`` is the rate 1, so a padded
-    # amount must not fail on its scale alone. A zero amount reduces to 0/1, so
-    # its scale cannot inflate a fraction either.
-    is_zero = trailing_zeros == len(digits)
-    scale = 0 if is_zero else exponent + trailing_zeros
-    return abs(scale) <= _MAX_DECIMAL_EXPONENT
-
-
 def _decimal_amount(amount: str, path: pathlib.Path, metric: str) -> decimal.Decimal:
     """Parse a decimal-string amount and reject a value a rate cannot hold."""
     try:
@@ -171,7 +147,9 @@ def _decimal_amount(amount: str, path: pathlib.Path, metric: str) -> decimal.Dec
         _fail(path, f"rate {metric!r} amount_minor {amount!r} is not a decimal.")
     if not value.is_finite() or value < 0:
         _fail(path, f"rate {metric!r} amount_minor must be finite and non-negative.")
-    if not _is_representable_amount(value):
+    try:
+        decimal_fraction(value)
+    except AmountRangeError:
         _fail(path, f"rate {metric!r} amount_minor exponent is out of range.")
     return value
 
@@ -186,7 +164,7 @@ def _amount_fraction(
         return amount, 1
     if not isinstance(amount, str):
         _fail(path, f"rate {metric!r} amount_minor must be an integer or string.")
-    return _decimal_amount(amount, path, metric).as_integer_ratio()
+    return decimal_fraction(_decimal_amount(amount, path, metric))
 
 
 def _parse_rate(
@@ -291,12 +269,16 @@ def _reject_unknown_keys(data: cabc.Mapping[str, object], path: pathlib.Path) ->
 
 def _source_document(
     data: cabc.Mapping[str, object],
-    raw_text: str,
-) -> SourceDocument | None:
-    """Return the verbatim document for a service-level agreement card."""
-    if data.get("source_kind") != PricingSourceKind.SLA4OAI_PLAN.value:
-        return None
-    return SourceDocument(media_type="application/yaml", content=raw_text)
+    path: pathlib.Path,
+) -> None:
+    """Refuse the retired handwritten SLA4OAI card form."""
+    if data.get("source_kind") == PricingSourceKind.SLA4OAI_PLAN.value:
+        _fail(
+            path,
+            "source_kind sla4oai_plan has been retired; configure "
+            "PRICING_EVALUATOR_BINDINGS so pricing discovery ingests the "
+            "evaluator's plan.",
+        )
 
 
 def _read_card(path: pathlib.Path) -> str:
@@ -338,7 +320,6 @@ def _reject_missing_keys(data: cabc.Mapping[str, object], path: pathlib.Path) ->
 
 def _build_snapshot(
     data: cabc.Mapping[str, object],
-    raw_text: str,
     path: pathlib.Path,
 ) -> PricingSnapshot:
     """Construct the snapshot, naming the file when a value is rejected."""
@@ -354,7 +335,7 @@ def _build_snapshot(
             source_metadata=_string_mapping(data, "source_metadata", path),
             retrieved_at=_require_instant_field(data, "retrieved_at", path),
             effective_from=_optional_instant_field(data, "effective_from", path),
-            source_document=_source_document(data, raw_text),
+            source_document=_source_document(data, path),
             schema_version=_require_int(data, "schema_version", path),
         )
     except PricingCatalogueError:
@@ -386,4 +367,4 @@ def load_snapshot(path: pathlib.Path) -> PricingSnapshot:
     _reject_legacy_document(data, path)
     _reject_unknown_keys(data, path)
     _reject_missing_keys(data, path)
-    return _build_snapshot(data, raw_text, path)
+    return _build_snapshot(data, path)

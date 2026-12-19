@@ -1,0 +1,35 @@
+{
+  "context": {
+    "id": "pedante-service-plans",
+    "version": "0.10",
+    "api": "https://pedante.internal.example/openapi.json",
+    "type": "plans"
+  },
+  "infrastructure": {
+    "name": "pédante"
+  },
+  "pricing": {
+    "currency": "USD"
+  },
+  "plans": {
+    "metered": {
+      "quotas": {
+        "/evaluations": {
+          "post": {
+            "requests": [
+              {
+                "max": 0,
+                "cost": {
+                  "overage": {
+                    "overage": 1,
+                    "cost": 0.01
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
