@@ -26,6 +26,8 @@ from tests.cost_pricing_refresh_test_support import (
 from tests.cost_pricing_refresher_support import NOW, seeded_rng
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from episodic.cost.pricing_snapshot import PricingSnapshot
 
 _REFUSAL_STRIKES = 3
@@ -100,55 +102,72 @@ def _transient_cases() -> list[_OutcomeCase]:
     return cases
 
 
-def _permanent_cases() -> list[_OutcomeCase]:
-    """Return every permanent refusal and integrity classification."""
-    cases: list[_OutcomeCase] = []
-    for category in DISCOVERY_PERMANENT_CATEGORIES:
-        exc = PricingDiscoveryRefusalError(
-            category, f"detail {category}", retryable=False
+def _permanent_case(
+    key: str,
+    exc: BaseException,
+    message: str,
+) -> _OutcomeCase:
+    """Classify one permanent failure and wrap it as an outcome case."""
+    outcome = classify_refresh_failure(exc)
+    if outcome.transient:
+        raise AssertionError(message)
+    return _OutcomeCase(
+        key=key,
+        outcome=outcome,
+        is_success=False,
+        is_transient=False,
+    )
+
+
+def _category_permanent_cases(
+    prefix: str,
+    categories: cabc.Iterable[str],
+    make_exception: cabc.Callable[[str], BaseException],
+    message: str,
+) -> list[_OutcomeCase]:
+    """Return permanent classification cases for one category family."""
+    return [
+        _permanent_case(
+            f"permanent:{prefix}:{category}",
+            make_exception(category),
+            message,
         )
-        outcome = classify_refresh_failure(exc)
-        if outcome.transient:
-            msg = "permanent discovery must classify permanent"
-            raise AssertionError(msg)
-        cases.append(
-            _OutcomeCase(
-                key=f"permanent:discovery:{category}",
-                outcome=outcome,
-                is_success=False,
-                is_transient=False,
-            )
-        )
-    for category in FETCH_PERMANENT_CATEGORIES:
-        exc = PricingDocumentFetchRefusedError(f"detail {category}", category=category)
-        outcome = classify_refresh_failure(exc)
-        if outcome.transient:
-            msg = "permanent fetch must classify permanent"
-            raise AssertionError(msg)
-        cases.append(
-            _OutcomeCase(
-                key=f"permanent:fetch:{category}",
-                outcome=outcome,
-                is_success=False,
-                is_transient=False,
-            )
-        )
-    integrity = classify_refresh_failure(PricingSnapshotIntegrityError("tampered"))
-    if integrity.transient:
-        msg = "ledger integrity failures must classify permanent"
-        raise AssertionError(msg)
-    if integrity.category != "ledger_integrity":
+        for category in categories
+    ]
+
+
+def _integrity_permanent_case() -> _OutcomeCase:
+    """Return the ledger integrity failure classification case."""
+    case = _permanent_case(
+        "permanent:ledger_integrity",
+        PricingSnapshotIntegrityError("tampered"),
+        "ledger integrity failures must classify permanent",
+    )
+    if case.outcome.category != "ledger_integrity":
         msg = "integrity keeps its category"
         raise AssertionError(msg)
-    cases.append(
-        _OutcomeCase(
-            key="permanent:ledger_integrity",
-            outcome=integrity,
-            is_success=False,
-            is_transient=False,
-        )
+    return case
+
+
+def _permanent_cases() -> list[_OutcomeCase]:
+    """Return every permanent refusal and integrity classification."""
+    discovery = _category_permanent_cases(
+        "discovery",
+        DISCOVERY_PERMANENT_CATEGORIES,
+        lambda category: PricingDiscoveryRefusalError(
+            category, f"detail {category}", retryable=False
+        ),
+        "permanent discovery must classify permanent",
     )
-    return cases
+    fetch = _category_permanent_cases(
+        "fetch",
+        FETCH_PERMANENT_CATEGORIES,
+        lambda category: PricingDocumentFetchRefusedError(
+            f"detail {category}", category=category
+        ),
+        "permanent fetch must classify permanent",
+    )
+    return [*discovery, *fetch, _integrity_permanent_case()]
 
 
 def _classified_cases() -> tuple[_OutcomeCase, ...]:
