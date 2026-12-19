@@ -7,7 +7,8 @@ import httpx
 import pytest
 from falcon_correlate import correlation_id_var
 
-from episodic.request_correlation import (
+from episodic.request_correlation import CorrelationConfigurationError
+from episodic.request_correlation_http import (
     CorrelatedClientConfig,
     build_correlated_async_client,
     correlate_client,
@@ -145,17 +146,70 @@ def test_build_correlated_async_client_applies_inner_transport_settings() -> Non
     )
 
     pool = _inner_pool(client)
-    assert pool._ssl_context is verify, "verify must be applied to the inner transport"
-    assert pool._max_connections == 7, "limits must be applied to the inner transport"
+    assert pool._ssl_context is verify, "verify must reach the native transport"
+    assert pool._max_connections == 7, "limits must reach the native transport"
     assert pool._max_keepalive_connections == 5, (
-        "keepalive limits must be applied to the inner transport"
+        "keepalive limits must reach the native transport"
     )
-    assert pool._proxy_url.host == b"proxy.internal", (
-        "the proxy host must be applied to the inner transport"
+    proxied_transport = client._transport_for_url(httpx.URL("https://provider.test"))
+    assert proxied_transport is not client._transport, (
+        "the explicit proxy must select a proxy transport"
     )
-    assert pool._proxy_url.port == 3128, (
-        "the proxy port must be applied to the inner transport"
+    proxy_pool = typ.cast("typ.Any", proxied_transport)._pool
+    assert proxy_pool._proxy_url.host == b"proxy.internal", (
+        "the proxy host must be applied to the proxy transport"
     )
+    assert proxy_pool._proxy_url.port == 3128, (
+        "the proxy port must be applied to the proxy transport"
+    )
+
+
+@pytest.mark.asyncio
+async def test_factory_uses_injected_identifier_provider() -> None:
+    """An explicit provider is used instead of ambient context."""
+    transport, seen = _capture_transport()
+    async with build_correlated_async_client(
+        CorrelatedClientConfig(
+            transport=transport,
+            identifier_provider=lambda: "FIXED-ID",
+        )
+    ) as client:
+        await client.post("http://provider.test/v1/chat/completions")
+
+    assert seen[0].headers["x-correlation-id"] == "FIXED-ID", (
+        "the configured identifier provider must supply the outbound value"
+    )
+
+
+@pytest.mark.asyncio
+async def test_retrofit_uses_injected_identifier_provider() -> None:
+    """A retrofitted client can take a deterministic identifier provider."""
+    transport, seen = _capture_transport()
+    client = correlate_client(
+        httpx.AsyncClient(transport=transport),
+        identifier_provider=lambda: "RETROFIT-ID",
+    )
+    try:
+        await client.post("http://provider.test/v1/chat/completions")
+    finally:
+        await client.aclose()
+
+    assert seen[0].headers["x-correlation-id"] == "RETROFIT-ID", (
+        "the retrofitted hook must call the configured identifier provider"
+    )
+
+
+@pytest.mark.parametrize(
+    "header_name",
+    [
+        pytest.param("Authorization", id="authorization"),
+        pytest.param("Content-Type", id="content-type"),
+    ],
+)
+def test_factory_rejects_conflicting_header_name(header_name: str) -> None:
+    """A transport or provider header cannot be configured for correlation."""
+    with pytest.raises(CorrelationConfigurationError, match="conflicts"):
+        CorrelatedClientConfig(header_name=header_name)
 
 
 def test_build_correlated_async_client_supports_timeout_and_base_url() -> None:

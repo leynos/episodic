@@ -68,3 +68,16 @@ Secret name cascade:
 {{- include "episodic.fullname" . -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Resolve the request-correlation header name configured for the API.
+An empty or whitespace-only config value falls back to the API default.
+*/}}
+{{- define "episodic.correlationHeaderName" -}}
+{{- $config := .Values.config | default dict -}}
+{{- $configured := "" -}}
+{{- if hasKey $config "API_CORRELATION_HEADER_NAME" -}}
+{{- $configured = index $config "API_CORRELATION_HEADER_NAME" | toString | trim -}}
+{{- end -}}
+{{- default "X-Correlation-ID" $configured -}}
+{{- end -}}

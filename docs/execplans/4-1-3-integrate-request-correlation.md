@@ -423,6 +423,10 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
 - [x] 2026-12-19 EP-M6b Provider echo-back scenario against Vidai Mock.
 - [x] 2026-12-19 EP-M7 Documentation, ADR 0035, Traefik middleware, roadmap
       tick.
+- [x] 2026-12-19 Assessment repair: proxy-preserving outbound client, chart
+      middleware composition and header matching, conflicting header-name
+      rejection, deferred selection metric, and private responsibility-module
+      split.
 
 ## Surprises & discoveries
 
@@ -747,7 +751,16 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   [falcon-correlate#337](https://github.com/leynos/falcon-correlate/issues/337).
   If upstream ships the helper first, delegate to it from the seam rather than
   keeping a local copy. Date/Author: 2026-08-23; revised 2026-12-17; accepted
-  2026-12-18.
+  2026-12-18. Revised 2026-12-19 after assessment: the owned client keeps
+  httpx's native `AsyncClient` transport wiring instead of receiving an
+  explicit wrapped transport, so `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and
+  `NO_PROXY` remain effective. Correlation is injected through a request event
+  hook shared with `correlate_client`. Both paths accept an injected
+  `identifier_provider` callable defaulting to
+  `current_request_correlation_id`, keeping the ambient dependency explicit and
+  tests deterministic. Header validation rejects malformed names and collisions
+  with trace, transport, authentication, and provider headers such as
+  `Authorization` and `Content-Type`.
 
 - **D11. Forward upstream selection events to one bounded counter.**
   Rationale: Risk R9. The seam passes a `metrics_recorder` that maps each
@@ -763,16 +776,26 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   traceback per request while doing so
   ([falcon-correlate#336](https://github.com/leynos/falcon-correlate/issues/336)),
   so episodic's recorder must not rely on that path. Date/Author: 2026-08-23;
-  revised 2026-12-17 (was a hand-rolled classifier).
+  revised 2026-12-17 (was a hand-rolled classifier); revised 2026-12-19: the
+  upstream middleware invokes the recorder before it stores the selected
+  identifier, so a thin ASGI wrapper buffers selection events and flushes them
+  after `process_request` installs the identifier. The emitted metric log
+  record therefore carries `request_correlation_id`, which the real-sink test in
+  `tests/test_request_correlation_metrics.py` asserts.
 
-- **D12. `build_correlated_async_client` takes explicit parameters and builds
-  its inner transport explicitly.** Rationale: Risk R10 and the typechecker
-  finding. It constructs
-  `httpx.AsyncHTTPTransport(verify=..., limits=..., proxy=...)` itself before
-  wrapping it in `AsyncCorrelationIDTransport`. Date/Author: 2026-08-23.
-  Revised 2026-12-19: the settings moved into a frozen `CorrelatedClientConfig`
-  value object so the factory takes one argument and clears CodeScene's Excess
-  Arguments rule; behaviour is unchanged.
+- **D12. `build_correlated_async_client` takes one configuration object and
+  delegates transport and proxy selection to httpx.** Rationale: Risk R10, the
+  typechecker finding, and environment proxy preservation. Date/Author:
+  2026-08-23. Revised 2026-12-19: the settings moved into a frozen
+  `CorrelatedClientConfig` value object so the factory takes one argument and
+  clears CodeScene's Excess Arguments rule. A later assessment repair found
+  that wrapping an explicit `AsyncHTTPTransport` disabled httpx's environment
+  proxy mounts, so the factory now constructs a native `httpx.AsyncClient` with
+  `verify`, `limits`, and `proxy` (or an explicit `transport` when a test
+  supplies one) and injects the identifier through a request event hook. The
+  config also carries an injectable `identifier_provider`; the factory does not
+  use `AsyncCorrelationIDTransport`, and environment proxy/`NO_PROXY` behaviour
+  is covered by `tests/test_request_correlation_http_proxy.py`.
 
 - **D13. Upgrade femtologging to 0.2.0b1 from PyPI, as its own milestone.**
   Rationale: D5 needs `extra=` and `key_values`, which the current pin lacks.
@@ -807,10 +830,13 @@ Status: COMPLETE, 2026-12-19. Every milestone EP-M0 through EP-M7 is delivered
 and verified.
 
 - **Dependency and seam (EP-M0, EP-M1):** `falcon-correlate[celery,httpx]`
-  0.2.0 is pinned from PyPI. `episodic/request_correlation.py` is the single
-  import boundary, enforced by Hecate's `request_correlation` and
-  `request_correlation_backend` groups; `episodic/request_correlation_http.py`
-  owns outbound client helpers. The hard identifier contract is unconditional.
+  0.2.0 is pinned from PyPI. `episodic/request_correlation.py` is the public
+  facade; implementation is split across private
+  `episodic/_request_correlation_*` modules and only
+  `episodic/_request_correlation_backend.py` imports `falcon_correlate`. Hecate
+  enforces the seam and backend groups; `episodic/request_correlation_http.py`
+  owns outbound client helpers. The hard identifier contract is unconditional
+  and header-name validation rejects malformed or conflicting HTTP headers.
 - **HTTP boundary (EP-M2):** the Falcon correlation middleware is registered
   first, ahead of authorization, so health, denial, error, and resource traffic
   all carry the identifier. Response headers echo it by default, including on
@@ -865,12 +891,94 @@ peer address and the absence of a NetworkPolicy restricting pod-to-Service
 traffic. `docs/episodic-tui-api-design.md` makes no request-correlation claim
 that requires an edit.
 
+**Assessment repair (2026-12-19).** The ExecPlan assessment and Unit
+Architecture review identified four correctness gaps and several structural
+requirements; all were repaired in the follow-up candidate:
+
+1. **Environment proxy routing.** `build_correlated_async_client` now builds a
+   native `httpx.AsyncClient` (no explicit transport) and injects the
+   identifier with a request event hook, preserving `HTTP_PROXY`, `HTTPS_PROXY`,
+   `ALL_PROXY`, and `NO_PROXY`. `tests/test_request_correlation_client.py`
+   verifies explicit settings, and
+   `tests/test_request_correlation_http_proxy.py` exercises real loopback proxy
+   and `NO_PROXY` routing through the owned-client path.
+2. **Chart stripping middleware attachment.**
+   `charts/episodic/templates/ingress.yaml` composes the chart middleware into
+   any operator-supplied `traefik.ingress.kubernetes.io/router.middlewares`
+   annotation without duplicating it, and `middleware.yaml` fails rendering when
+   `ingress.correlationMiddleware.headerName` differs from
+   `config.API_CORRELATION_HEADER_NAME` case-insensitively. New tests in
+   `tests/test_helm_chart_correlation_contract.py` cover composition,
+   no-duplication, disabled passthrough, mismatch failure, and case-insensitive
+   match.
+3. **Header collision rejection.** Header validation requires an RFC token and
+   rejects `traceparent`, `tracestate`, and standard transport, authentication,
+   content-negotiation, caching, and provider headers such as `Authorization`,
+   `Content-Type`, `Host`, `Cookie`, and `X-Forwarded-For`. Settings, adapter
+   configuration, loader, and client-construction tests cover rejection and
+   accepted custom names.
+4. **Selection metric log correlation.** A thin ASGI wrapper buffers
+   `CorrelationIDSelectionEvent` calls until the upstream middleware installs
+   the selected identifier, then flushes the bounded counter increment. The
+   real femtologging assertion in `tests/test_request_correlation_metrics.py`
+   proves the `metric_counter` record carries `request_correlation_id`.
+
+The Unit Architecture findings were also addressed: `_send_once` again
+documents its full `Raises` contract; outbound injection takes an injectable
+`identifier_provider` (defaulting to `current_request_correlation_id`);
+`request_correlation.py` has no lazy `__getattr__` and no cycle with the
+outbound module; `build_correlation_middleware` returns a concrete typed
+`CorrelationMiddleware` and `episodic/api/app.py` drops its `typ.cast`; and
+`falcon_correlate` is imported only by the private backend adapter across the
+responsibility modules. The logging port's process-wide
+`_ContextFieldsRegistry` provider remains the deliberate ADR 0025 injection
+seam: it is configured at composition roots with
+`request_correlation_log_fields` and is not imported by the logging port. A
+second local CodeScene delta pass on the repair found complexity in header
+validation and duplication in the new Helm tests; those were refactored, and
+`cs delta` reports no findings on the repaired working tree.
+
+**Non-vacuity evidence (2026-12-19).** Both previously unrecorded seeds were
+run against temporary local mutations and reverted before committing:
+
+- **INV-3 formatter-thread seed.** Moving the ambient-provider read from
+  `episodic.logging._emit` into `format_record` (with `extra` disabled) made
+  `tests/test_api_request_correlation.py::test_denial_log_carries_identifier`
+  and `tests/test_request_correlation_metrics.py` fail because the formatter
+  thread had no active identifier and the real rendered lines lacked their
+  `request_correlation_id=` suffix. Two tests failed; source files were
+  restored byte-for-byte.
+- **INV-5 owned-client seed.** Replacing the adapter's owned-client
+  construction with an uncorrelated
+  `httpx.AsyncClient(transport=config.transport)` (the transport retains the
+  test mock instead of touching the network) made
+  `tests/test_llm_openai_adapter_correlation.py` fail 2 tests with missing
+  `x-correlation-id` / `x-request-id` headers; the other 14 passed. The file
+  was restored byte-for-byte.
+
+**Accepted verification and scope deviations (2026-12-19).** The full suite's
+11 skips are pre-existing environment gates: ten require
+`EPISODIC_TEST_POSTGRES_DSN` against a real PostgreSQL server (seven
+generation-run claim concurrency tests and three checkpoint-submission
+integration tests), and one requires `EPISODIC_RUN_DOCKER_TESTS=1` plus a
+working Docker executable and daemon. This host has neither a PostgreSQL
+server/client nor a Docker executable/daemon (it provides rootless Podman), so
+those opt-in tiers cannot run here; they match the baseline `main` suite and
+are accepted as an environment deviation with the remaining unit and
+integration coverage passing. The scope tolerance (34 files / 2,000 net lines)
+was exceeded: the accepted candidate `8cb4f39d` touched 73 files and 8,214
+changed lines across the whole EP-M0–EP-M7 plan (production, tests, chart, and
+documentation), and this repair adds the private modules and new test files.
+The disposition is to retain the whole-plan delivery because splitting it would
+leave the approved roadmap item incomplete; no unrelated feature work was
+folded in.
+
 **Remaining non-blocking items.** `femtologging` remains pinned to the
 `0.2.0b1` pre-release until `0.2.0` final ships. Upstream issues
 `falcon-correlate#335`, `#336`, and `#337` remain open. The identifier is not
 persisted on generation runs or included in the API error envelope, and
 WebSocket connections carry no identifier; these limits are recorded in ADR
-0035. The full local test gate at the EP-M6b commit reported 3236 passed and 11
+0035. The full local test gate on the repaired tree reported 3265 passed and 11
 skipped; the skips are environment-gated PostgreSQL and Docker smoke checks.
 
 ## Context and orientation
@@ -1403,7 +1511,7 @@ then run the whole gate suite once more.
       settings: CorrelationSettings,
       *,
       metrics: MetricsPort,
-  ) -> object: ...
+  ) -> CorrelationMiddleware: ...
 
 
   @dc.dataclass(frozen=True, slots=True)
@@ -1415,6 +1523,7 @@ then run the whole gate suite once more.
       verify: ssl.SSLContext | str | bool = True
       limits: httpx.Limits | None = None
       proxy: httpx.Proxy | str | None = None
+      identifier_provider: Callable[[], str | None] = current_request_correlation_id
 
 
   def build_correlated_async_client(
@@ -1426,6 +1535,7 @@ then run the whole gate suite once more.
       client: httpx.AsyncClient,
       *,
       header_name: str = DEFAULT_CORRELATION_HEADER_NAME,
+      identifier_provider: Callable[[], str | None] = (current_request_correlation_id),
   ) -> httpx.AsyncClient: ...
 
 
@@ -1439,8 +1549,10 @@ then run the whole gate suite once more.
 
   Notes for the implementer:
 
-  - `build_correlation_middleware` returns `object` so the concrete
-    `falcon_correlate` class stays out of every signature but this module's.
+  - `build_correlation_middleware` returns the concrete ASGI
+    `CorrelationMiddleware` wrapper, so `episodic/api/app.py` needs no cast;
+    the `falcon_correlate` class remains confined to the private backend
+    adapter behind the seam.
   - `__post_init__` builds and caches the upstream `CorrelationIDConfig` with
     `object.__setattr__`, so validation happens at construction (INV-6) and
     `create_app` cannot raise (C1). The `metrics_recorder` cannot be cached
@@ -1456,18 +1568,22 @@ then run the whole gate suite once more.
     provider passed to `configure_logging` (D5).
   - Coerce `trusted_sources` to a tuple; translate both `TypeError` and
     `ValueError` into `CorrelationConfigurationError`.
-  - Reject `traceparent` and `tracestate` as header names, pointing at the
-    deferred OpenTelemetry work.
+  - Reject malformed HTTP header tokens, `traceparent`, `tracestate`, and
+    standard transport, authentication, content-negotiation, caching, and
+    provider headers such as `Authorization`, `Content-Type`, `Host`, and
+    `X-Forwarded-For`.
   - `configure_celery_correlation`, `setup_correlation_id_in_worker`,
     `clear_correlation_id_in_worker`, and `correlation_id_var` re-export
     upstream, so worker-side tests and callers can drive the library's
     documented signals without importing `falcon_correlate`.
-  - `build_correlated_async_client` takes a `CorrelatedClientConfig`, builds
-    `httpx.AsyncHTTPTransport` itself (D12), and wraps it in
-    `AsyncCorrelationIDTransport`.
-  - Keep the module under 400 lines (C8); split client factories into
-    `episodic/request_correlation_http.py` if needed, inside the same hecate
-    group. Give every public symbol a NumPy-style docstring.
+  - `build_correlated_async_client` takes a `CorrelatedClientConfig` and keeps
+    httpx's native transport/proxy wiring; correlation is injected through a
+    request event hook with an injectable identifier provider (D12).
+  - The implementation is split by responsibility across private
+    `episodic/_request_correlation_*` modules; only the backend module imports
+    `falcon_correlate`, and `episodic/request_correlation_http.py` depends on
+    the public seam rather than the reverse. Keep every module under 400 lines
+    (C8). Give every public symbol a NumPy-style docstring.
 - **Environment variables:**
 
   | Variable                               | Default            | Meaning                                                                                            |
@@ -2189,14 +2305,17 @@ while the denial line still ended with `request_correlation_id=<value>`.
 Gate evidence: `make fmt`, `make check-fmt`, `make typecheck`, `make lint`
 (including interrogate 100%, hecate, skylos, duplication, ruff, pylint),
 `make markdownlint` (including the spelling gate), and `make nixie` exited
-zero; the full `make test` gate reported 3238 passed and 11 skipped
-(environment-gated PostgreSQL and Docker smoke checks).
+zero; the full `make test` gate reported 3265 passed and 11 skipped
+(environment-gated PostgreSQL and Docker smoke checks) in 519.68 s, with 95
+snapshots passed.
 
 ## Interfaces and dependencies
 
 At the end of EP-M5 the public surface of `episodic/request_correlation.py` is
-as specified under EP-M1. `episodic.logging.configure_logging` gains one
-keyword-only, defaulted parameter, `context_fields`.
+as specified under EP-M1, except that outbound client helpers live in
+`episodic/request_correlation_http.py` and are not re-exported by the facade.
+`episodic.logging.configure_logging` gains one keyword-only, defaulted
+parameter, `context_fields`.
 
 `ApiDependencies`, `RuntimeConfig`, `WorkerRuntimeConfig`, and
 `OpenAICompatibleLLMConfig` each gain trailing defaulted fields as specified in

@@ -6,15 +6,24 @@ metadata:
   labels:
     {{- include "episodic.labels" . | nindent 4 }}
   {{- if or .Values.ingress.annotations .Values.ingress.correlationMiddleware.enabled }}
+  {{- $annotations := deepCopy (.Values.ingress.annotations | default dict) }}
+  {{- if .Values.ingress.correlationMiddleware.enabled }}
+  {{- $middlewareName := printf "%s-%s-correlation@kubernetescrd" .Release.Namespace (include "episodic.fullname" .) }}
+  {{- $existing := index $annotations "traefik.ingress.kubernetes.io/router.middlewares" | default "" | toString }}
+  {{- $items := list }}
+  {{- range (splitList "," $existing) }}
+  {{- $item := trim . }}
+  {{- if $item }}
+  {{- $items = append $items $item }}
+  {{- end }}
+  {{- end }}
+  {{- if not (has $middlewareName $items) }}
+  {{- $items = concat (list $middlewareName) $items }}
+  {{- end }}
+  {{- $_ := set $annotations "traefik.ingress.kubernetes.io/router.middlewares" (join "," $items) }}
+  {{- end }}
   annotations:
-    {{- with .Values.ingress.annotations }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
-    {{- if .Values.ingress.correlationMiddleware.enabled }}
-    {{- if not (hasKey (.Values.ingress.annotations | default dict) "traefik.ingress.kubernetes.io/router.middlewares") }}
-    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s-correlation@kubernetescrd" .Release.Namespace (include "episodic.fullname" .) | quote }}
-    {{- end }}
-    {{- end }}
+    {{- toYaml $annotations | nindent 4 }}
   {{- end }}
 spec:
   {{- with .Values.ingress.className }}
