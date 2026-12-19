@@ -40,7 +40,7 @@ def test_default_lease_and_margin_are_loaded(
     assert config.generation_run_lease == LeaseSettings(
         lease_seconds=900.0,
         margin_seconds=60.0,
-    )
+    ), config.generation_run_lease
 
 
 def test_configured_lease_settings_are_loaded(tmp_path: Path) -> None:
@@ -51,8 +51,12 @@ def test_configured_lease_settings_are_loaded(tmp_path: Path) -> None:
         "GENERATION_RUN_LEASE_MARGIN_SECONDS": "60",
     })
 
-    assert config.generation_run_lease == LeaseSettings(2100.0, 60.0)
-    assert math.isclose(config.generation_run_lease.execution_seconds, 2040.0)
+    assert config.generation_run_lease == LeaseSettings(2100.0, 60.0), (
+        config.generation_run_lease
+    )
+    assert math.isclose(config.generation_run_lease.execution_seconds, 2040.0), (
+        config.generation_run_lease
+    )
 
 
 @pytest.mark.parametrize(
@@ -131,7 +135,7 @@ def test_provider_attempt_equal_to_execution_window_is_accepted(
         "OPENAI_TIMEOUT_SECONDS": "840",
     })
 
-    assert math.isclose(config.llm_timeout_seconds, 840.0)
+    assert math.isclose(config.llm_timeout_seconds, 840.0), config.llm_timeout_seconds
 
 
 def test_short_retry_schedule_does_not_warn(
@@ -152,7 +156,7 @@ def test_short_retry_schedule_does_not_warn(
             timeout_seconds=0.2,
         )
 
-    assert matches == []
+    assert matches == [], matches
 
 
 def test_retry_schedule_that_does_not_fit_warns(
@@ -170,7 +174,10 @@ def test_retry_schedule_that_does_not_fit_warns(
         matches = wait_for_message(
             collector,
             "provider_retry_schedule_exceeds_lease",
+            timeout_seconds=5.0,
         )
 
-    assert math.isclose(config.generation_run_lease.execution_seconds, 840.0)
-    assert matches
+    assert math.isclose(config.generation_run_lease.execution_seconds, 840.0), (
+        config.generation_run_lease
+    )
+    assert matches, "the lease warning must be logged"

@@ -60,9 +60,10 @@ async def test_a_cancellation_write_reads_the_live_timeout(
     async def never_writes(
         run_id: uuid.UUID,
         claim: RunClaim,
+        draft: object = None,
     ) -> ClaimToken | None:
         """Stall the write and record the deadline the wait used."""
-        _ = (run_id, claim)
+        _ = (run_id, claim, draft)
         seen_timeouts.append(run_launcher.cancellation_write_timeout_seconds)
         await stalled.wait()
         return None

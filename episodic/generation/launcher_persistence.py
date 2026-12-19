@@ -156,7 +156,11 @@ class GenerationRunPersistence:
             await uow.generation_runs.append_event(
                 run_id,
                 kind="draft.generated",
-                payload=draft_generated_payload(result),
+                payload=draft_generated_payload(
+                    result,
+                    provider_name=self.runtime.provider_name,
+                    provider_operation=self.runtime.provider_operation,
+                ),
                 occurred_at=self.runtime.clock(),
             )
             await uow.commit()

@@ -28,10 +28,11 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
+    from episodic.generation.draft_script import DraftScriptResult
     from episodic.generation.launcher_support import ClaimToken
 
 type CancellationRecorder = cabc.Callable[
-    [uuid.UUID, RunClaim],
+    [uuid.UUID, RunClaim, DraftScriptResult | None],
     cabc.Awaitable[ClaimToken | None],
 ]
 
@@ -329,8 +330,20 @@ class GenerationRunScheduler:
         self,
         run_id: uuid.UUID,
         claim: RunClaim,
+        *,
+        draft: DraftScriptResult | None = None,
     ) -> ClaimToken | None:
         """Record a cancellation from a task named for the run (INV-9).
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            The cancelled run.
+        claim : RunClaim
+            The invoking attempt's claim record.
+        draft : DraftScriptResult | None
+            A draft whose provider call must still be costed, when one was
+            generated before cancellation.
 
         Returns
         -------
@@ -338,7 +351,7 @@ class GenerationRunScheduler:
             The authority the committed write used, or ``None`` when the
             write did not land or was already recorded.
         """
-        return await self._writes.record_owned(run_id, claim)
+        return await self._writes.record_owned(run_id, claim, draft=draft)
 
     def _record_pending_depth(self) -> None:
         """Report bounded work waiting beyond the execution capacity."""

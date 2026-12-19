@@ -132,6 +132,7 @@ class BlockingCostRecorder:
     started: asyncio.Event = dc.field(default_factory=asyncio.Event)
     release: asyncio.Event = dc.field(default_factory=asyncio.Event)
     provider_calls: list[typ.Any] = dc.field(default_factory=list)
+    blocked_once: bool = False
 
     @staticmethod
     async def pin_run_pricing(
@@ -143,9 +144,11 @@ class BlockingCostRecorder:
         _ = (workflow_run_id, providers, billing_period_key)
 
     async def record_provider_call(self, record: object) -> object:
-        """Block until the test releases or cancels it."""
-        self.started.set()
-        await self.release.wait()
+        """Block on the first call until released; later calls pass through."""
+        if not self.blocked_once:
+            self.blocked_once = True
+            self.started.set()
+            await self.release.wait()
         self.provider_calls.append(record)
         return "entry:blocked"
 

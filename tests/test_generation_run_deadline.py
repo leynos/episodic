@@ -13,6 +13,7 @@ from episodic.generation.launcher_deadline import (
     LeaseSettings,
     run_within_lease,
 )
+from episodic.llm.ports import LLMDeadlineExceededError
 from tests.generation_run_launcher_observation_support import RecordingMetrics
 from tests.generation_run_launcher_support import (
     BlockingDraftGenerator,
@@ -44,6 +45,16 @@ class _SlowDraftGenerator:
         await asyncio.sleep(self._delay)
         msg = "generation should have been cancelled by the deadline"
         raise AssertionError(msg)
+
+
+class _RefusingDraftGenerator:
+    """Draft generator whose provider attempt is refused at the deadline."""
+
+    async def generate(self, request: object) -> object:
+        """Raise the provider start refusal raised by the adapter."""
+        _ = request
+        msg = "provider attempt cannot finish in time"
+        raise LLMDeadlineExceededError(msg)
 
 
 class _InnerTimeoutGenerator:
@@ -102,7 +113,7 @@ def test_lease_settings_rejects_invalid_windows() -> None:
 def test_lease_settings_execution_window_excludes_margin() -> None:
     """Execution time is the lease length minus the margin."""
     settings = LeaseSettings(lease_seconds=900, margin_seconds=60)
-    assert settings.execution_seconds == 840
+    assert settings.execution_seconds == 840, settings
 
 
 @pytest.mark.asyncio
@@ -115,7 +126,7 @@ async def test_run_within_lease_returns_finished_work() -> None:
         return "done"
 
     result = await run_within_lease(work(), LeaseSettings(1.0, 0.5))
-    assert result == "done"
+    assert result == "done", result
 
 
 @pytest.mark.asyncio
@@ -144,7 +155,9 @@ async def test_run_within_lease_preserves_inner_timeout() -> None:
 
     with pytest.raises(TimeoutError, match="inner timeout") as exc_info:
         await run_within_lease(work(), settings)
-    assert not isinstance(exc_info.value, GenerationExecutionTimeoutError)
+    assert not isinstance(exc_info.value, GenerationExecutionTimeoutError), (
+        exc_info.value
+    )
 
 
 @pytest.mark.asyncio
@@ -196,6 +209,39 @@ async def test_launcher_deadline_fails_a_slow_run(
     ]
     assert timeout_observations, metrics.observations
     assert timeout_observations[-1].labels == {"cause": "deadline"}, (
+        timeout_observations[-1].labels
+    )
+
+
+@pytest.mark.asyncio
+async def test_provider_start_refusal_counts_its_own_cause(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A refused provider start fails the run and labels the refusal cause."""
+    metrics = RecordingMetrics()
+    run_id, _ = await prepare_pending_run(session_factory)
+    run_launcher = _build_launcher(
+        session_factory,
+        _RefusingDraftGenerator(),
+        metrics=metrics,
+    )
+
+    await run_launcher.launch(run_id)
+    await run_launcher.drain()
+
+    run, _ = await _load_state(session_factory, run_id)
+    assert run.status is GenerationRunStatus.FAILED, run.status
+    assert run.error_category == "launcher.execution_timeout", (
+        run.error_category,
+        run.error_message,
+    )
+    timeout_observations = [
+        observation
+        for observation in metrics.observations
+        if observation.name == _METRIC_EXECUTION_TIMEOUTS
+    ]
+    assert timeout_observations, metrics.observations
+    assert timeout_observations[-1].labels == {"cause": "provider_start_refused"}, (
         timeout_observations[-1].labels
     )
 
