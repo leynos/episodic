@@ -991,11 +991,11 @@ with `origin/main`, including the 2026-12-20 assessment repairs and the new
 test modules):
 
 - Files: 132 non-ExecPlan files, exceeding the 95-file limit by 37.
-- Code: 19,906 net lines, exceeding the 9,000-line limit by 10,906.
+- Code: 20,199 net lines, exceeding the 9,000-line limit by 11,199.
 - Configuration: 634 net lines, exceeding the 550-line limit by 84 (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 939 net lines, within the 1,200-line limit.
+- Documentation: 945 net lines, within the 1,200-line limit.
 
 Variance: `EP-M3` landed 6,546 code lines in one commit, above the 3,000-line
 per-milestone limit, and the cumulative file and code limits were already
@@ -1003,7 +1003,7 @@ exceeded before `EP-M7` began. The 2026-12-20 ExecPlan assessment recount (125
 files, 17,797 code lines, 618 configuration lines) showed that the earlier
 retrospective under-counted the change and incorrectly described configuration
 as within tolerance; this revision records the corrected final post-repair
-counts (132 files, 19,906 code lines, 634 configuration lines, 939
+counts (132 files, 20,199 code lines, 634 configuration lines, 945
 documentation lines). Retrieving the overrun would mean dropping substantive
 production or test coverage or rewriting already-pushed milestone history. The
 approved plan's `Tolerances` require escalation with a proposed split and make
@@ -2160,3 +2160,15 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   header value; direct and catalogue-level refusal tests failed 9 cases before
   the repair and pass after it. The tolerance variance remains escalated for a
   maintainer decision.
+- 2026-12-20 (parser refusal repair, this revision): CodeRabbit's reply
+  `7882145212` confirmed duplicate metrics resolved and the reported currency,
+  metric, and `Content-Length` paths sanitized, but found that SLA4OAI
+  document-shape refusals still placed document-supplied plan, path, method,
+  metric, and nested amount-validation key tokens in public JSON pointers.
+  `safe_json_pointer` in `sla4oai_document.py` now retains only fixed schema
+  tokens and integer indices, redacting every other token; parser `_fail` and
+  `freeze_sla4oai_value` use it, and direct plus catalogue tests cover
+  malformed quota and rate trees and nested amount pointers (13 cases failed
+  before the repair and pass after it). The counts were updated to 132 files,
+  20,199 code lines, 634 configuration lines, and 945 documentation lines. The
+  tolerance variance remains escalated for a maintainer decision.

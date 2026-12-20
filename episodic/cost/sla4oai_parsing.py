@@ -33,7 +33,7 @@ from episodic.cost.sla4oai_document import (
     Sla4OaiPlan,
     Sla4OaiUnsupportedDialectError,
     freeze_sla4oai_value,
-    json_pointer,
+    safe_json_pointer,
 )
 
 __all__ = ["parse_sla4oai_document"]
@@ -44,8 +44,8 @@ _EMPTY_PLANS: cabc.Mapping[str, Sla4OaiPlan] = types.MappingProxyType({})
 
 
 def _fail(pointer: tuple[str | int, ...], message: str) -> typ.NoReturn:
-    """Raise a document error naming the JSON pointer."""
-    location = json_pointer(*pointer) or "/"
+    """Raise a document error naming a sanitized JSON pointer."""
+    location = safe_json_pointer(*pointer)
     msg = f"{location}: {message}."
     raise Sla4OaiDocumentError(msg)
 
