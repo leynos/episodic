@@ -64,11 +64,27 @@ class StrictExceptionLogger:
         self.calls.append(("log", message, {"level": level, **kwargs}))
 
 
+class _RootHandlerIsolation:
+    """Stand in for the root logger without changing its real handlers."""
+
+    def clear_handlers(self) -> None:
+        """Skip root-handler clearing during port unit-test setup."""
+
+
 def install_context_fields(
     monkeypatch: pytest.MonkeyPatch,
     provider: cabc.Callable[[], cabc.Mapping[str, str]] | None,
 ) -> None:
     """Configure the port with *provider* without touching backend state."""
+    original_get_logger = episodic_logging._get_femtologger
+
+    def _get_logger(name: str) -> object:
+        """Isolate root logger lookups from real backend handlers."""
+        if name == "root":
+            return _RootHandlerIsolation()
+        return original_get_logger(name)
+
+    monkeypatch.setattr(episodic_logging, "_get_femtologger", _get_logger)
     monkeypatch.setattr(episodic_logging, "basicConfig", _ignore_basic_config)
     episodic_logging.configure_logging("INFO", context_fields=provider)
 
