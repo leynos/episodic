@@ -209,28 +209,52 @@ def test_binding_conflicting_with_a_rate_card_fails_construction(
         _catalogue(card_directory, (_binding(_RATE_SUBJECT),))
 
 
+def _bound_view(
+    *,
+    amount: int,
+    generation: int,
+) -> tuple[PricingCatalogueView, PricingSnapshot]:
+    """Build one bound-subject view and the snapshot it serves."""
+    snapshot = _snapshot(_BOUND_SUBJECT, amount=amount)
+    view = PricingCatalogueView(
+        {_BOUND_SUBJECT: BindingState(revisions=(snapshot,))},
+        generation=generation,
+    )
+    return view, snapshot
+
+
 @pytest.mark.asyncio
 async def test_install_ignores_an_older_generation(
     card_directory: pathlib.Path,
 ) -> None:
     """An older view never replaces a newer one."""
     catalogue = _catalogue(card_directory, (_binding(),))
-    newer_snapshot = _snapshot(_BOUND_SUBJECT, amount=2)
-    older_snapshot = _snapshot(_BOUND_SUBJECT, amount=1)
-    newer = PricingCatalogueView(
-        {_BOUND_SUBJECT: BindingState(revisions=(newer_snapshot,))},
-        generation=3,
-    )
-    older = PricingCatalogueView(
-        {_BOUND_SUBJECT: BindingState(revisions=(older_snapshot,))},
-        generation=2,
-    )
+    newer, newer_snapshot = _bound_view(amount=2, generation=3)
+    older, _ = _bound_view(amount=1, generation=2)
 
     catalogue.install(newer)
     catalogue.install(older)
 
     resolved = await catalogue.resolve(_BOUND_SUBJECT)
     assert resolved is newer_snapshot, "a lower generation must not replace the view"
+
+
+@pytest.mark.asyncio
+async def test_install_replaces_an_equal_generation_view(
+    card_directory: pathlib.Path,
+) -> None:
+    """An equal-generation view intentionally replaces the current view."""
+    catalogue = _catalogue(card_directory, (_binding(),))
+    first, _ = _bound_view(amount=1, generation=2)
+    replacement, replacement_snapshot = _bound_view(amount=2, generation=2)
+
+    catalogue.install(first)
+    catalogue.install(replacement)
+
+    resolved = await catalogue.resolve(_BOUND_SUBJECT)
+    assert resolved is replacement_snapshot, (
+        "an equal generation must replace the installed view"
+    )
 
 
 @pytest.mark.asyncio

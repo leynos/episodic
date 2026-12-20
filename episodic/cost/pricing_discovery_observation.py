@@ -119,12 +119,15 @@ class RefreshTransition:
         Classified refresh outcome for the attempt.
     elapsed_seconds : float
         Monotonic seconds spent discovering the binding.
+    retry_attempt : int
+        Consecutive transient failure streak after this attempt, starting at 1.
     """
 
     binding_name: str
     event: str | None
     outcome: RefreshOutcome
     elapsed_seconds: float
+    retry_attempt: int = 0
 
 
 def log_refresh_outcome(
@@ -143,9 +146,10 @@ def log_refresh_outcome(
         case "stale":
             log_warning(
                 logger,
-                "pricing_discovery binding %s is stale after %.3fs: %s",
+                ("pricing_discovery binding %s is stale after %.3fs (attempt %d): %s"),
                 transition.binding_name,
                 transition.elapsed_seconds,
+                transition.retry_attempt,
                 transition.outcome.category,
             )
         case "refused":

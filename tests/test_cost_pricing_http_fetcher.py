@@ -194,6 +194,42 @@ async def test_same_origin_redirect_is_followed() -> None:
 
 
 @pytest.mark.asyncio
+async def test_response_cookies_are_not_replayed_on_redirects_or_later_fetches() -> (
+    None
+):
+    """Cookies set by a response are never sent on redirects or later fetches."""
+    cookies: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Record request cookies, set one, and redirect to a JSON document."""
+        cookies.append(request.headers.get("cookie"))
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": "https://api.example/elsewhere.json",
+                    "Set-Cookie": "session=secret; Path=/",
+                },
+            )
+        return httpx.Response(
+            200,
+            headers={
+                "Content-Type": "application/json",
+                "Set-Cookie": "next=secret; Path=/",
+            },
+            content=b"{}",
+        )
+
+    fetcher = _fetcher(handler)
+    await fetcher.fetch("https://api.example/openapi.json", policy=_policy())
+    await fetcher.fetch("https://api.example/openapi.json", policy=_policy())
+
+    assert cookies == [None, None, None, None], (
+        "response cookies must be cleared before every redirect hop and fetch"
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "error_type", "is_transient"),
     [

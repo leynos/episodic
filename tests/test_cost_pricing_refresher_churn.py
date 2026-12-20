@@ -120,8 +120,10 @@ async def _assert_first_churn_pass(run: _ChurnFixture) -> None:
     assert resolved.rates["requests"].amount_minor == 2, (
         "churn blocking must keep serving the last recorded revision"
     )
-    assert [message for message in logs.errors if "churn breaker" in message] != [], (
-        "churn blocking must log an error"
+    churn_errors = [message for message in logs.errors if "churn breaker" in message]
+    assert churn_errors != [], "churn blocking must log an error"
+    assert any("effective revisions" in message for message in churn_errors), (
+        "the churn message must name the effective-revision set it counts"
     )
 
 

@@ -159,15 +159,17 @@ the earliest next attempt after a start delay of up to five seconds.
 The churn breaker is enforced inside the subject-locked recording transaction:
 the refresher reads `latest()`, computes the candidate revision, reads
 `revisions.count_recent(since)` for the binding's subject, and records only
-when fewer than `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` revisions of that
-subject became effective in the rolling 24 hours. When the limit is reached it
-stops recording, keeps serving the last revision, and logs an error on each
-blocked pass. Because the count and the record share the subject advisory lock,
-concurrent processes recording the same subject serialize and cannot exceed the
-limit. Keeping the churn policy inside `RevisionLedgerCache.record_candidate`
-is a deliberate coupling: the count, latest read, and record must remain in one
-advisory-locked transaction, so the refresher does not re-check the limit
-outside the lock. A candidate matching an older non-latest revision increments
+when fewer than `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` effective revisions
+of that subject fall in the rolling 24 hours (rows with a populated
+`effective_from` after the window start; a binding's first undated revision is
+not counted). When the limit is reached it stops recording, keeps serving the
+last revision, and logs an error on each blocked pass. Because the count and
+the record share the subject advisory lock, concurrent processes recording the
+same subject serialize and cannot exceed the limit. Keeping the churn policy
+inside `RevisionLedgerCache.record_candidate` is a deliberate coupling: the
+count, latest read, and record must remain in one advisory-locked transaction,
+so the refresher does not re-check the limit outside the lock. A candidate
+matching an older non-latest revision increments
 `pricing_revision_reverted_total`. Supervision logs crashes, counts
 `pricing_discovery_pass_total{outcome="crashed"}`, and continues after backoff.
 Observability uses the existing value-metrics port: pass heartbeats,
@@ -191,13 +193,14 @@ subject-locked transaction from lock acquisition through commit, and
 span attributes; subjects and document content never enter these signals. When
 rate-card archival cannot reach the ledger, the pass logs a warning with the
 number of deferred snapshots and retries them on the next pass. Logs are
-emitted on state transitions with elapsed seconds and bounded category;
-staleness beyond `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` logs an error once
-per stale period. The staleness clock resets on restart, so operators alert on
-missing heartbeats and the cluster-wide absence of successful refreshes. A
-price change becomes visible in each process at its next successful attempt, at
-most about 1.2 times the refresh interval after publication; evaluators should
-announce changes ahead of that lag.
+emitted on state transitions with elapsed seconds and bounded category, and
+stale logs also carry the consecutive transient retry attempt count; staleness
+beyond `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` logs an error once per stale
+period. The staleness clock resets on restart, so operators alert on missing
+heartbeats and the cluster-wide absence of successful refreshes. A price change
+becomes visible in each process at its next successful attempt, at most about
+1.2 times the refresh interval after publication; evaluators should announce
+changes ahead of that lag.
 
 The composition module `episodic/api/pricing_runtime.py` provides the runtime
 builder, startup hook, and shutdown hook. `PricingDiscoverySettings` and its

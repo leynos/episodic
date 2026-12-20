@@ -1,4 +1,9 @@
-"""Validated pricing-discovery settings loaded from an injected environment."""
+"""Validated pricing-discovery settings for ``RuntimeConfig.pricing_discovery``.
+
+``_load_pricing_settings`` validates the optional ``PRICING_*`` discovery
+settings from an injected environment mapping, and ``_load_runtime_config``
+stores the result on ``RuntimeConfig.pricing_discovery``.
+"""
 
 import dataclasses as dc
 import pathlib

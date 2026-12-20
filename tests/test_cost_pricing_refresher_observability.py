@@ -113,8 +113,8 @@ async def test_stale_transition_log_carries_elapsed_and_category(
         if "pricing_discovery binding pedante is stale after " in message
     ]
     assert len(stale) == 1, "one stale transition must be logged"
-    assert stale[0].endswith("s: http_transient"), (
-        "the stale log must carry elapsed seconds and the category"
+    assert stale[0].endswith("s (attempt 1): http_transient"), (
+        "the stale log must carry elapsed seconds, retry attempt, and category"
     )
 
 

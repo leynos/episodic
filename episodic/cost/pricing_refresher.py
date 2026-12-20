@@ -250,6 +250,7 @@ class PricingDiscoveryRefresher:
                 event=transition_kind(current, updated),
                 outcome=outcome,
                 elapsed_seconds=self._elapsed_seconds.pop(binding.name, 0.0),
+                retry_attempt=schedule.transient_streak,
             ),
         )
 
