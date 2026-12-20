@@ -133,7 +133,7 @@ def _validate_retrieval_uri(retrieval_uri: str) -> None:
         raise Sla4OaiReferenceError(msg)
     parts = urllib.parse.urlsplit(retrieval_uri)
     if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
-        msg = f"retrieval URI {retrieval_uri!r} must be an absolute HTTP(S) URI."
+        msg = "retrieval URI must be an absolute HTTP(S) URI."
         raise Sla4OaiReferenceError(msg)
 
 
@@ -149,8 +149,8 @@ def _validate_reference(reference: str) -> None:
         rest = reference[match.end() :]
         if not rest.startswith("//"):
             msg = (
-                f"SLA reference {reference!r} has a scheme without an "
-                "authority and cannot be resolved safely."
+                "SLA reference has a scheme without an authority and cannot "
+                "be resolved safely."
             )
             raise Sla4OaiReferenceError(msg)
 
@@ -186,6 +186,6 @@ def resolve_sla_uri(retrieval_uri: str, reference: str) -> str:
     resolved = urllib.parse.urljoin(retrieval_uri, reference)
     parts = urllib.parse.urlsplit(resolved)
     if not parts.scheme or not parts.netloc:
-        msg = f"SLA reference {reference!r} resolved to URI without an authority."
+        msg = "SLA reference resolved to a URI without an authority."
         raise Sla4OaiReferenceError(msg)
     return resolved

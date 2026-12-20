@@ -105,10 +105,10 @@ async def _read_bounded(response: httpx.Response, *, max_bytes: int) -> bytes:
                 raise _refusal(msg, category="document_too_large")
             chunks.append(chunk)
     except httpx.TimeoutException as exc:
-        msg = f"timed out while reading response: {exc}"
+        msg = "timed out while reading response."
         raise _transient_error(msg, category="timeout") from exc
     except httpx.HTTPError as exc:
-        msg = f"connection failed while reading response: {exc}"
+        msg = "connection failed while reading response."
         raise _transient_error(msg, category="connection") from exc
     return b"".join(chunks)
 
@@ -163,23 +163,23 @@ def _redirect_target(response: httpx.Response, base_uri: str) -> str:
         raise _refusal(msg, category="header_refused")
     location = response.headers.get("location")
     if not location:
-        msg = f"redirect status {response.status_code} from {base_uri} lacks Location."
+        msg = f"redirect status {response.status_code} lacks Location."
         raise _refusal(msg, category="redirect_refused")
     return urllib.parse.urljoin(base_uri, location)
 
 
-def _require_success_status(status: int, uri: str) -> None:
+def _require_success_status(status: int) -> None:
     """Refuse redirect or error statuses that reached response parsing."""
     if _REDIRECT_STATUS_MIN <= status < _ERROR_STATUS_MIN:
-        msg = f"unsupported redirect status {status} from {uri}."
+        msg = f"unsupported redirect status {status}."
         raise _refusal(msg, category="redirect_refused")
     if status >= _ERROR_STATUS_MIN:
-        _raise_http_status_error(status, uri)
+        _raise_http_status_error(status)
 
 
-def _raise_http_status_error(status: int, uri: str) -> typ.NoReturn:
+def _raise_http_status_error(status: int) -> typ.NoReturn:
     """Raise the transient or permanent refusal for an HTTP error status."""
-    message = f"HTTP {status} fetching {uri}."
+    message = f"HTTP {status} fetching pricing document."
     if _is_transient_status(status):
         raise _transient_error(message, category="http_transient")
     raise _refusal(message, category="http_refused")
@@ -244,7 +244,7 @@ class HttpPricingDocumentFetcher:
             async with asyncio.timeout(policy.timeout_seconds):
                 return await self._fetch_chain(uri, policy=policy)
         except TimeoutError as exc:
-            msg = f"timed out fetching {uri}."
+            msg = "timed out fetching pricing document."
             error = _transient_error(msg, category="timeout")
             raise error from exc
 
@@ -258,7 +258,7 @@ class HttpPricingDocumentFetcher:
             try:
                 if response.status_code in _REDIRECT_STATUSES:
                     if redirects >= _MAX_REDIRECTS:
-                        msg = f"too many redirects fetching {uri}."
+                        msg = "too many redirects fetching pricing document."
                         raise _refusal(msg, category="redirect_refused")
                     current_uri = _redirect_target(response, current_uri)
                     redirects += 1
@@ -285,11 +285,11 @@ class HttpPricingDocumentFetcher:
             )
             return await self._client.send(request, stream=True)
         except httpx.TimeoutException as exc:
-            msg = f"timed out fetching {uri}: {exc}"
+            msg = "timed out fetching pricing document."
             error = _transient_error(msg, category="timeout")
             raise error from exc
         except httpx.HTTPError as exc:
-            msg = f"connection failed fetching {uri}: {exc}"
+            msg = "connection failed fetching pricing document."
             error = _transient_error(msg, category="connection")
             raise error from exc
 
@@ -301,7 +301,7 @@ class HttpPricingDocumentFetcher:
         policy: FetchPolicy,
     ) -> PricingDocument:
         """Validate one completed response and decode its body."""
-        _require_success_status(response.status_code, uri)
+        _require_success_status(response.status_code)
         _check_duplicate_headers(response)
         _check_origin(str(response.url), policy=policy)
         _check_content_encoding(response)

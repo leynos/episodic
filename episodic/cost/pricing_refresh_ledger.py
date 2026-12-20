@@ -1,7 +1,7 @@
 """Ledger-backed revision cache and recording for pricing discovery refreshes.
 
-`RevisionLedgerCache` owns the refresher's incremental revision cache,
-high-water marks, churn-breaker checks, reverted-revision detection, and
+`RevisionLedgerCache` owns the refresher's revision cache, complete-row
+reloads, churn-breaker checks, reverted-revision and duplicate detection, and
 archival calls. Keeping ledger interactions here lets the refresher remain a
 thin scheduler within the repository's file-size limit.
 """
@@ -9,6 +9,7 @@ thin scheduler within the repository's file-size limit.
 import asyncio
 import dataclasses as dc
 import datetime as dt
+import itertools
 import typing as typ
 
 from episodic.cost.pricing_discovery_ports import (
@@ -59,22 +60,19 @@ class RevisionLedgerCache:
         self._policy = policy
         self._metrics = metrics
         self._lock = asyncio.Lock()
-        self._revisions: dict[PricingSubject, dict[str, StoredRevision]] = {}
-        self._high_water: dict[PricingSubject, dt.datetime] = {}
+        self._revisions: dict[PricingSubject, dict[str, PricingSnapshot]] = {}
+        self._counted_duplicates: set[tuple[PricingSubject, str]] = set()
 
     async def load_revisions(
         self,
         binding: EvaluatorPricingBinding,
     ) -> tuple[PricingSnapshot, ...]:
-        """Load new revisions for *binding* and return them in selection order."""
+        """Reload every revision for *binding* and return them in selection order."""
         subject = binding.subject
         self._revisions.setdefault(subject, {})
         async with self._lock:
-            stored = await self._ledger.revisions(
-                subject,
-                recorded_after=self._high_water.get(subject),
-            )
-        self._merge_revisions(subject, stored)
+            stored = await self._ledger.revisions(subject)
+        self._merge_revisions(binding, stored)
         return self._ordered_revisions(subject)
 
     async def record_candidate(
@@ -146,18 +144,33 @@ class RevisionLedgerCache:
 
     def _merge_revisions(
         self,
-        subject: PricingSubject,
+        binding: EvaluatorPricingBinding,
         stored: tuple[StoredRevision, ...],
     ) -> None:
-        """Merge incremental reads and advance the subject's high-water mark."""
+        """Merge a complete read by content hash and count duplicate rows once."""
+        subject = binding.subject
         known = self._revisions[subject]
-        high_water = self._high_water.get(subject)
         for revision in stored:
-            known[revision.snapshot.content_hash] = revision
-            if high_water is None or revision.recorded_at > high_water:
-                high_water = revision.recorded_at
-        if high_water is not None:
-            self._high_water[subject] = high_water
+            known[revision.snapshot.content_hash] = revision.snapshot
+        self._count_duplicates(binding, self._ordered_revisions(subject))
+
+    def _count_duplicates(
+        self,
+        binding: EvaluatorPricingBinding,
+        ordered: tuple[PricingSnapshot, ...],
+    ) -> None:
+        """Count each adjacent same-content duplicate row once per process."""
+        subject = binding.subject
+        for previous, current in itertools.pairwise(ordered):
+            key = (subject, current.content_hash)
+            if key in self._counted_duplicates:
+                continue
+            if has_same_pricing_content(previous, current):
+                self._counted_duplicates.add(key)
+                self._metrics.increment_counter(
+                    "pricing_revision_duplicates_total",
+                    labels={"binding": binding.name},
+                )
 
     def _ordered_revisions(
         self,
@@ -166,18 +179,18 @@ class RevisionLedgerCache:
         """Return a subject's revisions in deterministic selection order."""
         ordered = sorted(
             self._revisions[subject].values(),
-            key=lambda revision: (
-                revision.snapshot.effective_from is not None,
+            key=lambda snapshot: (
+                snapshot.effective_from is not None,
                 (
-                    revision.snapshot.effective_from
-                    if revision.snapshot.effective_from is not None
+                    snapshot.effective_from
+                    if snapshot.effective_from is not None
                     else _EARLIEST
                 ),
-                revision.snapshot.retrieved_at,
-                revision.snapshot.content_hash,
+                snapshot.retrieved_at,
+                snapshot.content_hash,
             ),
         )
-        return tuple(revision.snapshot for revision in ordered)
+        return tuple(ordered)
 
     def _is_reverted(
         self,
@@ -189,6 +202,6 @@ class RevisionLedgerCache:
         if latest is None:
             return False
         return any(
-            has_same_pricing_content(revision.snapshot, candidate)
-            for revision in self._revisions[subject].values()
+            has_same_pricing_content(stored, candidate)
+            for stored in self._revisions[subject].values()
         )

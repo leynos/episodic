@@ -88,7 +88,7 @@ class StoredRevision:
     snapshot : PricingSnapshot
         Stored immutable snapshot.
     recorded_at : datetime.datetime
-        Database instant the row was recorded, used as a high-water mark.
+        Database instant the row was recorded, retained as row provenance.
     """
 
     snapshot: PricingSnapshot
@@ -215,10 +215,8 @@ class PricingRevisionLedgerPort(typ.Protocol):
     async def revisions(
         self,
         subject: PricingSubject,
-        *,
-        recorded_after: dt.datetime | None = None,
     ) -> tuple[StoredRevision, ...]:
-        """Return the subject's stored revisions in selection order."""
+        """Return every stored revision for the subject in selection order."""
         raise NotImplementedError
 
     def subject_revisions(

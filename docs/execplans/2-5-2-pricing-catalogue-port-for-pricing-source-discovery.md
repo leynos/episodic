@@ -666,16 +666,20 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `episodic/cost/pricing_discovery_ports.py`), owns its transactions:
   `subject_revisions(subject)` is an async context manager yielding `latest()`,
   `count_recent(since)`, and `record(snapshot)` inside one short transaction;
-  `revisions(subject, *, recorded_after=None)` returns stored revisions,
-  incrementally from a `recorded_at` high-water mark; and `archive(snapshot)`
-  ensures one snapshot in its own transaction. A binding's revisions are the
-  rows for its subject with `source_kind = 'sla4oai_plan'` and an `openapi_uri`
-  key in `source_metadata`, so archived rate cards and legacy handwritten rows
+  `revisions(subject)` returns every stored revision for the subject, and
+  `archive(snapshot)` ensures one snapshot in its own transaction. The
+  refresher reloads every row and merges by content hash rather than using
+  `recorded_at` as a visibility cursor: PostgreSQL `now()` is transaction-start
+  time, so a late-committing transaction can expose a row with a timestamp
+  older than rows already read. A binding's revisions are the rows for its
+  subject with `source_kind = 'sla4oai_plan'` and an `openapi_uri` key in
+  `source_metadata`, so archived rate cards and legacy handwritten rows
   (migration `20261110_000017`) never count. Rows are ordered by
-  `effective_from` (unset first), `retrieved_at`, then `content_hash`;
-  duplicates left by an untestable race are tolerated (selection breaks ties by
-  the later `retrieved_at`, then the larger `content_hash`, and counts
-  `pricing_revision_duplicates_total`), never raised. The adapter,
+  `effective_from` (unset first), `retrieved_at`, then `content_hash`; adjacent
+  rows with equal pricing content left by an untestable race are tolerated
+  (selection breaks ties by the later `retrieved_at`, then the larger
+  `content_hash`; each duplicate increments `pricing_revision_duplicates_total`
+  once per process), never raised. The adapter,
   `episodic/cost/storage/pricing_revision_ledger.py`, opens its own sessions
   from the session factory, wraps `SqlAlchemyPricingSnapshotStore` in the
   existing telemetry decorator, verifies each row's content hash once on first
@@ -717,20 +721,25 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   the old contract keep their price; otherwise it selects with
   `select_effective_snapshot`. Both errors subclass `PricingSnapshotError` and
   `LookupError`, so the launcher classifies them as `cost.pricing_snapshot`, not
-  `unexpected`, and their messages carry the binding name and category but no
-  URI (URIs are logged). Every other subject is delegated to the rate cards. At
-  construction, a binding subject also priced by any loaded rate card, or by
-  another binding, raises the domain error `PricingBindingConflictError` (a
-  `CostAccountingError`), failing start-up; only deployments that set
-  `PRICING_EVALUATOR_BINDINGS` can hit it.
+  `unexpected`, and their messages carry the binding name, bounded category,
+  and (for origin refusals) the canonical origin, but no document URI, path,
+  query, or reference (URIs are logged). Every other subject is delegated to
+  the rate cards. At construction, a binding subject also priced by any loaded
+  rate card, or by another binding, raises the domain error
+  `PricingBindingConflictError` (a `CostAccountingError`), failing start-up;
+  only deployments that set `PRICING_EVALUATOR_BINDINGS` can hit it.
 - D9. Decision: one background refresher per API process,
   `PricingDiscoveryRefresher` in `episodic/cost/pricing_refresher.py`
   (application), does all discovery, revision loading, and archival, with an
   injected clock, sleeper, and random source. `run_pass()` is serialized by an
   `asyncio.Lock`. Each pass:
 
-  1. loads new stored revisions for every binding (incrementally) and installs
-     a view, so stored prices serve before any network call;
+  1. reloads every stored revision for every binding (merging by content hash)
+     and installs a view, so stored prices serve before any network call; a
+     per-binding `PricingSnapshotIntegrityError` becomes the permanent
+     `ledger_integrity` outcome for that binding while other bindings and
+     rate-card archival continue, and the binding is skipped on the second
+     load of the same pass;
   2. fetches and ingests every binding whose `next_attempt_at` has passed,
      concurrently with `asyncio.gather(..., return_exceptions=True)`, each
      inside its own `asyncio.timeout` (`PRICING_DISCOVERY_TIMEOUT_SECONDS`,
@@ -776,7 +785,8 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   type): `pricing_discovery_pass_total{outcome}` every pass as a heartbeat;
   `pricing_discovery_refresh_total{binding,outcome,category}`; the age of the
   last success through `ValueMetricsPort.observe_value` every pass;
-  `pricing_discovery_revisions_created_total{binding}`; and
+  `pricing_discovery_revisions_created_total{binding}`;
+  `pricing_revision_duplicates_total{binding}` for tolerated duplicate rows; and
   `pricing_snapshot_archive_failures_total`. Discovery operations emit bounded
   `pricing_discovery.fetch`, `pricing_discovery.discover`, and
   `pricing_discovery.refresh_pass` spans plus matching `.latency_ms` latency
@@ -792,12 +802,11 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   restart, so operators should alert on a missing heartbeat and on the
   cluster-wide absence of successful refreshes. Lifecycle: a new composition
   module, `episodic/api/pricing_runtime.py` (registered in the
-  `composition_root` group), provides a patchable
-  `_build_pricing_runtime(config, session_factory, metrics, tracer, *,
-  autostart=True) -> _PricingRuntime(catalogue, refresher, startup_hooks,
-  shutdown_hooks)`.
-  `create_app_from_env` calls it in its LLM-configured branch and passes the
-  catalogue into `_build_generation_launcher`, which builds it internally today.
+  `composition_root` group), provides a patchable `_build_pricing_runtime`
+  builder returning `_PricingRuntime` with the catalogue, refresher, and
+  startup and shutdown hooks. `create_app_from_env` calls it in its
+  LLM-configured branch and passes the catalogue into
+  `_build_generation_launcher`, which builds it internally today.
   `_build_database_probe` also returns the session factory. The start-up hook
   only launches `run_forever` and keeps a strong reference to the task. The
   shutdown hook, first in the shutdown tuple and so before `engine.dispose`,
@@ -950,23 +959,74 @@ and documentation are counted separately):
   passed.
 
 Final size counts against `Tolerances` (base `e35f94f7`, the current merge base
-with `origin/main`):
+with `origin/main`, including the 2026-12-20 assessment repairs and the new
+test modules):
 
-- Files: 105 non-ExecPlan files, exceeding the 95-file limit by 10.
-- Code: 15,382 net lines (5,501 production, 9,881 test), exceeding the
-  9,000-line limit by 6,382.
-- Configuration: 497 net lines, within the 550-line limit (the zero-net
-  `uv.lock` metadata rewrite is excluded from the line count as specified).
-- Documentation: 685 net lines, within the 1,200-line limit.
+- Files: 129 non-ExecPlan files, exceeding the 95-file limit by 34.
+- Code: 18,849 net lines, exceeding the 9,000-line limit by 9,849.
+- Configuration: 618 net lines, exceeding the 550-line limit by 68 (the
+  zero-net `uv.lock` metadata rewrite is excluded from the line count as
+  specified).
+- Documentation: 881 net lines, within the 1,200-line limit.
 
 Variance: `EP-M3` landed 6,546 code lines in one commit, above the 3,000-line
 per-milestone limit, and the cumulative file and code limits were already
-exceeded before `EP-M7` began. Retrieving the overrun would mean dropping
-substantive production or test coverage or rewriting already-pushed milestone
-history; it is recorded here rather than hidden. The implementation itself
-remains within the functional, persistence, dependency, architecture, and
-pricing tolerances. A future plan should measure these counts before each
-milestone commit and split work before committing, not only at closure.
+exceeded before `EP-M7` began. The 2026-12-20 ExecPlan assessment recount (125
+files, 17,797 code lines, 618 configuration lines) showed that the earlier
+retrospective under-counted the change and incorrectly described configuration
+as within tolerance; this revision records the corrected post-repair counts
+(129 files, 18,849 code lines, 618 configuration lines, 881 documentation
+lines). Retrieving the overrun would mean dropping substantive production or
+test coverage or rewriting already-pushed milestone history. The approved plan's
+`Tolerances` require escalation with a proposed split and make the limits an
+acceptance condition, so recording the variance is not acceptance: the
+maintainer decision on accepting the variance is required before closure.
+Proposed split if the maintainer requires the limits to hold: keep the
+rate-card catalogue port, strict SLA4OAI ingestion, and persistence primitives
+in this PR, and move runtime OpenAPI discovery (bindings, HTTP fetcher, and the
+background refresher with its lifecycle wiring) to a follow-up ExecPlan; that
+split conflicts with the user's 2026-11-30 direction that runtime discovery
+ships in this task, so the alternative is an explicit variance acceptance. The
+implementation itself remains within the functional, persistence, dependency,
+architecture, and pricing tolerances. A future plan should measure these counts
+before each milestone commit and split work before committing, not only at
+closure.
+
+Existing-test departures reconciled against OB-6 and OB-8 (in addition to the
+OB-6 files and D12's `tests/test_cost_pricing_catalogue_v1.py`):
+
+- `tests/conftest.py` registers the three new pricing-source-discovery BDD
+  step modules as pytest plugins; pytest-bdd discovers step definitions only
+  from loaded plugin modules.
+- `tests/test_http_service_scaffold_support.py` raises on a
+  `lifespan.startup.failed` or `lifespan.shutdown.failed` message so the new
+  startup-hook failure test observes a failed ASGI lifespan rather than a
+  silent completion.
+- `tests/test_operation_observation.py` adds one test for the new
+  `OperationObservation` classifier parameter used by discovery spans.
+- `tests/test_production_hecate_cost_config.py` lists the new production
+  module prefixes in the expected Hecate group map; the architecture gate
+  requires every new module to belong to a declared group.
+- `tests/test_qa_gated_quality_mode_migration.py` compares the refused
+  downgrade's Alembic revision against the revision present before the attempt
+  instead of a hard-coded head, because the additive migration
+  `20261218_000020` moves the head.
+- `tests/test_runtime_configuration.py` adds validation cases for the six
+  pricing-discovery settings and the bindings-without-LLM refusal.
+- `tests/test_runtime_generation_graph_wiring.py` updates the fake database
+  probe to the new four-value shape carrying the session factory and passes the
+  pricing catalogue into `_build_generation_launcher`.
+- `tests/test_runtime_metrics_wiring.py` invokes every shutdown hook instead
+  of only `shutdown_hooks[0]`, because pricing discovery adds the first hook.
+
+OB-8's earlier shared-selector property remains in
+`tests/test_cost_pricing_selection_properties.py`; the required
+`DiscoveringPricingCatalogue.resolve` differential property with unrelated
+bindings, named outcome examples, boundary classification, and mutation check
+is in `tests/test_cost_discovering_catalogue_selection_properties.py`. OB-12's
+wired raising ledger and fetcher seam is in
+`tests/test_cost_discovering_catalogue_purity.py` in addition to the
+directory-removal test.
 
 Lessons:
 
@@ -1008,6 +1068,22 @@ count; and `docs/migration-0.2.0.md` covers the retired handwritten
 `sla4oai_plan` form, optional settings, Helm mount, and additive migration
 `20261218_000020`. `PricingCataloguePort.resolve` is async but pure and
 performs no I/O.
+
+On 2026-12-20 the ExecPlan completeness assessment
+(`EP-2-5-2-ASSESS-20261220T0255Z`) found the implementation incomplete and
+requested four correctness repairs and three evidence repairs. The repairs are:
+reload every stored revision and merge by content hash instead of using
+`recorded_at` as a visibility cursor, so a late-committing transaction cannot
+fall behind the watermark; isolate a binding's `PricingSnapshotIntegrityError`
+during revision loading as a permanent `ledger_integrity` outcome while other
+bindings and archival continue; remove document URIs, paths, queries,
+references, and raw transport text from fetch and reference refusal messages
+while preserving categories and required origin names; and increment
+`pricing_revision_duplicates_total` once per tolerated duplicate row. Evidence
+repairs add the OB-8 differential property through
+`DiscoveringPricingCatalogue.resolve` with unrelated bindings and the OB-12
+wired raising ledger and fetcher purity test; the earlier under-counted size
+totals were corrected and the tolerance variance escalated.
 
 ## Context and orientation
 
@@ -1282,7 +1358,8 @@ and never inside `resolve`.
   and the shutdown-hook count at line 229), and
   `tests/test_env_runtime_provider_options.py` (the `_build_database_probe`
   patch at line 75). Non-vacuity: the blocking fakes record that they were
-  entered, and the session-count fake fails if two sessions overlap.
+  entered, and the session-count fake fails if two sessions overlap. Additional
+  pre-existing test departures are reconciled under `Outcomes & retrospective`.
 - OB-7 (fetch and reference policy). A finite truth table over reference forms
   (string, `{"$ref"}`, `./`, `../`, absolute, protocol-relative,
   `https:evil/p`, leading whitespace, backslash, `$self`) and refusal classes
@@ -1309,7 +1386,11 @@ and never inside `resolve`.
   `effective_from`, cards with no `effective_from`, and a non-empty set of
   bindings on unrelated subjects. Non-vacuity: classify hits, misses,
   boundary-equal hits, and unset winners; a mutation that uses `<` instead of
-  `<=` must fail.
+  `<=` must fail. The property lives in
+  `tests/test_cost_discovering_catalogue_selection_properties.py` and exercises
+  both delegated rate cards and installed binding revisions through
+  `DiscoveringPricingCatalogue.resolve`; the earlier shared-selector property
+  remains beside it.
 - OB-9 (revision protocol). Over any sequence of operations
   `publish(document from a small pool)`, `refresh(catalogue)`,
   `restart(catalogue)`, `skew_clock(catalogue)`, and
@@ -1837,8 +1918,6 @@ class PricingRevisionLedgerPort(typ.Protocol):
     async def revisions(
         self,
         subject: PricingSubject,
-        *,
-        recorded_after: dt.datetime | None = None,
     ) -> tuple[StoredRevision, ...]: ...
 
     async def archive(self, snapshot: PricingSnapshot) -> SnapshotEnsureOutcome: ...
@@ -1853,8 +1932,10 @@ class RateCardCatalogue(typ.Protocol):
     def loaded_snapshots(self) -> tuple[PricingSnapshot, ...]: ...
 ```
 
-`StoredRevision` pairs a snapshot with its `recorded_at`, which the refresher
-uses as the incremental high-water mark.
+`StoredRevision` pairs a snapshot with its `recorded_at` row provenance. The
+refresher reloads every stored revision and merges by content hash rather than
+using `recorded_at` as a visibility cursor, because transaction-start defaults
+can hide late-committing rows.
 
 Application (`episodic/cost/discovering_catalogue.py`):
 
@@ -1951,3 +2032,11 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   instead of temporary Skylos rules, which the developers' guide does not
   permit. Budgets were raised with the recount recorded. Remaining work: user
   approval, then EP-M1.
+- 2026-12-20 (assessment repair, this revision): ExecPlan completeness
+  assessment `EP-2-5-2-ASSESS-20261220T0255Z` was not clear. Fixed the
+  `recorded_at` visibility cursor defect by reloading all revisions, isolated
+  per-binding `PricingSnapshotIntegrityError` as `ledger_integrity`, removed
+  URI/reference disclosure from refusal messages, added
+  `pricing_revision_duplicates_total`, completed OB-8 and OB-12 evidence, and
+  reconciled existing-test departures and size counts. The tolerance variance
+  remains escalated for a maintainer decision.

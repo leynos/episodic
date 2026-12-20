@@ -47,7 +47,6 @@ from .pricing_snapshot_telemetry import InstrumentedPricingSnapshotRepository
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import datetime as dt
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -199,17 +198,18 @@ class SqlAlchemyPricingRevisionLedger:
     async def revisions(
         self,
         subject: PricingSubject,
-        *,
-        recorded_after: dt.datetime | None = None,
     ) -> tuple[StoredRevision, ...]:
-        """Return one subject's stored revisions in selection order.
+        """Return every stored revision for one subject in selection order.
+
+        Reading every row avoids using ``recorded_at`` as a visibility cursor:
+        PostgreSQL's ``now()`` is transaction-start time, so a late-committing
+        transaction can expose a row with an older timestamp than rows already
+        read. The refresher merges this complete set by content hash.
 
         Parameters
         ----------
         subject : PricingSubject
             Priced subject whose discovered revisions are wanted.
-        recorded_after : datetime.datetime or None, optional
-            Exclude rows recorded at or before this high-water instant.
 
         Returns
         -------
@@ -230,10 +230,6 @@ class SqlAlchemyPricingRevisionLedger:
             PricingSnapshotRecord.retrieved_at.asc(),
             PricingSnapshotRecord.content_hash.asc(),
         )
-        if recorded_after is not None:
-            statement = statement.where(
-                PricingSnapshotRecord.recorded_at > recorded_after
-            )
         with self._telemetry.operation(REVISIONS_OPERATION) as operation:
             async with self._transaction() as session:
                 records = (await session.execute(statement)).scalars().all()
