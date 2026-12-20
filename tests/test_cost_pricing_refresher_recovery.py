@@ -1,5 +1,6 @@
 """Revision reload visibility, integrity isolation, and duplicate counting."""
 
+import dataclasses as dc
 import datetime as dt
 import typing as typ
 
@@ -34,6 +35,15 @@ from tests.generation_run_launcher_observation_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
     import pathlib
+
+    from episodic.cost.pricing_refresher import PricingDiscoveryRefresher
+
+
+def _next_pedante_attempt(refresher: PricingDiscoveryRefresher) -> dt.datetime:
+    """Return the bound binding's next scheduled attempt instant."""
+    next_attempt_at = refresher._schedules["pedante"].next_attempt_at
+    assert next_attempt_at is not None, "an integrity failure must schedule a retry"
+    return next_attempt_at
 
 
 def _metrics(
@@ -278,3 +288,75 @@ async def test_tolerated_duplicate_revision_is_counted_once(
     assert _metrics(metrics, "pricing_revision_duplicates_total") == [
         {"binding": "pedante"}
     ], "each duplicate row must be counted once per process"
+
+
+@pytest.mark.asyncio
+async def test_integrity_failure_respects_retry_schedule(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Intervening passes do not consume integrity strikes before the retry."""
+    clock = MutableClock()
+    corrupt = make_binding("pedante", BOUND_SUBJECT)
+    healthy = make_binding("chrono", SECOND_SUBJECT)
+    ledger = FakeLedger({
+        BOUND_SUBJECT: (
+            StoredRevision(
+                snapshot=make_snapshot(BOUND_SUBJECT, amount=1, retrieved_at=NOW),
+                recorded_at=NOW,
+            ),
+        )
+    })
+    metrics = RecordingMetrics()
+    refresher = build_refresher(
+        tmp_path,
+        ledger,
+        options=RefresherOptions(
+            bindings=(corrupt, healthy),
+            sources=(ScriptedSource(healthy, clock=clock, amount=3),),
+            metrics=metrics,
+            policy=make_policy(),
+            clock=clock,
+            rng=seeded_rng(59),
+        ),
+    )
+    await refresher.run_pass()
+    ledger.revision_errors[BOUND_SUBJECT] = PricingSnapshotIntegrityError(
+        "stored pricing snapshot content no longer matches its content hash."
+    )
+    await refresher.run_pass()
+
+    first_retry_at = _next_pedante_attempt(refresher)
+    assert refresher._schedules["pedante"].permanent_streak == 1, (
+        "the first integrity failure must count as one strike"
+    )
+    for _ in range(2):
+        clock.advance(seconds=1)
+        refresher._schedules["chrono"] = dc.replace(
+            refresher._schedules["chrono"], next_attempt_at=None
+        )
+        await refresher.run_pass()
+        assert refresher._schedules["pedante"].permanent_streak == 1, (
+            "an intervening pass must not consume another integrity strike"
+        )
+        assert _next_pedante_attempt(refresher) == first_retry_at, (
+            "an intervening pass must not move the integrity retry instant"
+        )
+        assert refresher._states["pedante"].status is not BindingStatus.REFUSED, (
+            "the binding must keep serving before its retry instant"
+        )
+
+    assert (
+        len(_metrics(metrics, "pricing_discovery_refresh_total", binding="pedante"))
+        == 1
+    ), "only the due integrity attempt may record an outcome"
+    clock.advance(seconds=(first_retry_at - clock()).total_seconds())
+    await refresher.run_pass()
+    assert refresher._schedules["pedante"].permanent_streak == 2, (
+        "the due retry must apply the next integrity outcome"
+    )
+    second_retry_at = _next_pedante_attempt(refresher)
+    clock.advance(seconds=(second_retry_at - clock()).total_seconds())
+    await refresher.run_pass()
+    assert refresher._states["pedante"].status is BindingStatus.REFUSED, (
+        "the third due integrity outcome must refuse the binding"
+    )

@@ -74,7 +74,7 @@ def _check_content_encoding(response: httpx.Response) -> None:
     """Refuse any content encoding other than identity."""
     encoding = response.headers.get("content-encoding")
     if encoding is not None and encoding.strip().lower() not in {"", "identity"}:
-        msg = f"content encoding {encoding!r} is not allowed."
+        msg = "content encoding is not allowed; only identity is accepted."
         raise _refusal(msg, category="content_encoding_refused")
 
 
@@ -86,7 +86,7 @@ def _check_declared_length(response: httpx.Response, *, max_bytes: int) -> None:
     try:
         length = int(declared.strip())
     except ValueError as exc:
-        msg = f"invalid Content-Length {declared!r}."
+        msg = "invalid Content-Length header."
         raise _refusal(msg, category="content_length_invalid") from exc
     if length > max_bytes:
         msg = f"declared Content-Length {length} exceeds limit {max_bytes} bytes."
@@ -121,7 +121,7 @@ def _decode_text(body: bytes, *, max_bytes: int) -> str:
     try:
         return body.decode("utf-8")
     except UnicodeDecodeError as exc:
-        msg = f"response body is not valid UTF-8: {exc}"
+        msg = "response body is not valid UTF-8."
         raise _refusal(msg, category="invalid_utf8") from exc
 
 

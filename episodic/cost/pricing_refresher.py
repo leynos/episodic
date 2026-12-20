@@ -1,9 +1,12 @@
-"""Background refresh of discovered evaluator prices and rate-card archival.
+"""Coordinate background refresh of discovered evaluator prices.
 
 `PricingDiscoveryRefresher` is the single writer of pricing discovery state:
 each serialized pass loads stored revisions, discovers configured bindings,
-records changed revisions, installs a new immutable view, and archives rate
-cards.
+records changed revisions, installs a new immutable view, and delegates
+rate-card archival and observation to collaborators. `PricingRefreshObserver`
+owns outcome metrics, transition logs, pass health, last-success age, and
+staleness alarms; `RateCardArchiver` owns the per-process archive record and
+deferred retries.
 """
 
 import asyncio
@@ -19,15 +22,17 @@ from episodic.cost.pricing_discovery_observation import (
     DISCOVER_OPERATION,
     REFRESH_OPERATION,
     PricingDiscoveryObservation,
-    RefreshTransition,
-    log_refresh_outcome,
+    PricingRefreshObserver,
+    RefreshObserver,
+    RefreshOutcomeObservation,
+    RefreshPassObservation,
 )
 from episodic.cost.pricing_discovery_ports import (
-    BindingStatus,
     PricingLedgerUnavailableError,
     PricingRevisionLedgerPort,
     PricingSnapshotIntegrityError,
 )
+from episodic.cost.pricing_refresh_archival import RateCardArchive, RateCardArchiver
 from episodic.cost.pricing_refresh_ledger import RevisionLedgerCache
 from episodic.cost.pricing_refresh_state import (
     BindingSchedule,
@@ -36,7 +41,6 @@ from episodic.cost.pricing_refresh_state import (
     RefreshPolicy,
     advance_binding,
     classify_refresh_failure,
-    transition_kind,
 )
 from episodic.cost.pricing_snapshot import PricingSnapshot
 from episodic.logging import get_logger, log_error, log_warning
@@ -65,10 +69,12 @@ class RefreshRuntime:
     observation: PricingDiscoveryObservation = dc.field(
         default_factory=PricingDiscoveryObservation
     )
+    observer: RefreshObserver | None = None
+    archiver: RateCardArchive | None = None
 
 
 class PricingDiscoveryRefresher:
-    """Supervise discovery passes and archive rate cards in the background."""
+    """Supervise discovery passes and delegate observation and archival."""
 
     def __init__(
         self,
@@ -86,6 +92,16 @@ class PricingDiscoveryRefresher:
             policy=runtime.policy,
             metrics=runtime.metrics,
         )
+        self._observer = (
+            PricingRefreshObserver(runtime.observation)
+            if runtime.observer is None
+            else runtime.observer
+        )
+        self._archiver = (
+            RateCardArchiver(catalogue, self._cache, metrics=runtime.metrics)
+            if runtime.archiver is None
+            else runtime.archiver
+        )
         self._policy = runtime.policy
         self._metrics = runtime.metrics
         self._clock = runtime.clock
@@ -102,7 +118,6 @@ class PricingDiscoveryRefresher:
             binding.name: BindingSchedule() for binding in catalogue.bindings
         }
         self._started_at = runtime.clock()
-        self._archived_hashes: set[str] = set()
 
     def start(self) -> asyncio.Task[None]:
         """Launch the refresher loop as a supervised background task.
@@ -144,8 +159,8 @@ class PricingDiscoveryRefresher:
                 if self._sources and await self._refresh_sources():
                     await self._load_stored_revisions(skip=integrity_failed)
                     self._install_view()
-                await self._archive_rate_cards()
-            self._observe_heartbeat()
+                await self._archiver.archive_loaded()
+            self._record_pass_observation()
             observation.succeeded("completed")
 
     async def _refresh_sources(self) -> bool:
@@ -204,7 +219,7 @@ class PricingDiscoveryRefresher:
         binding: EvaluatorPricingBinding,
         outcome: RefreshOutcome,
     ) -> None:
-        """Update one binding's state, schedule, metrics, and transition log."""
+        """Update one binding's state and schedule, then report the outcome."""
         current = self._states[binding.name]
         context = RefreshContext(self._clock(), self._policy, self._rng)
         updated, schedule = advance_binding(
@@ -215,71 +230,30 @@ class PricingDiscoveryRefresher:
         )
         self._states[binding.name] = updated
         self._schedules[binding.name] = schedule
-        label = (
-            "churn"
-            if outcome.churn_blocked
-            else "success"
-            if outcome.success
-            else "transient"
-            if outcome.transient
-            else "permanent"
-        )
-        self._metrics.increment_counter(
-            "pricing_discovery_refresh_total",
-            labels={
-                "binding": binding.name,
-                "outcome": label,
-                "category": outcome.category,
-            },
-        )
-        log_refresh_outcome(
-            logger,
-            RefreshTransition(
+        self._observer.record_outcome(
+            RefreshOutcomeObservation(
                 binding_name=binding.name,
-                event=transition_kind(current, updated),
+                previous=current,
+                updated=updated,
                 outcome=outcome,
                 elapsed_seconds=self._elapsed_seconds.pop(binding.name, 0.0),
                 retry_attempt=schedule.transient_streak,
-            ),
+            )
         )
 
-    def _observe_heartbeat(self) -> None:
-        """Emit the pass heartbeat, success ages, and staleness alarms."""
-        now = self._clock()
-        self._metrics.increment_counter(
-            "pricing_discovery_pass_total",
-            labels={"outcome": "completed"},
+    def _record_pass_observation(self) -> None:
+        """Record pass health and apply staleness alert markers."""
+        snapshot = RefreshPassObservation(
+            bindings=self._catalogue.bindings,
+            states=self._states,
+            schedules=self._schedules,
+            started_at=self._started_at,
+            now=self._clock(),
+            max_staleness_seconds=self._policy.max_staleness_seconds,
         )
-        for binding in self._catalogue.bindings:
-            state = self._states[binding.name]
-            if state.last_success_at is not None:
-                age = (now - state.last_success_at).total_seconds()
-                self._metrics.observe_value(
-                    "pricing_discovery_last_success_age_seconds",
-                    max(0.0, age),
-                    labels={"binding": binding.name},
-                )
-            self._check_staleness(binding, now)
-
-    def _check_staleness(
-        self, binding: EvaluatorPricingBinding, now: dt.datetime
-    ) -> None:
-        """Log a stale binding's age error once per stale period."""
-        schedule = self._schedules[binding.name]
-        state = self._states[binding.name]
-        if schedule.staleness_alerted or state.status is not BindingStatus.STALE:
-            return
-        anchor = state.last_success_at or self._started_at
-        age = (now - anchor).total_seconds()
-        if age <= self._policy.max_staleness_seconds:
-            return
-        log_error(
-            logger,
-            "pricing_discovery binding %s is stale for %.0f seconds",
-            binding.name,
-            age,
-        )
-        self._schedules[binding.name] = dc.replace(schedule, staleness_alerted=True)
+        for name in self._observer.record_pass(snapshot):
+            schedule = self._schedules[name]
+            self._schedules[name] = dc.replace(schedule, staleness_alerted=True)
 
     async def run_forever(self) -> None:
         """Refresh until cancelled, supervised against unexpected failures."""
@@ -313,18 +287,16 @@ class PricingDiscoveryRefresher:
             raise
         except Exception:  # ruff: ignore[blind-except] - supervision must keep the loop alive.
             log_error(logger, "pricing_discovery pass crashed", exc_info=True)
-            self._metrics.increment_counter(
-                "pricing_discovery_pass_total",
-                labels={"outcome": "crashed"},
-            )
+            self._observer.record_crash()
             return True
         return False
 
     async def _load_stored_revisions(
         self, *, skip: frozenset[str] = frozenset()
     ) -> frozenset[str]:
-        """Reload every non-skipped binding, isolating integrity failures."""
+        """Reload every non-skipped binding and schedule due integrity failures."""
         integrity_failed: set[str] = set()
+        now = self._clock()
         for binding in self._catalogue.bindings:
             if binding.name in skip:
                 continue
@@ -339,7 +311,8 @@ class PricingDiscoveryRefresher:
                 continue
             except PricingSnapshotIntegrityError as exc:
                 integrity_failed.add(binding.name)
-                self._apply_outcome(binding, classify_refresh_failure(exc))
+                if self._schedules[binding.name].is_due(now):
+                    self._apply_outcome(binding, classify_refresh_failure(exc))
                 continue
             current = self._states[binding.name]
             self._states[binding.name] = dc.replace(
@@ -359,37 +332,3 @@ class PricingDiscoveryRefresher:
             generation=self._generation,
         )
         self._catalogue.install(view)
-
-    async def _archive_rate_cards(self) -> None:
-        """Archive every loaded rate card not yet ensured in this process."""
-        pending = tuple(
-            snapshot
-            for snapshot in self._catalogue.loaded_rate_cards
-            if snapshot.content_hash not in self._archived_hashes
-        )
-        for index, snapshot in enumerate(pending):
-            try:
-                await self._cache.archive(snapshot)
-            except PricingLedgerUnavailableError:
-                # Retry the remaining cards on the next pass; a lock timeout is
-                # not a snapshot failure.
-                log_warning(
-                    logger,
-                    "pricing_discovery deferred %d rate-card archive(s): "
-                    "ledger unavailable",
-                    len(pending) - index,
-                )
-                return
-            except Exception:  # ruff: ignore[blind-except] - one bad snapshot must not stop the pass.
-                log_error(
-                    logger,
-                    "pricing_snapshot archive failed for %s",
-                    snapshot.content_hash,
-                    exc_info=True,
-                )
-                self._metrics.increment_counter(
-                    "pricing_snapshot_archive_failures_total",
-                    labels={},
-                )
-                continue
-            self._archived_hashes.add(snapshot.content_hash)

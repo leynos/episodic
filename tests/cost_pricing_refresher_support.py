@@ -40,6 +40,8 @@ if typ.TYPE_CHECKING:
     import pathlib
 
     from episodic.cost.pricing_discovery import Sla4OaiPricingSource
+    from episodic.cost.pricing_discovery_observation import RefreshObserver
+    from episodic.cost.pricing_refresh_archival import RateCardArchive
     from episodic.observability import MonotonicClockPort, TracerPort
 
 NOW = dt.datetime(2026, 6, 4, tzinfo=dt.UTC)
@@ -313,6 +315,8 @@ class RefresherOptions:
     clock: cabc.Callable[[], dt.datetime] | None = None
     tracer: TracerPort | None = None
     monotonic_clock: MonotonicClockPort | None = None
+    observer: RefreshObserver | None = None
+    archiver: RateCardArchive | None = None
 
 
 def build_refresher(
@@ -351,6 +355,8 @@ def build_refresher(
             sleep=no_sleep,
             rng=active_rng,
             observation=observation,
+            observer=opts.observer,
+            archiver=opts.archiver,
         ),
     )
 

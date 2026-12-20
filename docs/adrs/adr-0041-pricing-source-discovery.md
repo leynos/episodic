@@ -102,7 +102,8 @@ must be UTF-8 without a byte-order mark. Accepted media types are
 `application/json`, `application/yaml`, `application/x-yaml`, `text/yaml`,
 `application/vnd.oai.openapi`, `application/vnd.oai.openapi+json`,
 `application/openapi+yaml`, and `application/openapi+json`, optionally with a
-UTF-8 charset. Parsers use strict types.
+UTF-8 charset. Parsers use strict types. Decode failures name the bounded
+category and reason without echoing untrusted document keys or snippets.
 
 ### D7: revision protocol and ledger
 
@@ -144,28 +145,37 @@ nothing, and selects from stored revisions; refusing only applies at or after
 subjects or a binding sharing a rate-card subject fail start-up with
 `PricingBindingConflictError`. Discovery errors are `LookupError` subclasses
 carrying the binding name and bounded category but no document URI, path,
-query, or reference; origin allow-list refusals retain the canonical origin so
-operators and behavioural tests can identify the refused host.
+query, reference, untrusted header value, decoder document key, or document
+snippet; origin allow-list refusals retain the canonical origin so operators
+and behavioural tests can identify the refused host.
 
 ### D9: refresher and operations
 
-One `PricingDiscoveryRefresher` per API process owns discovery, revision
-loading, and archival, with injected clock, sleeper, and random source.
-Serialized passes reload every binding's stored revisions (merging by content
-hash) and install a view first, discover due bindings concurrently inside
-per-binding timeouts, record candidates one at a time through the ledger cache,
-install the updated view, and archive loaded rate cards. A per-binding
+One `PricingDiscoveryRefresher` per API process owns scheduling and
+coordination, with injected clock, sleeper, and random source. Two injected
+collaborators keep it cohesive: `PricingRefreshObserver` in
+`pricing_discovery_observation.py` owns outcome metrics, transition logs, pass
+health, last-success age, and staleness alarms, and `RateCardArchiver` in
+`pricing_refresh_archival.py` owns the per-process archive record, deferred
+archive retries, and archive failure counting. Serialized passes reload every
+binding's stored revisions (merging by content hash) and install a view first,
+discover due bindings concurrently inside per-binding timeouts, record
+candidates one at a time through the ledger cache, install the updated view,
+and delegate archival and observation. A per-binding
 `PricingSnapshotIntegrityError` during revision loading becomes the permanent
 `ledger_integrity` outcome for that binding without aborting other bindings or
-archival, and that binding is skipped on the second load of the same pass.
-Success schedules after the refresh interval with ±20% jitter. Transient
-failures keep revisions, mark the binding stale, and retry after the smaller of
-15 seconds and the refresh interval, doubling up to the refresh interval with
-jitter. Permanent failures refuse a binding with no stored revisions at once; a
-binding with a valid revision is refused after three consecutive permanent
-outcomes and retries after 60 seconds. Refused and warming bindings back off
-from 60 seconds to 15 minutes. The loop sleeps until the earliest next attempt
-after a start delay of up to five seconds.
+archival, and that binding is skipped on the second load of the same pass. The
+integrity outcome is applied only when the binding is due, so intervening
+passes neither consume strikes nor move its `next_attempt_at`; a binding with a
+valid revision is refused only after three due attempts. Success schedules
+after the refresh interval with ±20% jitter. Transient failures keep revisions,
+mark the binding stale, and retry after the smaller of 15 seconds and the
+refresh interval, doubling up to the refresh interval with jitter. Permanent
+failures refuse a binding with no stored revisions at once; a binding with a
+valid revision is refused after three consecutive due permanent outcomes and
+retries after 60 seconds. Refused and warming bindings back off from 60 seconds
+to 15 minutes. The loop sleeps until the earliest next attempt after a start
+delay of up to five seconds.
 
 The churn breaker is enforced inside the subject-locked recording transaction:
 the refresher reads `latest()`, computes the candidate revision, reads
@@ -244,8 +254,9 @@ error carrying transience. Pure reference resolution in
 single-key `$ref` object, refuses an OpenAPI 3.2 `$self` base, rejects unsafe
 or ambiguous references, and resolves against the final retrieval URI under RFC
 3986. Fetch and reference refusal messages carry bounded categories and status
-or origin context without echoing document URIs, paths, queries, references, or
-raw transport exception text.
+or origin context without echoing document URIs, paths, queries, references,
+untrusted header values, decoder document keys or snippets, or raw transport
+exception text.
 
 ### D11: bindings and settings
 
