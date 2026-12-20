@@ -118,3 +118,15 @@ volumeMounts: []
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+runRecovery:
+  enabled: false
+  observeOnly: true
+  schedule: "*/5 * * * *"
+  operationalOwner: ""
+  alertRouteVerifiedOn: ""
+  maxReclaim: 20
+  alerting:
+    provider: log
+    environment: ""
+  resources: {}

@@ -313,7 +313,23 @@ documents). Each is coherent on its own.
   the package's only `httpx` importer, `episodic.generation` imports only
   `episodic.alerting.ports`, the new modules are registered in Hecate, and
   trace links and acceptance evidence are current.
-- [ ] `EP-M5` the sweep is scheduled, owned, and stoppable.
+- [x] (2026-12-20) `EP-M5` the sweep is scheduled, owned, and stoppable.
+  The Helm chart renders a disabled, observe-only-by-default recovery CronJob
+  with required owner and alert-route acknowledgement annotations, least-
+  privilege secret references, non-API selector labels, and the scheduled
+  command arguments. The Helm contract tests cover default-off, local-preview
+  exclusion, pod and container parity, schedules and resources, name
+  truncation, and every validation refusal; all 12 behavioural scenarios and
+  the installed-command end-to-end test pass, with evidence in
+  `Artefacts and notes`. Conformance check: `REQ-schedule`, `GAP-no-timer`,
+  `REQ-owner`, the deployment half of `GAP-unrouted`, and `GAP-running-job` are
+  satisfied; the implementation follows the approved design; no upstream
+  assumption was falsified; no existing port, dependency, trust boundary,
+  schema, or public HTTP surface changed; the chart remains disabled and
+  observe-only by default, and only `SENTRY_DSN` is exposed when Sentry is
+  selected; recovery is the documented two-step stop procedure; trace links and
+  acceptance evidence are current. Remaining: documentation updates, the route
+  from alert provider to a person, and the independent infrastructure alerts.
 - [ ] `EP-M6` documentation and delivery closure.
 
 ## Surprises & discoveries
@@ -2081,6 +2097,51 @@ module passed in isolation (`15 passed`). The fresh-process probe now flushes
 the `root` and named femtologging handlers before the child exits, so the
 assertion cannot race the asynchronous handler worker; its focused suite still
 reports `15 passed`.
+
+### `EP-M5` schedule, owner, and stop procedure (2026-12-20)
+
+Chart artefacts are `charts/episodic/templates/run-recovery-cronjob.yaml`, the
+`episodic.runRecoveryName` helper in `charts/episodic/templates/_helpers.tpl`,
+the `runRecovery` values block in `charts/episodic/values.yaml`, and its schema
+in `charts/episodic/values.schema.json`. Helm contract tests live in
+`tests/test_helm_run_recovery_contract.py` and
+`tests/test_helm_run_recovery_validation_contract.py`, which share `run_helm`
+and `rendered_resources` from `tests/test_helm_chart_contract.py` with the
+existing chart and ExternalSecret contract tests. They cover
+disabled-by-default rendering, the local preview remaining unchanged,
+observe-only pod and container parity with the API Deployment, schedule,
+reclaim limit, and resources, 52-character name truncation, required owner and
+alert-route acknowledgement, date-schema validation, Sentry DSN wiring,
+rejected providers, and missing or overridden database secret keys.
+
+The behavioural scenarios bind all 12 scenarios of
+`tests/features/generation_run_recovery.feature`; the sweep-specific steps live
+in `tests/steps/generation_run_recovery_sweep_steps.py` (registered as a pytest
+plugin in `tests/conftest.py`), with database, stale-write, and command helpers
+in `tests/steps/generation_run_recovery_control_support.py`. The loopback
+Sentry server shared by the alert command tests and the refusal scenario lives
+in `tests/sentry_loopback_support.py`.
+
+The end-to-end test `tests/test_generation_run_recovery_e2e.py` seeds an
+orphaned run, runs the installed `episodic-run-recovery sweep` in a subprocess
+against the migrated py-pglite database, reads the report JSON, then reads the
+run and its events through `GET /v1/generation-runs/{run_id}` and
+`GET /v1/generation-runs/{run_id}/events`; a second sweep reclaims nothing and
+leaves the run and events unchanged.
+
+Focused evidence on 2026-12-20 (after fixing the pytest-bdd step module to
+import its context annotation at runtime, as pytest-bdd evaluates step
+annotations):
+
+```text
+tests/steps/test_generation_run_recovery_steps.py: 12 passed in 14.41s
+tests/test_generation_run_recovery_e2e.py: 1 passed in 8.35s
+tests/test_run_recovery_alert_test.py: 5 passed in 6.16s
+Helm contract modules plus the above: 38 passed, 1 snapshot passed in 24.90s
+```
+
+The Helm chart's stop procedure, rollout order, and new values are recorded in
+`Idempotence and recovery` above and in `charts/episodic/README.md`.
 
 ## Interfaces and dependencies
 
