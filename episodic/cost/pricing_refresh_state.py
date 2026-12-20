@@ -23,6 +23,7 @@ if typ.TYPE_CHECKING:
     from episodic.cost.discovering_catalogue import BindingState
 
 __all__ = [
+    "DEFAULT_TRANSIENT_INITIAL_BACKOFF_SECONDS",
     "BindingSchedule",
     "RefreshContext",
     "RefreshOutcome",
@@ -34,6 +35,7 @@ __all__ = [
 
 _REFUSAL_STRIKES = 3
 _JITTER_FRACTION = 0.2
+DEFAULT_TRANSIENT_INITIAL_BACKOFF_SECONDS = 15.0
 
 
 _POSITIVE_TIMINGS = (
@@ -79,7 +81,7 @@ class RefreshPolicy:
     discovery_timeout_seconds: float = 30.0
     max_staleness_seconds: float = 86_400.0
     max_revisions_per_day: int = 6
-    transient_initial_backoff_seconds: float = 15.0
+    transient_initial_backoff_seconds: float = DEFAULT_TRANSIENT_INITIAL_BACKOFF_SECONDS
     retry_initial_seconds: float = 60.0
     retry_max_seconds: float = 900.0
 

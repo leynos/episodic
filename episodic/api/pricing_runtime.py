@@ -24,6 +24,9 @@ from episodic.cost.pricing_discovery import Sla4OaiPricingSource
 from episodic.cost.pricing_discovery_observation import (
     PricingDiscoveryObservation,
 )
+from episodic.cost.pricing_refresh_state import (
+    DEFAULT_TRANSIENT_INITIAL_BACKOFF_SECONDS,
+)
 from episodic.cost.pricing_refresher import (
     PricingDiscoveryRefresher,
     RefreshPolicy,
@@ -214,12 +217,20 @@ def _refresh_runtime(
     observation: PricingDiscoveryObservation,
 ) -> RefreshRuntime:
     """Build the refresher policy, clock, and observation services."""
+    refresh_seconds = settings.refresh_interval_seconds
+    # Keep the default backoff for normal intervals, but cap it at a shorter
+    # refresh interval so documented settings like refresh=10 still construct.
+    transient_backoff = min(
+        DEFAULT_TRANSIENT_INITIAL_BACKOFF_SECONDS,
+        float(refresh_seconds),
+    )
     return RefreshRuntime(
         policy=RefreshPolicy(
-            refresh_interval_seconds=settings.refresh_interval_seconds,
+            refresh_interval_seconds=refresh_seconds,
             discovery_timeout_seconds=settings.timeout_seconds,
             max_staleness_seconds=settings.max_staleness_seconds,
             max_revisions_per_day=settings.max_revisions_per_day,
+            transient_initial_backoff_seconds=transient_backoff,
         ),
         metrics=dependencies.metrics,
         clock=dependencies.clock or (lambda: dt.datetime.now(dt.UTC)),
