@@ -432,7 +432,10 @@ read-only at the path named by `PRICING_EVALUATOR_BINDINGS`. The chart passes
 `volumes` and `volumeMounts` through verbatim and renders `config` into the
 ConfigMap. See
 [Discover evaluator prices](users-guide.md#discover-evaluator-prices) for a
-ConfigMap example and the full settings rules.
+ConfigMap example and the full settings rules. Discovery refusal messages omit
+document URIs, paths, queries, and references, and ledger integrity failures
+surface as permanent `ledger_integrity` outcomes; alert on
+`pricing_revision_duplicates_total` if tolerated duplicate revisions appear.
 
 ## References
 

@@ -156,7 +156,7 @@ class FakeLedger:
     ) -> None:
         """Configure optional stored revisions per subject."""
         self.revisions_by_subject = dict(revisions or {})
-        self.revision_calls: list[tuple[PricingSubject, dt.datetime | None]] = []
+        self.revision_calls: list[PricingSubject] = []
         self.count_recent_calls: list[tuple[PricingSubject, dt.datetime]] = []
         self.archived: list[PricingSnapshot] = []
         self.recorded: list[PricingSnapshot] = []
@@ -164,6 +164,7 @@ class FakeLedger:
         self.max_open_calls = 0
         self.fail_archive: set[str] = set()
         self.archive_error: Exception | None = None
+        self.revision_errors: dict[PricingSubject, Exception] = {}
         self.record_error: Exception | None = None
         self.subject_error: Exception | None = None
         self.count_error: Exception | None = None
@@ -194,20 +195,17 @@ class FakeLedger:
     async def revisions(
         self,
         subject: PricingSubject,
-        *,
-        recorded_after: dt.datetime | None = None,
     ) -> tuple[StoredRevision, ...]:
-        """Return stored revisions for the subject, recording the call."""
+        """Return every stored revision for the subject, recording the call."""
         self.open_calls += 1
         self.max_open_calls = max(self.max_open_calls, self.open_calls)
         try:
             await asyncio.sleep(0)
-            self.revision_calls.append((subject, recorded_after))
-            return tuple(
-                revision
-                for revision in self.revisions_by_subject.get(subject, ())
-                if recorded_after is None or revision.recorded_at > recorded_after
-            )
+            self.revision_calls.append(subject)
+            error = self.revision_errors.get(subject)
+            if error is not None:
+                raise error
+            return tuple(self.revisions_by_subject.get(subject, ()))
         finally:
             self.open_calls -= 1
 

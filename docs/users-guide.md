@@ -1285,7 +1285,12 @@ too; a changed plan creates a new revision dated at its fetch instant.
 Unchanged rediscovery stores nothing. An unpinned call prices from the revision
 effective at its captured instant, while a pinned run keeps the snapshot it
 pinned. A call captured before a refusal instant keeps pricing from the stored
-revision.
+revision. Each pass reloads every stored revision for a binding, so a
+late-committing revision is not hidden by an older database timestamp.
+Discovery refuses to publish prices its contract cannot reproduce exactly;
+refusal errors name the binding and bounded category, and origin allow-list
+refusals also name the refused origin, but never include document URIs, paths,
+queries, or references.
 
 Each API process runs one background refresher. A successful discovery
 schedules the next attempt after the refresh interval with up to 20 percent
@@ -1334,8 +1339,10 @@ watch the metrics and logs that discovery emits:
   transient, permanent, and churn outcomes per binding.
 - `pricing_discovery_last_success_age_seconds{binding}` for the age of the
   last successful discovery; remember it resets on restart.
-- `pricing_discovery_revisions_created_total{binding}` and
-  `pricing_revision_reverted_total{binding}` for churn and reverted content.
+- `pricing_discovery_revisions_created_total{binding}`,
+  `pricing_revision_reverted_total{binding}`, and
+  `pricing_revision_duplicates_total{binding}` for churn, reverted content, and
+  tolerated duplicate rows (which should normally stay at zero).
 - `pricing_snapshot_archive_failures_total` for rate cards that could not be
   archived.
 - Error logs for `stale` beyond the configured staleness limit, `refused`

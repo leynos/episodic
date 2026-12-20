@@ -80,10 +80,9 @@ async def test_stored_revisions_are_installed_before_resolution(
     await refresher.run_pass()
 
     assert resolved is stored.snapshot, "stored revision must resolve before any fetch"
-    assert ledger.revision_calls == [
-        (BOUND_SUBJECT, None),
-        (BOUND_SUBJECT, stored.recorded_at),
-    ], "the second pass must read only beyond the recorded high-water mark"
+    assert ledger.revision_calls == [BOUND_SUBJECT, BOUND_SUBJECT], (
+        "every pass must read the full revision set so late commits stay visible"
+    )
 
 
 @pytest.mark.asyncio

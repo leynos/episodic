@@ -26,6 +26,7 @@ from episodic.cost.pricing_discovery_ports import (
     BindingStatus,
     PricingLedgerUnavailableError,
     PricingRevisionLedgerPort,
+    PricingSnapshotIntegrityError,
 )
 from episodic.cost.pricing_refresh_ledger import RevisionLedgerCache
 from episodic.cost.pricing_refresh_state import (
@@ -138,16 +139,10 @@ class PricingDiscoveryRefresher:
         observation = self._observation.operation(REFRESH_OPERATION)
         with observation:
             async with self._pass_lock:
-                await self._load_stored_revisions()
+                integrity_failed = await self._load_stored_revisions()
                 self._install_view()
-                if (
-                    any(
-                        binding.name in self._sources
-                        for binding in self._catalogue.bindings
-                    )
-                    and await self._refresh_sources()
-                ):
-                    await self._load_stored_revisions()
+                if self._sources and await self._refresh_sources():
+                    await self._load_stored_revisions(skip=integrity_failed)
                     self._install_view()
                 await self._archive_rate_cards()
             self._observe_heartbeat()
@@ -195,9 +190,7 @@ class PricingDiscoveryRefresher:
             self._elapsed_seconds[binding.name] = observation.elapsed_seconds
 
     async def _record_candidate(
-        self,
-        binding: EvaluatorPricingBinding,
-        candidate: PricingSnapshot,
+        self, binding: EvaluatorPricingBinding, candidate: PricingSnapshot
     ) -> RefreshOutcome:
         """Record one candidate revision through the ledger cache."""
         return await self._cache.record_candidate(
@@ -213,11 +206,7 @@ class PricingDiscoveryRefresher:
     ) -> None:
         """Update one binding's state, schedule, metrics, and transition log."""
         current = self._states[binding.name]
-        context = RefreshContext(
-            now=self._clock(),
-            policy=self._policy,
-            rng=self._rng,
-        )
+        context = RefreshContext(self._clock(), self._policy, self._rng)
         updated, schedule = advance_binding(
             current,
             self._schedules[binding.name],
@@ -273,9 +262,7 @@ class PricingDiscoveryRefresher:
             self._check_staleness(binding, now)
 
     def _check_staleness(
-        self,
-        binding: EvaluatorPricingBinding,
-        now: dt.datetime,
+        self, binding: EvaluatorPricingBinding, now: dt.datetime
     ) -> None:
         """Log a stale binding's age error once per stale period."""
         schedule = self._schedules[binding.name]
@@ -333,9 +320,14 @@ class PricingDiscoveryRefresher:
             return True
         return False
 
-    async def _load_stored_revisions(self) -> None:
-        """Load new revisions for every binding and refresh their states."""
+    async def _load_stored_revisions(
+        self, *, skip: frozenset[str] = frozenset()
+    ) -> frozenset[str]:
+        """Reload every non-skipped binding, isolating integrity failures."""
+        integrity_failed: set[str] = set()
         for binding in self._catalogue.bindings:
+            if binding.name in skip:
+                continue
             try:
                 revisions = await self._cache.load_revisions(binding)
             except PricingLedgerUnavailableError:
@@ -345,11 +337,16 @@ class PricingDiscoveryRefresher:
                     binding.name,
                 )
                 continue
+            except PricingSnapshotIntegrityError as exc:
+                integrity_failed.add(binding.name)
+                self._apply_outcome(binding, classify_refresh_failure(exc))
+                continue
             current = self._states[binding.name]
             self._states[binding.name] = dc.replace(
                 current,
                 revisions=revisions,
             )
+        return frozenset(integrity_failed)
 
     def _install_view(self) -> None:
         """Build and install a new immutable view from current binding states."""

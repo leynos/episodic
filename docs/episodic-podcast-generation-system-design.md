@@ -1653,20 +1653,24 @@ bundle. The timeout must be below the refresh interval, and maximum staleness
 at least the refresh interval.
 
 One `PricingDiscoveryRefresher` runs per API process behind an injected clock,
-sleeper, and random source. A serialized pass first loads stored revisions and
-installs an immutable view so stored prices serve before any network call, then
-discovers each due binding concurrently inside its own timeout, records changed
-candidates one at a time under the revision ledger lock, installs the updated
-view, and archives loaded rate cards. A successful attempt schedules the next
-after the refresh interval with ±20 percent jitter. A transient
-failure—timeout, connection error, HTTP 5xx or 429, or an unavailable
-ledger—keeps the stored revisions, marks the binding stale, and retries from
-the smaller of 15 seconds and the refresh interval, doubling up to the refresh
-interval with jitter. A permanent failure refuses a binding with no stored
-revision at once, because there is no old price to keep serving. A binding with
-a valid revision is refused only after three consecutive permanent outcomes,
-retried after 60 seconds, so a brief 404 during a redeploy does not cut billing
-off. Refused and warming bindings back off from 60 seconds to 15 minutes.
+sleeper, and random source. A serialized pass first reloads every binding's
+stored revisions (merging by content hash rather than a timestamp cursor that a
+late commit could fall behind), with a per-binding
+`PricingSnapshotIntegrityError` classified as permanent `ledger_integrity`
+without aborting other bindings, and installs an immutable view so stored
+prices serve before any network call. It then discovers each due binding
+concurrently inside its own timeout, records changed candidates one at a time
+under the revision ledger lock, installs the updated view, and archives loaded
+rate cards. A successful attempt schedules the next after the refresh interval
+with ±20 percent jitter. A transient failure—timeout, connection error, HTTP
+5xx or 429, or an unavailable ledger—keeps the stored revisions, marks the
+binding stale, and retries from the smaller of 15 seconds and the refresh
+interval, doubling up to the refresh interval with jitter. A permanent failure
+refuses a binding with no stored revision at once, because there is no old
+price to keep serving. A binding with a valid revision is refused only after
+three consecutive permanent outcomes, retried after 60 seconds, so a brief 404
+during a redeploy does not cut billing off. Refused and warming bindings back
+off from 60 seconds to 15 minutes.
 
 Revisions follow a pure protocol: the first revision carries no
 `effective_from` and so applies to earlier calls, unchanged pricing content
@@ -1685,11 +1689,14 @@ hours, keeps serving the last revision, and logs an error on each blocked pass.
 The count is read inside the same subject-locked transaction that records the
 revision, so concurrent processes recording the same subject serialize and
 cannot exceed the limit. A candidate reverting to older content increments
-`pricing_revision_reverted_total`. Passes emit
+`pricing_revision_reverted_total`, and adjacent same-content duplicates
+increment `pricing_revision_duplicates_total` once per process. Passes emit
 `pricing_discovery_pass_total{outcome}`, per-binding refresh outcomes and
 categories, last-success age through `ValueMetricsPort.observe_value`,
 `pricing_discovery_revisions_created_total`, and
-`pricing_snapshot_archive_failures_total`. Revision-ledger storage steps also
+`pricing_snapshot_archive_failures_total`. Refusal errors carry the binding and
+bounded category (plus the canonical origin for allow-list refusals) but no
+document URI, path, query, or reference. Revision-ledger storage steps also
 emit bounded `pricing_revision.*` spans and matching `.latency_ms` latency
 observations, and a ledger timeout during rate-card archival logs the count of
 deferred snapshots. Logs are written on state transitions, with stale logs

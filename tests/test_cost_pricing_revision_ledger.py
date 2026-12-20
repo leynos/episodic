@@ -201,39 +201,40 @@ async def test_revisions_exclude_rate_cards_and_legacy_rows(
 
 
 @pytest.mark.asyncio
-async def test_revisions_respect_the_recorded_high_water_mark(
+async def test_revisions_return_late_rows_with_earlier_recorded_instants(
     session_factory: SessionFactory,
 ) -> None:
-    """An incremental read returns only rows recorded after the mark."""
+    """A row with an older recorded_at stays visible after a newer row was read."""
     ledger = SqlAlchemyPricingRevisionLedger(session_factory)
-    first = _discovered_snapshot(amount_minor=1)
-    await _seed(
-        session_factory,
-        snapshot=first,
-        recorded_at=dt.datetime(2026, 6, 1, 12, tzinfo=dt.UTC),
-    )
-    mark = dt.datetime(2026, 6, 1, 12, tzinfo=dt.UTC)
-
-    initial = await ledger.revisions(_SUBJECT)
-    empty = await ledger.revisions(_SUBJECT, recorded_after=mark)
-    second = _discovered_snapshot(
+    later_recorded = _discovered_snapshot(
         amount_minor=2,
         effective_from=dt.datetime(2026, 6, 2, tzinfo=dt.UTC),
     )
     await _seed(
         session_factory,
-        snapshot=second,
+        snapshot=later_recorded,
         recorded_at=dt.datetime(2026, 6, 2, 12, tzinfo=dt.UTC),
     )
-    newer = await ledger.revisions(_SUBJECT, recorded_after=mark)
+    initial = await ledger.revisions(_SUBJECT)
+
+    late_commit = _discovered_snapshot(
+        amount_minor=1,
+        effective_from=dt.datetime(2026, 6, 1, tzinfo=dt.UTC),
+    )
+    await _seed(
+        session_factory,
+        snapshot=late_commit,
+        recorded_at=dt.datetime(2026, 6, 1, 12, tzinfo=dt.UTC),
+    )
+    reloaded = await ledger.revisions(_SUBJECT)
 
     assert [revision.snapshot.content_hash for revision in initial] == [
-        first.content_hash,
-    ], "the first read must return the first revision"
-    assert empty == (), "a high-water mark equal to recorded_at must exclude that row"
-    assert [revision.snapshot.content_hash for revision in newer] == [
-        second.content_hash,
-    ], "the incremental read must return only the later revision"
+        later_recorded.content_hash,
+    ], "the first read must return the stored revision"
+    assert [revision.snapshot.content_hash for revision in reloaded] == [
+        late_commit.content_hash,
+        later_recorded.content_hash,
+    ], "a complete read must include a late row with an older recorded_at"
 
 
 @pytest.mark.asyncio

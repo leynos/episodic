@@ -3814,9 +3814,19 @@ share one locked transaction. A binding's revisions filter on its subject,
 archived rate cards and legacy handwritten rows never appear. SQLSTATE `55P03`
 and `57014` and connection errors map to the transient
 `PricingLedgerUnavailableError`; `PricingSnapshotIntegrityError` remains
-permanent. The additive index `ix_pricing_snapshots_subject_effective` comes
-from Alembic revision `20261218_000020`. Revision-ledger steps emit bounded
-`pricing_revision.revisions`, `pricing_revision.subject_lock`,
+permanent. `revisions(subject)` returns every stored row: PostgreSQL's `now()`
+default uses transaction-start time, so a `recorded_at` cursor could hide a
+late-committing revision; the refresher instead reloads all rows and merges by
+content hash. Adjacent stored rows with equal pricing content, tolerated after
+an untestable race, increment `pricing_revision_duplicates_total{binding}` once
+per process. A per-binding integrity failure during revision loading is
+classified as permanent `ledger_integrity` without aborting other bindings or
+rate-card archival; the binding is skipped on the second load of the same pass.
+Refusal messages keep bounded categories and origin names needed by operators
+but never echo document URIs, paths, queries, references, or raw transport
+exception text. The additive index `ix_pricing_snapshots_subject_effective`
+comes from Alembic revision `20261218_000020`. Revision-ledger steps emit
+bounded `pricing_revision.revisions`, `pricing_revision.subject_lock`,
 `pricing_revision.latest`, `pricing_revision.count_recent`, and
 `pricing_revision.record` spans with matching `.latency_ms` latency
 observations. A real concurrent advisory-lock race needs two live PostgreSQL
