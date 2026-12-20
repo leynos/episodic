@@ -3781,8 +3781,9 @@ The discovery path keeps each responsibility in its own module:
 - `episodic/cost/pricing_discovery.py` fetches one binding's OpenAPI and plans
   documents and builds its snapshot; `episodic/cost/sla4oai_reference.py`
   resolves `info.x-sla`; `sla4oai_document.py` owns the immutable model,
-  `safe_json_pointer` redaction of document-supplied pointer tokens, and JSON
-  pointer escaping; `sla4oai_parsing.py`, `sla4oai_terms.py`,
+  `safe_json_pointer` redaction of document-supplied pointer tokens (only
+  origin-marked `SchemaToken` values and integer indices are retained), and
+  JSON pointer escaping; `sla4oai_parsing.py`, `sla4oai_terms.py`,
   `sla4oai_pricing.py`, and `sla4oai_refusals.py` enforce dialect,
   exact-pricing rules, and their shared refusal shape.
 - `pricing_discovery_ports.py` owns the `PricingRevisionLedgerPort`,
@@ -3844,8 +3845,8 @@ retry schedule is due so intervening passes neither consume strikes nor move
 `next_attempt_at`. Refusal messages keep bounded categories and origin names
 needed by operators but never echo document URIs, paths, queries, references,
 untrusted header values, document-supplied keys or values (including currency,
-metric, and parser pointer keys), decoder document keys or snippets, or raw
-transport exception text. The additive index
+metric, schema-colliding, and parser pointer keys), decoder document keys or
+snippets, or raw transport exception text. The additive index
 `ix_pricing_snapshots_subject_effective` comes from Alembic revision
 `20261218_000020`. Revision-ledger steps emit bounded
 `pricing_revision.revisions`, `pricing_revision.subject_lock`,

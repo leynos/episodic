@@ -1707,9 +1707,9 @@ categories, last-success age through `ValueMetricsPort.observe_value`,
 `pricing_snapshot_archive_failures_total`. Refusal errors carry the binding and
 bounded category (plus the canonical origin for allow-list refusals) but no
 document URI, path, query, reference, untrusted header value, document-supplied
-key or value (including currency, metric, and parser pointer keys), decoder
-document key, or document snippet. Revision-ledger storage steps also emit
-bounded `pricing_revision.*` spans and matching `.latency_ms` latency
+key or value (including currency, metric, schema-colliding, and parser pointer
+keys), decoder document key, or document snippet. Revision-ledger storage steps
+also emit bounded `pricing_revision.*` spans and matching `.latency_ms` latency
 observations, and a ledger timeout during rate-card archival stops the pass and
 logs the count of deferred snapshots. Logs are written on state transitions,
 with stale logs including the consecutive transient retry attempt count; a

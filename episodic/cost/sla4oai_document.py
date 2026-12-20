@@ -19,6 +19,7 @@ import types
 from episodic.cost.primitives import CostAccountingError
 
 __all__ = [
+    "SchemaToken",
     "Sla4OaiContext",
     "Sla4OaiDocument",
     "Sla4OaiDocumentError",
@@ -29,27 +30,28 @@ __all__ = [
     "safe_json_pointer",
 ]
 
-_SAFE_JSON_POINTER_TOKENS = frozenset({
-    "api",
-    "amount",
-    "context",
-    "cost",
-    "currency",
-    "custom",
-    "id",
-    "max",
-    "overage",
-    "period",
-    "plans",
-    "pricing",
-    "quotas",
-    "rates",
-    "sla",
-    "type",
-    "unit",
-    "version",
-})
 _REDACTED_POINTER_KEY = "<key>"
+
+
+@dc.dataclass(frozen=True, slots=True)
+class SchemaToken:
+    """A fixed schema token that is safe to publish in a refusal pointer.
+
+    Document keys remain plain strings even when their value matches schema
+    vocabulary; only explicit `SchemaToken` instances are retained.
+
+    Attributes
+    ----------
+    value : str
+        Fixed schema token text.
+
+    Examples
+    --------
+    >>> SchemaToken("plans").value
+    'plans'
+    """
+
+    value: str
 
 
 class Sla4OaiDocumentError(CostAccountingError):
@@ -84,8 +86,9 @@ def safe_json_pointer(*tokens: object) -> str:
     Parameters
     ----------
     *tokens : object
-        Structural pointer tokens. Fixed schema tokens and integer indices
-        are retained; every other token becomes ``"<key>"``.
+        Pointer tokens. Explicit `SchemaToken` instances and integer indices
+        are retained; every other token becomes ``"<key>"``, even when a
+        document key matches schema vocabulary.
 
     Returns
     -------
@@ -94,7 +97,7 @@ def safe_json_pointer(*tokens: object) -> str:
 
     Examples
     --------
-    >>> safe_json_pointer("plans", "secret", "quotas")
+    >>> safe_json_pointer(SchemaToken("plans"), "secret", SchemaToken("quotas"))
     '/plans/<key>/quotas'
     """
     public: list[str | int] = []
@@ -107,9 +110,9 @@ def safe_json_pointer(*tokens: object) -> str:
 def _public_pointer_token(token: object) -> str | int | None:
     """Return *token* when it is safe to publish in a JSON pointer."""
     match token:
+        case SchemaToken():
+            return token.value
         case int() if type(token) is int:
-            return token
-        case str() if token in _SAFE_JSON_POINTER_TOKENS:
             return token
         case _:
             return None
@@ -127,7 +130,8 @@ def freeze_sla4oai_value(
     value : object
         Decoded JSON or YAML value.
     pointer : tuple[str or int], optional
-        JSON pointer tokens leading to *value*, used in error messages.
+        JSON pointer tokens leading to *value*, used in error messages;
+        document string keys are redacted.
 
     Returns
     -------
