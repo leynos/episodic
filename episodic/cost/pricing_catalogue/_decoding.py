@@ -74,7 +74,7 @@ def _prepare_text(document: bytes | str) -> str:
             try:
                 text = document.decode("utf-8")
             except UnicodeDecodeError as exc:
-                msg = f"document is not valid UTF-8: {exc}"
+                msg = "document is not valid UTF-8."
                 raise PricingDocumentDecodeError(msg) from exc
         case str():
             text = document
@@ -102,11 +102,11 @@ def _validate_media_parameter(parameter: str) -> None:
     """Accept only a UTF-8 charset parameter."""
     name, separator, value = parameter.partition("=")
     if not separator or name.strip().lower() != "charset":
-        msg = f"unsupported media-type parameter {parameter!r}."
+        msg = "unsupported media-type parameter."
         raise PricingDocumentDecodeError(msg)
     charset = value.strip().strip('"').lower()
     if charset != "utf-8":
-        msg = f"unsupported charset {charset!r}; only UTF-8 is accepted."
+        msg = "unsupported charset; only UTF-8 is accepted."
         raise PricingDocumentDecodeError(msg)
 
 
@@ -129,7 +129,7 @@ def _decoder_for_essence(essence: str) -> tuple[str, bool]:
         return essence, True
     if essence in _YAML_MEDIA_TYPES:
         return essence, False
-    msg = f"unsupported media type {essence!r}."
+    msg = "unsupported media type."
     raise PricingDocumentDecodeError(msg)
 
 
@@ -155,9 +155,9 @@ def parse_media_type(media_type: str) -> tuple[str, bool]:
     return _decoder_for_essence(essence)
 
 
-def _reject_json_constant(token: str) -> typ.NoReturn:
+def _reject_json_constant(_: str) -> typ.NoReturn:
     """Reject a non-finite JSON constant."""
-    msg = f"non-finite JSON number {token!r} is not allowed."
+    msg = "non-finite JSON number is not allowed."
     raise PricingDocumentDecodeError(msg)
 
 
@@ -166,7 +166,7 @@ def _unique_json_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     mapping: dict[str, object] = {}
     for key, value in pairs:
         if key in mapping:
-            msg = f"duplicate JSON key {key!r}."
+            msg = "duplicate JSON key."
             raise PricingDocumentDecodeError(msg)
         mapping[key] = value
     return mapping
@@ -202,7 +202,7 @@ def decode_json(document: bytes | str) -> object:
     except PricingDocumentDecodeError:
         raise
     except (ValueError, RecursionError) as exc:
-        msg = f"invalid JSON document: {exc}"
+        msg = "invalid JSON document."
         raise PricingDocumentDecodeError(msg) from exc
 
 
@@ -222,14 +222,14 @@ def _construct_strict_int(loader: _UniqueKeyLoader, node: yaml.ScalarNode) -> in
     try:
         return int(value, 10)
     except ValueError as exc:
-        msg = f"invalid decimal integer {value!r}: {exc}"
+        msg = "invalid decimal integer."
         raise PricingDocumentDecodeError(msg) from exc
 
 
 def _reject_non_finite_yaml_number(value: str) -> None:
     """Refuse a YAML token naming infinity or NaN."""
     if value.lower() in _NON_FINITE_TOKENS:
-        msg = f"non-finite YAML number {value!r} is not allowed."
+        msg = "non-finite YAML number is not allowed."
         raise PricingDocumentDecodeError(msg)
 
 
@@ -238,7 +238,7 @@ def _parse_decimal_number(value: str) -> decimal.Decimal:
     try:
         return decimal.Decimal(value)
     except decimal.InvalidOperation as exc:
-        msg = f"invalid decimal number {value!r}: {exc}"
+        msg = "invalid decimal number."
         raise PricingDocumentDecodeError(msg) from exc
 
 
@@ -250,7 +250,7 @@ def _construct_strict_float(
     _reject_non_finite_yaml_number(value)
     number = _parse_decimal_number(value)
     if not number.is_finite():
-        msg = f"non-finite YAML number {value!r} is not allowed."
+        msg = "non-finite YAML number is not allowed."
         raise PricingDocumentDecodeError(msg)
     return number
 
@@ -266,10 +266,10 @@ def _construct_strict_mapping(
     for key_node, value_node in node.value:
         key = loader.construct_object(key_node, deep=deep)
         if type(key) is not str:
-            msg = f"YAML mapping key {key!r} must be a string."
+            msg = "YAML mapping key must be a string."
             raise PricingDocumentDecodeError(msg)
         if key in mapping:
-            msg = f"duplicate YAML key {key!r}."
+            msg = "duplicate YAML key."
             raise PricingDocumentDecodeError(msg)
         mapping[key] = loader.construct_object(value_node, deep=deep)
     return mapping
@@ -290,7 +290,7 @@ class _StrictYamlLoader(_UniqueKeyLoader):
             msg = "YAML anchors are not allowed."
             raise PricingDocumentDecodeError(msg)
         if getattr(event, "tag", None) is not None:
-            msg = f"explicit YAML tag {event.tag!r} is not allowed."
+            msg = "explicit YAML tag is not allowed."
             raise PricingDocumentDecodeError(msg)
         return super().compose_node(parent, index)
 
@@ -336,14 +336,14 @@ def decode_yaml(document: bytes | str) -> object:
     try:
         loader = _StrictYamlLoader(text)
     except yaml.YAMLError as exc:
-        msg = f"invalid YAML document: {exc}"
+        msg = "invalid YAML document."
         raise PricingDocumentDecodeError(msg) from exc
     try:
         return loader.get_single_data()
     except PricingDocumentDecodeError:
         raise
     except (yaml.YAMLError, ValueError, decimal.DecimalException) as exc:
-        msg = f"invalid YAML document: {exc}"
+        msg = "invalid YAML document."
         raise PricingDocumentDecodeError(msg) from exc
     finally:
         loader.dispose()

@@ -1279,10 +1279,12 @@ no richer instrumentation of its own. The QA artefact store opens
 `qa_artefact.record`, `qa_artefact.get`, `qa_artefact.list`, and
 `qa_artefact.supersede`, the CLI opens `cli.qa_evaluations.list`, and pricing
 discovery opens `pricing_discovery.fetch`, `pricing_discovery.discover`, and
-`pricing_discovery.refresh_pass` through `PricingDiscoveryObservation`. These
-callers read their tracer, metrics sink, and monotonic clock from an injected
-runtime and default to the no-op adapters, so instrumentation changes no
-user-visible output.
+`pricing_discovery.refresh_pass` through `PricingDiscoveryObservation`.
+`PricingRefreshObserver` uses the same observation bundle to emit refresh
+outcomes, pass health, last-success age, and staleness alarms. These callers
+read their tracer, metrics sink, and monotonic clock from an injected runtime
+and default to the no-op adapters, so instrumentation changes no user-visible
+output.
 
 `episodic/metrics_ports.py` retains the narrower `BoundedMetricsPort` and
 `BoundedValueMetricsPort` protocols, whose `labels` parameters are typed as
@@ -1575,12 +1577,12 @@ The enforced groups are:
   `outbound_adapter`, and that every cost module — adapters and the catalogue
   included — keeps its intended group. `discovering_catalogue`,
   `pricing_discovery`, `pricing_discovery_observation`, `pricing_refresh_state`,
-  `pricing_refresh_ledger`, `pricing_refresher`, and `recorder` are in
-  `application`; `pricing_catalogue` (including `http_fetcher`,
-  `evaluator_bindings`, `_decoding`, `_origins`, `_errors`, and `_document`) and
-  `storage` are in `outbound_adapter`; and `episodic.api.pricing_runtime` is in
-  `composition_root`. Keep the production cost-config expectation map in step
-  with those registrations.
+  `pricing_refresh_ledger`, `pricing_refresh_archival`, `pricing_refresher`,
+  and `recorder` are in `application`; `pricing_catalogue` (including
+  `http_fetcher`, `evaluator_bindings`, `_decoding`, `_origins`, `_errors`, and
+  `_document`) and `storage` are in `outbound_adapter`; and
+  `episodic.api.pricing_runtime` is in `composition_root`. Keep the production
+  cost-config expectation map in step with those registrations.
 - `application`: canonical services, profile/template workflows,
   reference-document workflows, generation services, and the QA evaluator
   runtimes (`episodic.qa.chrono` with its LangGraph adapters), which adapt
@@ -3784,7 +3786,9 @@ The discovery path keeps each responsibility in its own module:
 - `pricing_discovery_ports.py` owns the `PricingRevisionLedgerPort`,
   `PricingDocumentFetcherPort`, `SubjectRevisions`, and `RateCardCatalogue`
   protocols; `pricing_discovery_observation.py` owns the shared tracer,
-  latency, and transition-log vocabulary.
+  latency, transition-log vocabulary, and `PricingRefreshObserver` (with the
+  narrow `RefreshObserver` protocol), which records outcome metrics, pass
+  health, last-success age, and staleness alarms.
 - The `episodic/cost/pricing_catalogue/` adapters decode strictly in
   `_decoding.py`, validate origins in `_origins.py`, fetch over HTTP in
   `http_fetcher.py`, and load bindings in `evaluator_bindings.py`.
@@ -3793,11 +3797,15 @@ The discovery path keeps each responsibility in its own module:
   advisory-locked latest/count/record operations and
   `pricing_revision_ledger_telemetry.py` supplying their bounded operation
   observations. `episodic/cost/pricing_refresh_state.py`,
-  `pricing_refresh_ledger.py`, and `pricing_refresher.py` own scheduling,
-  recording policy, and the background pass. `episodic/api/pricing_settings.py`
-  validates the discovery settings described under "Runtime environment", and
-  `episodic/api/pricing_runtime.py` is the composition root consuming
-  `RuntimeConfig.pricing_discovery`.
+  `pricing_refresh_ledger.py`, `pricing_refresh_archival.py`, and
+  `pricing_refresher.py` own scheduling, recording policy, rate-card archival,
+  and the background pass. `RateCardArchiver` (behind the narrow
+  `RateCardArchive` protocol) owns the per-process archive record, deferred
+  retries, and archive failure counting; `PricingDiscoveryRefresher`
+  coordinates passes and injects both collaborators.
+  `episodic/api/pricing_settings.py` validates the discovery settings described
+  under "Runtime environment", and `episodic/api/pricing_runtime.py` is the
+  composition root consuming `RuntimeConfig.pricing_discovery`.
 
 The revision protocol is D7 in
 [ADR-0036](adrs/adr-0036-pricing-source-discovery.md). `next_revision` stores
@@ -3821,12 +3829,15 @@ content hash. Adjacent stored rows with equal pricing content, tolerated after
 an untestable race, increment `pricing_revision_duplicates_total{binding}` once
 per process. A per-binding integrity failure during revision loading is
 classified as permanent `ledger_integrity` without aborting other bindings or
-rate-card archival; the binding is skipped on the second load of the same pass.
-Refusal messages keep bounded categories and origin names needed by operators
-but never echo document URIs, paths, queries, references, or raw transport
-exception text. The additive index `ix_pricing_snapshots_subject_effective`
-comes from Alembic revision `20261218_000020`. Revision-ledger steps emit
-bounded `pricing_revision.revisions`, `pricing_revision.subject_lock`,
+rate-card archival; the binding is skipped on the second load of the same pass,
+and the outcome is applied only when its retry schedule is due so intervening
+passes neither consume strikes nor move `next_attempt_at`. Refusal messages
+keep bounded categories and origin names needed by operators but never echo
+document URIs, paths, queries, references, untrusted header values, decoder
+document keys or snippets, or raw transport exception text. The additive index
+`ix_pricing_snapshots_subject_effective` comes from Alembic revision
+`20261218_000020`. Revision-ledger steps emit bounded
+`pricing_revision.revisions`, `pricing_revision.subject_lock`,
 `pricing_revision.latest`, `pricing_revision.count_recent`, and
 `pricing_revision.record` spans with matching `.latency_ms` latency
 observations. A real concurrent advisory-lock race needs two live PostgreSQL
@@ -3838,22 +3849,24 @@ JSON floats, rejects duplicate keys and non-finite constants, and configures
 PyYAML with a unique-key loader restricted to the YAML 1.2 core subset.
 Anchors, aliases, explicit tags, non-string keys, NUL characters, timestamps,
 sexagesimal, octal, hexadecimal, merge, and value resolution are refused. Text
-must be UTF-8 without a byte-order mark. Accepted JSON and YAML media types and
-the 1 MiB OpenAPI and 262,144-byte plans caps are in D6 and D10 of ADR-0036;
-`httpx.MockTransport` covers adapter edge cases, while real loopback sockets
-cover the runtime path.
+must be UTF-8 without a byte-order mark. Decode failures report a bounded
+reason without echoing untrusted document keys or snippets. Accepted JSON and
+YAML media types and the 1 MiB OpenAPI and 262,144-byte plans caps are in D6
+and D10 of ADR-0036; `httpx.MockTransport` covers adapter edge cases, while
+real loopback sockets cover the runtime path.
 
 `PricingDiscoveryRefresher` is built only through
 `_build_pricing_runtime(..., autostart=True)` in the LLM-configured runtime.
 The composition root's `startup_hooks` launch `run_forever` and keep a strong
 task reference; `shutdown_hooks` cancel and drain the task and close the HTTP
 client before the database engine disposes. `autostart=False` is the test seam.
-The refresher has Skylos entry-point rules for its class and methods and for
-`RevisionLedgerCache`, `DiscoveringPricingCatalogue`,
+The refresher, its `PricingRefreshObserver` and `RateCardArchiver`
+collaborators, `RevisionLedgerCache`, `DiscoveringPricingCatalogue`,
 `SqlAlchemyPricingRevisionLedger`, and their protocol-dispatched methods
-(including `_SqlAlchemySubjectRevisions` and dynamic private helpers). Those
-rules record real callers through protocol seams or `asyncio.create_task`;
-there is no temporary whitelist exception for this work (D15).
+(including `_SqlAlchemySubjectRevisions` and dynamic private helpers) have
+Skylos entry-point rules. Those rules record real callers through protocol
+seams or `asyncio.create_task`; there is no temporary whitelist exception for
+this work (D15).
 
 Behavioural coverage lives in `tests/features/pricing_source_discovery.feature`
 with scenarios in `tests/steps/test_pricing_source_discovery_steps.py`. Step

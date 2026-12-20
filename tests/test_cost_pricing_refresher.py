@@ -6,8 +6,10 @@ import typing as typ
 
 import pytest
 
+from episodic.cost.discovering_catalogue import BindingStatus
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.cost.pricing_discovery_ports import (
+    PricingDocumentFetchTransientError,
     PricingLedgerUnavailableError,
     StoredRevision,
 )
@@ -20,7 +22,9 @@ from tests.cost_pricing_refresher_support import (
     SECOND_SUBJECT,
     FakeLedger,
     RefresherOptions,
+    ScriptedSource,
     build_refresher,
+    force_refresher_due,
     make_binding,
     make_snapshot,
     write_cards,
@@ -29,6 +33,50 @@ from tests.generation_run_launcher_observation_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
     import pathlib
+
+    from episodic.cost.pricing_discovery_observation import (
+        RefreshOutcomeObservation,
+        RefreshPassObservation,
+    )
+
+
+class _FakeObserver:
+    """Capture refresher observations without emitting metrics or logs."""
+
+    def __init__(self) -> None:
+        """Start with empty observation collections."""
+        self.outcomes: list[tuple[str, BindingStatus, int]] = []
+        self.passes: list[RefreshPassObservation] = []
+        self.crashes = 0
+
+    def record_outcome(self, record: RefreshOutcomeObservation) -> None:
+        """Capture one binding outcome observation."""
+        self.outcomes.append((
+            record.binding_name,
+            record.updated.status,
+            record.retry_attempt,
+        ))
+
+    def record_pass(self, record: RefreshPassObservation) -> frozenset[str]:
+        """Capture one pass observation and request no staleness alerts."""
+        self.passes.append(record)
+        return frozenset()
+
+    def record_crash(self) -> None:
+        """Count one crashed pass observation."""
+        self.crashes += 1
+
+
+class _FakeArchiver:
+    """Count archival delegations without touching the ledger."""
+
+    def __init__(self) -> None:
+        """Start with no archival calls."""
+        self.calls = 0
+
+    async def archive_loaded(self) -> None:
+        """Record one archival delegation."""
+        self.calls += 1
 
 
 @pytest.mark.asyncio
@@ -282,3 +330,43 @@ def test_policy_rejects_non_positive_timings() -> None:
         RefreshPolicy(refresh_interval_seconds=0)
     with pytest.raises(ValueError, match="crash_backoff_seconds"):
         RefreshPolicy(crash_backoff_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_refresher_delegates_observation_and_archival(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Scheduling transitions go through injected observer and archiver."""
+    binding = make_binding("pedante", BOUND_SUBJECT)
+    source = ScriptedSource(binding, clock=lambda: NOW)
+    observer = _FakeObserver()
+    archiver = _FakeArchiver()
+    refresher = build_refresher(
+        tmp_path,
+        FakeLedger(),
+        options=RefresherOptions(
+            bindings=(binding,),
+            sources=(source,),
+            observer=observer,
+            archiver=archiver,
+        ),
+    )
+
+    await refresher.run_pass()
+
+    assert archiver.calls == 1, "each pass must delegate rate-card archival"
+    assert len(observer.passes) == 1, "each pass must be observed once"
+    assert observer.outcomes == [("pedante", BindingStatus.FRESH, 0)], (
+        "the observer must see the fresh transition"
+    )
+
+    source.failures.append(
+        PricingDocumentFetchTransientError("unavailable", category="http_transient")
+    )
+    force_refresher_due(refresher)
+    await refresher.run_pass()
+
+    assert archiver.calls == 2, "the failing pass must still delegate archival"
+    assert observer.outcomes[-1] == ("pedante", BindingStatus.STALE, 1), (
+        "the observer must see the stale transition with its attempt count"
+    )

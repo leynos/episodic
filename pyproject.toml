@@ -942,6 +942,8 @@ reason = "Runtime composition and observability adapters instantiate these suppo
 type = "class"
 full_name = [
     "episodic.cost.discovering_catalogue.DiscoveringPricingCatalogue",
+    "episodic.cost.pricing_discovery_observation.PricingRefreshObserver",
+    "episodic.cost.pricing_refresh_archival.RateCardArchiver",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger",
@@ -961,11 +963,15 @@ full_name = [
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._merge_revisions",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._ordered_revisions",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._is_reverted",
+    "episodic.cost.pricing_discovery_observation.PricingRefreshObserver.record_outcome",
+    "episodic.cost.pricing_discovery_observation.PricingRefreshObserver.record_pass",
+    "episodic.cost.pricing_discovery_observation.PricingRefreshObserver.record_crash",
+    "episodic.cost.pricing_refresh_archival.RateCardArchiver.archive_loaded",
+    "episodic.cost.pricing_refresh_archival.RateCardArchiver._archive_one",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher.start",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._on_task_done",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher.run_pass",
-    "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._observe_heartbeat",
-    "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._check_staleness",
+    "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._record_pass_observation",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher.run_forever",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._next_sleep_seconds",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._run_supervised_pass",
@@ -975,21 +981,21 @@ full_name = [
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._record_candidate",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._apply_outcome",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._install_view",
-    "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._archive_rate_cards",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger._transaction",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger._verified_snapshot",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger.revisions",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger.archive",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger.subject_revisions",
 ]
-reason = "InProcessGenerationRunLauncher resolves through PricingCataloguePort, which calls DiscoveringPricingCatalogue.resolve; the pricing runtime startup hook calls PricingDiscoveryRefresher.start, which schedules run_forever on a task and registers _on_task_done, and the loop calls run_pass, whose per-pass helpers call the revision cache, _refresh_sources, _discover, _record_candidate, _apply_outcome, _observe_heartbeat, _check_staleness, _next_sleep_seconds, install, loaded_rate_cards, and the PricingRevisionLedgerPort methods subject_revisions, revisions, count_recent, and archive. Skylos does not follow protocol dispatch, asyncio task callbacks, or calls made from a class entrypoint."
+reason = "InProcessGenerationRunLauncher resolves through PricingCataloguePort, which calls DiscoveringPricingCatalogue.resolve; the pricing runtime startup hook calls PricingDiscoveryRefresher.start, which schedules run_forever on a task and registers _on_task_done, and the loop calls run_pass, whose per-pass helpers call the revision cache, _refresh_sources, _discover, _record_candidate, _apply_outcome, _record_pass_observation, _next_sleep_seconds, the injected PricingRefreshObserver and RateCardArchiver collaborators, install, loaded_rate_cards, and the PricingRevisionLedgerPort methods subject_revisions, revisions, count_recent, and archive. Skylos does not follow protocol dispatch, asyncio task callbacks, or calls made from a class entrypoint."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"
 full_name = [
     "episodic.cost.pricing_discovery_observation._ClassifiedOperation",
+    "episodic.cost.pricing_discovery_observation.RefreshTransition",
 ]
-reason = "PricingDiscoveryObservation.operation constructs _ClassifiedOperation for PricingDiscoveryRefresher.run_pass, PricingDiscoveryRefresher._discover, and Sla4OaiPricingSource._fetch_document; Skylos does not follow construction or magic-method dispatch from a class entrypoint."
+reason = "PricingDiscoveryObservation.operation constructs _ClassifiedOperation for PricingDiscoveryRefresher.run_pass, PricingDiscoveryRefresher._discover, and Sla4OaiPricingSource._fetch_document; PricingRefreshObserver.record_outcome constructs RefreshTransition for the transition log. Skylos does not follow construction or magic-method dispatch from a class entrypoint."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
@@ -1002,8 +1008,9 @@ reason = "PricingDiscoveryRefresher.run_pass, PricingDiscoveryRefresher._discove
 type = "function"
 full_name = [
     "episodic.cost.pricing_discovery_observation._failure_category",
+    "episodic.cost.pricing_discovery_observation.log_refresh_outcome",
 ]
-reason = "_ClassifiedOperation.__exit__ calls this classifier when a discovery exception exits its context; Skylos does not follow magic-method dispatch."
+reason = "_ClassifiedOperation.__exit__ calls _failure_category when a discovery exception exits its context, and PricingRefreshObserver.record_outcome calls log_refresh_outcome; Skylos does not follow magic-method dispatch or calls made from a class entrypoint."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"
@@ -1242,7 +1249,7 @@ members = ["episodic/canonical/storage/qa_artefact_storage_runtime.py", "episodi
 reason = "The observability port and default-adapter import block is a port surface, not logic: the QA storage runtime, the CLI client, and the OpenAI adapter each bind the no-op and production adapters their own runtime composes. Re-exporting the same names through an indirection module would add a hop every reader must follow without removing behaviour."
 
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/dependencies.py", "episodic/api/generation_runtime.py", "episodic/api/handlers.py", "episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_run_checkpoints.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_checkpoint_ports.py", "episodic/canonical/generation_persistence.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/ingestion_service.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_event_log.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/pricing_discovery_ports.py", "episodic/cost/pricing_refresh_ledger.py", "episodic/cost/pricing_refresher.py", "episodic/cost/storage/metering.py", "episodic/generation/checkpoint_submission.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py", "episodic/generation/launcher_session.py", "episodic/generation/run_creation.py", "episodic/generation/run_offers.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_builder.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_metrics.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py"]
+members = ["episodic/api/dependencies.py", "episodic/api/generation_runtime.py", "episodic/api/handlers.py", "episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_run_checkpoints.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_checkpoint_ports.py", "episodic/canonical/generation_persistence.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/ingestion_service.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_event_log.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/pricing_discovery_observation.py", "episodic/cost/pricing_discovery_ports.py", "episodic/cost/pricing_refresh_archival.py", "episodic/cost/pricing_refresh_ledger.py", "episodic/cost/pricing_refresher.py", "episodic/cost/storage/metering.py", "episodic/canonical/storage/source_intake_repositories.py", "episodic/generation/checkpoint_submission.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py", "episodic/generation/launcher_session.py", "episodic/generation/run_creation.py", "episodic/generation/run_offers.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_builder.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_metrics.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py"]
 reason = "Annotation-only TYPE_CHECKING import blocks: each module imports the domain, port and observability names its own signatures use. An import list cannot be factored into a helper, and a re-export facade would add a hop every reader must follow."
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_runs_events.py", "episodic/api/resources/qa_artefacts.py"]
@@ -1802,6 +1809,7 @@ prefixes = [
     "episodic.cost.discovering_catalogue",
     "episodic.cost.pricing_discovery",
     "episodic.cost.pricing_discovery_observation",
+    "episodic.cost.pricing_refresh_archival",
     "episodic.cost.pricing_refresh_ledger",
     "episodic.cost.pricing_refresh_state",
     "episodic.cost.pricing_refresher",

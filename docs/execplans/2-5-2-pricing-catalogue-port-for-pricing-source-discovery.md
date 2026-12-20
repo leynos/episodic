@@ -435,6 +435,13 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   the redundant `asyncio.CancelledError` branch from the pure refresh
   classifier; and added Hypothesis dedupe-idempotence properties in
   `tests/test_cost_pricing_refresh_ledger_properties.py`.
+- [x] (2026-12-20) Second assessment repairs: integrity outcomes apply only
+  when a binding's retry schedule is due; refusal messages omit untrusted
+  header values and decoder document keys or snippets; observability and
+  rate-card archival split into `PricingRefreshObserver` and `RateCardArchiver`
+  behind narrow protocols; focused refusal, recovery, refresher, and property
+  tests pass; local gates clean; full `make test` passed 3490 tests, 11
+  skipped, 3 warnings in 634.41s with 97 snapshots.
 
 ## Surprises & discoveries
 
@@ -549,12 +556,13 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `.yamllint.yml` fixture exemption are documented; the cookie-persistence
   regression test was added and the redundant explicit cookie map removed; and
   the redundant `asyncio.CancelledError` classifier branch was removed. The
-  suggested later split of observability from `PricingDiscoveryRefresher`
-  remains a future refactor: the class stays within the 400-line limit,
-  `RevisionLedgerCache` and `PricingDiscoveryObservation` already separate
-  recording policy and telemetry vocabulary, and direct logging and
-  observability imports match the existing `recorder.py` pattern in the
-  application layer.
+  suggested later split of observability from `PricingDiscoveryRefresher` is
+  now implemented: `PricingRefreshObserver` in
+  `pricing_discovery_observation.py` owns outcome metrics, transition logs,
+  pass health, last-success age, and staleness alarms; `RateCardArchiver` in
+  `pricing_refresh_archival.py` owns the per-process archive record, deferred
+  retries, and archive failure counting; and the refresher coordinates passes
+  through narrow injected protocols.
 
 ## Decision log
 
@@ -723,15 +731,21 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `LookupError`, so the launcher classifies them as `cost.pricing_snapshot`, not
   `unexpected`, and their messages carry the binding name, bounded category,
   and (for origin refusals) the canonical origin, but no document URI, path,
-  query, or reference (URIs are logged). Every other subject is delegated to
-  the rate cards. At construction, a binding subject also priced by any loaded
-  rate card, or by another binding, raises the domain error
+  query, reference, untrusted header value, decoder document key, or document
+  snippet (URIs are logged). Every other subject is delegated to the rate
+  cards. At construction, a binding subject also priced by any loaded rate
+  card, or by another binding, raises the domain error
   `PricingBindingConflictError` (a `CostAccountingError`), failing start-up;
   only deployments that set `PRICING_EVALUATOR_BINDINGS` can hit it.
 - D9. Decision: one background refresher per API process,
   `PricingDiscoveryRefresher` in `episodic/cost/pricing_refresher.py`
-  (application), does all discovery, revision loading, and archival, with an
-  injected clock, sleeper, and random source. `run_pass()` is serialized by an
+  (application), coordinates discovery, revision loading, and archival through
+  injected `PricingRefreshObserver` and `RateCardArchiver` collaborators, with
+  an injected clock, sleeper, and random source. `PricingRefreshObserver` (in
+  `pricing_discovery_observation.py`) owns outcome metrics, transition logs,
+  pass health, last-success age, and staleness alarms; `RateCardArchiver` (in
+  `pricing_refresh_archival.py`) owns the per-process archive record, deferred
+  retries, and archive failure counting. `run_pass()` is serialized by an
   `asyncio.Lock`. Each pass:
 
   1. reloads every stored revision for every binding (merging by content hash)
@@ -739,7 +753,9 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
      per-binding `PricingSnapshotIntegrityError` becomes the permanent
      `ledger_integrity` outcome for that binding while other bindings and
      rate-card archival continue, and the binding is skipped on the second
-     load of the same pass;
+     load of the same pass; the outcome is applied only when the binding is
+     due, so intervening passes neither consume strikes nor move its
+     `next_attempt_at`;
   2. fetches and ingests every binding whose `next_attempt_at` has passed,
      concurrently with `asyncio.gather(..., return_exceptions=True)`, each
      inside its own `asyncio.timeout` (`PRICING_DISCOVERY_TIMEOUT_SECONDS`,
@@ -749,9 +765,10 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
      reloads; every ledger call goes through one refresher-owned
      `asyncio.Lock`, so at most one ledger session is open at a time;
   4. installs the new view; and
-  5. archives any loaded rate card not yet ensured in this process (a lock
-     timeout means "retry next pass", not a failure; a snapshot-level failure
-     is logged, counted, and skipped).
+  5. delegates rate-card archival to `RateCardArchiver`: any loaded rate card
+     not yet ensured in this process is archived (a lock timeout means "retry
+     next pass", not a failure; a snapshot-level failure is logged, counted,
+     and skipped).
 
   Outcomes per binding: success sets `fresh` and schedules the next attempt at
   the refresh interval (`PRICING_DISCOVERY_REFRESH_SECONDS`, default 3,600)
@@ -761,7 +778,7 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   interval, doubling per failure up to the refresh interval, with jitter. A
   permanent failure (any other fetch refusal, decoding error, D4 or D5 refusal,
   or `ledger_integrity`) refuses at once a binding with no stored revision; a
-  binding with a valid revision is refused only after three consecutive
+  binding with a valid revision is refused only after three consecutive due
   permanent outcomes, retried after 60 seconds, so a brief 404 during an
   evaluator redeploy does not cut billing off. `refused` and `warming` bindings
   retry after 60 seconds, backing off to 15 minutes. The loop sleeps until the
@@ -781,8 +798,9 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   wraps each pass in a handler that logs the exception with `exc_info`, counts
   `pricing_discovery_pass_total{outcome="crashed"}`, and continues after
   backoff; a done-callback logs at error level if the task ever ends except by
-  cancellation. Observability through the existing ports (there is no gauge
-  type): `pricing_discovery_pass_total{outcome}` every pass as a heartbeat;
+  cancellation. Observability through `PricingRefreshObserver` and the existing
+  ports (there is no gauge type): `pricing_discovery_pass_total{outcome}` every
+  pass as a heartbeat;
   `pricing_discovery_refresh_total{binding,outcome,category}`; the age of the
   last success through `ValueMetricsPort.observe_value` every pass;
   `pricing_discovery_revisions_created_total{binding}`;
@@ -841,7 +859,10 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `Content-Length` early and caps the streamed body (1 MiB for the OpenAPI
   document, 262,144 bytes for the plans document, the source-document limit);
   refuses a non-UTF-8 charset; and maps every failure to a typed
-  `PricingDocumentFetchError` subclass carrying `is_transient`. Reference
+  `PricingDocumentFetchError` subclass carrying `is_transient`. Refusal
+  messages keep bounded categories and origin context without echoing the
+  requested URI, untrusted `Content-Encoding` or `Content-Length` values,
+  decoder document keys or snippets, or raw transport exception text. Reference
   resolution is pure domain code in `episodic/cost/sla4oai_reference.py`:
   `sla_reference_of(openapi)` accepts `info.x-sla` as a string or
   `{"$ref": string}` in OpenAPI 3.x and Swagger 2.0 documents and refuses an
@@ -962,35 +983,35 @@ Final size counts against `Tolerances` (base `e35f94f7`, the current merge base
 with `origin/main`, including the 2026-12-20 assessment repairs and the new
 test modules):
 
-- Files: 129 non-ExecPlan files, exceeding the 95-file limit by 34.
-- Code: 18,830 net lines, exceeding the 9,000-line limit by 9,830.
-- Configuration: 618 net lines, exceeding the 550-line limit by 68 (the
+- Files: 130 non-ExecPlan files, exceeding the 95-file limit by 35.
+- Code: 19,275 net lines, exceeding the 9,000-line limit by 10,275.
+- Configuration: 626 net lines, exceeding the 550-line limit by 76 (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 881 net lines, within the 1,200-line limit.
+- Documentation: 915 net lines, within the 1,200-line limit.
 
 Variance: `EP-M3` landed 6,546 code lines in one commit, above the 3,000-line
 per-milestone limit, and the cumulative file and code limits were already
 exceeded before `EP-M7` began. The 2026-12-20 ExecPlan assessment recount (125
 files, 17,797 code lines, 618 configuration lines) showed that the earlier
 retrospective under-counted the change and incorrectly described configuration
-as within tolerance; this revision records the corrected post-repair counts
-(129 files, 18,830 code lines, 618 configuration lines, 881 documentation
-lines). Retrieving the overrun would mean dropping substantive production or
-test coverage or rewriting already-pushed milestone history. The approved plan's
-`Tolerances` require escalation with a proposed split and make the limits an
-acceptance condition, so recording the variance is not acceptance: the
-maintainer decision on accepting the variance is required before closure.
-Proposed split if the maintainer requires the limits to hold: keep the
-rate-card catalogue port, strict SLA4OAI ingestion, and persistence primitives
-in this PR, and move runtime OpenAPI discovery (bindings, HTTP fetcher, and the
-background refresher with its lifecycle wiring) to a follow-up ExecPlan; that
-split conflicts with the user's 2026-11-30 direction that runtime discovery
-ships in this task, so the alternative is an explicit variance acceptance. The
-implementation itself remains within the functional, persistence, dependency,
-architecture, and pricing tolerances. A future plan should measure these counts
-before each milestone commit and split work before committing, not only at
-closure.
+as within tolerance; this revision records the corrected second-round
+post-repair counts (130 files, 19,275 code lines, 626 configuration lines, 915
+documentation lines). Retrieving the overrun would mean dropping substantive
+production or test coverage or rewriting already-pushed milestone history. The
+approved plan's `Tolerances` require escalation with a proposed split and make
+the limits an acceptance condition, so recording the variance is not
+acceptance: the maintainer decision on accepting the variance is required
+before closure. Proposed split if the maintainer requires the limits to hold:
+keep the rate-card catalogue port, strict SLA4OAI ingestion, and persistence
+primitives in this PR, and move runtime OpenAPI discovery (bindings, HTTP
+fetcher, and the background refresher with its lifecycle wiring) to a follow-up
+ExecPlan; that split conflicts with the user's 2026-11-30 direction that
+runtime discovery ships in this task, so the alternative is an explicit
+variance acceptance. The implementation itself remains within the functional,
+persistence, dependency, architecture, and pricing tolerances. A future plan
+should measure these counts before each milestone commit and split work before
+committing, not only at closure.
 
 Existing-test departures reconciled against OB-6 and OB-8 (in addition to the
 OB-6 files and D12's `tests/test_cost_pricing_catalogue_v1.py`):
@@ -1085,6 +1106,32 @@ repairs add the OB-8 differential property through
 wired raising ledger and fetcher purity test; the earlier under-counted size
 totals were corrected and the tolerance variance escalated.
 
+On 2026-12-20 the whole-plan assessment follow-up reply on head `1e81c916`
+found two remaining defects and a blocking Unit Architecture finding: repeated
+integrity failures consumed revision-loading strikes on intervening passes
+instead of respecting the retry schedule; refusal details still echoed untrusted
+`Content-Encoding`, `Content-Length`, media-type parameter, and decoder
+document-key values; and `PricingDiscoveryRefresher` still combined
+coordination with observation and archival. Integrity outcomes are now applied
+only to due attempts; all refusal details use bounded category messages without
+untrusted header values or document keys and snippets; and observability and
+archival moved to `PricingRefreshObserver` and `RateCardArchiver` behind narrow
+protocols, with header and decoder refusal regression tests and a
+delegate/archival test.
+
+On 2026-12-20 the requested mutation and failing-before evidence was checked.
+Changing `_effective_instant(snapshot) <= at` to `<` in
+`episodic/cost/pricing_selection.py` failed 6 of 15 tests across
+`tests/test_cost_pricing_selection.py`,
+`tests/test_cost_pricing_selection_properties.py`, and
+`tests/test_cost_discovering_catalogue_selection_properties.py`; restoring the
+condition passed all 15. Removing the due-schedule guard in
+`PricingDiscoveryRefresher._load_stored_revisions` failed
+`test_integrity_failure_respects_retry_schedule` with `assert 2 == 1`;
+restoring it passed. Reverting `http_fetcher.py` and `_decoding.py` to the
+pre-repair messages failed 8 of 15 refusal tests; restoring the repairs passed
+all 15.
+
 ## Context and orientation
 
 Episodic is a Python 3.14 service that generates podcast scripts with LangGraph
@@ -1136,6 +1183,13 @@ New modules, with their Hecate groups:
 - `episodic/cost/discovering_catalogue.py` (application):
   `PricingCatalogueView`, `BindingState`, `DiscoveringPricingCatalogue`.
 - `episodic/cost/pricing_discovery.py` (application): `Sla4OaiPricingSource`.
+- `episodic/cost/pricing_discovery_observation.py` (application):
+  `PricingDiscoveryObservation`, `PricingRefreshObserver`, and the bounded
+  operation vocabulary.
+- `episodic/cost/pricing_refresh_state.py`, `pricing_refresh_ledger.py`,
+  `pricing_refresh_archival.py` (application): scheduling policy, revision
+  recording cache, and rate-card archival (`RateCardArchiver` behind the
+  `RateCardArchive` protocol).
 - `episodic/cost/pricing_refresher.py` (application):
   `PricingDiscoveryRefresher`.
 - `episodic/cost/pricing_catalogue/_decoding.py`, `http_fetcher.py`,
@@ -2040,3 +2094,11 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   `pricing_revision_duplicates_total`, completed OB-8 and OB-12 evidence, and
   reconciled existing-test departures and size counts. The tolerance variance
   remains escalated for a maintainer decision.
+- 2026-12-20 (second assessment repair, this revision): CodeRabbit's follow-up
+  on head `1e81c916` found that repeated integrity failures did not respect the
+  retry schedule and that refusal details could echo untrusted header values
+  and decoder document keys, and recorded a blocking Unit Architecture error for
+  `PricingDiscoveryRefresher`. Integrity outcomes now apply only on due
+  attempts; header and decoder refusals are sanitized with regression tests; and
+  `PricingRefreshObserver` and `RateCardArchiver` were split out behind narrow
+  protocols. The tolerance variance remains escalated for a maintainer decision.

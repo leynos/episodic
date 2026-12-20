@@ -4,6 +4,8 @@ import datetime as dt
 import logging
 import typing as typ
 
+from episodic.cost import pricing_discovery_observation as observation_module
+from episodic.cost import pricing_refresh_archival as archival_module
 from episodic.cost import pricing_refresher as refresher_module
 from episodic.cost.pricing_refresher import RefreshPolicy
 from episodic.logging import LoggerHandle
@@ -76,9 +78,12 @@ class CaptureLogger:
 
 
 def capture_refresher_logs(monkeypatch: pytest.MonkeyPatch) -> CaptureLogger:
-    """Replace the refresher module logger with a capturing fake."""
+    """Replace refresher collaborators' loggers with one capturing fake."""
     capture = CaptureLogger()
-    monkeypatch.setattr(refresher_module, "logger", LoggerHandle(capture))
+    handle = LoggerHandle(capture)
+    monkeypatch.setattr(refresher_module, "logger", handle)
+    monkeypatch.setattr(observation_module, "logger", handle)
+    monkeypatch.setattr(archival_module, "logger", handle)
     return capture
 
 

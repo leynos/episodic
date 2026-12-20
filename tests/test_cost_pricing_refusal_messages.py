@@ -65,6 +65,80 @@ def _constant_response(
     return handler
 
 
+def _response_handler(
+    *,
+    headers: dict[str, str],
+    content: bytes = b"",
+) -> cabc.Callable[[httpx.Request], httpx.Response]:
+    """Return a transport handler producing one configured response."""
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        """Answer every request with the configured headers and content."""
+        return httpx.Response(200, headers=headers, content=content)
+
+    return handler
+
+
+_HEADER_REFUSAL_CASES = (
+    (
+        "content_encoding_refused",
+        _response_handler(
+            headers={
+                "Content-Type": "application/json",
+                "Content-Encoding": _URI_WITH_QUERY_MARKER,
+            }
+        ),
+    ),
+    (
+        "content_length_invalid",
+        _response_handler(
+            headers={
+                "Content-Type": "application/json",
+                "Content-Length": _URI_WITH_QUERY_MARKER,
+            }
+        ),
+    ),
+    (
+        "media_type_refused",
+        _response_handler(
+            headers={
+                "Content-Type": f"application/json; marker={_URI_WITH_QUERY_MARKER}"
+            }
+        ),
+    ),
+)
+_DECODE_REFUSAL_CASES = (
+    (
+        "document_decode",
+        _response_handler(
+            headers={"Content-Type": "application/json"},
+            content=(
+                b'{"https://api.example/openapi.json?marker=top-secret": 1,'
+                b' "https://api.example/openapi.json?marker=top-secret": 2}'
+            ),
+        ),
+    ),
+    (
+        "document_decode",
+        _response_handler(
+            headers={"Content-Type": "application/yaml"},
+            content=(
+                b'"https://api.example/openapi.json?marker=top-secret": 1\n'
+                b'"https://api.example/openapi.json?marker=top-secret": 2\n'
+            ),
+        ),
+    ),
+    (
+        "document_decode",
+        _response_handler(
+            headers={"Content-Type": "application/yaml"},
+            content=(b"value: [https://api.example/openapi.json?marker=top-secret\n"),
+        ),
+    ),
+)
+_REFUSAL_CASES = [*_HEADER_REFUSAL_CASES, *_DECODE_REFUSAL_CASES]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "category"),
@@ -149,6 +223,25 @@ async def test_transport_errors_omit_uri_and_raw_exception_text(
     _assert_no_uri_disclosure(str(exc_info.value))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("category", "handler"),
+    _REFUSAL_CASES,
+)
+async def test_header_and_decode_refusals_omit_untrusted_values(
+    category: str,
+    handler: cabc.Callable[[httpx.Request], httpx.Response],
+) -> None:
+    """Header and decode refusals keep their category without untrusted values."""
+    with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
+        await _fetcher(handler).fetch(_URI_WITH_QUERY_MARKER, policy=_POLICY)
+
+    assert exc_info.value.category == category, (
+        "the refusal must keep its bounded category"
+    )
+    _assert_no_uri_disclosure(str(exc_info.value))
+
+
 def test_reference_refusals_omit_uri_and_reference_values() -> None:
     """SLA reference refusals avoid echoing retrieval URIs and references."""
     with pytest.raises(Sla4OaiReferenceError) as retrieval_info:
@@ -163,7 +256,18 @@ def test_reference_refusals_omit_uri_and_reference_values() -> None:
 
 
 @pytest.mark.asyncio
-async def test_catalogue_refusal_does_not_disclose_the_binding_uri() -> None:
+@pytest.mark.parametrize(
+    ("category", "handler"),
+    [
+        ("http_refused", _constant_response(404)),
+        _HEADER_REFUSAL_CASES[0],
+        _DECODE_REFUSAL_CASES[0],
+    ],
+)
+async def test_catalogue_refusal_does_not_disclose_the_binding_uri(
+    category: str,
+    handler: cabc.Callable[[httpx.Request], httpx.Response],
+) -> None:
     """A persisted fetch refusal reaches callers without the binding URI."""
     binding = dc.replace(
         make_binding("pedante", BOUND_SUBJECT),
@@ -172,7 +276,7 @@ async def test_catalogue_refusal_does_not_disclose_the_binding_uri() -> None:
     )
 
     with tempfile.TemporaryDirectory(prefix="episodic-refusal-") as cards:
-        source = Sla4OaiPricingSource(binding, _fetcher(_constant_response(404)))
+        source = Sla4OaiPricingSource(binding, _fetcher(handler))
         refresher = build_refresher(
             pathlib.Path(cards),
             FakeLedger(),
@@ -184,5 +288,5 @@ async def test_catalogue_refusal_does_not_disclose_the_binding_uri() -> None:
             await refresher._catalogue.resolve(BOUND_SUBJECT)
     message = str(exc_info.value)
     assert "pedante" in message, "the refusal must still name the binding"
-    assert "http_refused" in message, "the refusal must keep its category"
+    assert category in message, "the refusal must keep its category"
     _assert_no_uri_disclosure(message)
