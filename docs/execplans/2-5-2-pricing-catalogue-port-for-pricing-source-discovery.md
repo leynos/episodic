@@ -991,11 +991,11 @@ with `origin/main`, including the 2026-12-20 assessment repairs and the new
 test modules):
 
 - Files: 135 non-ExecPlan files, exceeding the 95-file limit by 40.
-- Code: 20,669 net lines, exceeding the 9,000-line limit by 11,669.
+- Code: 20,863 net lines, exceeding the 9,000-line limit by 11,863.
 - Configuration: 634 net lines, exceeding the 550-line limit by 84 (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 950 net lines, within the 1,200-line limit.
+- Documentation: 956 net lines, within the 1,200-line limit.
 
 Variance: `EP-M3` landed 6,546 code lines in one commit, above the 3,000-line
 per-milestone limit, and the cumulative file and code limits were already
@@ -1003,7 +1003,7 @@ exceeded before `EP-M7` began. The 2026-12-20 ExecPlan assessment recount (125
 files, 17,797 code lines, 618 configuration lines) showed that the earlier
 retrospective under-counted the change and incorrectly described configuration
 as within tolerance; this revision records the corrected final post-repair
-counts (135 files, 20,669 code lines, 634 configuration lines, 950
+counts (135 files, 20,863 code lines, 634 configuration lines, 956
 documentation lines). Retrieving the overrun would mean dropping substantive
 production or test coverage or rewriting already-pushed milestone history. The
 approved plan's `Tolerances` require escalation with a proposed split and make
@@ -2186,7 +2186,7 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   afterwards. Counts updated to 134 files, 20,388 code lines, 634 configuration
   lines, and 947 documentation lines. The tolerance variance remains escalated
   for a maintainer decision.
-- 2026-12-20 (malformed URI refusal repair, this revision): whole-plan
+- 2026-12-20 (malformed reference URI repair): whole-plan
   assessment reply `7882941493` found that malformed `info.x-sla` references
   could raise `ValueError` from URI parsing and abort a refresher pass, and
   invalid port text could reach refusal details. `resolve_sla_uri` now
@@ -2196,6 +2196,20 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   `_parsed_port` and `_idna_host` use fixed diagnostics without raw parser
   exception text. Direct, catalogue, and two-binding scheduling/archival tests
   in `tests/test_cost_pricing_uri_refusals.py` failed 4 cases before the repair
-  and pass afterwards. Counts updated to 135 files, 20,669 code lines, 634
-  configuration lines, and 950 documentation lines. The tolerance variance
+  and pass afterwards. Counts updated to 135 files, 20,863 code lines, 634
+  configuration lines, and 956 documentation lines. The tolerance variance
+  remains escalated for a maintainer decision.
+- 2026-12-20 (malformed redirect and direct fetch URI repair, this revision):
+  assessment reply `7883618088`, whole-plan assessment `7883690828`, and
+  pre-merge reconciliation `7883756127` found that malformed redirect
+  `Location` values and malformed direct fetch URIs could still raise
+  `ValueError` from `urljoin`/`urlsplit` and abort a refresher pass. The
+  redirect target now translates malformed `Location` syntax into bounded
+  `redirect_refused` refusals; `uri_policy.split_uri_text` translates malformed
+  URI parsing into typed `OriginError` refusals for direct fetches and
+  configured origins, and the CLI base URL shares the helper. Direct,
+  catalogue, and parameterized two-binding scheduling/archival tests in
+  `tests/test_cost_pricing_uri_refusals.py` fail 4 cases before the repair and
+  pass afterwards. Counts updated to 135 files, 20,863 code lines, 634
+  configuration lines, and 956 documentation lines. The tolerance variance
   remains escalated for a maintainer decision.

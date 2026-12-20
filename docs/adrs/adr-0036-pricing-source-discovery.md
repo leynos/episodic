@@ -153,7 +153,10 @@ query, reference, untrusted header value, document-supplied key or value
 or document snippet; origin allow-list refusals retain the canonical origin so
 operators and behavioural tests can identify the refused host. Malformed
 references become typed `reference_refused` refusals instead of escaping as
-parser exceptions, and invalid ports use a fixed diagnostic without port text.
+parser exceptions; malformed fetch URIs and redirect `Location` values become
+bounded `origin_refused` and `redirect_refused` refusals; and invalid ports,
+non-encodable IDNA hosts, and malformed redirects use fixed diagnostics without
+raw parser or document-controlled text.
 
 ### D9: refresher and operations
 

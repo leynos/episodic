@@ -15,8 +15,52 @@ False
 
 import ipaddress
 import typing as typ
+import urllib.parse
 
-__all__ = ["is_loopback_host", "reject_unsafe_uri_text"]
+__all__ = ["is_loopback_host", "reject_unsafe_uri_text", "split_uri_text"]
+
+
+def split_uri_text(
+    value: str,
+    *,
+    malformed_message: str,
+    error: cabc.Callable[[str], Exception],
+) -> urllib.parse.SplitResult:
+    """Split *value*, reporting malformed syntax through *error*.
+
+    Parameters
+    ----------
+    value : str
+        URI text to parse.
+    malformed_message : str
+        Fixed diagnostic passed to *error* when ``urlsplit`` rejects *value*.
+    error : collections.abc.Callable[[str], Exception]
+        Exception factory for callers' typed refusal.
+
+    Returns
+    -------
+    urllib.parse.SplitResult
+        Parsed URI components.
+
+    Raises
+    ------
+    Exception
+        The caller's error type when *value* is malformed.
+
+    Examples
+    --------
+    >>> split_uri_text(
+    ...     "https://api.example/v1",
+    ...     malformed_message="URI is malformed.",
+    ...     error=ValueError,
+    ... ).hostname
+    'api.example'
+    """  # ruff: ignore[docstring-extraneous-exception]  # Raises the caller's error type.
+    try:
+        return urllib.parse.urlsplit(value)
+    except ValueError as exc:
+        raise error(malformed_message) from exc
+
 
 _CONTROL_CHAR_MAX = 0x1F
 _DELETE_CHAR = 0x7F
