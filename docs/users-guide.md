@@ -1290,8 +1290,9 @@ late-committing revision is not hidden by an older database timestamp.
 Discovery refuses to publish prices its contract cannot reproduce exactly;
 refusal errors name the binding and bounded category, and origin allow-list
 refusals also name the refused origin, but never include document URIs, paths,
-queries, references, untrusted header values, document-supplied currency or
-metric values, or decoding details such as document keys.
+queries, references, untrusted header values, document-supplied keys or values
+(including currency, metric, and parser pointer keys), or decoding details such
+as document keys.
 
 Each API process runs one background refresher. A successful discovery
 schedules the next attempt after the refresh interval with up to 20 percent

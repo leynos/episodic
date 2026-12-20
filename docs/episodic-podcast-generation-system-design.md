@@ -1707,15 +1707,15 @@ categories, last-success age through `ValueMetricsPort.observe_value`,
 `pricing_snapshot_archive_failures_total`. Refusal errors carry the binding and
 bounded category (plus the canonical origin for allow-list refusals) but no
 document URI, path, query, reference, untrusted header value, document-supplied
-currency or metric value, decoder document key, or document snippet.
-Revision-ledger storage steps also emit bounded `pricing_revision.*` spans and
-matching `.latency_ms` latency observations, and a ledger timeout during
-rate-card archival stops the pass and logs the count of deferred snapshots.
-Logs are written on state transitions, with stale logs including the
-consecutive transient retry attempt count; a binding stale beyond the
-configured limit logs an error once per stale period. The staleness clock
-resets on restart, so operators alert on missing heartbeats and on the
-cluster-wide absence of successful refreshes.
+key or value (including currency, metric, and parser pointer keys), decoder
+document key, or document snippet. Revision-ledger storage steps also emit
+bounded `pricing_revision.*` spans and matching `.latency_ms` latency
+observations, and a ledger timeout during rate-card archival stops the pass and
+logs the count of deferred snapshots. Logs are written on state transitions,
+with stale logs including the consecutive transient retry attempt count; a
+binding stale beyond the configured limit logs an error once per stale period.
+The staleness clock resets on restart, so operators alert on missing heartbeats
+and on the cluster-wide absence of successful refreshes.
 
 The accepted SLA4OAI subset is deliberately narrow. Only the research dialect
 (0.10.0) is read; draft 1.0.0 documents are refused. Only the `requests` metric

@@ -26,7 +26,30 @@ __all__ = [
     "Sla4OaiUnsupportedDialectError",
     "freeze_sla4oai_value",
     "json_pointer",
+    "safe_json_pointer",
 ]
+
+_SAFE_JSON_POINTER_TOKENS = frozenset({
+    "api",
+    "amount",
+    "context",
+    "cost",
+    "currency",
+    "custom",
+    "id",
+    "max",
+    "overage",
+    "period",
+    "plans",
+    "pricing",
+    "quotas",
+    "rates",
+    "sla",
+    "type",
+    "unit",
+    "version",
+})
+_REDACTED_POINTER_KEY = "<key>"
 
 
 class Sla4OaiDocumentError(CostAccountingError):
@@ -55,6 +78,43 @@ def json_pointer(*tokens: str | int) -> str:
     )
 
 
+def safe_json_pointer(*tokens: object) -> str:
+    """Return a JSON pointer with document-supplied key tokens redacted.
+
+    Parameters
+    ----------
+    *tokens : object
+        Structural pointer tokens. Fixed schema tokens and integer indices
+        are retained; every other token becomes ``"<key>"``.
+
+    Returns
+    -------
+    str
+        Escaped JSON pointer beginning with ``/``.
+
+    Examples
+    --------
+    >>> safe_json_pointer("plans", "secret", "quotas")
+    '/plans/<key>/quotas'
+    """
+    public: list[str | int] = []
+    for token in tokens:
+        public_token = _public_pointer_token(token)
+        public.append(_REDACTED_POINTER_KEY if public_token is None else public_token)
+    return json_pointer(*public)
+
+
+def _public_pointer_token(token: object) -> str | int | None:
+    """Return *token* when it is safe to publish in a JSON pointer."""
+    match token:
+        case int() if type(token) is int:
+            return token
+        case str() if token in _SAFE_JSON_POINTER_TOKENS:
+            return token
+        case _:
+            return None
+
+
 def freeze_sla4oai_value(
     value: object,
     *,
@@ -81,13 +141,13 @@ def freeze_sla4oai_value(
         If a mapping has a non-string key or a value is outside the decoded
         JSON scalar set.
     """
-    location = json_pointer(*pointer) or "/"
+    location = safe_json_pointer(*pointer)
     match value:
         case cabc.Mapping():
             frozen: dict[str, object] = {}
             for key, item in value.items():
                 if type(key) is not str:
-                    msg = f"{location}: mapping key {key!r} must be a string."
+                    msg = f"{location}: mapping key must be a string."
                     raise Sla4OaiDocumentError(msg)
                 frozen[key] = freeze_sla4oai_value(item, pointer=(*pointer, key))
             return types.MappingProxyType(frozen)
