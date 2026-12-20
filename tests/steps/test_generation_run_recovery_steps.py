@@ -18,6 +18,16 @@ if typ.TYPE_CHECKING:
 _FEATURE = "../features/generation_run_recovery.feature"
 
 
+@scenario(_FEATURE, "An abandoned run is failed exactly once")
+def test_abandoned_run_failed_exactly_once() -> None:
+    """Reclaiming an abandoned run records one terminal event."""
+
+
+@scenario(_FEATURE, "A worker that wakes after reclamation cannot finish its run")
+def test_worker_waking_after_reclamation_cannot_finish() -> None:
+    """A stale completion write is refused after reclamation."""
+
+
 @scenario(_FEATURE, "A run that exceeds its deadline stops itself")
 def test_run_exceeding_deadline_stops_itself() -> None:
     """A slow inference response is refused at the deadline."""
@@ -31,6 +41,41 @@ def test_retry_that_cannot_finish_is_not_sent() -> None:
 @scenario(_FEATURE, "A draft's cost survives a later failure")
 def test_draft_cost_survives_later_failure() -> None:
     """A draft's provider call is recorded when evaluation times out."""
+
+
+@scenario(_FEATURE, "A lost pending run is reported and left alone")
+def test_lost_pending_run_is_reported_and_left_alone() -> None:
+    """A pending run past the threshold is reported but not failed."""
+
+
+@scenario(_FEATURE, "The owner fails an abandoned pending run")
+def test_owner_fails_abandoned_pending_run() -> None:
+    """The operator remedy fails an abandoned pending run."""
+
+
+@scenario(_FEATURE, "A run awaiting review is never reclaimed")
+def test_run_awaiting_review_is_never_reclaimed() -> None:
+    """An expired lease with an open checkpoint is left running."""
+
+
+@scenario(_FEATURE, "Observe-only mode changes nothing")
+def test_observe_only_changes_nothing() -> None:
+    """Observe-only reports reclaimable runs without changing them."""
+
+
+@scenario(_FEATURE, "A stuck run behind many healthy ones is still reported")
+def test_stuck_run_behind_healthy_runs_is_reported() -> None:
+    """Paged observation still finds a stuck run past many healthy runs."""
+
+
+@scenario(_FEATURE, "An unreachable alert provider does not stop reclamation")
+def test_unreachable_alert_provider_does_not_stop_reclamation() -> None:
+    """Failed alert delivery leaves reclamation intact and exits 3."""
+
+
+@scenario(_FEATURE, "Implausibly many expired leases are left alone")
+def test_implausibly_many_expired_leases_are_left_alone() -> None:
+    """A sweep refuses a mass expiry and reports the active finding."""
 
 
 @pytest.fixture

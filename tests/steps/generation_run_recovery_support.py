@@ -1,5 +1,6 @@
 """Support for the generation-run recovery behavioural scenarios."""
 
+import contextlib
 import dataclasses as dc
 import pathlib
 import typing as typ
@@ -7,10 +8,6 @@ import typing as typ
 import httpx
 import sqlalchemy as sa
 
-from episodic.alerting.structured_log import (
-    StructuredLogAlertAdapter,
-    StructuredLogHeartbeatAdapter,
-)
 from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.generation_run_liveness import (
@@ -25,7 +22,11 @@ from episodic.generation.draft_script import (
     LLMDraftScriptGeneratorConfig,
 )
 from episodic.generation.launcher_deadline import LeaseSettings
-from episodic.generation.run_recovery import RunRecoveryService
+from episodic.generation.run_recovery import (
+    DEFAULT_MAX_RECLAIM,
+    OBSERVATION_PAGE_SIZE,
+    RunRecoveryService,
+)
 from episodic.generation.run_recovery_report import (
     RecoveryMode,
     RecoveryReport,
@@ -45,6 +46,10 @@ from tests.generation_run_quality_support import (
     BlockingQualityEvaluator,
     prepare_pending_qa_gated_run,
 )
+from tests.generation_run_recovery_service_harness import (
+    RecordingAlertPort,
+    RecordingHeartbeatPort,
+)
 from tests.steps.generation_run_recovery_vidaimock import (
     write_provider_config,
     write_response_template,
@@ -58,13 +63,16 @@ if typ.TYPE_CHECKING:
     import asyncio
     import collections.abc as cabc
     import subprocess
+    import uuid
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-    from episodic.canonical.domain import GenerationRunStatus
+    from episodic.canonical.domain import CanonicalEpisode, GenerationRunStatus
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.cost.recorder import CostRecorderPort
     from episodic.generation.launcher import InProcessGenerationRunLauncher
+    from episodic.generation.launcher_support import ClaimedRun
+    from tests.sentry_loopback_support import RecordedRequest
 
 _PRICING_DIRECTORY = (
     pathlib.Path(__file__).resolve().parents[2] / "config/pricing-snapshots"
@@ -97,6 +105,23 @@ class RecoveryScenarioContext:
     is_qa_gated: bool = False
     evaluator_timeout_seconds: float = 120.0
     record_costs: bool = False
+    alert_port: RecordingAlertPort = dc.field(default_factory=RecordingAlertPort)
+    heartbeat_port: RecordingHeartbeatPort = dc.field(
+        default_factory=RecordingHeartbeatPort
+    )
+    report: RecoveryReport | None = None
+    run_ids: list[uuid.UUID] = dc.field(default_factory=list)
+    page_size: int = OBSERVATION_PAGE_SIZE
+    max_reclaim: int = DEFAULT_MAX_RECLAIM
+    stale_claimed: ClaimedRun | None = None
+    episode_before: CanonicalEpisode | None = None
+    stale_error: BaseException | None = None
+    command_exit_code: int = 0
+    command_report: dict[str, object] | None = None
+    alert_dsn: str = ""
+    sentry_stack: contextlib.ExitStack = dc.field(default_factory=contextlib.ExitStack)
+    use_sweep_command: bool = False
+    sentry_requests: list[RecordedRequest] = dc.field(default_factory=list)
 
     async def record_provider_request(self, request: httpx.Request) -> None:
         """Count a request and force the first one to fail when configured."""
@@ -191,7 +216,7 @@ class RecoveryScenarioContext:
         self,
         *,
         mode: RecoveryMode = RecoveryMode.RECLAIM,
-        max_reclaim: int = 20,
+        max_reclaim: int | None = None,
     ) -> RecoveryReport:
         """Run one recovery sweep and return its report."""
         service = RunRecoveryService(
@@ -199,12 +224,15 @@ class RecoveryScenarioContext:
             uow_factory=lambda: SqlAlchemyUnitOfWork(self.session_factory),
             clock=utc_now,
             cost_recorder_factory=_cost_recorder_factory(),
-            alert_port=StructuredLogAlertAdapter(),
-            heartbeat_port=StructuredLogHeartbeatAdapter(),
+            alert_port=self.alert_port,
+            heartbeat_port=self.heartbeat_port,
             mode=mode,
-            max_reclaim=max_reclaim,
+            page_size=self.page_size,
+            max_reclaim=self.max_reclaim if max_reclaim is None else max_reclaim,
         )
-        return self.runner.run(service.sweep())
+        report = self.runner.run(service.sweep())
+        self.report = report
+        return report
 
     def load_ledger_rows(self) -> list[CostLedgerEntryRecord]:
         """Return the cost ledger rows recorded for the run."""
@@ -236,8 +264,11 @@ class RecoveryScenarioContext:
         try:
             self.runner.run(self.close())
         finally:
-            if self.process is not None:
-                terminate_process_gracefully(self.process, self.stderr_file)
+            try:
+                if self.process is not None:
+                    terminate_process_gracefully(self.process, self.stderr_file)
+            finally:
+                self.sentry_stack.close()
 
 
 def require[RequiredValue](

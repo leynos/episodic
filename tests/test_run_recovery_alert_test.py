@@ -1,13 +1,9 @@
 """Command tests for ``alert-test`` and failed alert delivery."""
 
 import asyncio  # ruff: ignore[typing-only-standard-library-import] - fixture annotations are evaluated at runtime.
-import contextlib
 import datetime as dt
-import http.server
 import json
-import threading
 import typing as typ
-import urllib.parse
 
 import pytest
 
@@ -20,6 +16,7 @@ from tests.canonical_storage._generation_run_lease_support import (
 )
 from tests.canonical_storage._generation_run_support import make_generation_run
 from tests.log_record_support import preserve_logging_levels
+from tests.sentry_loopback_support import sentry_server
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -43,82 +40,6 @@ def _restore_logging_levels() -> cabc.Iterator[None]:
     """Restore process-wide logging levels after each in-process command."""
     with preserve_logging_levels():
         yield
-
-
-class _RecordedRequest:
-    """One HTTP request received by the loopback Sentry server."""
-
-    def __init__(self, path: str, query: dict[str, list[str]], body: bytes) -> None:
-        """Store the request path, query parameters, and body."""
-        self.path = path
-        self.query = query
-        self.body = body
-
-    def query_value(self, name: str) -> str | None:
-        """Return the first query parameter value for ``name``."""
-        values = self.query.get(name)
-        return None if not values else values[0]
-
-
-def _handler(
-    requests: list[_RecordedRequest],
-    status: int,
-) -> type[http.server.BaseHTTPRequestHandler]:
-    """Build a request handler that records requests and returns ``status``."""
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        """Loopback handler standing in for Sentry's ingest API."""
-
-        def do_POST(self) -> None:
-            """Record one POST and return the configured JSON status."""
-            length = int(self.headers.get("Content-Length", "0"))
-            body = self.rfile.read(length)
-            parsed = urllib.parse.urlsplit(self.path)
-            query = urllib.parse.parse_qs(parsed.query)
-            requests.append(_RecordedRequest(parsed.path, query, body))
-            payload = b'{"id": "stub"}'
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-
-        def log_message(
-            self,
-            format: str,  # ruff: ignore[builtin-argument-shadowing] - stdlib parameter name
-            *args: object,
-        ) -> None:
-            """Silence the server's own request log."""
-
-    return Handler
-
-
-@contextlib.contextmanager
-def _sentry_server(
-    *,
-    status: int = 200,
-    bind: bool = True,
-) -> cabc.Generator[tuple[str, list[_RecordedRequest]]]:
-    """Serve Sentry's POST endpoints on a loopback port."""
-    requests: list[_RecordedRequest] = []
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0),
-        _handler(requests, status),
-    )
-    host, port = typ.cast("tuple[str, int]", server.server_address[:2])
-    dsn = f"http://public-key@{host}:{port}/7"
-    if not bind:
-        server.server_close()
-        yield dsn, requests
-        return
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield dsn, requests
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=10)
 
 
 def _parse_stdout(capsys: pytest.CaptureFixture[str]) -> dict[str, object]:
@@ -157,7 +78,7 @@ def test_alert_test_sentry_loopback_sends_complete_heartbeat_and_occurrence(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A loopback Sentry receives start, envelope, and ok check-in."""
-    with _sentry_server() as (dsn, requests):
+    with sentry_server() as (dsn, requests):
         exit_code = main(
             ["alert-test"],
             environ={**_ALERT_ENV, "SENTRY_DSN": dsn},
@@ -195,7 +116,7 @@ def test_alert_test_sentry_failure_exits_three(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A Sentry refusing requests still prints receipts and exits 3."""
-    with _sentry_server(status=503) as (dsn, requests):
+    with sentry_server(status=503) as (dsn, requests):
         exit_code = main(
             ["alert-test"],
             environ={**_ALERT_ENV, "SENTRY_DSN": dsn},
@@ -239,7 +160,7 @@ def test_sweep_with_unreachable_provider_exits_three_and_reclaims(
             lease_expires_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1),
         )
     )
-    with _sentry_server(status=503) as (dsn, requests):
+    with sentry_server(status=503) as (dsn, requests):
         exit_code = main(
             ["sweep"],
             environ={
