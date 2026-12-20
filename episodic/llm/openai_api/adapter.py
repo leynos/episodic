@@ -12,6 +12,7 @@ retries, normalizes the provider payload into `LLMResponse`, and enforces the
 configured token budget before returning to application code.
 """
 
+import asyncio
 import dataclasses as dc
 import typing as typ
 
@@ -300,14 +301,34 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         with _observe_provider_attempt(
             self._tracer, self._metrics, self._clock, operation_value
         ):
-            response = await self._client.post(
-                f"{self._base_url}{path}",
-                json=payload,
-                headers={
-                    "authorization": f"Bearer {self._api_key}",
-                    "content-type": "application/json",
-                },
-                timeout=self._timeout_seconds,
+            response = await self._post_with_total_timeout(
+                path=path,
+                payload=payload,
             )
             _check_http_status(response)
             return _decode_json_response(response)
+
+    async def _post_with_total_timeout(
+        self,
+        *,
+        path: str,
+        payload: dict[str, object],
+    ) -> httpx.Response:
+        """POST one attempt under a total deadline, not only per-phase timeouts."""
+        timeout_scope = asyncio.timeout(self._timeout_seconds)
+        try:
+            async with timeout_scope:
+                return await self._client.post(
+                    f"{self._base_url}{path}",
+                    json=payload,
+                    headers={
+                        "authorization": f"Bearer {self._api_key}",
+                        "content-type": "application/json",
+                    },
+                    timeout=self._timeout_seconds,
+                )
+        except TimeoutError as error:
+            if not timeout_scope.expired():
+                raise
+            msg = "Provider request exceeded its total attempt timeout."
+            raise httpx.ReadTimeout(msg) from error

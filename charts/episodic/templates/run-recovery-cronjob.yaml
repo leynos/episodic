@@ -7,6 +7,25 @@
 {{- $secretKeys := .Values.secretEnvFromKeys | default dict -}}
 {{- $databaseSecret := index $secretKeys "DATABASE_URL" | default dict -}}
 {{- $sentrySecret := index $secretKeys "SENTRY_DSN" | default dict -}}
+{{- $pricingDirectory := .Values.config.PRICING_SNAPSHOT_DIRECTORY | default "/app/config/pricing-snapshots" -}}
+{{- $normalizedPricingDirectory := trimSuffix "/" $pricingDirectory -}}
+{{- $requiredMounts := list -}}
+{{- range $mount := (.Values.volumeMounts | default list) -}}
+{{- $mountPath := trimSuffix "/" (index $mount "mountPath" | default "") -}}
+{{- if and $mountPath (or (eq $mountPath $normalizedPricingDirectory) (hasPrefix (printf "%s/" $mountPath) $normalizedPricingDirectory)) -}}
+{{- $requiredMounts = append $requiredMounts $mount -}}
+{{- end -}}
+{{- end -}}
+{{- $requiredVolumeNames := list -}}
+{{- range $mount := $requiredMounts -}}
+{{- $requiredVolumeNames = append $requiredVolumeNames (index $mount "name") -}}
+{{- end -}}
+{{- $requiredVolumes := list -}}
+{{- range $volume := (.Values.volumes | default list) -}}
+{{- if has (index $volume "name") $requiredVolumeNames -}}
+{{- $requiredVolumes = append $requiredVolumes $volume -}}
+{{- end -}}
+{{- end -}}
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -90,9 +109,17 @@ spec:
                 - name: EPISODIC_ALERT_ENVIRONMENT
                   value: {{ .Values.runRecovery.alerting.environment | quote }}
                 - name: PRICING_SNAPSHOT_DIRECTORY
-                  value: {{ .Values.config.PRICING_SNAPSHOT_DIRECTORY | default "/app/config/pricing-snapshots" | quote }}
+                  value: {{ $pricingDirectory | quote }}
               {{- with .Values.runRecovery.resources }}
               resources:
                 {{- toYaml . | nindent 16 }}
               {{- end }}
+              {{- with $requiredMounts }}
+              volumeMounts:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+          {{- with $requiredVolumes }}
+          volumes:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
 {{- end }}

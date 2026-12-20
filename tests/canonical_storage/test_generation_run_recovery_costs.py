@@ -18,11 +18,19 @@ from episodic.canonical.storage.generation_run_liveness import (
     SqlAlchemyGenerationRunLivenessReader,
 )
 from episodic.cost.engine import PricingEngine
+from episodic.cost.ports import UsageSource
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.cost.recorder import CostRecorder
 from episodic.cost.storage import CostLedgerEntryRecord, RunPricingPinRecord
+from episodic.generation.draft_cost_recording import (
+    DraftCostRecord,
+    record_draft_cost,
+)
+from episodic.generation.draft_script_types import DraftScriptResult
+from episodic.generation.launcher_support_events import draft_generated_payload
 from episodic.generation.run_recovery import RunRecoveryService
 from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
+from episodic.llm import LLMUsage, ProviderCallUsage
 from tests.canonical_storage._generation_run_lease_support import (
     claim_run,
     create_runs,
@@ -306,3 +314,74 @@ async def test_second_sweep_writes_no_duplicate_cost(
     assert len(await _ledger_rows(session_factory, run_id)) == 2, len(
         await _ledger_rows(session_factory, run_id)
     )
+
+
+@pytest.mark.asyncio
+async def test_reclamation_preserves_provider_usage_details_in_cost(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Reclamation prices detailed usage the same as an in-process ending."""
+    detail = ProviderCallUsage(
+        usage_metrics={
+            "input_tokens": 5,
+            "cached_input_tokens": 10,
+            "audio_input_tokens": 3,
+            "output_tokens": 20,
+            "audio_output_tokens": 5,
+        },
+        usage_source=UsageSource.PROVIDER,
+        usage_complete=True,
+        provider_response_id="resp-detailed-1",
+        finish_reason="stop",
+        started_at=NOW.isoformat(),
+        latency_ms=125,
+    )
+    result = DraftScriptResult(
+        tei_xml="<TEI/>",
+        content_hash="sha256:detailed",
+        usage=LLMUsage(input_tokens=15, output_tokens=25, total_tokens=40),
+        model="gpt-4o-mini",
+        provider_response_id=detail.provider_response_id,
+        finish_reason=detail.finish_reason,
+        provider_call_usage=detail,
+    )
+    payload = draft_generated_payload(
+        result,
+        provider_name="openai",
+        provider_operation="chat_completions",
+    )
+    reclaimed_id = await _seed_claimed_expired(
+        session_factory,
+        events=(("draft.generated", payload),),
+    )
+    in_process_run = make_generation_run()
+    await create_runs(session_factory, [in_process_run])
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        recorder = _cost_recorder_factory(FilePricingCatalogue(_PRICING_DIRECTORY))(uow)
+        await record_draft_cost(
+            recorder,
+            DraftCostRecord(
+                run_id=in_process_run.id,
+                model=result.model,
+                usage=result.usage,
+                provider_name="openai",
+                provider_operation="chat_completions",
+                provider_response_id=result.provider_response_id,
+                recorded_at=NOW,
+                provider_call_usage=result.provider_call_usage,
+            ),
+        )
+        await uow.commit()
+
+    report = await _service(session_factory).sweep()
+    assert report.reclaimed == 1, report.reclaimed
+    assert report.unledgered_drafts == 0, report.unledgered_drafts
+    reclaimed_rows = await _ledger_rows(session_factory, reclaimed_id)
+    in_process_rows = await _ledger_rows(session_factory, in_process_run.id)
+    assert [row.scope for row in reclaimed_rows] == ["provider_call", "task"], (
+        reclaimed_rows
+    )
+    assert reclaimed_rows[0].usage == detail.usage_metrics, reclaimed_rows[0].usage
+    assert reclaimed_rows[0].computed_cost_minor == (
+        in_process_rows[0].computed_cost_minor
+    ), (reclaimed_rows[0].computed_cost_minor, in_process_rows[0].computed_cost_minor)

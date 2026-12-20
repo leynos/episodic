@@ -13,6 +13,10 @@ from tests.test_helm_chart_contract import (
 )
 
 if typ.TYPE_CHECKING:
+    import pathlib
+
+    from syrupy.assertion import SnapshotAssertion
+
     from tests.helm_chart_types import Deployment
 
 type _Mapping = dict[str, object]
@@ -316,3 +320,57 @@ def test_long_release_name_truncates_job_and_pod_labels() -> None:
     assert len(name) == 52, name
     assert name.endswith("-run-recovery"), name
     _assert_name_labels(cronjob, name)
+
+
+def test_cronjob_mounts_only_the_configured_pricing_volume(
+    tmp_path: pathlib.Path,
+    snapshot: SnapshotAssertion,
+) -> None:
+    """The sweep mounts the pricing catalogue and excludes unrelated volumes."""
+    values = tmp_path / "values.yaml"
+    values.write_text(
+        """\
+config:
+  PRICING_SNAPSHOT_DIRECTORY: /srv/pricing
+volumeMounts:
+  - name: pricing
+    mountPath: /srv/pricing
+    readOnly: true
+  - name: parent
+    mountPath: /srv
+    readOnly: true
+  - name: pricing-old
+    mountPath: /srv/pricing-old
+    readOnly: true
+  - name: tmp
+    mountPath: /tmp
+volumes:
+  - name: pricing
+    configMap:
+      name: episodic-pricing
+  - name: parent
+    emptyDir: {}
+  - name: pricing-old
+    emptyDir: {}
+  - name: tmp
+    emptyDir: {}
+""",
+        encoding="utf-8",
+    )
+
+    manifest = _render_enabled("-f", str(values))
+    cronjob = _cronjob(manifest)
+    container = _recovery_container(cronjob)
+    pod_spec = _pod_spec(cronjob)
+    volume_contract = {
+        "volumes": pod_spec["volumes"],
+        "volumeMounts": container["volumeMounts"],
+    }
+
+    assert volume_contract == snapshot, (
+        "the recovery CronJob pricing volume contract must match its snapshot"
+    )
+    assert _plain_value(
+        _environment(container),
+        "PRICING_SNAPSHOT_DIRECTORY",
+    ) == ("/srv/pricing"), container

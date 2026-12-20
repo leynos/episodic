@@ -66,7 +66,9 @@ Values follow the Nile Valley example chart conventions:
 `optional: false` values even when `allowMissingSecret` is `true`.
 
 The chart accepts `volumes` and `volumeMounts` values and passes them through
-to the pod and container specifications. Since the application container keeps
+to the Deployment pod and container specifications; the recovery CronJob copies
+only the mounts covering `config.PRICING_SNAPSHOT_DIRECTORY` and their
+referenced volumes. Since the application container keeps
 `readOnlyRootFilesystem` enabled, deployments must mount writable storage at
 any path that needs writes. The local values mount an `emptyDir` at `/tmp` for
 the source-intake object store at `/tmp/episodic-object-store`. That storage

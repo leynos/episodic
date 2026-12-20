@@ -202,9 +202,14 @@ class SqlAlchemyGenerationRunPortAdapter:
         *,
         now: dt.datetime,
         limit: int = 100,
+        run_ids: tuple[uuid.UUID, ...] | None = None,
     ) -> tuple[GenerationRun, ...]:
         """Fail runs whose execution lease expired at or before ``now``."""
-        return await self._runs.fail_expired_leases(now=now, limit=limit)
+        return await self._runs.fail_expired_leases(
+            now=now,
+            limit=limit,
+            run_ids=run_ids,
+        )
 
     async def create_checkpoint(self, checkpoint: Checkpoint) -> Checkpoint:
         """Persist a checkpoint."""

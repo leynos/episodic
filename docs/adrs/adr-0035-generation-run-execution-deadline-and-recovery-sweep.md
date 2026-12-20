@@ -52,11 +52,14 @@ deadline of `lease - margin`, defaulting to 900 seconds minus 60 seconds. The
 launcher enforces that deadline with `asyncio.timeout`, and every provider and
 evaluator request made for the run carries the same `ExecutionDeadline`. An
 adapter starts a request only when the remaining time admits its entire
-timeout; otherwise it raises `LLMDeadlineExceededError` before sending. The
-completion path is therefore not the only protection: a task that ignores
-cancellation still cannot start new paid work after the deadline. A provider
-may continue generating or charging after the client times out; that limit is
-recorded as an axiom and counted rather than claimed to be prevented (D13).
+timeout; otherwise it raises `LLMDeadlineExceededError` before sending. Each
+adapter attempt is additionally wrapped in a total `asyncio.timeout` equal to
+its configured timeout, alongside HTTPX's per-operation timeouts, so a slowly
+progressing response cannot outlive the attempt budget. The completion path is
+therefore not the only protection: a task that ignores cancellation still
+cannot start new paid work after the deadline. A provider may continue
+generating or charging after the client times out; that limit is recorded as an
+axiom and counted rather than claimed to be prevented (D13).
 
 **Configuration rule.** Start-up accepts a lease configuration only when one
 provider attempt fits: `provider timeout <= lease - margin`. A complete retry
@@ -71,9 +74,13 @@ its `draft.generated` event commits, before validation. Success, failure,
 cancellation, timeout, and escalation write the draft's cost entry in the
 transaction that applies the terminal transition. A reclaimed run has no
 session, so the sweep reads `draft.generated` events and records their costs
-inside the reclaiming transaction. A missing or unpriceable legacy event is
-counted as `unledgered_drafts` instead of being invented. Each path is atomic
-with the one terminal transition a run can have.
+inside the reclaiming transaction. The event persists the provider call's
+detailed `provider_call_usage` metrics so reclamation prices the draft with the
+same cached and audio details as the in-process path; legacy events fall back
+to aggregate usage, and a malformed usage object is counted as
+`unledgered_drafts` rather than invented. A missing or unpriceable legacy event
+is counted the same way. Each path is atomic with the one terminal transition a
+run can have.
 
 **Scheduling and at-most-once reclamation (D2, D4, D5).** The sweep is a
 one-shot application command run by a Kubernetes `CronJob`, not an API
@@ -97,14 +104,21 @@ snapshot, ordered by identifier and paged through the whole set. The service
 classifies each observation in Python; Table 2 defines the ordered liveness
 rule, with the first matching row winning. `is_reclaimable` is the single
 definition of eligibility, and a property test requires the SQL candidate query
-to select exactly the runs it accepts at the same database instant. A 200-page
-ceiling prevents a runaway pass; reaching it produces an `incomplete` report
-and finding rather than silent truncation.
+to select exactly the runs it accepts at the same database instant. The sweep
+passes its observed reclaimable identifiers as an optional `run_ids` allow-list
+to `fail_expired_leases`, so a run that becomes eligible between observation
+and action waits for the next sweep and the refusal count, report, and terminal
+writes share one candidate set. A 200-page ceiling prevents a runaway pass;
+reaching it produces an `incomplete` report and finding rather than silent
+truncation.
 
 **Fail visibly, not with savepoints (D9).** Reclamation does not isolate
 candidates with savepoints. A failing batch fails the sweep with outcome
 `error`, preserving the committed prefix and making the fault visible rather
-than silently swallowing a broken invariant.
+than silently swallowing a broken invariant. An ordinary observation exception
+is also reported as outcome `error`, logged as
+`generation_run_recovery.sweep_failed`, and followed by the normal alert
+snapshot and a failed heartbeat finish.
 
 **Exit status and findings (D11).** Findings do not change the sweep's exit
 status: exit 0 means the sweep completed or refused, even if it found stuck

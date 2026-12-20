@@ -295,8 +295,10 @@ documents). Each is coherent on its own.
   approved design, with pricing-directory resolution extracted to an internal
   helper shared by both composition roots; no upstream assumption was
   falsified; no existing port, dependency, trust boundary, schema, or public
-  HTTP surface changed, and the new domain liveness port is the one planned;
-  trace links and acceptance evidence are current.
+  HTTP surface changed except the backward-compatible optional `run_ids`
+  allow-list added to `fail_expired_leases` during assessment repair, and the
+  new domain liveness port is the one planned; trace links and acceptance
+  evidence are current.
 - [x] (2026-12-20) `EP-M4` findings and a heartbeat reach an alert provider. The
   provider-neutral alerting ports, structured-log and fan-out adapters, Sentry
   check-in and envelope adapter, finding catalogue and pure recovery mapping,
@@ -315,20 +317,22 @@ documents). Each is coherent on its own.
 - [x] (2026-12-20) `EP-M5` the sweep is scheduled, owned, and stoppable.
   The Helm chart renders a disabled, observe-only-by-default recovery CronJob
   with required owner and alert-route acknowledgement annotations, least-
-  privilege secret references, non-API selector labels, and the scheduled
-  command arguments. The Helm contract tests cover default-off, local-preview
+  privilege secret references, non-API selector labels, the scheduled command
+  arguments, and only the volume mounts covering the configured pricing
+  snapshot directory. The Helm contract tests cover default-off, local-preview
   exclusion, pod and container parity, schedules and resources, name
-  truncation, and every validation refusal; all 12 behavioural scenarios and
-  the installed-command end-to-end test pass, with evidence in
-  `Artefacts and notes`. Conformance check: `REQ-schedule`, `GAP-no-timer`,
-  `REQ-owner`, the deployment half of `GAP-unrouted`, and `GAP-running-job` are
-  satisfied; the implementation follows the approved design; no upstream
-  assumption was falsified; no existing port, dependency, trust boundary,
-  schema, or public HTTP surface changed; the chart remains disabled and
-  observe-only by default, and only `SENTRY_DSN` is exposed when Sentry is
-  selected; recovery is the documented two-step stop procedure; trace links and
-  acceptance evidence are current. Remaining: documentation updates, the route
-  from alert provider to a person, and the independent infrastructure alerts.
+  truncation, pricing-volume selection, and every validation refusal; all 12
+  behavioural scenarios and the installed-command end-to-end test pass, with
+  evidence in `Artefacts and notes`. Conformance check: `REQ-schedule`,
+  `GAP-no-timer`, `REQ-owner`, the deployment half of `GAP-unrouted`, and
+  `GAP-running-job` are satisfied; the implementation follows the approved
+  design; no upstream assumption was falsified; no existing port, dependency,
+  trust boundary, schema, or public HTTP surface changed; the chart remains
+  disabled and observe-only by default, and only `SENTRY_DSN` is exposed when
+  Sentry is selected; recovery is the documented two-step stop procedure; trace
+  links and acceptance evidence are current. Remaining: documentation updates,
+  the route from alert provider to a person, and the independent infrastructure
+  alerts.
 - [x] (2026-12-20) `EP-M6` documentation and delivery closure. Added ADR-0035
   and ADR-0036 and amended ADR-0017, ADR-0024, ADR-0029, and ADR-0032. Updated
   `docs/contents.md`, the system and TUI API designs, the developers' and
@@ -573,27 +577,35 @@ documents). Each is coherent on its own.
   `LLMDeadlineExceededError` if the attempt would not fit. A task that swallows
   every cancellation still cannot begin a paid request after the deadline.
   Second, with that rule a deadline never interrupts a request in flight: each
-  one ends, by answer or by the HTTP client's own timeout, before the deadline.
-  The outer `asyncio.timeout` of D3 stays as the backstop for everything that
-  is not a provider call. Capping a late attempt's timeout to the time
-  remaining was rejected: it starts paid work that is likely to be cut off.
-  What no client can do is stop a provider that continues after the connection
-  closes. That exists today at every timeout; this plan adds no new instance of
-  it, counts it, and says so. The same rule applies to evaluators: one starts
-  only if its timeout fits. Date/Author: 2026-12-18, planning agent, on the
-  user's review. Addendum 2026-12-19: implemented in `EP-M1`; the behavioural
-  scenarios realize the refusal paths described under `Surprises`.
+  attempt runs under a total `asyncio.timeout(timeout_seconds)` in addition to
+  HTTPX's per-operation timeouts, so it ends, by answer or by that attempt
+  timeout, before the deadline. The outer `asyncio.timeout` of D3 stays as the
+  backstop for everything that is not a provider call. Capping a late attempt's
+  timeout to the time remaining was rejected: it starts paid work that is
+  likely to be cut off. What no client can do is stop a provider that continues
+  after the connection closes. That exists today at every timeout; this plan
+  adds no new instance of it, counts it, and says so. The same rule applies to
+  evaluators: one starts only if its timeout fits. Date/Author: 2026-12-18,
+  planning agent, on the user's review. Addendum 2026-12-19: implemented in
+  `EP-M1`; the behavioural scenarios realize the refusal paths described under
+  `Surprises`.
 - D14. Decision: record a draft's cost in the transaction that ends its run,
   on every path. Rationale: the ledger is written today only on success and on
   escalation. A session will remember the draft from the moment its usage is
   durable in `draft.generated`, before validation, and the failure and
   cancellation writers will take it. A reclaimed run has no session, so the
   sweep reads the usage back from the run's `draft.generated` events and
-  records it in the reclaiming transaction. Each path is atomic with the one
-  terminal transition a run can have, so the cost is recorded exactly once.
-  Writing the ledger immediately after the provider call was rejected: it would
-  split cost from outcome across two transactions and need its own idempotency.
-  Date/Author: 2026-12-18, planning agent, on the user's review.
+  records it in the reclaiming transaction. The event payload stores the
+  provider call's detailed usage as `provider_call_usage` (metrics such as
+  cached and audio tokens, source, completeness, start instant, and latency),
+  so a reclaimed draft is priced from the same facts as an in-process path.
+  Events written before that field fall back to the aggregate `usage` tokens; a
+  malformed usage object is counted as unledgered rather than guessed. Each
+  path is atomic with the one terminal transition a run can have, so the cost
+  is recorded exactly once. Writing the ledger immediately after the provider
+  call was rejected: it would split cost from outcome across two transactions
+  and need its own idempotency. Date/Author: 2026-12-18, planning agent, on the
+  user's review.
 - D15. Decision: define reclaimability once, in the domain, and test the SQL
   against it. Rationale: two statements of one rule had already drifted (see
   `Surprises`). `is_reclaimable` states the rule: status `running`, a lease
@@ -605,8 +617,12 @@ documents). Each is coherent on its own.
   longer changes a run's verdict: it is reclaimable either way. A reclaimable
   run that the sweep did not reclaim is a finding about the sweep,
   `reclaim.backlog`, and is computed after reclamation from the identifiers
-  actually failed. Date/Author: 2026-12-18, planning agent, on the user's
-  review.
+  actually failed. The sweep also passes the observed reclaimable identifiers
+  as the optional `run_ids` allow-list to `fail_expired_leases`, so a run that
+  becomes reclaimable between observation and action waits for the next sweep:
+  the refusal count, report, and terminal writes share one candidate set.
+  Date/Author: 2026-12-18, planning agent, on the user's review; addendum
+  2026-12-20 recorded the observed-candidate binding after assessment.
 - D16. Decision: add an operational alerting port whose unit is the finding.
   Rationale: the user asked for a provider-neutral contract. A finding is a
   condition somebody must act on, identified independently of any run and of
@@ -720,12 +736,12 @@ and `GenerationRunFailurePersistence.record_failure` writes the terminal state.
 
 The provider call is made by `OpenAICompatibleLLMAdapter` in
 `episodic/llm/openai_api/adapter.py`: a non-streaming `httpx` request with a
-per-request timeout, retried by tenacity on transport and transient provider
-errors. The session then commits a `draft.generated` event whose payload holds
-the model and token usage (`draft_generated_payload` in
-`launcher_support_events.py`). Cost-ledger entries are written by
-`record_costs` in `launcher_persistence.py`, inside the terminal transaction,
-and only on success or escalation.
+total per-attempt timeout in addition to HTTPX's per-operation timeouts,
+retried by tenacity on transport and transient provider errors. The session
+then commits a `draft.generated` event whose payload holds the model and token
+usage (`draft_generated_payload` in `launcher_support_events.py`). Cost-ledger
+entries are written by `record_costs` in `launcher_persistence.py`, inside the
+terminal transaction, and only on success or escalation.
 
 If the process stops gracefully, the launcher fails outstanding runs with
 `launcher.shutdown`. If it does not, the run is orphaned.
@@ -750,7 +766,10 @@ because its script write shares that transaction, the script is rolled back too.
 `created`, oldest expiry first, `FOR UPDATE`. It rechecks checkpoints once the
 locks are held, appends `run.failed`, and applies the terminal status with the
 stored claim token. The caller commits. A partial index on `lease_expires_at`
-where `status = 'running'` already supports it.
+where `status = 'running'` already supports it. During implementation the port
+gained an optional `run_ids` allow-list defaulting to `None` (no filter), so
+the recovery service can bind reclamation to its observed candidate set without
+changing existing callers; see D15 and the 2026-12-20 revision note.
 
 ### Deployment
 
@@ -968,8 +987,9 @@ alert. Each phase can fail without undoing an earlier one.
   the stopping.
 - `INV-NOSTART` (`GAP-paid-overrun`): for a request that carries a deadline,
   the adapter begins an HTTP attempt only if the time remaining is at least its
-  per-attempt timeout. So no attempt begins after the deadline, and none is
-  still awaited at it, whether or not any task honours cancellation.
+  per-attempt timeout, and each attempt is bounded in total by that timeout. So
+  no attempt begins after the deadline, and none is still awaited at it,
+  whether or not any task honours cancellation.
 - `INV-COST` (`GAP-cost`): for each `draft.generated` event of a run that has
   reached a terminal status, the cost ledger holds exactly one set of entries,
   committed in the transaction that made the run terminal. This holds for
@@ -1025,9 +1045,12 @@ alert. Each phase can fail without undoing an earlier one.
   `CancelledError`, and reports a node's self-raised one as
   `NodeCancelledError`. Probe A, LangGraph 1.2.24.
 - `AXIOM-CRON`: a CronJob may run a Job zero, one, or more times per tick.
-- `AXIOM-HTTPX`: `httpx` ends a request no later than its configured timeout.
-  Boundary: the adapter's `client.post`. If it fails, `INV-BOUND` closes the
-  connection at the deadline.
+- `AXIOM-HTTPX`: HTTPX's configured `timeout` bounds individual connect, read,
+  write, and pool operations rather than a request's total elapsed time. The
+  adapter adds a total `asyncio.timeout(timeout_seconds)` around each attempt
+  and converts expiry of that scope to `httpx.ReadTimeout`; HTTPX's own
+  timeouts still propagate. Boundary: the adapter's `_post_with_total_timeout`.
+  If it fails, `INV-BOUND` closes the connection at the deadline.
 - `AXIOM-PROVIDER`: a provider may complete and charge for a request after the
   client has timed out or disconnected, and a non-streaming client then learns
   no usage. Nothing here verifies or prevents it. Its extent is bounded by
@@ -1087,10 +1110,12 @@ alert. Each phase can fail without undoing an earlier one.
   `remaining >= timeout`. Cases: no deadline (behaviour unchanged, the
   characterization case); first attempt does not fit (zero requests); a retry
   does not fit (one request, then `LLMDeadlineExceededError` chained from the
-  transient error); the decisive case, a caller that catches and ignores
-  `CancelledError` and calls again after the deadline (zero further requests).
-  Negative controls: compare against zero instead of the timeout; check once
-  before the retry loop instead of before each attempt.
+  transient error); a slow stream whose per-chunk progress never trips HTTPX's
+  inactivity timeout but exceeds the total attempt timeout (failed as a
+  transient timeout after one request); the decisive case, a caller that
+  catches and ignores `CancelledError` and calls again after the deadline (zero
+  further requests). Negative controls: compare against zero instead of the
+  timeout; check once before the retry loop instead of before each attempt.
 - Obligation: `INV-COST`. Method: a parameterized test over the six ways a run
   can end after a draft, each asserting the ledger rows for the run and that
   they share a transaction with the terminal status, by failing the status
@@ -1100,8 +1125,9 @@ alert. Each phase can fail without undoing an earlier one.
   for failure, deadline, and cancellation are red on `main` today, which is the
   evidence that the gap is real. Also: an invalid-TEI draft is still costed; a
   run with no draft writes no entry; a second failure write after escalation
-  writes nothing more. Negative control: pass `session.draft` (set after
-  validation) instead of the billable draft.
+  writes nothing more; a reclaimed draft with cached and audio usage metrics is
+  priced from the persisted `provider_call_usage` details. Negative control:
+  pass `session.draft` (set after validation) instead of the billable draft.
 - Obligation: `INV-TOTAL`. Method: Hypothesis over observations, policies, and
   instants, with a parameterized table for each boundary (one second below, at,
   and above each threshold) and for each nullable field. Artefact:
@@ -1115,11 +1141,14 @@ alert. Each phase can fail without undoing an earlier one.
   same instant and a limit above the count. The two sets of identifiers must be
   equal. One connection suffices, because the claim excludes locked rows.
   Artefact:
-  `tests/canonical_storage/test_generation_run_eligibility_agreement.py`.
-  Non-vacuity: `event` must show non-empty agreement and each excluded shape
-  (`paused` with an expired lease, lease equal to the instant, open
-  checkpoint). Negative controls: change `<=` to `<` in the predicate; drop the
-  status test from `is_reclaimable`.
+  `tests/canonical_storage/test_generation_run_eligibility_agreement.py`. A
+  service test in `tests/test_generation_run_recovery_observation.py` also
+  makes a second run eligible after observation and asserts that the sweep
+  leaves it for the next pass, keeping the observed-candidate allow-list
+  aligned with the guard and report. Non-vacuity: `event` must show non-empty
+  agreement and each excluded shape (`paused` with an expired lease, lease
+  equal to the instant, open checkpoint). Negative controls: change `<=` to `<`
+  in the predicate; drop the status test from `is_reclaimable`.
 - Obligation: `INV-COMPLETE`. Method: a reader test that seeds more runs than
   one page with the only stuck run last in key order and a page size of two,
   and asserts that it is reported; a service test in which the ceiling is
@@ -1132,9 +1161,10 @@ alert. Each phase can fail without undoing an earlier one.
   contain only allow-listed keys and no string matching a UUID, the seeded
   owner, the database URL, or the seeded exception text. Syrupy snapshots pin
   one envelope and one check-in. Artefacts:
-  `tests/test_operational_findings.py` and
-  `tests/test_sentry_alert_adapter.py`. Negative control: add the sample run
-  identifiers to the finding's attributes.
+  `tests/test_operational_findings.py`, `tests/test_sentry_alert_adapter.py`,
+  and `tests/test_sentry_envelope_batching.py`, which asserts one envelope
+  request per active finding with one event item in each. Negative control: add
+  the sample run identifiers to the finding's attributes.
 - Obligation: `INV-ALERT-ISOLATED`. Method: a service test parameterized over
   alert and heartbeat adapters that succeed, return a failed receipt, raise,
   and never return. In every case the recording ports must show the same
@@ -1347,13 +1377,14 @@ attempts still fit and its retries are not declined. Record
 **Costs on every in-process path (D14).** In
 `episodic/generation/launcher_session.py`, set a new attribute `billable_draft`
 as soon as `record_draft_generated` has committed, before TEI validation;
-`draft` keeps its present meaning. Add `provider_name` and `provider_operation`
-to `draft_generated_payload`, so that the event alone is enough to cost the
-call later. In `_execute_run`, pass `draft=session.billable_draft` to
-`record_failure`. Extend the cancellation writer reached through
-`record_cancellation_owned` to take the same draft and call `record_costs` in
-its transaction. `_write_failure` already refuses to write twice for one run,
-so a failure raised after an escalation adds nothing.
+`draft` keeps its present meaning. Add `provider_name`, `provider_operation`,
+and the provider call's detailed `provider_call_usage` facts to
+`draft_generated_payload`, so that the event alone is enough to reconstruct the
+call's pricing inputs later. In `_execute_run`, pass
+`draft=session.billable_draft` to `record_failure`. Extend the cancellation
+writer reached through `record_cancellation_owned` to take the same draft and
+call `record_costs` in its transaction. `_write_failure` already refuses to
+write twice for one run, so a failure raised after an escalation adds nothing.
 
 Green, then refactor. Run the gates. This milestone changes no scheduling and
 is safe to deploy alone.
@@ -1425,16 +1456,22 @@ Add `episodic/generation/run_recovery.py` with `RunRecoveryService`:
      the ceiling with outcome `incomplete`.
   2. Reclaim, unless observing only, incomplete, or refusing. If more runs are
      reclaimable than `max_reclaim`, reclaim none and set outcome `refused`.
-     Otherwise call `fail_expired_leases(now, batch_size)` in a fresh unit of
-     work per batch. Before each commit, for every run the batch failed, read
-     its `draft.generated` events and record their costs through the shared
-     recorder (D14); an event without provider fields, written before
-     `EP-M1`, is counted as `unledgered_drafts` instead. Repeat until a batch
-     is empty or `max_reclaim` runs are done. Metrics are recorded after each
-     commit, so a crash loses a metric and never double-counts.
+     Otherwise call `fail_expired_leases(now, batch_size,
+     run_ids=observed_reclaimable_ids)` in a fresh unit of work per batch, and
+     skip the call entirely when observing no reclaimable candidates. Before
+     each commit, for every run the batch failed, read its `draft.generated`
+     events and record their costs through the shared recorder (D14); an event
+     without provider fields, written before `EP-M1`, is counted as
+     `unledgered_drafts` instead, and a malformed provider usage object is
+     also counted rather than guessed. Repeat until a batch is empty or
+     `max_reclaim` runs are done. Metrics are recorded after each commit, so a
+     crash loses a metric and never double-counts.
   3. Report. Compute the backlog as reclaimable identifiers minus those
      failed. Build the report; if reclamation raised, build it from what
-     committed, with outcome `error`.
+     committed, with outcome `error`. An ordinary observation exception is
+     logged as `generation_run_recovery.sweep_failed` and sets outcome
+     `error`, so the coordinator still publishes the `sweep.failed` finding
+     and finishes the heartbeat as failed.
   4. Alert, described in `EP-M4`. In this milestone the phase is a call to a
      port whose only adapter logs.
 - `fail_pending_run(run_id, minimum_age)` claims the run without a lease,
@@ -1450,7 +1487,8 @@ Add `episodic/generation/run_recovery.py` with `RunRecoveryService`:
 To share cost recording between launcher and sweep, move the body of
 `record_costs` into `episodic/generation/draft_cost_recording.py` as a function
 of a recorder and a small value (run, model, usage, provider name and
-operation, instant), in a refactoring commit of its own.
+operation, provider call usage details, instant), in a refactoring commit of
+its own.
 
 Extract `_normalize_database_urls` and its helpers from
 `episodic/api/runtime.py` to `episodic/canonical/storage/database_url.py` in a
@@ -1550,12 +1588,15 @@ The Sentry adapter:
   `GENERATION_RUN_RECOVERY_SCHEDULE`, `checkin_margin` 2 minutes, `max_runtime`
   5 minutes, `failure_issue_threshold` 2, `recovery_threshold` 1, and time zone
   UTC. `ok` means outcome `completed` or `refused`.
-- Findings: one event per active finding in one envelope request, with
-  `fingerprint` set to the identity alone, `level` from the severity, the
-  summary from the catalogue, and tags from the allow-list. An occurrence uses
-  its occurrence identifier as the event identifier, so that a retried request
-  is not a second event. Clear conditions send nothing, because a DSN cannot
-  resolve an issue; see `Sentry qualification`.
+- Findings: one envelope request per active finding, each carrying one event
+  item, because Sentry permits at most one `event` item per envelope. Each
+  event has `fingerprint` set to the identity alone, `level` from the severity,
+  the summary from the catalogue, and tags from the allow-list. An occurrence
+  uses its occurrence identifier as the event identifier, so that a retried
+  request is not a second event. The adapter sends envelopes in order and stops
+  at the first failed receipt; `delivered` means every request was
+  acknowledged. Clear conditions send nothing, because a DSN cannot resolve an
+  issue; see `Sentry qualification`.
 - Delivery: a five-second timeout per request and at most two attempts, with
   a second attempt only on a transport error or a 5xx status. A 429 or other
   4xx is a failed receipt at once. The receipt records the status code and
@@ -1617,6 +1658,11 @@ Rendering rules, each asserted by a Helm contract test:
   that the deployment's log pipeline carries the alerts.
 - `schedule` is passed to the container as well, so that the heartbeat's
   monitor matches it.
+- The CronJob mounts only the chart `volumeMounts` entries whose `mountPath`
+  equals or is a parent of the configured `config.PRICING_SNAPSHOT_DIRECTORY`
+  (default `/app/config/pricing-snapshots`), along with the `volumes` entries
+  they reference. Unrelated volumes such as a `/tmp` workspace stay off the
+  CronJob pod.
 
 The local preview leaves the sweep disabled, because the preview applies
 migrations by hand; the existing exact-kind assertion is therefore unchanged,
@@ -2646,3 +2692,34 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   check-in identifier factory; and `docs/migration-0.2.0.md` documents the
   recovery command, failure categories, lease startup check, and CronJob
   configuration.
+- 2026-12-20 (assessment repair): an ExecPlan completeness assessment found six
+  correctness gaps, all repaired within the approved scope and with no new
+  milestone, dependency, or schema. (1) Each provider attempt now has a total
+  `asyncio.timeout(timeout_seconds)` in addition to HTTPX's per-operation
+  timeouts; the runbook and `AXIOM-HTTPX` wording were corrected because HTTPX
+  timeouts are per operation, not total request deadlines. (2) Sentry envelopes
+  now carry one event item each and are sent one per active finding, because
+  the Sentry specification permits at most one `event` item per envelope; the
+  earlier one-envelope design was wrong and was corrected in code, tests,
+  ADR-0036, and these instructions. (3) `draft.generated` now persists the
+  provider call's `provider_call_usage` details and reclamation restores them,
+  preserving cached and audio usage metrics for pricing; legacy events fall
+  back to aggregate usage, and malformed usage counts as unledgered. (4)
+  `fail_expired_leases` accepts an optional `run_ids` allow-list and the sweep
+  binds reclamation to its observed candidates, so a run that becomes eligible
+  between observation and action waits for the next sweep and the mass-expiry
+  guard, report, and terminal writes share one candidate set; this optional
+  parameter is the single interface exception, is backward compatible, and is
+  recorded in the plan's EP-M3 conformance note. (5) Ordinary observation
+  exceptions are logged as `generation_run_recovery.sweep_failed` and produce
+  outcome `error`, so the coordinator still publishes the `sweep.failed`
+  finding and sends a failed heartbeat finish. (6) The recovery CronJob mounts
+  only chart volume mounts whose path equals or is a parent of
+  `config.PRICING_SNAPSHOT_DIRECTORY`, with their referenced volumes, so a
+  volume-supplied pricing catalogue is readable without exposing unrelated
+  volumes. The assessment measured 140 non-ExecPlan/non-snapshot files, 14,601
+  net code lines, and 1,257 net documentation lines against tolerances of 95,
+  8,800, and 1,100. Disposition: the overrun is review-driven growth under the
+  approved scope, adds no new feature area, and is recorded here rather than
+  treated as a silent variance; the optional port parameter is the named
+  interface exception.

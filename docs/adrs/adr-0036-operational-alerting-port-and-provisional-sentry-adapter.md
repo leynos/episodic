@@ -113,14 +113,17 @@ POST to the cron check-in URL for monitor `generation-run-recovery` with
 `status=in_progress` then `ok` or `error`, linked by `check_in_id`. The first
 check-in carries the monitor configuration derived from
 `GENERATION_RUN_RECOVERY_SCHEDULE`: check-in margin 2 minutes, maximum runtime
-5 minutes, failure issue threshold 2, recovery threshold 1, and UTC. An active
-finding is one event in an envelope request with a fixed fingerprint made only
-from the identity. Clear state findings send nothing because a Sentry DSN
-cannot resolve an issue; the log report remains authoritative for cleared
-state. Each request has a five-second timeout and at most two attempts, with a
-retry only for a transport error or a 5xx status. A 429 or other 4xx fails
-immediately. Receipts retain only a status code or fixed failure code, never a
-response body or the DSN.
+5 minutes, failure issue threshold 2, recovery threshold 1, and UTC. Each
+active finding is sent as its own envelope request with one event item, because
+the Sentry envelope specification permits at most one `event` item per
+envelope. The event's fingerprint is made only from the identity. Envelopes are
+sent in order and the adapter stops at the first failed receipt, so a delivered
+receipt means every active finding was acknowledged. Clear state findings send
+nothing because a Sentry DSN cannot resolve an issue; the log report remains
+authoritative for cleared state. Each request has a five-second timeout and at
+most two attempts, with a retry only for a transport error or a 5xx status. A
+429 or other 4xx fails immediately. Receipts retain only a status code or fixed
+failure code, never a response body or the DSN.
 
 The Sentry event payload is a closed allow-list: `event_id`, `timestamp`,
 `level`, `message`, `fingerprint`, and `tags`. Tags are limited to `source`,

@@ -63,7 +63,7 @@ class SentryAlertAdapter:
     check_in_id_factory: cabc.Callable[[], uuid.UUID] = uuid.uuid7
 
     async def publish(self, snapshot: FindingSnapshot) -> DeliveryReceipt:
-        """Send one envelope containing one event per active finding.
+        """Send one envelope per active finding, one event item per envelope.
 
         Parameters
         ----------
@@ -73,21 +73,25 @@ class SentryAlertAdapter:
         Returns
         -------
         DeliveryReceipt
-            Receipt reporting whether Sentry acknowledged the envelope.
+            Receipt reporting whether Sentry acknowledged every envelope.
         """
         active = active_findings(snapshot)
         if not active:
             return _delivered()
-        return await self._post(
-            _PostRequest(
-                url=self.dsn.envelope_url(),
-                content=envelope_body(snapshot, active),
-                headers={
-                    "Content-Type": "application/x-sentry-envelope",
-                    "X-Sentry-Auth": self.dsn.auth_header(),
-                },
+        for finding in active:
+            receipt = await self._post(
+                _PostRequest(
+                    url=self.dsn.envelope_url(),
+                    content=envelope_body(snapshot, finding),
+                    headers={
+                        "Content-Type": "application/x-sentry-envelope",
+                        "X-Sentry-Auth": self.dsn.auth_header(),
+                    },
+                )
             )
-        )
+            if not receipt.delivered:
+                return receipt
+        return _delivered()
 
     async def begin(self, check: HeartbeatCheck) -> HeartbeatToken:
         """Send the in-progress check-in carrying the monitor configuration.
