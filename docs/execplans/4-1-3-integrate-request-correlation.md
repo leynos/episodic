@@ -440,6 +440,10 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
       logging and property test modules, hosted CodeScene complexity and
       duplication findings in the logging port and event tests, and the
       CodeRabbit context-chain order assertion gap.
+- [x] 2026-12-20 Formal-review repair: isolated root logger handlers in the
+      shared logging test helper and added direct coverage for
+      `_flush_handlers_at_exit`, including root flush, error suppression, and
+      single `atexit` registration at import.
 
 ## Surprises & discoveries
 
@@ -1022,6 +1026,23 @@ passed 32 tests. A full `make test` run on the loaded host reported 3309
 passed, 11 skipped, 95 snapshots, and two `pytest-timeout` fixture-setup errors
 in `tests/test_env_runtime_wiring.py`; that file passed 10 tests alone in 11.57
 s, so the timeouts were host contention and not a regression.
+
+CodeRabbit's formal review of `494c03e4` then raised one minor inline finding in
+`tests/logging_support.py`: `install_context_fields` stubbed `basicConfig` but
+still let `configure_logging` clear the real root logger's handlers. The helper
+now routes root-logger lookup to a handler-isolation stub and a regression test
+confirms root handlers stay untouched while the context provider remains
+active; temporary removal of that isolation failed the test. The same head's
+pre-merge Testing (Overall) check required direct coverage of
+`_flush_handlers_at_exit`. New tests in `tests/test_logging_configuration.py`
+assert that the hook flushes the root logger, suppresses a flush failure, and
+is registered exactly once with `atexit` at import through a fresh-interpreter
+probe. Focused logging tests passed 84 tests, and a literal `make test` rerun on
+`494c03e4` passed 3311 tests, 11 skipped, 3 warnings, and 95 snapshots in
+815.56 s; the earlier fixture-setup timeouts did not recur. The final repair
+tree passed `make check-fmt`, `make markdownlint`, `make nixie`, `make lint`,
+`make typecheck`, and `make test` (3315 passed, 11 skipped, 3 warnings, 95
+snapshots in 588.76 s).
 
 **Non-vacuity evidence (2026-12-19).** Both previously unrecorded seeds were
 run against temporary local mutations and reverted before committing:

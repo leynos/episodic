@@ -312,3 +312,50 @@ def test_log_exception_inlines_fields_when_backend_has_no_generic_log(
         )
     ]
     assert backend.calls == expected_calls, backend.calls
+
+
+class _RootLoggerSpy:
+    """Record root-handler clearing attempted by test setup."""
+
+    def __init__(self) -> None:
+        """Start with no recorded clear calls."""
+        self.clear_calls = 0
+
+    def clear_handlers(self) -> None:
+        """Record one attempt to clear real root handlers."""
+        self.clear_calls += 1
+
+
+def test_install_context_fields_leaves_root_handlers_untouched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Installing test context must keep real root handlers and the provider."""
+    root = _RootLoggerSpy()
+
+    def _get_root_logger(name: str) -> _RootLoggerSpy:
+        """Return the root logger spy for any lookup name."""
+        del name
+        return root
+
+    monkeypatch.setattr(episodic_logging, "_get_femtologger", _get_root_logger)
+    install_context_fields(
+        monkeypatch,
+        lambda: {CORRELATION_FIELD: CORRELATION_ID},
+    )
+    backend = RecordingLogger()
+
+    episodic_logging.log_info(handle(backend), "inside")
+
+    assert root.clear_calls == 0, "test context setup must not clear root handlers"
+    expected_calls = [
+        (
+            "info",
+            "inside",
+            {
+                "exc_info": None,
+                "stack_info": False,
+                "extra": {CORRELATION_FIELD: CORRELATION_ID},
+            },
+        )
+    ]
+    assert backend.calls == expected_calls, "the context provider must stay active"
