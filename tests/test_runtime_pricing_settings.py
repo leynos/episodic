@@ -1,6 +1,10 @@
 """Pricing-discovery settings and startup validation tests."""
 
+import asyncio
+import datetime as dt
+import os
 import pathlib
+import random
 import typing as typ
 
 import pytest
@@ -9,15 +13,68 @@ from episodic.api import runtime as runtime_module
 from episodic.api.pricing_runtime import (
     PricingRuntimeDependencies,
     _build_pricing_runtime,
+)
+from episodic.api.pricing_settings import (
+    PricingDiscoverySettings,
     _load_pricing_settings,
 )
-from episodic.api.runtime_config import RuntimeConfig, RuntimeConfigurationError
+from episodic.api.runtime_config import (
+    RuntimeConfig,
+    RuntimeConfigurationError,
+    _load_runtime_config,
+)
 from episodic.cost.pricing_catalogue._errors import PricingCatalogueError
 from episodic.generation import GenerationSourceLimits
 from episodic.observability import NoopTracer, NoopValueMetrics
 
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
-def _config(tmp_path: pathlib.Path) -> RuntimeConfig:
+    from episodic.cost.pricing_discovery_ports import (
+        FetchPolicy,
+        PricingDocument,
+    )
+
+
+class _StubFetcher:
+    """Fetcher recording shutdown without performing network I/O."""
+
+    def __init__(self) -> None:
+        """Start open with no requested URIs."""
+        self.closed = False
+        self.requested: list[str] = []
+
+    async def fetch(self, uri: str, *, policy: FetchPolicy) -> PricingDocument:
+        """Record a fetch request and fail because no bindings need one."""
+        del policy
+        self.requested.append(uri)
+        msg = "no fetch expected in settings tests"
+        raise AssertionError(msg)
+
+    async def aclose(self) -> None:
+        """Record closure of the injected fetcher."""
+        self.closed = True
+
+
+class _ForbiddenEnvironment:
+    """Fail loudly if any runtime code reads process environment state."""
+
+    def __getitem__(self, name: str) -> str:
+        """Reject indexed process-environment access."""
+        msg = f"os.environ[{name!r}] must not be read"
+        raise AssertionError(msg)
+
+    def get(self, name: str, default: object = None) -> object:
+        """Reject process-environment lookups."""
+        del default
+        msg = f"os.environ.get({name!r}) must not be called"
+        raise AssertionError(msg)
+
+
+def _config(
+    tmp_path: pathlib.Path,
+    settings: PricingDiscoverySettings | None = None,
+) -> RuntimeConfig:
     """Build a minimal runtime configuration for settings tests."""
     return RuntimeConfig(
         database_url="postgresql+psycopg://unused",
@@ -29,6 +86,7 @@ def _config(tmp_path: pathlib.Path) -> RuntimeConfig:
         authorization_bearer_token="token",  # ruff: ignore[hardcoded-password-func-arg]  # Local-only test token.
         authorization_principal_id="principal",
         generation_source_limits=GenerationSourceLimits(),
+        pricing_discovery=settings or PricingDiscoverySettings(),
     )
 
 
@@ -36,6 +94,26 @@ def _unexpected_session_factory() -> typ.NoReturn:
     """Fail if a settings-error path ever opens a session."""
     msg = "session factory must not be called"
     raise AssertionError(msg)
+
+
+def _dependencies(
+    *,
+    document_fetcher: _StubFetcher | None = None,
+    clock: cabc.Callable[[], dt.datetime] | None = None,
+    sleep: cabc.Callable[[float], cabc.Awaitable[None]] | None = None,
+    rng: random.Random | None = None,
+) -> PricingRuntimeDependencies:
+    """Build dependencies for construction tests."""
+    return PricingRuntimeDependencies(
+        _unexpected_session_factory,
+        NoopValueMetrics(),
+        NoopTracer(),
+        autostart=False,
+        document_fetcher=document_fetcher,
+        clock=clock,
+        sleep=sleep,
+        rng=rng,
+    )
 
 
 def test_defaults_match_the_operator_contract() -> None:
@@ -107,25 +185,18 @@ def test_invalid_settings_name_the_setting(
     assert fragment in str(exc_info.value), f"error must mention {fragment!r}"
 
 
-def test_runtime_policy_wires_operational_settings(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: pathlib.Path,
-) -> None:
+def test_runtime_policy_wires_operational_settings(tmp_path: pathlib.Path) -> None:
     """Runtime settings must reach RefreshPolicy including operational limits."""
-    monkeypatch.delenv("PRICING_EVALUATOR_BINDINGS", raising=False)
-    monkeypatch.setenv("PRICING_DISCOVERY_REFRESH_SECONDS", "600")
-    monkeypatch.setenv("PRICING_DISCOVERY_TIMEOUT_SECONDS", "20")
-    monkeypatch.setenv("PRICING_DISCOVERY_MAX_STALENESS_SECONDS", "1200")
-    monkeypatch.setenv("PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY", "3")
+    settings = _load_pricing_settings({
+        "PRICING_DISCOVERY_REFRESH_SECONDS": "600",
+        "PRICING_DISCOVERY_TIMEOUT_SECONDS": "20",
+        "PRICING_DISCOVERY_MAX_STALENESS_SECONDS": "1200",
+        "PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY": "3",
+    })
 
     runtime = _build_pricing_runtime(
-        _config(tmp_path),
-        PricingRuntimeDependencies(
-            _unexpected_session_factory,
-            NoopValueMetrics(),
-            NoopTracer(),
-            autostart=False,
-        ),
+        _config(tmp_path, settings),
+        _dependencies(document_fetcher=_StubFetcher()),
     )
 
     policy = runtime.refresher._policy
@@ -135,45 +206,91 @@ def test_runtime_policy_wires_operational_settings(
     assert policy.max_revisions_per_day == 3, "churn setting must be wired"
 
 
-def test_invalid_settings_fail_runtime_construction(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: pathlib.Path,
-) -> None:
-    """_build_pricing_runtime validates settings before wiring services."""
-    monkeypatch.setenv("PRICING_DISCOVERY_TIMEOUT_SECONDS", "9000")
-
-    with pytest.raises(RuntimeConfigurationError, match="less than"):
-        _build_pricing_runtime(
-            _config(tmp_path),
-            PricingRuntimeDependencies(
-                _unexpected_session_factory,
-                NoopValueMetrics(),
-                NoopTracer(),
-                autostart=False,
-            ),
-        )
-
-
 def test_missing_bindings_file_fails_with_catalogue_error(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
 ) -> None:
     """A configured but absent bindings file fails startup naming it."""
     missing = tmp_path / "missing-bindings.yaml"
-    monkeypatch.setenv("PRICING_EVALUATOR_BINDINGS", str(missing))
+    settings = PricingDiscoverySettings(bindings_file=missing)
 
     with pytest.raises(PricingCatalogueError) as exc_info:
         _build_pricing_runtime(
-            _config(tmp_path),
-            PricingRuntimeDependencies(
-                _unexpected_session_factory,
-                NoopValueMetrics(),
-                NoopTracer(),
-                autostart=False,
-            ),
+            _config(tmp_path, settings),
+            _dependencies(document_fetcher=_StubFetcher()),
         )
 
     assert str(missing) in str(exc_info.value), "error must name the missing file"
+
+
+def test_runtime_build_reads_only_the_injected_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Configuration and runtime construction never touch os.environ."""
+    environment = {
+        "DATABASE_URL": "postgresql://example.test/episodic",
+        "SOURCE_INTAKE_OBJECT_STORE_ROOT": str(tmp_path),
+        "PRICING_SNAPSHOT_DIRECTORY": str(tmp_path),
+        "API_AUTHORIZATION_BEARER_TOKEN": "test-token",
+        "API_AUTHORIZATION_PRINCIPAL_ID": "test-principal",
+        "OPENAI_BASE_URL": "https://llm.example.test/v1",
+        "OPENAI_API_KEY": "test-key",
+        "PRICING_DISCOVERY_REFRESH_SECONDS": "600",
+        "PRICING_DISCOVERY_TIMEOUT_SECONDS": "20",
+        "PRICING_DISCOVERY_MAX_STALENESS_SECONDS": "1200",
+        "PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY": "3",
+    }
+    with monkeypatch.context() as scope:
+        scope.setattr(os, "environ", _ForbiddenEnvironment())
+        config = _load_runtime_config(environment)
+        runtime = _build_pricing_runtime(
+            config,
+            _dependencies(document_fetcher=_StubFetcher()),
+        )
+
+    policy = runtime.refresher._policy
+    assert policy.refresh_interval_seconds == 600, "injected refresh must be used"
+    assert policy.max_revisions_per_day == 3, "injected churn limit must be used"
+
+
+@pytest.mark.asyncio
+async def test_injected_collaborators_reach_refresher_and_close_fetcher(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Clock, sleep, RNG, and fetcher injection preserve their identities."""
+    fetcher = _StubFetcher()
+    fixed_now = dt.datetime(2026, 1, 2, tzinfo=dt.UTC)
+
+    def clock() -> dt.datetime:
+        """Return the fixed clock instant."""
+        return fixed_now
+
+    sleep_calls: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        """Record a retry delay."""
+        await asyncio.sleep(0)
+        sleep_calls.append(seconds)
+
+    rng = random.Random(7)  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Test fixture only.
+
+    runtime = _build_pricing_runtime(
+        _config(tmp_path),
+        _dependencies(
+            document_fetcher=fetcher,
+            clock=clock,
+            sleep=sleep,
+            rng=rng,
+        ),
+    )
+
+    assert runtime.refresher._clock is clock, "clock injection must be preserved"
+    assert runtime.refresher._sleep is sleep, "sleep injection must be preserved"
+    assert runtime.refresher._rng is rng, "RNG injection must be preserved"
+    await runtime.shutdown_hooks[0]()
+    assert fetcher.closed, "shutdown must close the injected fetcher"
+    assert not fetcher.requested, "construction must not fetch documents"
+    assert not sleep_calls, "construction must not sleep"
 
 
 def test_bindings_without_an_llm_fail_startup(

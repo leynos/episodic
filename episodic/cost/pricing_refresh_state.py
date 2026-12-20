@@ -106,6 +106,12 @@ def _validate_timing_bounds(policy: RefreshPolicy) -> None:
     if policy.max_revisions_per_day < 1:
         msg = "RefreshPolicy.max_revisions_per_day must be at least one."
         raise ValueError(msg)
+    if policy.transient_initial_backoff_seconds > policy.refresh_interval_seconds:
+        msg = (
+            "RefreshPolicy.transient_initial_backoff_seconds must not exceed "
+            "refresh_interval_seconds."
+        )
+        raise ValueError(msg)
 
 
 @dc.dataclass(frozen=True, slots=True)
