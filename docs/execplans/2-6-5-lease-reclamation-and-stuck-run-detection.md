@@ -5,9 +5,8 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: APPROVED FOR IMPLEMENTATION (2026-12-18: D2, D3, and D10 accepted; six
-review concerns and the alerting port applied; approved by the user to
-implement).
+Status: COMPLETE (2026-12-20: all milestones delivered; documentation closure
+and delivery gates are recorded below).
 
 Branch: `2-6-5-lease-reclamation-and-stuck-run-detection`
 
@@ -330,7 +329,17 @@ documents). Each is coherent on its own.
   selected; recovery is the documented two-step stop procedure; trace links and
   acceptance evidence are current. Remaining: documentation updates, the route
   from alert provider to a person, and the independent infrastructure alerts.
-- [ ] `EP-M6` documentation and delivery closure.
+- [x] (2026-12-20) `EP-M6` documentation and delivery closure. Added ADR-0035
+  and ADR-0036 and amended ADR-0017, ADR-0024, ADR-0029, and ADR-0032. Updated
+  `docs/contents.md`, the system and TUI API designs, the developers' and
+  users' guides, the infrastructure design, repository layout, SQLAlchemy test
+  guide, roadmap, and chart README. Conformance check: the documentation now
+  matches D2 to D20; no requirement, gap, or planned interface is left
+  undocumented; the Sentry qualification and owner route are recorded as
+  deployment acts rather than code claims; historical ADR text is preserved
+  under `Amendments`; documentation gates pass; remaining external actions are
+  the provider route acknowledgement and the independent alerts tracked by
+  roadmap items 6.3.2 and 6.3.4.
 
 ## Surprises & discoveries
 
@@ -662,7 +671,26 @@ documents). Each is coherent on its own.
 
 ## Outcomes & retrospective
 
-Not started. Complete this at each milestone and at closure.
+Completed 2026-12-20. All milestones, EP-M0 to EP-M6, delivered the behaviour
+described in the purpose: runs execute under a lease-derived deadline enforced
+at the provider and evaluator boundary; expired leases are reclaimed once per
+run by the scheduled command; every non-terminal run is observed and stuck
+states are reported without mutation; draft costs survive every terminal path;
+findings and heartbeats reach the log and optional Sentry provider with
+receipts; and the Helm chart requires an owner before enabling the CronJob and
+an acknowledgement date before reclaiming.
+
+What went well: one eligibility rule is shared between Python and SQL and
+checked by a property test; transactional batch reclamation kept stop and
+partial-failure semantics simple; and alerting isolation meant provider
+failures never affected reclamation. Lessons: pytest-bdd evaluates step
+annotations, so the shared context needs a runtime import in the step plugin;
+full-suite logging tests need level preservation and cannot reset the shared
+femtologging manager; and the duplication gate drove shared production and test
+helpers. Remaining limits: a reclaimed run is failed rather than retried;
+pending runs still need an operator; provider route acknowledgement and the
+independent alerts of D20 remain deployment or roadmap work; and checkpoint
+expiry is roadmap item 2.6.6.
 
 ## Context and orientation
 
@@ -2142,6 +2170,38 @@ Helm contract modules plus the above: 38 passed, 1 snapshot passed in 24.90s
 
 The Helm chart's stop procedure, rollout order, and new values are recorded in
 `Idempotence and recovery` above and in `charts/episodic/README.md`.
+
+### `EP-M6` documentation and delivery closure (2026-12-20)
+
+New artefacts are
+`docs/adrs/adr-0035-generation-run-execution-deadline-and-recovery-sweep.md` and
+`docs/adrs/adr-0036-operational-alerting-port-and-provisional-sentry-adapter.md`,
+with amendment sections in ADR-0017, ADR-0024, ADR-0029, and ADR-0032. Index
+and cross-references are in `docs/contents.md`, the system design, and the TUI
+API design; the developers' guide now carries the deadline, cost, sweep,
+report, metrics, alerting contract, payload allow-list, provider guide, and
+runbook entries; the users' guide carries the new failure categories, timing,
+pending remedy, settings, and billing limit; the infrastructure design,
+repository layout, SQLAlchemy test guide, and roadmap are updated;
+`charts/episodic/README.md` carries the values, rollout order, and stop
+procedure.
+
+Documentation gates on 2026-12-20:
+
+```text
+make check-fmt: 1191 files already formatted; 141 files left unchanged
+make markdownlint: 0 issues in 141 files; typos.toml current
+make nixie: all diagrams validated successfully
+```
+
+The stale-claim search from `EP-M6` now matches only historical ADR text
+preserved before its `Amendments` section and the amendment that explicitly
+supersedes it. The real Sentry `alert-test`, its owner acknowledgement, and the
+recording of `alertRouteVerifiedOn` are deployment acts and were not performed
+against a live Sentry in this work; the loopback protocol tests and the chart
+refusal tests cover the code contract. The independent alerts listed under D20
+remain owed to roadmap items 6.3.2 and 6.3.4, as recorded in the roadmap and
+ADR-0036.
 
 ## Interfaces and dependencies
 

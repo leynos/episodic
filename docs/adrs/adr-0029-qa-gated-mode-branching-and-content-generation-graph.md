@@ -7,6 +7,10 @@ a compiled content-generation graph whose quality branch either persists a
 no-QA draft directly or evaluates a QA-gated candidate before persistence or
 escalation.
 
+> **Amended by ADR-0035 (2026-12-20):** the execution deadline bounds
+> evaluation nested inside the run, and a reclaimed run with an open checkpoint
+> stays guarded; see [Amendments](#amendments).
+
 ## Date
 
 2026-11-22.
@@ -197,6 +201,22 @@ detail without changing the decision:
   policy that forbids it is not supported until the approval workflow exists.
 - Alembic `compare_metadata` ignores enum labels, so a parity test compares the
   PostgreSQL labels with the Python enum values directly.
+
+## Amendments
+
+### Execution deadline and evaluation (2026-12-20)
+
+Amended by
+[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+The decision above is unchanged. Each run now executes under a lease-derived
+deadline of `lease - margin`, enforced by the launcher with `asyncio.timeout`;
+the evaluator node refuses an evaluator whose timeout cannot fit in the
+remaining deadline, as a provider request does, and the refusal is classified as
+`launcher.execution_timeout`. Evaluation no longer runs for an unbounded time
+inside a run. The negative consequence that a stale lease must not reclaim a
+run while `current_node="evaluate"` is addressed by the deadline: a healthy
+worker stops itself before its lease expires, and a run with an open review
+checkpoint is never reclaimed regardless.
 
 ## References
 

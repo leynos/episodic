@@ -255,9 +255,10 @@ Poll the run until it is terminal:
   returns `404`, but the run's inference cost is still recorded.
 - A run that fails before any QA decision keeps `qa_status=pending`: a draft
   error (`provider.*` or `tei.invalid`), an evaluator set that is unavailable
-  at execution time (`qa.unavailable`), and a shutdown cancellation
-  (`launcher.shutdown`) all end `failed` with `pending`, because no verdict was
-  ever reached.
+  at execution time (`qa.unavailable`), an execution or lease timeout
+  (`launcher.execution_timeout` or `launcher.lease_expired`), and a shutdown
+  cancellation (`launcher.shutdown`) all end `failed` with `pending`, because
+  no verdict was ever reached.
 
 The `qa.escalated` event is the stable signal that a run escalated; the
 `qa.escalation_required` category is specific to this release. Evaluator errors
@@ -385,6 +386,92 @@ Poll a generation run until its status is `succeeded`, `failed`, or
 `ended_at`; the event log retains the node where execution stopped.
 Non-terminal runs may report their current orchestration node, and clients
 should continue polling until a terminal status is returned.
+
+Terminal failures include `launcher.execution_timeout` when a run reaches its
+lease-derived execution deadline (or a provider or evaluator attempt would not
+finish before it) and `launcher.lease_expired` when the scheduled recovery
+sweep fails a run whose worker disappeared and whose lease then expired. An
+operator who fails an abandoned pending run records `operator.abandoned`. A
+failed run is final and keeps its idempotency key, so start a new attempt with
+a new key; see
+[Recover abandoned generation runs](#recover-abandoned-generation-runs).
+
+#### Recover abandoned generation runs
+
+When the deployment enables the recovery `CronJob`,
+`episodic-run-recovery sweep` runs on its schedule (five minutes by default in
+`Etc/UTC`) and fails each `running` generation run whose worker disappeared and
+whose lease has expired. The run ends `failed` with
+`error_category=launcher.lease_expired`, one `run.failed` event,
+`current_node=null`, and an `ended_at` value. A healthy worker stops its own
+work at the execution deadline, normally 60 seconds before the lease expires,
+and records `launcher.execution_timeout`; with the default 900-second lease and
+the default five-minute sweep schedule, an abandoned run is therefore failed
+within one lease plus one sweep interval, normally within 20 minutes of its
+claim. The default chart ships with the CronJob disabled and, when enabled,
+observe-only; observe-only reports reclaimable runs without failing them.
+
+Stuck detection is read-only. A run left `pending` for at least four hours is
+reported as `pending_unclaimed` and is never failed automatically, because it
+may still be claimable. After confirming that no launcher will claim it, an
+operator fails that one run by identifier:
+
+```shell
+episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]
+```
+
+The command records `operator.abandoned` and refuses a run that is not pending
+or is younger than the minimum age. It keeps the run's idempotency key and
+principal, as every terminal failure does, so a client that wants another
+attempt must send a new `Idempotency-Key`. A run awaiting a human review
+checkpoint is never reclaimed; its open checkpoint is protected by the sweep.
+
+The command has three subcommands:
+
+- `episodic-run-recovery sweep` with optional `--observe-only`, `--batch-size`
+  (default 20), and `--max-reclaim` (default 20) prints one JSON report line. A
+  completed or refused sweep exits 0 even when it finds stuck runs, an
+  incomplete or failed sweep exits 1, invalid arguments or settings exit 2, and
+  a completed or refused sweep whose alert or heartbeat was not delivered exits
+  3. A sweep that observes more reclaimable runs than `--max-reclaim` refuses
+  to reclaim any of them and leaves the decision to the operator; rerun by hand
+  with a higher limit only after confirming the cause.
+- `episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]`
+  fails one abandoned pending run.
+- `episodic-run-recovery alert-test` sends a marked test finding and complete
+  heartbeat to the configured alert provider without using the database; it
+  exits 0 when every request is acknowledged and 3 otherwise.
+
+The recovery command reads these environment settings:
+
+- `DATABASE_URL` is the PostgreSQL connection URL used by `sweep` and
+  `fail-pending`.
+- `EPISODIC_LOG_LEVEL` sets the command log level and defaults to `INFO`.
+- `GENERATION_RUN_RECOVERY_OWNER` names the operational owner in the report
+  when configured; an unset value is reported as `null`, and an enabled recovery
+  `CronJob` requires it.
+- `PRICING_SNAPSHOT_DIRECTORY` names an existing pricing-snapshot directory,
+  defaults to `config/pricing-snapshots`, and is validated for `sweep` and
+  `fail-pending`; the sweep uses it to cost reclaimed drafts.
+- `EPISODIC_ALERT_PROVIDER` selects `log` (the default) or `sentry`.
+- `EPISODIC_ALERT_ENVIRONMENT` sets the finding and heartbeat scope and
+  defaults to `production`.
+- `SENTRY_DSN` is required when the provider is `sentry`; it is parsed once
+  and never logged.
+- `GENERATION_RUN_RECOVERY_SCHEDULE` sets the crontab expression sent to the
+  heartbeat monitor and defaults to `*/5 * * * *`; set it to match the CronJob's
+  `runRecovery.schedule`.
+
+The HTTP runtime derives the execution deadline from
+`GENERATION_RUN_LEASE_SECONDS` (default 900) and
+`GENERATION_RUN_LEASE_MARGIN_SECONDS` (default 60). The margin must be positive
+and smaller than the lease. `OPENAI_TIMEOUT_SECONDS` must not exceed the
+execution window (`lease - margin`), or startup fails. A provider may still
+charge for a request that this system timed out or closed; because no usage
+response was received, that spend cannot appear in the cost ledger. A draft
+whose usage was received before failure is costed; a reclaimed draft whose
+`draft.generated` event predates provider metadata is counted in the report as
+`unledgered_drafts` rather than guessed.
 
 #### Failure behaviour
 

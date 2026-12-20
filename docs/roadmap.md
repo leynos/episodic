@@ -351,11 +351,14 @@ enables real-time visibility into generation progress.
     `adr-0015-upload-and-idempotency-ports.md` now carry distinct numbers and
     all appear in `docs/contents.md`.
   - Renumbering is docs-only and touches no runtime behaviour.
-- [ ] 2.6.5. Schedule generation-run lease reclamation and stuck-run detection.
-  - `GenerationRunPort.fail_expired_leases` exists but nothing calls it on a
-    timer, and nothing detects a run that is stuck rather than merely expired.
-  - Requires a scheduler, at-most-once semantics, and an operational owner for
-    the resulting failures.
+- [x] 2.6.5. Schedule generation-run lease reclamation and stuck-run detection.
+  - `GenerationRunPort.fail_expired_leases` now runs behind the scheduled
+    `episodic-run-recovery sweep` CronJob, with at-most-once reclamation,
+    stuck-run detection, operational alerting, and a recorded owner.
+  - Completed 2026-12-20. See
+    [ADR 035](adrs/adr-0035-generation-run-execution-deadline-and-recovery-sweep.md)
+    and
+    [ADR 036](adrs/adr-0036-operational-alerting-port-and-provisional-sentry-adapter.md).
 - [ ] 2.6.6. Add `Checkpoint.expires_at` so an expired review checkpoint can be
   discovered.
   - `time_out_checkpoint` requires the caller to already know which checkpoint
@@ -367,6 +370,10 @@ enables real-time visibility into generation progress.
     session rather than racing it.
   - Covers `FOR UPDATE SKIP LOCKED`, which is likewise unobservable there, and
     the single-writer equivalence limit of the in-memory adapter.
+  - Adopt the recovery concurrency module
+    (`tests/canonical_storage/test_generation_run_recovery_concurrency.py`)
+    into the tier, including its locked-candidate skip and worker/sweep race
+    cases.
   - Use the existing but unused `slow` marker, excluded from `make test`.
   - Note in the port docstring that adapters may impose length limits: `node`
     is `String(160)` and `responded_by` is `String(240)` in SQL while the
@@ -1097,12 +1104,19 @@ Completion enables incident response and onboarding.
 - [ ] 6.3.2. Instrument clusterwide metrics with Prometheus.
   - Configure service discovery for metric scraping.
   - Define alert rules for resource exhaustion and error rates.
+  - Add the independent recovery alerts from ADR 036: CronJob last-success
+    time, failed Jobs, a suspended CronJob, log-based alerts on failed alert
+    receipts, API restarts and out-of-memory kills, execution-timeout counters,
+    provider adapter timeout outcomes, and PostgreSQL availability.
 - [ ] 6.3.3. Instrument distributed tracing with Tempo.
   - Configure trace propagation across HTTP and message boundaries.
   - Define trace sampling rate and retention policy.
 - [ ] 6.3.4. Define alert routing rules for on-call responders.
   - Configure escalation paths and notification channels.
   - Document alert triage procedures.
+  - Carry the independent route and provider alerts from ADR 036: provider
+    health, quota exhaustion, deactivated or muted monitors, changed alert
+    rules, route acknowledgement drills, and provider-ingest egress drift.
 - [ ] 6.3.5. Document access controls and networking policies.
   - Define network policy rules for pod-to-pod communication.
   - Document role-based access control (RBAC) for cluster operators.

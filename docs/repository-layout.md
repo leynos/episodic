@@ -14,17 +14,21 @@ The following tree is an orientation sketch, not a complete file listing.
 ├── .github/
 ├── .rules/
 ├── alembic/
+├── charts/
+│   └── episodic/
 ├── docs/
 │   ├── adrs/
 │   └── execplans/
 ├── config/
 │   └── pricing-snapshots/
 ├── episodic/
+│   ├── alerting/
 │   ├── api/
 │   ├── canonical/
 │   ├── cost/
 │   ├── generation/
 │   ├── llm/
+│   ├── maintenance/
 │   ├── orchestration/
 │   ├── qa/
 │   ├── sqlalchemy_base.py
@@ -48,20 +52,21 @@ _Figure 1: Simplified repository tree for contributor orientation._
 
 ## Path responsibilities
 
-| Path             | Responsibility                                                                             |
-| ---------------- | ------------------------------------------------------------------------------------------ |
-| `.github/`       | Continuous Integration (CI), release, dependency, and infrastructure workflow definitions. |
-| `.rules/`        | Python-specific local coding rules referenced by `AGENTS.md`.                              |
-| `alembic/`       | Database migration environment and versioned schema migrations.                            |
-| `config/`        | Shipped runtime configuration data, including immutable `pricing-snapshots/*.yaml` cards.  |
-| `docs/`          | Long-lived project documentation, design material, guides, plans, and decision records.    |
-| `episodic/`      | Python package source for the Episodic application and domain logic.                       |
-| `infra/`         | Infrastructure-as-code modules, cluster configuration, and GitOps templates.               |
-| `tests/`         | Unit, behavioural, integration, fixture, and snapshot test assets.                         |
-| `AGENTS.md`      | Repository-local agent and contributor operating instructions.                             |
-| `Makefile`       | Canonical local quality-gate and development commands.                                     |
-| `README.md`      | Public project overview, setup pointer, and high-level documentation entrypoint.           |
-| `pyproject.toml` | Python package metadata, dependencies, and tool configuration.                             |
+| Path               | Responsibility                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------ |
+| `.github/`         | Continuous Integration (CI), release, dependency, and infrastructure workflow definitions. |
+| `.rules/`          | Python-specific local coding rules referenced by `AGENTS.md`.                              |
+| `alembic/`         | Database migration environment and versioned schema migrations.                            |
+| `charts/episodic/` | Helm chart for the API service, local preview, and scheduled recovery CronJob.             |
+| `config/`          | Shipped runtime configuration data, including immutable `pricing-snapshots/*.yaml` cards.  |
+| `docs/`            | Long-lived project documentation, design material, guides, plans, and decision records.    |
+| `episodic/`        | Python package source for the Episodic application and domain logic.                       |
+| `infra/`           | Infrastructure-as-code modules, cluster configuration, and GitOps templates.               |
+| `tests/`           | Unit, behavioural, integration, fixture, and snapshot test assets.                         |
+| `AGENTS.md`        | Repository-local agent and contributor operating instructions.                             |
+| `Makefile`         | Canonical local quality-gate and development commands.                                     |
+| `README.md`        | Public project overview, setup pointer, and high-level documentation entrypoint.           |
+| `pyproject.toml`   | Python package metadata, dependencies, and tool configuration.                             |
 
 _Table 1: Top-level path responsibilities._
 
@@ -69,18 +74,24 @@ _Table 1: Top-level path responsibilities._
 
 The `episodic/` package is grouped by feature and boundary:
 
+- `episodic/alerting/` contains provider-neutral operational alerting ports,
+  structured-log and fan-out adapters, and the provisional Sentry HTTP adapter.
 - `episodic/api/` contains the Falcon HTTP application, request handlers,
   serializers, resource wiring, and runtime dependencies.
 - `episodic/canonical/` contains canonical domain models, ports, storage
-  adapters, pagination, ingestion services, profile templates, and reference
-  document functionality.
+  adapters, pagination, generation-run liveness policy and ports, ingestion
+  services, profile templates, and reference document functionality.
 - `episodic/cost/` contains cost-accounting ports, the pricing engine, exact
   metered rates, content-addressed pricing snapshots and their SQLAlchemy
   store, the file-backed pricing catalogue, and the cost recorder.
 - `episodic/generation/` contains generation services for show notes, chapter
-  markers, guest biographies, draft scripts, generation-run launching, and Text
-  Encoding Initiative (TEI) payloads.
+  markers, guest biographies, draft scripts, generation-run launching, the
+  recovery sweep and report, draft cost recording, and Text Encoding Initiative
+  (TEI) payloads.
 - `episodic/llm/` contains large language model ports and OpenAI adapter code.
+- `episodic/maintenance/` contains maintenance command composition roots,
+  including `episodic-run-recovery` for recovery sweeps, pending-run remedies,
+  and alert delivery tests.
 - `episodic/orchestration/` contains workflow state, checkpoint payloads,
   suspend-and-resume support, and executor integration.
 - `episodic/qa/` contains quality-assurance evaluators and related support
@@ -121,6 +132,8 @@ The `tests/` directory mirrors the system's test surfaces:
 - `tests/steps/` stores pytest-bdd step implementations.
 - `tests/steps/no_qa_generation_slice_support.py` owns the live Vidai Mock and
   application-stack support for the source-to-script behavioural slice.
+- `tests/sentry_loopback_support.py` provides the shared loopback Sentry
+  server used by alert-command and recovery-refusal tests.
 - `tests/fixtures/` stores shared fixture data and architecture-check fixtures.
 - `tests/canonical_storage/` stores persistence-focused tests for canonical
   storage behaviour.

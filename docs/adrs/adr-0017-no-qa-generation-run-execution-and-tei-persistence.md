@@ -4,6 +4,10 @@
 
 Accepted for roadmap item `4.3.2`.
 
+> **Amended by ADR-0035 (2026-12-20):** each run now executes under a
+> lease-derived deadline, and a scheduled recovery sweep reclaims expired
+> leases and reports stuck runs; see [Amendments](#amendments).
+
 ## Context
 
 ADR 009 defines the source-to-script REST vertical slice. Its second task must
@@ -130,6 +134,29 @@ Unsupported media types return `406 Not Acceptable`.
 - [ADR 009: Source-to-script REST vertical slice](adr-0009-source-to-script-rest-vertical-slice.md)
 - [ADR 015: Upload and idempotency ports](adr-0015-upload-and-idempotency-ports.md)
 - [Episodic podcast generation system design](../episodic-podcast-generation-system-design.md)
+
+## Amendments
+
+### Execution deadline and recovery sweep (2026-12-20)
+
+Amended by
+[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+The decision above is unchanged; this amendment records what superseded its
+manual-only recovery rule. Each run now executes under a lease-derived deadline
+(`lease - margin`) enforced by the launcher with `asyncio.timeout`, and every
+provider and evaluator request made for a run carries that `ExecutionDeadline`.
+A request that cannot finish inside the deadline is refused before it starts
+with `launcher.execution_timeout`. A running run that reaches its deadline is
+failed by the worker itself with `launcher.execution_timeout`; an abandoned run
+whose lease has expired is failed by `episodic-run-recovery sweep` with
+`launcher.lease_expired`. The manual `psql` failure procedure is no longer the
+ordinary recovery path, and the statement that lease fields support inspection
+only is superseded.
+
+Cost accounting changed on every terminal path. Success, failure, cancellation,
+timeout, and reclamation after a `draft.generated` event now write the draft's
+cost-ledger entries in the transaction that applies the terminal transition;
+previously only success and escalation recorded them.
 
 ## Addendum: partial supersession by ADR 0029 (2026-11-22)
 

@@ -6,6 +6,10 @@ Renumbered from 0015 on 2026-11-23 (duplicate number).
 
 Accepted.
 
+> **Amended by ADR-0035 (2026-12-20):** failure, cancellation, and reclamation
+> now write the ledger entries for a run's drafts; see
+> [Amendments](#amendments).
+
 ## Context
 
 Roadmap item `2.4.4` instruments per-call cost accounting for structured
@@ -221,6 +225,23 @@ described above no longer exist. Migration `20261110_000017` converts the
 The TTS consequence also changes. TTS pricing is now representable in a
 snapshot, but no TTS adapter or usage producer exercises it yet, so the
 reservation recorded above is a live shape rather than a reserved name.
+
+## Amendments
+
+### Cost entries on failure, cancellation, and reclamation (2026-12-20)
+
+Amended by
+[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+The decision above is unchanged. The cost ledger now also holds a run's draft
+entries when the run ends in failure, cancellation, timeout, escalation, or
+reclamation after a `draft.generated` event. Each terminal path writes the
+entries in the transaction that applies the terminal transition, using the
+shared recording helper in `episodic/generation/draft_cost_recording.py`; for
+reclamation the recovery sweep reads the run's `draft.generated` events inside
+the reclaiming transaction. A missing or unpriceable event is counted as
+`unledgered_drafts` rather than invented. Success and escalation already wrote
+these entries, so this amendment extends the same invariant to the remaining
+terminal paths.
 
 ## References
 
