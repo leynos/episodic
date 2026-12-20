@@ -175,7 +175,6 @@ def refusal_names_origin(
 @then("restarting with the second server's origin allowed sends it exactly one request")
 def restart_with_second_origin_allowed(
     pricing_context: PricingDiscoveryContext,
-    monkeypatch: pytest.MonkeyPatch,
     _function_scoped_runner: asyncio.Runner,
 ) -> None:
     """Allow both origins, restart, and assert one request reaches the second."""
@@ -183,7 +182,6 @@ def restart_with_second_origin_allowed(
     assert pricing_context.second_base_url, "the second origin must be noted"
     configure_binding(
         pricing_context,
-        monkeypatch,
         BindingSpec(
             plan=pricing_context.plan_name,
             allowed_origins=(

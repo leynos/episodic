@@ -43,6 +43,8 @@ EXPECTED_PRODUCTION_COST_GROUPS = {
     "episodic.cost.storage.metering": "outbound_adapter",
     "episodic.cost.storage.models": "outbound_adapter",
     "episodic.cost.storage.pricing_revision_ledger": "outbound_adapter",
+    "episodic.cost.storage.pricing_revision_ledger_subject": "outbound_adapter",
+    "episodic.cost.storage.pricing_revision_ledger_telemetry": "outbound_adapter",
     "episodic.cost.storage.pricing_snapshot_store": "outbound_adapter",
     "episodic.cost.storage.pricing_snapshot_telemetry": "outbound_adapter",
 }

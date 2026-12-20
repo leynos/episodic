@@ -10,6 +10,7 @@ from episodic.api.pricing_runtime import (
     PricingRuntimeDependencies,
     _build_pricing_runtime,
 )
+from episodic.api.pricing_settings import PricingDiscoverySettings
 from episodic.api.runtime_config import RuntimeConfig
 from episodic.cost.pricing_catalogue.http_fetcher import HttpPricingDocumentFetcher
 from episodic.cost.pricing_discovery_ports import PricingDiscoveryRefusedError
@@ -74,8 +75,12 @@ def _write_bindings(path: pathlib.Path, base_url: str) -> None:
     )
 
 
-def _config(tmp_path: pathlib.Path, cards: pathlib.Path) -> RuntimeConfig:
-    """Build a runtime configuration using a temporary pricing directory."""
+def _config(
+    tmp_path: pathlib.Path,
+    cards: pathlib.Path,
+    bindings: pathlib.Path | None = None,
+) -> RuntimeConfig:
+    """Build a runtime configuration using temporary pricing paths."""
     return RuntimeConfig(
         database_url="postgresql+psycopg://unused",
         source_intake_object_store_root=tmp_path,
@@ -86,6 +91,7 @@ def _config(tmp_path: pathlib.Path, cards: pathlib.Path) -> RuntimeConfig:
         authorization_bearer_token="test-token",  # ruff: ignore[hardcoded-password-func-arg]  # Local-only test token.
         authorization_principal_id="test-principal",
         generation_source_limits=GenerationSourceLimits(),
+        pricing_discovery=PricingDiscoverySettings(bindings_file=bindings),
     )
 
 
@@ -102,12 +108,13 @@ def _assert_runtime_observability(
     metrics: RecordingMetrics,
 ) -> None:
     """Assert spans and latency cover the runtime discovery boundaries."""
-    assert [span.name for span in tracer.spans[:4]] == [
+    assert [span.name for span in tracer.spans[:5]] == [
         "pricing_discovery.refresh_pass",
+        "pricing_revision.revisions",
         "pricing_discovery.discover",
         "pricing_discovery.fetch",
         "pricing_discovery.fetch",
-    ], "the runtime must trace passes, bindings, and both document fetches"
+    ], "the runtime must trace passes, revision loads, bindings, and fetches"
     assert all("example.test" not in repr(span.attributes) for span in tracer.spans), (
         "span attributes must not expose document URIs"
     )
@@ -188,7 +195,6 @@ async def _assert_changed_revision(
 
 @pytest.mark.asyncio
 async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
     session_factory: SessionFactory,
 ) -> None:
@@ -204,11 +210,12 @@ async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(
 
     with serve_documents(_routes(fixture_bytes)) as server:
         _write_bindings(bindings, server.base_url)
-        monkeypatch.setenv("PRICING_EVALUATOR_BINDINGS", str(bindings))
         dependencies = PricingRuntimeDependencies(
             session_factory, metrics, tracer, autostart=False
         )
-        runtime = _build_pricing_runtime(_config(tmp_path, cards), dependencies)
+        runtime = _build_pricing_runtime(
+            _config(tmp_path, cards, bindings), dependencies
+        )
         await runtime.refresher.run_pass()
         _assert_runtime_observability(tracer, metrics)
         snapshot = await runtime.catalogue.resolve(_SUBJECT)
@@ -218,7 +225,9 @@ async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(
         )
 
         await runtime.refresher.run_pass()
-        restarted = _build_pricing_runtime(_config(tmp_path, cards), dependencies)
+        restarted = _build_pricing_runtime(
+            _config(tmp_path, cards, bindings), dependencies
+        )
         force_refresher_due(runtime.refresher)
         await runtime.refresher.run_pass()
         await restarted.refresher.run_pass()
@@ -235,7 +244,6 @@ async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(
 
 @pytest.mark.asyncio
 async def test_loopback_transient_and_permanent_failures_update_state(  # ruff: ignore[too-many-locals]  # Scenario spans server, bindings, runtime, and refusal assertions.
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
     session_factory: SessionFactory,
 ) -> None:
@@ -251,9 +259,8 @@ async def test_loopback_transient_and_permanent_failures_update_state(  # ruff: 
     with serve_documents(_routes(fixture_bytes)) as server:
         base_url = server.base_url
         _write_bindings(bindings, base_url)
-        monkeypatch.setenv("PRICING_EVALUATOR_BINDINGS", str(bindings))
         runtime = _build_pricing_runtime(
-            _config(tmp_path, cards),
+            _config(tmp_path, cards, bindings),
             PricingRuntimeDependencies(
                 session_factory, metrics, NoopTracer(), autostart=False
             ),
@@ -316,7 +323,6 @@ async def test_runtime_without_bindings_makes_no_http_request(
     """With no bindings, runtime passes never touch the HTTP transport."""
     cards = tmp_path / "cards"
     cards.mkdir()
-    monkeypatch.delenv("PRICING_EVALUATOR_BINDINGS", raising=False)
     calls: list[str] = []
 
     def fail_fetch(

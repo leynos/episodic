@@ -1565,9 +1565,6 @@ reason = "Two protocol declarations listing the launcher fields their own view r
 members = ["episodic/canonical/profile_templates/types.py::_EpisodeTemplateRepository", "episodic/canonical/profile_templates/types.py::_SeriesProfileRepository", "episodic/generation/launcher_session.py::SessionPersistenceSteps"]
 reason = "Protocol declarations whose shared span is the async-method, docstring and ellipsis layout: the session persistence steps record run events and a successful persistence, while the two repository protocols page different canonical entities. Merging them would couple unrelated ports."
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/runtime_config.py", "episodic/generation/run_offers.py"]
-reason = "Both modules declare annotation-only import blocks for their own protocols and seams; the shared span is an import list, which cannot be factored into a helper."
-[[tool.duplication_gate.allow]]
 members = ["episodic/orchestration/_planning_orchestrator.py", "episodic/canonical/ingestion_service.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/generation/launcher_claim.py", "episodic/api/dependencies.py", "episodic/api/resources/qa_artefacts.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_session.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/storage/history_repositories.py"]
 reason = "Shared if TYPE_CHECKING import surface across these modules; each module names its own type-only imports, so the repeated block is an import list, not logic, and cannot be factored into a runtime helper."
 [[tool.duplication_gate.allow]]

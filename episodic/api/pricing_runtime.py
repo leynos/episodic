@@ -11,8 +11,6 @@ not launch the background loop, so a behavioural harness can drive
 import asyncio
 import dataclasses as dc
 import datetime as dt
-import os
-import pathlib
 import random
 import typing as typ
 
@@ -36,8 +34,6 @@ from episodic.cost.storage.pricing_revision_ledger import (
     SqlAlchemyPricingRevisionLedger,
 )
 
-from .runtime_config import RuntimeConfigurationError, _optional_positive_int
-
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
@@ -46,46 +42,17 @@ if typ.TYPE_CHECKING:
     from episodic.api.dependencies import ShutdownHook, StartupHook
     from episodic.api.runtime_config import RuntimeConfig
     from episodic.cost.ports import PricingCataloguePort
-    from episodic.cost.pricing_discovery_ports import EvaluatorPricingBinding
+    from episodic.cost.pricing_discovery_ports import (
+        EvaluatorPricingBinding,
+        PricingDocumentFetcherPort,
+    )
     from episodic.observability import TracerPort, ValueMetricsPort
+
+    from .pricing_settings import PricingDiscoverySettings
 
     type SessionFactory = cabc.Callable[[], AsyncSession]
 
 _SHUTDOWN_TIMEOUT_SECONDS = 5.0
-_BINDINGS_SETTING = "PRICING_EVALUATOR_BINDINGS"
-_CA_BUNDLE_SETTING = "PRICING_DISCOVERY_CA_BUNDLE"
-_DEFAULT_REFRESH_SECONDS = 3600
-_DEFAULT_TIMEOUT_SECONDS = 30
-_DEFAULT_MAX_STALENESS_SECONDS = 86_400
-_DEFAULT_MAX_REVISIONS_PER_DAY = 6
-
-
-@dc.dataclass(frozen=True, slots=True)
-class PricingDiscoverySettings:
-    """Validated pricing-discovery settings read from the environment.
-
-    Attributes
-    ----------
-    bindings_file : pathlib.Path or None
-        Optional evaluator bindings YAML file.
-    refresh_interval_seconds : int
-        Nominal delay between successful refreshes.
-    timeout_seconds : int
-        Deadline covering one binding's fetch chain.
-    max_staleness_seconds : int
-        Limit after which a stale binding is logged as an error.
-    max_revisions_per_day : int
-        Churn-breaker limit for revisions effective in one rolling day.
-    ca_bundle : pathlib.Path or None
-        Optional private certificate authority bundle.
-    """
-
-    bindings_file: pathlib.Path | None
-    refresh_interval_seconds: int
-    timeout_seconds: int
-    max_staleness_seconds: int
-    max_revisions_per_day: int
-    ca_bundle: pathlib.Path | None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -117,79 +84,6 @@ class _TaskHolder:
     task: asyncio.Task[None] | None = None
 
 
-def _optional_path(
-    environment: cabc.Mapping[str, str],
-    name: str,
-) -> pathlib.Path | None:
-    """Return an optional path setting, treating blank text as unset."""
-    raw = environment.get(name, "").strip()
-    return pathlib.Path(raw) if raw else None
-
-
-def _load_pricing_settings(
-    environment: cabc.Mapping[str, str] | None = None,
-) -> PricingDiscoverySettings:
-    """Read and validate pricing-discovery settings from the environment.
-
-    Parameters
-    ----------
-    environment : collections.abc.Mapping[str, str] or None, optional
-        Environment mapping; defaults to ``os.environ``.
-
-    Returns
-    -------
-    PricingDiscoverySettings
-        Validated settings.
-
-    Raises
-    ------
-    RuntimeConfigurationError
-        If a numeric setting is not a positive integer or the timeout and
-        staleness settings contradict the refresh interval.
-    """
-    env = os.environ if environment is None else environment
-    refresh = _optional_positive_int(
-        env,
-        "PRICING_DISCOVERY_REFRESH_SECONDS",
-        _DEFAULT_REFRESH_SECONDS,
-    )
-    timeout = _optional_positive_int(
-        env,
-        "PRICING_DISCOVERY_TIMEOUT_SECONDS",
-        _DEFAULT_TIMEOUT_SECONDS,
-    )
-    max_staleness = _optional_positive_int(
-        env,
-        "PRICING_DISCOVERY_MAX_STALENESS_SECONDS",
-        _DEFAULT_MAX_STALENESS_SECONDS,
-    )
-    max_revisions = _optional_positive_int(
-        env,
-        "PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY",
-        _DEFAULT_MAX_REVISIONS_PER_DAY,
-    )
-    if timeout >= refresh:
-        msg = (
-            "PRICING_DISCOVERY_TIMEOUT_SECONDS must be less than "
-            "PRICING_DISCOVERY_REFRESH_SECONDS."
-        )
-        raise RuntimeConfigurationError(msg)
-    if max_staleness < refresh:
-        msg = (
-            "PRICING_DISCOVERY_MAX_STALENESS_SECONDS must be at least "
-            "PRICING_DISCOVERY_REFRESH_SECONDS."
-        )
-        raise RuntimeConfigurationError(msg)
-    return PricingDiscoverySettings(
-        bindings_file=_optional_path(env, _BINDINGS_SETTING),
-        refresh_interval_seconds=refresh,
-        timeout_seconds=timeout,
-        max_staleness_seconds=max_staleness,
-        max_revisions_per_day=max_revisions,
-        ca_bundle=_optional_path(env, _CA_BUNDLE_SETTING),
-    )
-
-
 def _load_bindings(
     settings: PricingDiscoverySettings,
 ) -> tuple[EvaluatorPricingBinding, ...]:
@@ -199,14 +93,48 @@ def _load_bindings(
     return load_evaluator_bindings(settings.bindings_file)
 
 
+@typ.runtime_checkable
+class _ClosableFetcher(typ.Protocol):
+    """Document fetcher that owns an HTTP client needing shutdown."""
+
+    def aclose(self) -> cabc.Awaitable[None]:
+        """Close the adapter's underlying client."""
+        raise NotImplementedError
+
+
 @dc.dataclass(frozen=True, slots=True)
 class PricingRuntimeDependencies:
-    """Runtime collaborators and launch behaviour for pricing discovery."""
+    """Runtime collaborators and launch behaviour for pricing discovery.
+
+    Attributes
+    ----------
+    session_factory : SessionFactory
+        Factory opening the short transactions used by the revision ledger.
+    metrics : ValueMetricsPort
+        Sink receiving discovery counters and latencies.
+    tracer : TracerPort
+        Sink receiving discovery spans.
+    autostart : bool
+        Whether start-up hooks launch the background refresher loop.
+    document_fetcher : PricingDocumentFetcherPort or None
+        Optional document fetcher; defaults to the HTTP adapter configured by
+        ``config.pricing_discovery``.
+    clock : collections.abc.Callable[[], datetime.datetime] or None
+        Optional UTC clock; defaults to the system clock.
+    sleep : collections.abc.Callable[[float], collections.abc.Awaitable[None]] or None
+        Optional retry sleep; defaults to ``asyncio.sleep``.
+    rng : random.Random or None
+        Optional jitter source; defaults to a fresh pseudo-random generator.
+    """
 
     session_factory: SessionFactory
     metrics: ValueMetricsPort
     tracer: TracerPort
     autostart: bool = True
+    document_fetcher: PricingDocumentFetcherPort | None = None
+    clock: cabc.Callable[[], dt.datetime] | None = None
+    sleep: cabc.Callable[[float], cabc.Awaitable[None]] | None = None
+    rng: random.Random | None = None
 
 
 def _build_pricing_runtime(
@@ -218,16 +146,17 @@ def _build_pricing_runtime(
     Parameters
     ----------
     config : RuntimeConfig
-        Validated runtime configuration naming the pricing snapshot directory.
+        Validated runtime configuration naming the pricing snapshot directory
+        and carrying the pricing-discovery settings.
     dependencies : PricingRuntimeDependencies
-        Session factory, telemetry sinks, and whether to start the refresher.
+        Injected collaborators and whether to start the refresher.
 
     Returns
     -------
     _PricingRuntime
         Composed catalogue, refresher, and startup and shutdown hooks.
     """
-    settings = _load_pricing_settings()
+    settings = config.pricing_discovery
     bindings = _load_bindings(settings)
     catalogue = DiscoveringPricingCatalogue(
         FilePricingCatalogue(config.pricing_snapshot_directory),
@@ -244,7 +173,7 @@ def _build_pricing_runtime(
         tracer=dependencies.tracer,
         metrics=dependencies.metrics,
     )
-    fetcher = _document_fetcher(settings)
+    fetcher = _document_fetcher(settings, dependencies.document_fetcher)
     sources = tuple(
         Sla4OaiPricingSource(binding, fetcher, observation=observation)
         for binding in bindings
@@ -253,7 +182,7 @@ def _build_pricing_runtime(
         catalogue,
         sources,
         ledger,
-        runtime=_refresh_runtime(settings, dependencies.metrics, observation),
+        runtime=_refresh_runtime(settings, dependencies, observation),
     )
     startup_hooks, shutdown_hooks = _lifecycle_hooks(
         refresher,
@@ -268,15 +197,20 @@ def _build_pricing_runtime(
     )
 
 
-def _document_fetcher(settings: PricingDiscoverySettings) -> HttpPricingDocumentFetcher:
-    """Build the HTTP fetcher with the configured optional CA bundle."""
+def _document_fetcher(
+    settings: PricingDiscoverySettings,
+    injected: PricingDocumentFetcherPort | None,
+) -> PricingDocumentFetcherPort:
+    """Return the injected fetcher or build the configured HTTP adapter."""
+    if injected is not None:
+        return injected
     ca_bundle = None if settings.ca_bundle is None else str(settings.ca_bundle)
     return HttpPricingDocumentFetcher(ca_bundle=ca_bundle)
 
 
 def _refresh_runtime(
     settings: PricingDiscoverySettings,
-    metrics: ValueMetricsPort,
+    dependencies: PricingRuntimeDependencies,
     observation: PricingDiscoveryObservation,
 ) -> RefreshRuntime:
     """Build the refresher policy, clock, and observation services."""
@@ -287,17 +221,17 @@ def _refresh_runtime(
             max_staleness_seconds=settings.max_staleness_seconds,
             max_revisions_per_day=settings.max_revisions_per_day,
         ),
-        metrics=metrics,
-        clock=lambda: dt.datetime.now(dt.UTC),
-        sleep=asyncio.sleep,
-        rng=random.Random(),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Start jitter is not a security decision.
+        metrics=dependencies.metrics,
+        clock=dependencies.clock or (lambda: dt.datetime.now(dt.UTC)),
+        sleep=dependencies.sleep or asyncio.sleep,
+        rng=dependencies.rng or random.Random(),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Start jitter is not a security decision.
         observation=observation,
     )
 
 
 def _lifecycle_hooks(
     refresher: PricingDiscoveryRefresher,
-    fetcher: HttpPricingDocumentFetcher,
+    fetcher: PricingDocumentFetcherPort,
     *,
     autostart: bool,
 ) -> tuple[tuple[StartupHook, ...], tuple[ShutdownHook, ...]]:
@@ -320,7 +254,8 @@ def _lifecycle_hooks(
                     await asyncio.wait((task,))
             except TimeoutError:
                 pass
-        await fetcher.aclose()
+        if isinstance(fetcher, _ClosableFetcher):
+            await fetcher.aclose()
 
     startup_hooks: tuple[StartupHook, ...] = (start_refresher,) if autostart else ()
     shutdown_hooks: tuple[ShutdownHook, ...] = (stop_refresher,)

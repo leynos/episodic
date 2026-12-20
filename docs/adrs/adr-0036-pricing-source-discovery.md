@@ -164,7 +164,10 @@ subject became effective in the rolling 24 hours. When the limit is reached it
 stops recording, keeps serving the last revision, and logs an error on each
 blocked pass. Because the count and the record share the subject advisory lock,
 concurrent processes recording the same subject serialize and cannot exceed the
-limit. A candidate matching an older non-latest revision increments
+limit. Keeping the churn policy inside `RevisionLedgerCache.record_candidate`
+is a deliberate coupling: the count, latest read, and record must remain in one
+advisory-locked transaction, so the refresher does not re-check the limit
+outside the lock. A candidate matching an older non-latest revision increments
 `pricing_revision_reverted_total`. Supervision logs crashes, counts
 `pricing_discovery_pass_total{outcome="crashed"}`, and continues after backoff.
 Observability uses the existing value-metrics port: pass heartbeats,
@@ -197,11 +200,18 @@ most about 1.2 times the refresh interval after publication; evaluators should
 announce changes ahead of that lag.
 
 The composition module `episodic/api/pricing_runtime.py` provides the runtime
-builder, startup hook, and shutdown hook. The startup hook launches and keeps a
-reference to the supervised task; the shutdown hook cancels and drains it and
-closes the HTTP client. With `autostart=False` tests drive passes directly.
-Deployments without an LLM build no catalogue or refresher, and setting
-`PRICING_EVALUATOR_BINDINGS` without an LLM fails start-up.
+builder, startup hook, and shutdown hook. `PricingDiscoverySettings` and its
+loader live in `episodic/api/pricing_settings.py`; `_load_runtime_config`
+validates them from its injected environment mapping into
+`RuntimeConfig.pricing_discovery`, and `_build_pricing_runtime` consumes that
+config without reading `os.environ`. `PricingRuntimeDependencies` accepts an
+optional document fetcher, clock, sleep callable, and random source, defaulting
+to the HTTP adapter, system clock, `asyncio.sleep`, and a fresh generator. The
+startup hook launches and keeps a reference to the supervised task; the
+shutdown hook cancels and drains it and closes the HTTP client when the
+injected fetcher exposes `aclose`. With `autostart=False` tests drive passes
+directly. Deployments without an LLM build no catalogue or refresher, and
+setting `PRICING_EVALUATOR_BINDINGS` without an LLM fails start-up.
 
 ### D10: hardened document fetching
 
@@ -225,8 +235,9 @@ or ambiguous references, and resolves against the final retrieval URI under RFC
 Bindings live in an optional YAML file named by `PRICING_EVALUATOR_BINDINGS`,
 with schema version 1, strict keys, unique names and subjects, canonicalized
 origins, and an `openapi_uri` origin that must be allowed. Invalid files fail
-start-up with a `PricingCatalogueError` naming the file. Six settings live in
-`episodic/api/pricing_runtime.py`: bindings path (unset), refresh seconds
+start-up with a `PricingCatalogueError` naming the file. Six settings are
+validated in `episodic/api/pricing_settings.py` and attached to
+`RuntimeConfig.pricing_discovery`: bindings path (unset), refresh seconds
 (3600), timeout seconds (30), maximum staleness seconds (86400), maximum
 revisions per rolling day (6), and CA bundle (unset). Numeric settings are
 positive integers; timeout must be below the refresh interval and maximum

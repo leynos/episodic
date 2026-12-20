@@ -16,6 +16,7 @@ from episodic.api.pricing_runtime import (
     _build_pricing_runtime,
     _PricingRuntime,
 )
+from episodic.api.pricing_settings import PricingDiscoverySettings
 from episodic.api.runtime_config import RuntimeConfig
 from episodic.cost.engine import PricingEngine
 from episodic.cost.pricing_snapshot import (
@@ -46,7 +47,6 @@ if typ.TYPE_CHECKING:
     import subprocess
     import uuid
 
-    import pytest
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from episodic.cost.primitives import PricingSnapshotId
@@ -92,6 +92,9 @@ class PricingDiscoveryContext:
     directory: pathlib.Path
     session_factory: SessionFactory
     bindings_path: pathlib.Path
+    pricing_discovery: PricingDiscoverySettings = dc.field(
+        default_factory=PricingDiscoverySettings
+    )
     run_id: str = LLM_RUN_ID
     usage: dict[str, int] = dc.field(default_factory=dict)
     recorded: RecordedCall | None = None
@@ -223,10 +226,9 @@ class BindingSpec:
 
 def configure_binding(
     context: PricingDiscoveryContext,
-    monkeypatch: pytest.MonkeyPatch,
     spec: BindingSpec,
 ) -> None:
-    """Write the binding file and point the runtime environment at it."""
+    """Write the binding file and record it in the runtime settings."""
     plan = spec.plan
     operation = spec.operation
     origins = (
@@ -252,7 +254,9 @@ def configure_binding(
         "",
     ]
     context.bindings_path.write_text("\n".join(lines), encoding="utf-8")
-    monkeypatch.setenv("PRICING_EVALUATOR_BINDINGS", str(context.bindings_path))
+    context.pricing_discovery = PricingDiscoverySettings(
+        bindings_file=context.bindings_path
+    )
 
 
 def _require_runtime(context: PricingDiscoveryContext) -> _PricingRuntime:
@@ -273,6 +277,7 @@ def _runtime_config(context: PricingDiscoveryContext) -> RuntimeConfig:
         authorization_bearer_token="test-token",  # ruff: ignore[hardcoded-password-func-arg]  # Local-only test token.
         authorization_principal_id="test-principal",
         generation_source_limits=GenerationSourceLimits(),
+        pricing_discovery=context.pricing_discovery,
     )
 
 
@@ -307,7 +312,6 @@ class DiscoverSpec:
 
 async def discover_plan(
     context: PricingDiscoveryContext,
-    monkeypatch: pytest.MonkeyPatch,
     spec: DiscoverSpec | None = None,
 ) -> None:
     """Publish, bind, discover, and optionally pin one evaluator plan."""
@@ -315,7 +319,7 @@ async def discover_plan(
     start_relative_evaluator(context, plans=chosen.plans)
     context.plans_bytes = chosen.plans
     context.plan_name = chosen.plan
-    configure_binding(context, monkeypatch, BindingSpec(plan=chosen.plan))
+    configure_binding(context, BindingSpec(plan=chosen.plan))
     context.captured_at = dt.datetime.now(dt.UTC)
     await start_api_process(context)
     context.stored = await resolve_evaluator(context)

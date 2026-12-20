@@ -5,8 +5,8 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: APPROVED (runtime discovery in scope per the user, 2026-11-30; design
-panel findings applied; approved 2026-12-18)
+Status: COMPLETED (runtime discovery in scope per the user, 2026-11-30;
+implemented 2026-12-19; post-implementation review repairs completed 2026-12-20)
 
 Branch: `2-5-2-pricing-catalogue-port-for-pricing-source-discovery`
 
@@ -410,6 +410,15 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   contents, and chart values updated; focused discovery and adjacent suites 52
   passed; Markdown, architecture, duplication, lint, typecheck, migration, and
   formatting gates clean; committed with this plan update).
+- [x] (2026-12-20) Post-implementation CodeRabbit repairs: pricing-discovery
+  settings moved to `episodic/api/pricing_settings.py` and validated by
+  `_load_runtime_config` into `RuntimeConfig.pricing_discovery`;
+  `_build_pricing_runtime` and `_wire_generation` no longer read `os.environ`;
+  `PricingRuntimeDependencies` injects the document fetcher, clock, sleep, and
+  random source; Hypothesis properties cover transient and retry backoff,
+  jitter, and outcome-sequence scheduling invariants; ADR-0036 and the
+  developer guide document the injectable seams and deliberate churn coupling;
+  focused runtime, BDD, and property tests pass; local gates clean.
 
 ## Surprises & discoveries
 
@@ -492,6 +501,20 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   docstring says "serialized"; docs use "at least" for the breaker threshold;
   and `generation_runtime.py`, `runtime.py`, and `models.py` name their roles
   and collaborators.
+- Observation: CodeRabbit's third pre-merge pass recorded a Unit Architecture
+  error and a Testing (Property / Proof) warning after `b3114b69`. Evidence: PR
+  #439 CodeRabbit summary comment 7086087425. Impact:
+  `episodic/api/pricing_settings.py` owns `PricingDiscoverySettings` and its
+  loader; `RuntimeConfig.pricing_discovery` carries validated settings from
+  `_load_runtime_config`; `_build_pricing_runtime` and `_wire_generation`
+  consume validated configuration without `os.environ`;
+  `PricingRuntimeDependencies` injects fetcher, clock, sleep, and RNG (with
+  shutdown closing a fetch adapter that exposes `aclose`); and
+  `tests/test_cost_pricing_refresh_state_properties.py` adds Hypothesis
+  properties for backoff bounds, monotonicity, retry caps, jitter, and
+  revision-preserving future scheduling. `RefreshPolicy` now rejects a
+  transient initial backoff longer than the refresh interval so the bounds
+  property holds for every constructible policy.
 
 ## Decision log
 
@@ -783,20 +806,22 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `episodic/cost/pricing_catalogue/evaluator_bindings.py`, which canonicalizes
   `allowed_origins` and requires the `openapi_uri` origin to be among them,
   failing start-up with a `PricingCatalogueError` that names the file. The
-  settings live in `episodic/api/pricing_runtime.py`, because
-  `runtime_config.py` is already 330 lines: `PRICING_EVALUATOR_BINDINGS`
-  (unset), `PRICING_DISCOVERY_REFRESH_SECONDS` (3600),
-  `PRICING_DISCOVERY_TIMEOUT_SECONDS` (30),
+  settings are validated in `episodic/api/pricing_settings.py` and attached to
+  `RuntimeConfig.pricing_discovery` by `_load_runtime_config`:
+  `PRICING_EVALUATOR_BINDINGS` (unset), `PRICING_DISCOVERY_REFRESH_SECONDS`
+  (3600), `PRICING_DISCOVERY_TIMEOUT_SECONDS` (30),
   `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (86400),
   `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (6), and
   `PRICING_DISCOVERY_CA_BUNDLE` (unset), each numeric one parsed with the
   existing `_optional_positive_int` pattern and checked so that the timeout is
   below the refresh interval and the maximum staleness is at least the refresh
-  interval. The Helm chart's ConfigMap test asserts exact equality and
-  commented entries do not render, so the chart gains commented examples and
-  the test does not change; a bindings file needs a volume under
-  `readOnlyRootFilesystem`, documented with the existing `volumes` and
-  `volumeMounts` values. No bindings file ships.
+  interval. Post-implementation review moved them out of `pricing_runtime.py`
+  so configuration flows through the injectable environment mapping and
+  `pricing_runtime` never reads `os.environ`. The Helm chart's ConfigMap test
+  asserts exact equality and commented entries do not render, so the chart
+  gains commented examples and the test does not change; a bindings file needs
+  a volume under `readOnlyRootFilesystem`, documented with the existing
+  `volumes` and `volumeMounts` values. No bindings file ships.
 - D12. Decision: retire the handwritten `sla4oai_plan` rate-card form. A rate
   card with `source_kind: sla4oai_plan` fails with a `PricingCatalogueError`
   naming the file and pointing at evaluator bindings. The test
@@ -920,8 +945,12 @@ Lessons:
   took ADR-0036.
 
 Post-implementation review on 2026-12-19 added the observability and migration
-documentation repairs requested by CodeRabbit's first pre-merge check. The
-discovery path now opens bounded `pricing_discovery.fetch`,
+documentation repairs requested by CodeRabbit's first pre-merge check. On
+2026-12-20 the third pre-merge pass's Unit Architecture error and Testing
+(Property / Proof) warning were addressed: settings validation moved into
+`RuntimeConfig`, runtime construction consumes only injected configuration and
+collaborators, and Hypothesis property tests cover the refresh scheduling
+invariants. The discovery path now opens bounded `pricing_discovery.fetch`,
 `pricing_discovery.discover`, and `pricing_discovery.refresh_pass` spans and
 matching `.latency_ms` observations through the existing `OperationObservation`
 and `PricingDiscoveryObservation` helpers; transition logs include elapsed

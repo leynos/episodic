@@ -743,21 +743,28 @@ Runtime environment:
 - `PRICING_SNAPSHOT_DIRECTORY` names the immutable rate-card directory and
   defaults to `config/pricing-snapshots`. The LLM-configured runtime builds a
   `DiscoveringPricingCatalogue` over it, and the optional discovery settings
-  live in `episodic/api/pricing_runtime.py`: `PRICING_EVALUATOR_BINDINGS`
-  (unset), `PRICING_DISCOVERY_REFRESH_SECONDS` (3600),
+  are defined by `PricingDiscoverySettings` in
+  `episodic/api/pricing_settings.py` and loaded by `_load_runtime_config` from
+  its injected environment mapping into `RuntimeConfig.pricing_discovery`. The
+  six settings are `PRICING_EVALUATOR_BINDINGS` (unset),
+  `PRICING_DISCOVERY_REFRESH_SECONDS` (3600),
   `PRICING_DISCOVERY_TIMEOUT_SECONDS` (30),
   `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (86400),
   `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (6), and
   `PRICING_DISCOVERY_CA_BUNDLE` (unset). Numeric values must be positive
   integers; the timeout must be less than the refresh interval and maximum
   staleness at least the refresh interval. Setting `PRICING_EVALUATOR_BINDINGS`
-  without an LLM fails start-up with an error saying the bindings cannot take
-  effect.
+  without an LLM fails configuration validation with an error saying the
+  bindings cannot take effect.
 - When the OpenAI settings are configured, startup builds an
   `OpenAICompatibleLLMAdapter`, an `InProcessGenerationRunLauncher`, and the
-  pricing discovery runtime. `_build_pricing_runtime(...)` returns the
-  catalogue, refresher, `startup_hooks`, and `shutdown_hooks`; the startup hook
-  launches and keeps a strong reference to the supervised refresher task, and
+  pricing discovery runtime. `_build_pricing_runtime(...)` consumes
+  `RuntimeConfig.pricing_discovery` without reading `os.environ` and returns
+  the catalogue, refresher, `startup_hooks`, and `shutdown_hooks`.
+  `PricingRuntimeDependencies` accepts an optional document fetcher, clock,
+  sleep callable, and random source; defaults preserve the HTTP adapter, system
+  clock, `asyncio.sleep`, and a fresh generator. The startup hook launches and
+  keeps a strong reference to the supervised refresher task, and
   `autostart=False` lets tests drive `run_pass()` directly. When the OpenAI
   settings are not configured, generation-run creation returns
   `503 Service Unavailable` because no launcher is available, and no pricing
@@ -3784,9 +3791,10 @@ The discovery path keeps each responsibility in its own module:
   `pricing_revision_ledger_telemetry.py` supplying their bounded operation
   observations. `episodic/cost/pricing_refresh_state.py`,
   `pricing_refresh_ledger.py`, and `pricing_refresher.py` own scheduling,
-  recording policy, and the background pass. `episodic/api/pricing_runtime.py`
-  is the composition root and reads the discovery settings described under
-  "Runtime environment".
+  recording policy, and the background pass. `episodic/api/pricing_settings.py`
+  validates the discovery settings described under "Runtime environment", and
+  `episodic/api/pricing_runtime.py` is the composition root consuming
+  `RuntimeConfig.pricing_discovery`.
 
 The revision protocol is D7 in
 [ADR-0036](adrs/adr-0036-pricing-source-discovery.md). `next_revision` stores
