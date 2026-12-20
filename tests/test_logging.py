@@ -323,16 +323,6 @@ class _SupportsFlushHandlers(typ.Protocol):
         """Flush all pending records through attached handlers and return None."""
 
 
-@pytest.fixture
-def isolated_femtologging() -> cabc.Generator[None]:
-    """Reset the femtologging global manager before and after each test."""
-    import femtologging
-
-    femtologging.reset_manager()
-    yield
-    femtologging.reset_manager()
-
-
 def _wait_for_record_count(
     logger: _SupportsFlushHandlers,
     collector: _CollectorHandler,
@@ -357,7 +347,6 @@ def _raise_logged_exception() -> None:
 
 
 def test_stdlib_style_logger_methods_emit_to_python_handlers(
-    isolated_femtologging: None,
     snapshot: SnapshotAssertion,
 ) -> None:
     """Direct logger convenience methods should work with Python handlers."""
@@ -367,6 +356,7 @@ def test_stdlib_style_logger_methods_emit_to_python_handlers(
     collector = _CollectorHandler()
     logger.clear_handlers()
     logger.set_propagate(False)
+    logger.set_level("INFO")
     logger.add_handler(collector)
 
     assert logger.isEnabledFor("INFO") is True, (

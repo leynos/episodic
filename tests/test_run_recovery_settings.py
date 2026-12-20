@@ -65,3 +65,52 @@ def test_settings_require_existing_pricing_directory() -> None:
         "PRICING_SNAPSHOT_DIRECTORY": "does-not-exist",
     })
     assert "PRICING_SNAPSHOT_DIRECTORY" in str(error), str(error)
+
+
+def test_alert_settings_defaults_and_environment() -> None:
+    """Alerting defaults to log and production, with explicit values trimmed."""
+    from episodic.maintenance.run_recovery_settings import (
+        DEFAULT_ALERT_ENVIRONMENT,
+        DEFAULT_ALERT_PROVIDER,
+        DEFAULT_RECOVERY_SCHEDULE,
+        load_alert_settings,
+    )
+
+    defaults = load_alert_settings({})
+    assert defaults.alert_provider == DEFAULT_ALERT_PROVIDER == "log", defaults
+    assert defaults.alert_environment == DEFAULT_ALERT_ENVIRONMENT, defaults
+    assert defaults.recovery_schedule == DEFAULT_RECOVERY_SCHEDULE, defaults
+    assert defaults.sentry_dsn is None, defaults.sentry_dsn
+
+    configured = load_alert_settings({
+        "EPISODIC_ALERT_PROVIDER": "sentry",
+        "EPISODIC_ALERT_ENVIRONMENT": " staging ",
+        "SENTRY_DSN": "https://public@example.invalid/7",
+        "GENERATION_RUN_RECOVERY_SCHEDULE": "*/10 * * * *",
+    })
+    assert configured.alert_provider == "sentry", configured
+    assert configured.alert_environment == "staging", configured
+    assert configured.recovery_schedule == "*/10 * * * *", configured
+    assert configured.sentry_dsn is not None, configured.sentry_dsn
+    assert "public" not in repr(configured), repr(configured)
+
+
+def test_alert_settings_reject_unknown_provider_and_missing_dsn() -> None:
+    """Unknown providers and missing or malformed Sentry DSNs are errors."""
+    from episodic.maintenance.run_recovery_settings import load_alert_settings
+
+    with pytest.raises(RecoverySettingsError, match="EPISODIC_ALERT_PROVIDER"):
+        load_alert_settings({"EPISODIC_ALERT_PROVIDER": "pagerduty"})
+    with pytest.raises(RecoverySettingsError, match="SENTRY_DSN"):
+        load_alert_settings({"EPISODIC_ALERT_PROVIDER": "sentry"})
+    with pytest.raises(RecoverySettingsError, match="SENTRY_DSN"):
+        load_alert_settings({
+            "EPISODIC_ALERT_PROVIDER": "sentry",
+            "SENTRY_DSN": "not-a-valid-dsn",
+        })
+    # A malformed DSN is ignored when the log provider is selected.
+    settings = load_alert_settings({
+        "EPISODIC_ALERT_PROVIDER": "log",
+        "SENTRY_DSN": "not-a-valid-dsn",
+    })
+    assert settings.sentry_dsn is None, settings.sentry_dsn

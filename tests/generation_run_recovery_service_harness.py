@@ -1,9 +1,16 @@
 """Service-and-recording-metrics harness for recovery sweep tests."""
 
+import asyncio
 import dataclasses as dc
 import typing as typ
 import uuid
 
+from episodic.alerting.ports import (
+    DeliveryReceipt,
+    FindingSnapshot,
+    HeartbeatCheck,
+    HeartbeatToken,
+)
 from episodic.canonical.domain import GenerationEvent
 from episodic.canonical.generation_run_liveness_ports import RunObservationPage
 from episodic.canonical.generation_run_ports import event_seq
@@ -107,12 +114,18 @@ class ServiceHarness:
         store: FakeGenerationRunStore,
         cost_recorder: RecordingCostRecorder | None = None,
         alert_port: RecordingAlertPort | None = None,
+        heartbeat_port: RecordingHeartbeatPort | None = None,
         metrics: RecordingMetrics | None = None,
         mode: RecoveryMode = RecoveryMode.RECLAIM,
         max_reclaim: int = 20,
         page_size: int = 500,
         page_ceiling: int = 200,
         owner: str | None = None,
+        alert_provider: str = "log",
+        alert_scope: str = "production",
+        heartbeat_schedule: str = "*/5 * * * *",
+        heartbeat_start_timeout_seconds: float = 5.0,
+        alert_phase_timeout_seconds: float = 20.0,
     ) -> None:
         """Wire the fake store and recording collaborators into a service."""
         self.store = store
@@ -121,6 +134,9 @@ class ServiceHarness:
             RecordingCostRecorder() if cost_recorder is None else cost_recorder
         )
         self.alert_port = RecordingAlertPort() if alert_port is None else alert_port
+        self.heartbeat_port = (
+            RecordingHeartbeatPort() if heartbeat_port is None else heartbeat_port
+        )
         self.metrics = RecordingMetrics() if metrics is None else metrics
         self.service = RunRecoveryService(
             liveness=self.liveness,
@@ -132,11 +148,17 @@ class ServiceHarness:
             metrics=self.metrics,
             cost_recorder_factory=lambda _uow: self.cost_recorder,
             alert_port=self.alert_port,
+            heartbeat_port=self.heartbeat_port,
             mode=mode,
             max_reclaim=max_reclaim,
             page_size=page_size,
             page_ceiling=page_ceiling,
             owner=owner,
+            alert_provider=alert_provider,
+            alert_scope=alert_scope,
+            heartbeat_schedule=heartbeat_schedule,
+            heartbeat_start_timeout_seconds=heartbeat_start_timeout_seconds,
+            alert_phase_timeout_seconds=alert_phase_timeout_seconds,
         )
 
 
@@ -177,16 +199,73 @@ class ScriptedLiveness:
 
 @dc.dataclass(slots=True)
 class RecordingAlertPort:
-    """Alert port capturing published reports and optionally raising."""
+    """Alert port capturing published snapshots and optionally failing."""
 
-    published: list[object] = dc.field(default_factory=list)
+    published: list[FindingSnapshot] = dc.field(default_factory=list)
     error: Exception | None = None
-    on_publish: cabc.Callable[[object], None] | None = None
+    receipt: DeliveryReceipt | None = None
+    on_publish: cabc.Callable[[FindingSnapshot], None] | None = None
+    provider: str = "log"
+    delay_seconds: float = 0.0
 
-    async def publish(self, report: object) -> None:
-        """Capture one report, run the observer hook, and optionally raise."""
-        self.published.append(report)
+    async def publish(self, snapshot: FindingSnapshot) -> DeliveryReceipt:
+        """Capture one snapshot, run the observer hook, and return a receipt."""
+        if self.delay_seconds > 0:
+            await asyncio.sleep(self.delay_seconds)
+        self.published.append(snapshot)
         if self.on_publish is not None:
-            self.on_publish(report)
+            self.on_publish(snapshot)
         if self.error is not None:
             raise self.error
+        if self.receipt is not None:
+            return self.receipt
+        return DeliveryReceipt(provider=self.provider, delivered=True)
+
+
+@dc.dataclass(slots=True)
+class RecordingHeartbeatPort:
+    """Heartbeat port recording check-ins and optionally failing."""
+
+    begins: list[HeartbeatCheck] = dc.field(default_factory=list)
+    finishes: list[tuple[HeartbeatToken, bool]] = dc.field(default_factory=list)
+    begin_error: Exception | None = None
+    finish_error: Exception | None = None
+    begin_receipt: DeliveryReceipt | None = None
+    finish_receipt: DeliveryReceipt | None = None
+    provider: str = "log"
+    delay_seconds: float = 0.0
+
+    async def begin(self, check: HeartbeatCheck) -> HeartbeatToken:
+        """Record the start check-in and return a token or raise."""
+        if self.delay_seconds > 0:
+            await asyncio.sleep(self.delay_seconds)
+        self.begins.append(check)
+        if self.begin_error is not None:
+            raise self.begin_error
+        receipt = (
+            self.begin_receipt
+            if self.begin_receipt is not None
+            else DeliveryReceipt(provider=self.provider, delivered=True)
+        )
+        return HeartbeatToken(
+            name=check.name,
+            scope=check.scope,
+            check_in_id=uuid.uuid7(),
+            begin_receipt=receipt,
+        )
+
+    async def finish(
+        self,
+        token: HeartbeatToken,
+        *,
+        succeeded: bool,
+    ) -> DeliveryReceipt:
+        """Record the finish check-in and return a receipt or raise."""
+        if self.delay_seconds > 0:
+            await asyncio.sleep(self.delay_seconds)
+        self.finishes.append((token, succeeded))
+        if self.finish_error is not None:
+            raise self.finish_error
+        if self.finish_receipt is not None:
+            return self.finish_receipt
+        return DeliveryReceipt(provider=self.provider, delivered=True)

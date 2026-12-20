@@ -17,6 +17,50 @@ if typ.TYPE_CHECKING:
     import types
 
 
+class _LeveledLogger(typ.Protocol):
+    """Minimal femtologging logger interface for level snapshot and restore."""
+
+    @property
+    def level(self) -> str:
+        """Current minimum level name of the logger."""
+
+    def set_level(self, level: str) -> None:
+        """Set the logger's minimum level name."""
+
+
+@contextlib.contextmanager
+def preserve_logging_levels() -> cabc.Generator[None]:
+    """Restore femtologging levels changed by an in-process command call.
+
+    The maintenance composition root configures process-wide logging. Tests
+    that invoke it in-process must restore the prior levels so later capture
+    and warning assertions are not filtered by an earlier test's setting.
+    """
+    import femtologging
+
+    from episodic._logging_types import _named_loggers
+
+    root_logger = femtologging.get_logger("root")
+    seen: set[int] = set()
+    saved: list[tuple[object, str]] = []
+    for logger in [*_named_loggers.loggers, root_logger]:
+        if id(logger) in seen:
+            continue
+        seen.add(id(logger))
+        saved.append((logger, typ.cast("_LeveledLogger", logger).level))
+    previous_registry_level = _named_loggers.level
+    try:
+        yield
+    finally:
+        _named_loggers.level = previous_registry_level
+        for logger, level in saved:
+            typ.cast("_LeveledLogger", logger).set_level(level)
+        fallback_level = previous_registry_level or "INFO"
+        for logger in _named_loggers.loggers:
+            if id(logger) not in seen:
+                typ.cast("_LeveledLogger", logger).set_level(fallback_level)
+
+
 class RecordCollector:
     """Collect formatted messages from one femtologging logger."""
 
@@ -130,5 +174,6 @@ __all__ = [
     "RecordCollector",
     "collect_log_records",
     "collect_module_log_records",
+    "preserve_logging_levels",
     "wait_for_message",
 ]

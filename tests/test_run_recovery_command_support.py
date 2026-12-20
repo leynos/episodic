@@ -1,6 +1,7 @@
 """Subprocess support for the recovery command's real-PostgreSQL stop test."""
 
 import asyncio
+import datetime as dt
 import json
 import os
 import pathlib
@@ -11,8 +12,22 @@ import typing as typ
 import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 
+from episodic.canonical.storage import SqlAlchemyUnitOfWork
+from tests.canonical_storage._generation_run_lease_support import (
+    claim_run,
+    create_runs,
+)
+from tests.canonical_storage._generation_run_support import (
+    GenerationRunFixture,
+    make_generation_run,
+)
+
 if typ.TYPE_CHECKING:
+    import uuid
+
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from episodic.canonical.domain import GenerationRunStatus
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 _LOCK_POLL_LIMIT = 300
@@ -90,3 +105,40 @@ async def terminate_during_held_batch(
     assert len(lines) == 1, len(lines)
     report = typ.cast("dict[str, object]", json.loads(lines[0]))
     return process.returncode, report, stderr
+
+
+async def seed_pending_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    created_at: dt.datetime,
+) -> uuid.UUID:
+    """Commit one pending run and return its id."""
+    run = make_generation_run(GenerationRunFixture(created_at=created_at))
+    await create_runs(session_factory, [run])
+    return run.id
+
+
+async def seed_abandoned_run(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> uuid.UUID:
+    """Commit one claimed run whose lease already lapsed."""
+    run = make_generation_run()
+    await create_runs(session_factory, [run])
+    await claim_run(
+        session_factory,
+        run.id,
+        lease_expires_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1),
+    )
+    return run.id
+
+
+async def load_run_state(
+    session_factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> tuple[GenerationRunStatus, str | None, list[str]]:
+    """Read the run status, category, and event kinds."""
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        run = await uow.generation_runs.get_run(run_id)
+        events = await uow.generation_runs.list_events(run_id)
+    assert run is not None, run
+    return run.status, run.error_category, [event.kind for event in events]
