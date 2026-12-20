@@ -179,7 +179,13 @@ def speech_render_key(submission: SpeechSubmission) -> str:
 
 
 def speech_artefact_object_key(submission: SpeechSubmission) -> str:
-    """Return the unique object key for a submission's stored audio.
+    """Return the object key owned by a submission's logical call and attempt.
+
+    The key is unique per logical call and attempt, and the caller is
+    responsible for not overwriting an object already stored at that key. The
+    object-store port has no create-only write, so non-overwrite depends on
+    caller discipline until roadmap item ``3.5.1`` supplies one or an
+    equivalent guard.
 
     Parameters
     ----------

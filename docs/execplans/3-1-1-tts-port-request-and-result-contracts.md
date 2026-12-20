@@ -414,6 +414,12 @@ and must be cut or split, not that the limit should move.
   evidence when the body decodes and unknown billing when it does not; two
   regression tests cover both paths. The size breach remains for the
   maintainer's decision.
+- [x] (2026-12-20) Fifth assessment. CodeRabbit's fifth assessment on
+  `aa3f3a8e` found no additional correctness defects and asked for the
+  `speech_artefact_object_key` docstring to state that non-overwrite depends on
+  caller discipline until roadmap item `3.5.1` supplies a create-only write or
+  equivalent guard. The docstring is clarified; the recorded size breach
+  remains the only open acceptance item for the maintainer's decision.
 
 ## Surprises & discoveries
 
@@ -597,6 +603,12 @@ and must be cut or split, not that the limit should move.
   decoded provider evidence, or unknown billing when the body cannot be
   decoded; regression tests cover both paths. The size breach remains recorded
   for maintainer decision.
+- Observation: CodeRabbit's fifth assessment on `aa3f3a8e` found no additional
+  correctness defects and asked for a `speech_artefact_object_key` docstring
+  clarification about caller-disciplined non-overwrite until item `3.5.1`.
+  Evidence: issue comment `7877105605`. Impact: the docstring now states the
+  limitation; the size breach remains the only open acceptance item for the
+  maintainer's decision.
 
 ## Decision log
 
@@ -1005,8 +1017,8 @@ with generated Syrupy snapshots excluded from line counts but counted as files:
   `Tolerances`). The breach is mostly the module splits forced by the 400-line
   ceiling: the fake adapter, probe support, conformance cases, BDD steps,
   assertions, and wire payload are separate modules.
-- Code: about 11,039 net lines including tests, against a limit of 4,700; about
-  2,738 net lines under `episodic/`, against a limit of 1,800 (a breach of
+- Code: about 11,045 net lines including tests, against a limit of 4,700; about
+  2,744 net lines under `episodic/`, against a limit of 1,800 (a breach of
   about 1.5 times in the production package and 2.3 times including tests).
 - Configuration: 46 net lines against a limit of 60, within tolerance. The
   configuration changes are the Hecate prefix, the speech Skylos rules, the
@@ -1030,7 +1042,7 @@ One test-tooling finding was recorded: the wire snapshot and the behavioural
 step modules added 433 net test lines after EP-M2, pushing the code count above
 tolerance; the contract itself did not grow beyond the roadmap bullet. The full
 `make test` gate passed after the assessment repairs (`3502 passed, 11 skipped`
-in 569.06 seconds); focused speech suites pass 415 tests, and all lint,
+in 705.60 seconds); focused speech suites pass 415 tests, and all lint,
 typecheck, format, Markdown, spelling, and Mermaid gates passed.
 `docs/users-guide.md` needed no change because this item adds internal
 contracts only and changes no user-visible behaviour.
@@ -2648,6 +2660,12 @@ modules. No dependency is added or changed.
   provider evidence, or unknown billing when the body cannot be decoded, with
   regression tests for both paths. The recorded tolerance breach remains under
   `Outcomes & retrospective` for the maintainer's decision.
+- 2026-12-20 (fifth assessment): CodeRabbit's fifth assessment on `aa3f3a8e`
+  found no additional correctness defects and requested a docstring
+  clarification for `speech_artefact_object_key`; the docstring now records
+  caller-disciplined non-overwrite until roadmap item `3.5.1`. The recorded
+  tolerance breach remains the only open acceptance item for the maintainer's
+  decision.
 - 2026-12-19 (third assessment repair): CodeRabbit's third assessment on
   `8c7ae23d` reported JSON decoder recursion errors escaping without evidence
   and a wall-clock read in the probe. The probe now maps JSON decoding
