@@ -25,8 +25,9 @@ generation-run API, and for consumers of episode TEI.
 | Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
 | Optional           | Generation metrics | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
 | Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
-| Optional           | Logging / ingress  | Configure the new `API_CORRELATION_*` variables and an edge middleware when trusted ingress identifiers are required; log lines may gain a trailing `request_correlation_id=` field.                                 |
-| Optional           | Celery workers     | An `rpc://` result backend now fails startup unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`.                                                                                                           |
+| Optional            | Logging / ingress       | Configure the new `API_CORRELATION_*` variables and an edge middleware when trusted ingress identifiers are required; log lines may gain a trailing `request_correlation_id=` field.                                 |
+| Optional            | Celery workers          | An `rpc://` result backend now fails startup unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`.                                                                                                           |
+| Required if enabled | Generation-run recovery | Handle the new terminal error categories, keep `OPENAI_TIMEOUT_SECONDS` plus start headroom within the execution window, and configure the CronJob owner and alert route before enabling reclamation.                |
 
 *Table 1: Obligations when moving to 0.2.0.*
 
@@ -309,6 +310,56 @@ workflow or change the episode TEI. See
 [Generation runs and review checkpoints](users-guide.md#generation-runs-and-review-checkpoints)
 for the full behaviour.
 
+## Generation-run leases, deadlines, and recovery
+
+The 0.2.0 release bounds every claimed generation run with an execution
+deadline inside its lease and adds a maintenance command and optional CronJob
+to recover abandoned runs.
+
+The HTTP runtime derives each run's execution deadline from
+`GENERATION_RUN_LEASE_SECONDS` (default `900`) and
+`GENERATION_RUN_LEASE_MARGIN_SECONDS` (default `60`). The margin must be
+positive and smaller than the lease. Startup refuses when
+`OPENAI_TIMEOUT_SECONDS` exceeds the execution window (`lease - margin`), so a
+provider timeout cannot outlive the lease.
+
+Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
+`operator.abandoned` as terminal failure categories on a failed run. A failed
+run is final and keeps its idempotency key; start a new attempt with a new
+`Idempotency-Key`. `launcher.execution_timeout` records a run that reached its
+deadline or whose provider or evaluator attempt could not finish before it.
+`launcher.lease_expired` records a run failed by the recovery sweep after its
+worker disappeared and its lease expired. `operator.abandoned` records a
+pending run failed by an operator through `fail-pending`.
+
+The new `episodic-run-recovery` command has three subcommands:
+
+- `episodic-run-recovery sweep` with optional `--observe-only`,
+  `--batch-size 20`, and `--max-reclaim 20` observes every non-terminal run,
+  reclaims expired leases unless observe-only, and prints one JSON report line.
+- `episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]`
+  claims and fails one abandoned pending run that is at least the minimum age.
+- `episodic-run-recovery alert-test` sends one test finding and complete
+  heartbeat without using the database.
+
+A sweep exits `0` when it completes or refuses, `1` when it does not complete,
+`2` for invalid arguments or settings, and `3` when alert or heartbeat delivery
+fails. See
+[Recover abandoned generation runs](users-guide.md#recover-abandoned-generation-runs)
+for the command, report, and exit-code contract.
+
+The Helm chart renders the recovery `CronJob` only when
+`runRecovery.enabled=true`; it is disabled by default and, when enabled,
+observe-only until `runRecovery.observeOnly=false` is set. Any enabled CronJob
+requires a non-empty `runRecovery.operationalOwner`, which the chart renders as
+the `episodic.dev/operational-owner` annotation and passes as
+`GENERATION_RUN_RECOVERY_OWNER`. Turning off observe-only mode also requires an
+ISO `runRecovery.alertRouteVerifiedOn` date recording the owner's
+acknowledgement of a test alert; the chart renders it as the
+`episodic.dev/alert-route-verified-on` annotation. Configure the alert route,
+run `episodic-run-recovery alert-test`, and record the acknowledgement date
+following the rollout order in `charts/episodic/README.md`.
+
 ## Authorization logging and adapter failures
 
 Authorization denials now emit a `WARNING` record for each `401` and `403`
@@ -506,20 +557,29 @@ recorded in [ADR 035](adrs/adr-0035-request-correlation-propagation.md).
 
 ## Configuration summary
 
-| Setting                                          | Purpose                        | Default                 |
-| ------------------------------------------------ | ------------------------------ | ----------------------- |
-| `EPISODIC_API_URL`                               | Base URL the CLI calls         | `http://127.0.0.1:8000` |
-| `EPISODIC_API_TOKEN`                             | Bearer token for the API       | none                    |
-| `API_CORRELATION_HEADER_NAME`                    | Request-correlation header     | `X-Correlation-ID`      |
-| `API_CORRELATION_TRUSTED_SOURCES`                | Trusted ingress IPs/CIDRs      | empty                   |
-| `API_CORRELATION_VALIDATE_INCOMING`              | Require UUID from trusted peer | `true`                  |
-| `API_CORRELATION_ECHO_RESPONSE_HEADER`           | Echo identifier on responses   | `true`                  |
-| `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND` | Accept `rpc://` backend        | unset (false)           |
+| Setting                                          | Purpose                                                                | Default                 |
+| ------------------------------------------------ | ---------------------------------------------------------------------- | ----------------------- |
+| `EPISODIC_API_URL`                               | Base URL the CLI calls                                                 | `http://127.0.0.1:8000` |
+| `EPISODIC_API_TOKEN`                             | Bearer token for the API                                               | none                    |
+| `API_CORRELATION_HEADER_NAME`                    | Request-correlation header                                             | `X-Correlation-ID`      |
+| `API_CORRELATION_TRUSTED_SOURCES`                | Trusted ingress IPs/CIDRs                                              | empty                   |
+| `API_CORRELATION_VALIDATE_INCOMING`              | Require UUID from trusted peer                                         | `true`                  |
+| `API_CORRELATION_ECHO_RESPONSE_HEADER`           | Echo identifier on responses                                           | `true`                  |
+| `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND` | Accept `rpc://` backend                                                | unset (false)           |
+| `GENERATION_RUN_LEASE_SECONDS`                   | Execution lease length for claimed generation runs                     | `900`                   |
+| `GENERATION_RUN_LEASE_MARGIN_SECONDS`            | Margin between the execution deadline and lease expiry                 | `60`                    |
+| `GENERATION_RUN_RECOVERY_OWNER`                  | Operational owner in recovery reports; required for an enabled CronJob | none                    |
+| `GENERATION_RUN_RECOVERY_SCHEDULE`               | Recovery CronJob and heartbeat schedule                                | `*/5 * * * *`           |
+| `EPISODIC_ALERT_PROVIDER`                        | Recovery alert provider (`log` or `sentry`)                            | `log`                   |
+| `EPISODIC_ALERT_ENVIRONMENT`                     | Recovery alert and heartbeat scope                                     | `production`            |
+| `SENTRY_DSN`                                     | Sentry DSN, required when the provider is `sentry`                     | none                    |
 
-*Table 3: CLI, request-correlation, and worker configuration.*
+*Table 3: CLI, request-correlation, worker, server, and recovery configuration.*
 
 The API continues to read its existing database and authentication
-configuration. This release adds no new required server setting.
+configuration. The lease settings have defaults, so this release adds no new
+required server setting; enabling automatic reclamation requires the CronJob
+owner and alert-route acknowledgement described above.
 
 ## References
 

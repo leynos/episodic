@@ -6,6 +6,7 @@ Sentry adapter and combines their receipts under the configured provider name.
 """
 
 import dataclasses as dc
+import uuid
 
 import httpx
 
@@ -80,7 +81,11 @@ def build_alert_ports(
         msg = "Sentry alert provider requires a parsed SENTRY_DSN."
         raise RuntimeError(msg)
     client = httpx.AsyncClient()
-    sentry_adapter = SentryAlertAdapter(client=client, dsn=settings.sentry_dsn)
+    sentry_adapter = SentryAlertAdapter(
+        client=client,
+        dsn=settings.sentry_dsn,
+        check_in_id_factory=uuid.uuid7,
+    )
     return AlertPorts(
         alert_port=FanoutAlertAdapter(
             adapters=(log_alert, sentry_adapter),

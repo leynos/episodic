@@ -27,6 +27,7 @@ from episodic.generation.run_recovery import (
     OBSERVATION_PAGE_SIZE,
     RunRecoveryService,
 )
+from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
 from episodic.generation.run_recovery_report import (
     RecoveryMode,
     RecoveryReport,
@@ -219,16 +220,18 @@ class RecoveryScenarioContext:
         max_reclaim: int | None = None,
     ) -> RecoveryReport:
         """Run one recovery sweep and return its report."""
-        service = RunRecoveryService(
-            liveness=SqlAlchemyGenerationRunLivenessReader(self.session_factory),
-            uow_factory=lambda: SqlAlchemyUnitOfWork(self.session_factory),
-            clock=utc_now,
-            cost_recorder_factory=_cost_recorder_factory(),
+        service = RecoverySweepCoordinator(
+            service=RunRecoveryService(
+                liveness=SqlAlchemyGenerationRunLivenessReader(self.session_factory),
+                uow_factory=lambda: SqlAlchemyUnitOfWork(self.session_factory),
+                clock=utc_now,
+                cost_recorder_factory=_cost_recorder_factory(),
+                mode=mode,
+                page_size=self.page_size,
+                max_reclaim=(self.max_reclaim if max_reclaim is None else max_reclaim),
+            ),
             alert_port=self.alert_port,
             heartbeat_port=self.heartbeat_port,
-            mode=mode,
-            page_size=self.page_size,
-            max_reclaim=self.max_reclaim if max_reclaim is None else max_reclaim,
         )
         report = self.runner.run(service.sweep())
         self.report = report

@@ -16,6 +16,8 @@ from episodic.alerting.ports import (
 )
 from episodic.generation.run_recovery import RunRecoveryService
 from episodic.generation.run_recovery_alert_delivery import failed_receipt
+from episodic.generation.run_recovery_alerting import DeliveryTestRequest
+from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
 from episodic.generation.run_recovery_report import RecoveryOutcome
 from episodic.maintenance.run_recovery_execution import sweep_exit_code
 from tests.canonical_storage._generation_run_support import NOW
@@ -89,7 +91,7 @@ def _make_harness(
     alert_mode: str,
     heartbeat_mode: str,
 ) -> tuple[
-    RunRecoveryService,
+    RecoverySweepCoordinator,
     FakeGenerationRunStore,
     RecordingMetrics,
     RecordingAlertPort | _HangingAlert,
@@ -131,14 +133,16 @@ def _make_harness(
         case _:
             heartbeat = RecordingHeartbeatPort(provider="sentry")
     metrics = RecordingMetrics()
-    service = RunRecoveryService(
-        liveness=ScriptedLiveness(pages=[_one_page()]),
-        uow_factory=_uow_factory(store),
+    service = RecoverySweepCoordinator(
+        service=RunRecoveryService(
+            liveness=ScriptedLiveness(pages=[_one_page()]),
+            uow_factory=_uow_factory(store),
+            clock=lambda: NOW,
+            cost_recorder_factory=None,
+        ),
         alert_port=alert,
         heartbeat_port=heartbeat,
-        clock=lambda: NOW,
         metrics=metrics,
-        cost_recorder_factory=None,
         alert_provider="sentry",
         heartbeat_start_timeout_seconds=0.01,
         alert_phase_timeout_seconds=0.02,
@@ -215,17 +219,42 @@ async def test_default_log_adapters_deliver_findings_and_heartbeat() -> None:
     run = generation_run(RUN_A)
     store = FakeGenerationRunStore(eligible=[run], runs={RUN_A: run})
     metrics = RecordingMetrics()
-    service = RunRecoveryService(
-        liveness=ScriptedLiveness(pages=[_one_page()]),
-        uow_factory=_uow_factory(store),
+    service = RecoverySweepCoordinator(
+        service=RunRecoveryService(
+            liveness=ScriptedLiveness(pages=[_one_page()]),
+            uow_factory=_uow_factory(store),
+            clock=lambda: NOW,
+            cost_recorder_factory=None,
+        ),
         alert_port=RecordingAlertPort(),
         heartbeat_port=RecordingHeartbeatPort(),
-        clock=lambda: NOW,
         metrics=metrics,
-        cost_recorder_factory=None,
     )
     report = await service.sweep()
     assert report.alerting.provider == "log", report.alerting
     assert report.alerting.delivered is True, report.alerting
     assert report.alerting.heartbeat is True, report.alerting
     assert sweep_exit_code(report) == 0, sweep_exit_code(report)
+
+
+@pytest.mark.asyncio
+async def test_delivery_test_request_applies_timeout_overrides() -> None:
+    """Explicit timeout overrides bound both diagnostic delivery phases."""
+    request = DeliveryTestRequest(
+        alert_port=RecordingAlertPort(provider="sentry", delay_seconds=1.0),
+        heartbeat_port=_HangingCard(),
+        provider="sentry",
+        scope="production",
+        schedule="*/5 * * * *",
+        evaluated_at=NOW,
+        heartbeat_start_timeout_seconds=0.01,
+        alert_phase_timeout_seconds=0.02,
+    )
+    started = time.monotonic()
+    result = await asyncio.wait_for(request.run(), timeout=2.0)
+    elapsed = time.monotonic() - started
+    assert elapsed < _BUDGET_SECONDS, f"delivery test took {elapsed:.3f}s"
+    assert result.begin_receipt.failure == "timeout", result.begin_receipt
+    assert result.publish_receipt.failure == "timeout", result.publish_receipt
+    assert result.finish_receipt.failure == "not_started", result.finish_receipt
+    assert result.delivered is False, result

@@ -9,7 +9,6 @@ receipt, so alerting never changes what a sweep reclaims.
 
 import dataclasses as dc
 import datetime as dt  # ruff: ignore[typing-only-standard-library-import] - annotations are evaluated at runtime.
-import typing as typ
 
 from episodic.alerting.ports import (  # ruff: ignore[typing-only-first-party-import] - dataclass annotations are evaluated at runtime.
     DeliveryReceipt,
@@ -28,6 +27,7 @@ from episodic.generation.run_recovery_alert_delivery import (
     failed_receipt,
     log_begin_failure,
     log_phase_failures,
+    validate_alert_delivery,
 )
 from episodic.generation.run_recovery_findings import (
     build_delivery_test_snapshot,
@@ -84,18 +84,13 @@ class RecoveryAlerting:
 
     def __post_init__(self) -> None:
         """Reject empty identities and non-positive delivery budgets."""
-        if "" in {self.provider, self.scope, self.schedule}:
-            msg = "alert provider, scope, and schedule must not be empty."
-            raise ValueError(msg)
-        if (
-            min(
+        validate_alert_delivery(
+            (self.provider, self.scope, self.schedule),
+            (
                 self.heartbeat_start_timeout_seconds,
                 self.alert_phase_timeout_seconds,
-            )
-            <= 0
-        ):
-            msg = "alert delivery timeouts must be positive."
-            raise ValueError(msg)
+            ),
+        )
 
     async def start(self) -> None:
         """Send the start check-in within the start budget, isolating failures."""
@@ -217,23 +212,11 @@ class AlertTestResult:
         }
 
 
-class _DeliveryTestFields(typ.TypedDict, total=False):
-    """Inputs accepted by :func:`run_delivery_test`."""
+@dc.dataclass(frozen=True, slots=True)
+class DeliveryTestRequest:
+    """Inputs and execution for one complete ``alert-test`` delivery.
 
-    alert_port: typ.Required[OperationalAlertPort]
-    heartbeat_port: typ.Required[HeartbeatPort]
-    provider: typ.Required[str]
-    scope: typ.Required[str]
-    schedule: typ.Required[str]
-    evaluated_at: typ.Required[dt.datetime]
-
-
-async def run_delivery_test(
-    **fields: typ.Unpack[_DeliveryTestFields],
-) -> AlertTestResult:
-    """Send the complete alert-test heartbeat and one test occurrence.
-
-    Parameters
+    Attributes
     ----------
     alert_port : OperationalAlertPort
         Port that publishes the test finding.
@@ -247,54 +230,90 @@ async def run_delivery_test(
         Expected schedule sent with the heartbeat start.
     evaluated_at : dt.datetime
         Instant used for the test finding.
-
-    Returns
-    -------
-    AlertTestResult
-        Receipts for both heartbeat check-ins and the test finding.
+    heartbeat_start_timeout_seconds : float | None
+        Override for the heartbeat start budget; ``None`` uses the default.
+    alert_phase_timeout_seconds : float | None
+        Override for the shared publish and finish budget; ``None`` uses the
+        default.
     """
-    alert_port = fields["alert_port"]
-    heartbeat_port = fields["heartbeat_port"]
-    scope = fields["scope"]
-    schedule = fields["schedule"]
-    evaluated_at = fields["evaluated_at"]
-    check = build_heartbeat_check(
-        scope=scope,
-        schedule=schedule,
-        monitor_name=HEARTBEAT_TEST_MONITOR_NAME,
-    )
-    start = await bounded_begin(
-        heartbeat_port,
-        check,
-        provider=fields["provider"],
-        timeout_seconds=HEARTBEAT_START_TIMEOUT_SECONDS,
-    )
-    snapshot = build_delivery_test_snapshot(
-        scope=scope,
-        evaluated_at=evaluated_at,
-    )
-    phase = await deliver_phase(
-        ports=PhasePorts(
-            alert_port=alert_port,
-            heartbeat_port=heartbeat_port,
-            provider=fields["provider"],
-            timeout_seconds=ALERT_PHASE_TIMEOUT_SECONDS,
-        ),
-        snapshot=snapshot,
-        token=start.token,
-        succeeded=True,
-    )
-    finish_receipt = phase.finish
-    if finish_receipt is None:
-        finish_receipt = failed_receipt(fields["provider"], "not_started")
-    log_begin_failure(start.receipt)
-    log_phase_failures(phase, findings_phase="test")
-    return AlertTestResult(
-        provider=fields["provider"],
-        begin_receipt=start.receipt,
-        finish_receipt=finish_receipt,
-        publish_receipt=phase.publish,
-    )
+
+    alert_port: OperationalAlertPort
+    heartbeat_port: HeartbeatPort
+    provider: str
+    scope: str
+    schedule: str
+    evaluated_at: dt.datetime
+    heartbeat_start_timeout_seconds: float | None = None
+    alert_phase_timeout_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        """Reject non-positive delivery timeout overrides."""
+        for name, value in (
+            (
+                "heartbeat_start_timeout_seconds",
+                self.heartbeat_start_timeout_seconds,
+            ),
+            ("alert_phase_timeout_seconds", self.alert_phase_timeout_seconds),
+        ):
+            if value is not None and value <= 0:
+                msg = f"{name} must be positive."
+                raise ValueError(msg)
+
+    async def run(self) -> AlertTestResult:
+        """Send the complete alert-test heartbeat and one test occurrence.
+
+        Returns
+        -------
+        AlertTestResult
+            Receipts for both heartbeat check-ins and the test finding.
+        """
+        start_timeout = (
+            HEARTBEAT_START_TIMEOUT_SECONDS
+            if self.heartbeat_start_timeout_seconds is None
+            else self.heartbeat_start_timeout_seconds
+        )
+        phase_timeout = (
+            ALERT_PHASE_TIMEOUT_SECONDS
+            if self.alert_phase_timeout_seconds is None
+            else self.alert_phase_timeout_seconds
+        )
+        check = build_heartbeat_check(
+            scope=self.scope,
+            schedule=self.schedule,
+            monitor_name=HEARTBEAT_TEST_MONITOR_NAME,
+        )
+        start = await bounded_begin(
+            self.heartbeat_port,
+            check,
+            provider=self.provider,
+            timeout_seconds=start_timeout,
+        )
+        snapshot = build_delivery_test_snapshot(
+            scope=self.scope,
+            evaluated_at=self.evaluated_at,
+        )
+        phase = await deliver_phase(
+            ports=PhasePorts(
+                alert_port=self.alert_port,
+                heartbeat_port=self.heartbeat_port,
+                provider=self.provider,
+                timeout_seconds=phase_timeout,
+            ),
+            snapshot=snapshot,
+            token=start.token,
+            succeeded=True,
+        )
+        finish_receipt = phase.finish
+        if finish_receipt is None:
+            finish_receipt = failed_receipt(self.provider, "not_started")
+        log_begin_failure(start.receipt)
+        log_phase_failures(phase, findings_phase="test")
+        return AlertTestResult(
+            provider=self.provider,
+            begin_receipt=start.receipt,
+            finish_receipt=finish_receipt,
+            publish_receipt=phase.publish,
+        )
 
 
 __all__ = [
@@ -302,6 +321,6 @@ __all__ = [
     "DEFAULT_ALERT_SCOPE",
     "DEFAULT_RECOVERY_SCHEDULE",
     "AlertTestResult",
+    "DeliveryTestRequest",
     "RecoveryAlerting",
-    "run_delivery_test",
 ]

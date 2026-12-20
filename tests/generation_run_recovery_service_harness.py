@@ -15,6 +15,7 @@ from episodic.canonical.domain import GenerationEvent
 from episodic.canonical.generation_run_liveness_ports import RunObservationPage
 from episodic.canonical.generation_run_ports import event_seq
 from episodic.generation.run_recovery import RunRecoveryService
+from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
 from episodic.generation.run_recovery_report import RecoveryMode
 from tests.canonical_storage._generation_run_support import NOW
 from tests.generation_run_recovery_service_support import (
@@ -147,22 +148,25 @@ class ServiceHarness:
         )
         metrics = options.get("metrics")
         self.metrics = RecordingMetrics() if metrics is None else metrics
-        self.service = RunRecoveryService(
+        engine = RunRecoveryService(
             liveness=self.liveness,
             uow_factory=typ.cast(
                 "cabc.Callable[[], CanonicalUnitOfWork]",
                 lambda: FakeUnitOfWork(store),
             ),
             clock=lambda: NOW,
-            metrics=self.metrics,
             cost_recorder_factory=lambda _uow: self.cost_recorder,
-            alert_port=self.alert_port,
-            heartbeat_port=self.heartbeat_port,
             mode=options.get("mode", RecoveryMode.RECLAIM),
             max_reclaim=options.get("max_reclaim", 20),
             page_size=options.get("page_size", 500),
             page_ceiling=options.get("page_ceiling", 200),
             owner=options.get("owner"),
+        )
+        self.service = RecoverySweepCoordinator(
+            service=engine,
+            alert_port=self.alert_port,
+            heartbeat_port=self.heartbeat_port,
+            metrics=self.metrics,
             alert_provider=options.get("alert_provider", "log"),
             alert_scope=options.get("alert_scope", "production"),
             heartbeat_schedule=options.get("heartbeat_schedule", "*/5 * * * *"),

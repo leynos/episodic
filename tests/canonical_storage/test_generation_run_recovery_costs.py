@@ -22,6 +22,7 @@ from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.cost.recorder import CostRecorder
 from episodic.cost.storage import CostLedgerEntryRecord, RunPricingPinRecord
 from episodic.generation.run_recovery import RunRecoveryService
+from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
 from tests.canonical_storage._generation_run_lease_support import (
     claim_run,
     create_runs,
@@ -75,16 +76,18 @@ def _cost_recorder_factory(
 
 def _service(
     session_factory: async_sessionmaker[AsyncSession],
-) -> RunRecoveryService:
-    """Build a real-service sweep against the migrated test database."""
+) -> RecoverySweepCoordinator:
+    """Build a real sweep coordinator against the migrated test database."""
     catalogue = FilePricingCatalogue(_PRICING_DIRECTORY)
-    return RunRecoveryService(
-        liveness=SqlAlchemyGenerationRunLivenessReader(session_factory),
-        uow_factory=lambda: SqlAlchemyUnitOfWork(session_factory),
+    return RecoverySweepCoordinator(
+        service=RunRecoveryService(
+            liveness=SqlAlchemyGenerationRunLivenessReader(session_factory),
+            uow_factory=lambda: SqlAlchemyUnitOfWork(session_factory),
+            clock=lambda: NOW,
+            cost_recorder_factory=_cost_recorder_factory(catalogue),
+        ),
         alert_port=StructuredLogAlertAdapter(),
         heartbeat_port=StructuredLogHeartbeatAdapter(),
-        clock=lambda: NOW,
-        cost_recorder_factory=_cost_recorder_factory(catalogue),
     )
 
 
@@ -269,7 +272,7 @@ async def test_cost_and_terminal_status_share_one_transaction(
         events=(("draft.generated", _DRAFT_PAYLOAD),),
     )
     service = _service(session_factory)
-    service.cost_recorder_factory = lambda _uow: typ.cast(
+    service.service.cost_recorder_factory = lambda _uow: typ.cast(
         "typ.Any",
         _FailingCostRecorder(),
     )

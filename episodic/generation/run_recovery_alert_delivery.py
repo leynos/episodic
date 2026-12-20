@@ -72,6 +72,32 @@ class PhaseReceipts:
     finish: DeliveryReceipt | None
 
 
+def validate_alert_delivery(
+    labels: tuple[str, ...],
+    timeouts: tuple[float, ...],
+) -> None:
+    """Reject empty alert identities and non-positive delivery budgets.
+
+    Parameters
+    ----------
+    labels : tuple[str, ...]
+        Provider, scope, and schedule values that must be non-empty.
+    timeouts : tuple[float, ...]
+        Delivery timeout budgets that must be positive.
+
+    Raises
+    ------
+    ValueError
+        If any label is empty or any timeout is not positive.
+    """
+    if "" in labels:
+        msg = "alert provider, scope, and schedule must not be empty."
+        raise ValueError(msg)
+    if min(timeouts) <= 0:
+        msg = "alert delivery timeouts must be positive."
+        raise ValueError(msg)
+
+
 def build_heartbeat_check(
     *,
     scope: str,
@@ -243,4 +269,5 @@ __all__ = [
     "log_begin_failure",
     "log_delivery_failure",
     "log_phase_failures",
+    "validate_alert_delivery",
 ]

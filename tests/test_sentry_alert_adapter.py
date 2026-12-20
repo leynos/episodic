@@ -153,6 +153,22 @@ async def test_check_in_payload_matches_snapshot(snapshot: SnapshotAssertion) ->
 
 
 @pytest.mark.asyncio
+async def test_begin_uses_injected_check_in_id_factory() -> None:
+    """The start check-in uses the identifier supplied by the injected factory."""
+    check_in_id = uuid.UUID("0193b0a0-0000-7000-8000-000000000001")
+    requests: list[httpx.Request] = []
+    adapter = SentryAlertAdapter(
+        client=httpx.AsyncClient(transport=_capture_transport(requests)),
+        dsn=SentryDsn.parse(DSN),
+        check_in_id_factory=lambda: check_in_id,
+    )
+    token = await adapter.begin(_heartbeat_check())
+    assert token.check_in_id == check_in_id, token.check_in_id
+    assert len(requests) == 1, len(requests)
+    assert requests[0].url.params["check_in_id"] == str(check_in_id), requests[0].url
+
+
+@pytest.mark.asyncio
 async def test_request_bodies_match_closed_allow_list() -> None:
     """Captured payloads contain no UUID, owner, database URL, or exception."""
     report = _sample_report(SAMPLE_RUN_ID)
