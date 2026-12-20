@@ -1,0 +1,30 @@
+# serializer version: 1
+# name: test_cronjob_mounts_only_the_configured_pricing_volume
+  dict({
+    'volumeMounts': list([
+      dict({
+        'mountPath': '/srv/pricing',
+        'name': 'pricing',
+        'readOnly': True,
+      }),
+      dict({
+        'mountPath': '/srv',
+        'name': 'parent',
+        'readOnly': True,
+      }),
+    ]),
+    'volumes': list([
+      dict({
+        'configMap': dict({
+          'name': 'episodic-pricing',
+        }),
+        'name': 'pricing',
+      }),
+      dict({
+        'emptyDir': dict({
+        }),
+        'name': 'parent',
+      }),
+    ]),
+  })
+# ---

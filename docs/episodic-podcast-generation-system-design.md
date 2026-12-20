@@ -913,8 +913,8 @@ it maps the flag to `response_format={"type": "json_object"}` for chat
 completions and `text.format={"type": "json_object"}` for the Responses API.
 `episodic.api.runtime_config` reads the `OPENAI_*` settings and
 `episodic.api.runtime` builds the adapter configuration; the adapter applies
-reasoning effort, service tier, token-limit parameter, and HTTP timeout to
-provider requests.
+reasoning effort, service tier, token-limit parameter, and the total attempt
+timeout to provider requests.
 
 In the current worker scaffold, representative Celery tasks use injected
 callable seams instead of importing concrete adapters directly. Future task

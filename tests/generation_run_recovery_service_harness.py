@@ -194,6 +194,7 @@ class ScriptedLiveness:
     pages: list[RunObservationPage]
     page_sizes: list[int] = dc.field(default_factory=list)
     closed: bool = False
+    error: Exception | None = None
 
     def observe_non_terminal_runs(
         self,
@@ -206,6 +207,8 @@ class ScriptedLiveness:
         async def pages() -> cabc.AsyncIterator[RunObservationPage]:  # ruff: ignore[unused-async] - async generator protocol.
             """Yield each scripted page and mark the iterator closed on exit."""
             try:
+                if self.error is not None:
+                    raise self.error
                 for item in self.pages:
                     yield item
             finally:

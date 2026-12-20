@@ -327,14 +327,9 @@ class OpenAICompatibleLLMAdapter(LLMPort):
             attributes={"operation": operation_value},
         ) as span:
             try:
-                response = await self._client.post(
-                    f"{self._base_url}{path}",
-                    json=payload,
-                    headers={
-                        "authorization": f"Bearer {self._api_key}",
-                        "content-type": "application/json",
-                    },
-                    timeout=self._timeout_seconds,
+                response = await self._post_with_total_timeout(
+                    path=path,
+                    payload=payload,
                 )
                 _check_http_status(response)
                 decoded_response = _decode_json_response(response)
@@ -364,3 +359,28 @@ class OpenAICompatibleLLMAdapter(LLMPort):
                     (self._clock.monotonic_seconds() - started) * 1000.0,
                     labels={"operation": operation_value, "outcome": outcome},
                 )
+
+    async def _post_with_total_timeout(
+        self,
+        *,
+        path: str,
+        payload: dict[str, object],
+    ) -> httpx.Response:
+        """POST one attempt under a total deadline, not only per-phase timeouts."""
+        timeout_scope = asyncio.timeout(self._timeout_seconds)
+        try:
+            async with timeout_scope:
+                return await self._client.post(
+                    f"{self._base_url}{path}",
+                    json=payload,
+                    headers={
+                        "authorization": f"Bearer {self._api_key}",
+                        "content-type": "application/json",
+                    },
+                    timeout=self._timeout_seconds,
+                )
+        except TimeoutError as error:
+            if not timeout_scope.expired():
+                raise
+            msg = "Provider request exceeded its total attempt timeout."
+            raise httpx.ReadTimeout(msg) from error

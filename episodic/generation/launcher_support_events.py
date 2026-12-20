@@ -138,7 +138,7 @@ def draft_generated_payload(
     JsonMapping
         The draft-generated event payload.
     """
-    return {
+    payload: dict[str, object] = {
         "model": result.model,
         "provider_name": provider_name,
         "provider_operation": provider_operation,
@@ -150,6 +150,26 @@ def draft_generated_payload(
             "output_tokens": result.usage.output_tokens,
             "total_tokens": result.usage.total_tokens,
         },
+    }
+    provider_usage = _provider_call_usage_payload(result)
+    if provider_usage is not None:
+        payload["provider_call_usage"] = provider_usage
+    return payload
+
+
+def _provider_call_usage_payload(
+    result: DraftScriptResult,
+) -> dict[str, object] | None:
+    """Serialize the pricing usage details needed to re-cost a draft."""
+    usage = result.provider_call_usage
+    if usage is None:
+        return None
+    return {
+        "usage_metrics": dict(usage.usage_metrics),
+        "usage_source": usage.usage_source.value,
+        "usage_complete": usage.usage_complete,
+        "started_at": usage.started_at,
+        "latency_ms": usage.latency_ms,
     }
 
 

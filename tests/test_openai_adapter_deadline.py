@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses as dc
+import json
 import typing as typ
 import uuid
 
@@ -32,6 +33,9 @@ from episodic.orchestration.content_generation import (
     LangGraphContentGenerationGraph,
 )
 from tests._content_graph_fakes import SUBJECT, RecordingSteps
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 _BASE_URL = "https://example.test/v1"
 _SUCCESS_PAYLOAD: dict[str, object] = {
@@ -234,6 +238,63 @@ async def test_retry_that_does_not_fit_is_refused_and_chained() -> None:
     assert requests == 1, requests
     assert isinstance(result, LLMDeadlineExceededError), result
     assert isinstance(result.__cause__, LLMTransientProviderError), result.__cause__
+
+
+@pytest.mark.asyncio
+async def test_slow_stream_is_bounded_by_total_attempt_timeout() -> None:
+    """A chunked response cannot outlive the total per-attempt timeout."""
+    body = json.dumps(_SUCCESS_PAYLOAD).encode("utf-8")
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        """Return a response that streams slowly but within phase timeouts."""
+        requests.append(request)
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            stream=_SlowStream(body, chunks=10, delay=0.02),
+        )
+
+    clock = _FakeClock()
+    request = LLMRequest(
+        model="gpt-4o-mini",
+        prompt="Draft the episode opener.",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handle),
+        base_url=_BASE_URL,
+    ) as client:
+        adapter = _build_adapter(
+            client,
+            clock=clock,
+            timeout_seconds=0.05,
+            max_attempts=1,
+        )
+        with pytest.raises(LLMTransientProviderError):
+            await adapter.generate(request)
+
+    assert len(requests) == 1, requests
+
+
+class _SlowStream(httpx.AsyncByteStream):
+    """Async byte stream that sends chunks below the per-phase timeout."""
+
+    def __init__(self, body: bytes, *, chunks: int, delay: float) -> None:
+        """Split the body into chunks and record the inter-chunk delay."""
+        size = max(1, len(body) // chunks)
+        self._chunks = tuple(
+            body[index : index + size] for index in range(0, len(body), size)
+        )
+        self._delay = delay
+
+    async def __aiter__(self) -> cabc.AsyncIterator[bytes]:
+        """Yield chunks slowly enough to exceed a total attempt budget."""
+        for chunk in self._chunks:
+            await asyncio.sleep(self._delay)
+            yield chunk
+
+    async def aclose(self) -> None:
+        """Release no resources."""
 
 
 @pytest.mark.asyncio

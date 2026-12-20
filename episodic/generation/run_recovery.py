@@ -141,7 +141,8 @@ class RunRecoveryService:
 
         The sweep's own operation timeout produces an ``interrupted`` outcome
         on ``state``; any timeout raised outside that scope propagates to the
-        caller.
+        caller. Ordinary observation errors become an ``error`` outcome so the
+        coordinator can still report and alert them.
 
         Raises
         ------
@@ -159,6 +160,13 @@ class RunRecoveryService:
             state.outcome = RecoveryOutcome.INTERRUPTED
         except asyncio.CancelledError:
             state.outcome = RecoveryOutcome.INTERRUPTED
+        except Exception as error:  # ruff: ignore[blind-except] - observation failures become the error outcome.
+            log_event(
+                "error",
+                "generation_run_recovery.sweep_failed",
+                error_type=type(error).__name__,
+            )
+            state.outcome = RecoveryOutcome.ERROR
 
     async def _run_phases(
         self,
@@ -223,11 +231,18 @@ class RunRecoveryService:
         if len(state.reclaimable_ids) > self.max_reclaim:
             state.outcome = RecoveryOutcome.REFUSED
             return
+        if not state.reclaimable_ids:
+            return
+        candidates = tuple(state.reclaimable_ids)
         reclaimed_so_far = 0
         while reclaimed_so_far < self.max_reclaim:
             limit = min(self.batch_size, self.max_reclaim - reclaimed_so_far)
             try:
-                failed = await self._reclaim_batch(state, limit=limit)
+                failed = await self._reclaim_batch(
+                    state,
+                    limit=limit,
+                    run_ids=candidates,
+                )
             except asyncio.CancelledError, TimeoutError:
                 raise
             except Exception as error:  # ruff: ignore[blind-except] - reclamation failures become the error outcome.
@@ -249,6 +264,7 @@ class RunRecoveryService:
         state: SweepState,
         *,
         limit: int,
+        run_ids: tuple[uuid.UUID, ...],
     ) -> tuple[GenerationRun, ...]:
         """Fail one batch and record reclaimed draft costs in the same commit."""
         now = typ.cast("dt.datetime", state.database_now)
@@ -256,6 +272,7 @@ class RunRecoveryService:
             failed = await uow.generation_runs.fail_expired_leases(
                 now=now,
                 limit=limit,
+                run_ids=run_ids,
             )
             if not failed:
                 return ()

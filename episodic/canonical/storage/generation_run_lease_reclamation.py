@@ -72,6 +72,7 @@ def expired_lease_candidates(
     *,
     now: dt.datetime,
     limit: int,
+    run_ids: tuple[uuid.UUID, ...] | None = None,
 ) -> sa.Select[tuple[GenerationRunRecord]]:
     """Select runs whose execution lease expired at or before ``now``.
 
@@ -81,6 +82,9 @@ def expired_lease_candidates(
         Instant the lease must have expired at or before.
     limit : int
         Maximum number of runs to select.
+    run_ids : tuple[uuid.UUID, ...] | None
+        Optional allow-list restricting candidates to identifiers already
+        observed by the caller.
 
     Returns
     -------
@@ -115,15 +119,16 @@ def expired_lease_candidates(
         )
         .exists()
     )
+    statement = sa.select(GenerationRunRecord).where(
+        GenerationRunRecord.status == GenerationRunStatus.RUNNING,
+        GenerationRunRecord.lease_expires_at.is_not(None),
+        GenerationRunRecord.lease_expires_at <= now,
+        ~open_checkpoint,
+    )
+    if run_ids is not None:
+        statement = statement.where(GenerationRunRecord.id.in_(run_ids))
     return (
-        sa
-        .select(GenerationRunRecord)
-        .where(
-            GenerationRunRecord.status == GenerationRunStatus.RUNNING,
-            GenerationRunRecord.lease_expires_at.is_not(None),
-            GenerationRunRecord.lease_expires_at <= now,
-            ~open_checkpoint,
-        )
+        statement
         .order_by(
             GenerationRunRecord.lease_expires_at,
             GenerationRunRecord.id,
@@ -147,6 +152,7 @@ class GenerationRunLeaseReclamationMixin(_MixinBase):
         *,
         now: dt.datetime,
         limit: int = 100,
+        run_ids: tuple[uuid.UUID, ...] | None = None,
     ) -> tuple[GenerationRun, ...]:
         """Fail runs whose execution lease expired at or before ``now``.
 
@@ -164,6 +170,9 @@ class GenerationRunLeaseReclamationMixin(_MixinBase):
             locked candidate is skipped and the post-lock checkpoint recheck
             can remove selected candidates. Do not use the returned count alone
             as a completion signal.
+        run_ids : tuple[uuid.UUID, ...] | None
+            Optional allow-list restricting candidates to identifiers the
+            caller already observed as reclaimable.
 
         Returns
         -------
@@ -184,8 +193,10 @@ class GenerationRunLeaseReclamationMixin(_MixinBase):
         is held. Each reclaimed run is failed by `_fail_run`.
         """
         lease_reclamation_limit(limit)
+        if run_ids is not None and not run_ids:
+            return ()
         result = await self._session.execute(
-            expired_lease_candidates(now=now, limit=limit)
+            expired_lease_candidates(now=now, limit=limit, run_ids=run_ids)
         )
         candidates = await self._drop_checkpointed_candidates(list(result.scalars()))
         reclaimed = [await self._fail_run(record, now=now) for record in candidates]

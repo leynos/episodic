@@ -45,6 +45,7 @@ from tests.canonical_storage._generation_run_support import NOW, make_generation
 
 if typ.TYPE_CHECKING:
     import datetime as dt
+    import uuid
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -247,9 +248,10 @@ async def test_post_lock_recheck_spares_a_run_that_gained_a_checkpoint(
         *,
         now: dt.datetime,
         limit: int,
+        run_ids: tuple[uuid.UUID, ...] | None = None,
     ) -> sa.Select[tuple[GenerationRunRecord]]:
         """Return both runs as the pre-checkpoint snapshot would have."""
-        del now
+        del now, run_ids
         selection_calls.append(limit)
         return sa.select(GenerationRunRecord).where(
             GenerationRunRecord.id.in_((spared.id, reclaimed_control.id))

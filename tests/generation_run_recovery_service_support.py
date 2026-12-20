@@ -138,32 +138,41 @@ class FakeGenerationRunStore:
         if self.cancel_stage == stage:
             raise asyncio.CancelledError
 
-    def _should_fail(self) -> bool:
-        """Return whether the configured error fires on this call."""
+    def _raise_if_configured_failure(self) -> None:
+        """Raise the configured failure when this call should fail."""
         if self.fail_error is None:
-            return False
-        if self.fail_on_call is None:
-            return True
-        return len(self.calls) == self.fail_on_call
+            return
+        if self.fail_on_call is not None and len(self.calls) != self.fail_on_call:
+            return
+        raise self.fail_error
 
     async def fail_expired_leases(
         self,
         *,
         now: dt.datetime,
         limit: int = 100,
+        run_ids: tuple[uuid.UUID, ...] | None = None,
     ) -> tuple[GenerationRun, ...]:
         """Reclaim the next eligible runs in memory."""
         self.calls.append((now, limit))
         self._check_cancel("fail_expired_leases")
-        if self._should_fail():
-            error = typ.cast("Exception", self.fail_error)
-            raise error
-        selected = [run for run in self.eligible if run.id not in self.skip_ids][:limit]
+        self._raise_if_configured_failure()
+        candidates = self._eligible_candidates(run_ids)
+        selected = [run for run in candidates if run.id not in self.skip_ids][:limit]
         selected_ids = {run.id for run in selected}
         self.eligible = [run for run in self.eligible if run.id not in selected_ids]
         failed = tuple(self._failed_run(run, now=now) for run in selected)
         self.failed_batches.append([run.id for run in failed])
         return failed
+
+    def _eligible_candidates(
+        self,
+        run_ids: tuple[uuid.UUID, ...] | None,
+    ) -> list[GenerationRun]:
+        """Filter eligible runs by the optional observed allow-list."""
+        if run_ids is None:
+            return self.eligible
+        return [run for run in self.eligible if run.id in run_ids]
 
     @staticmethod
     def _failed_run(run: GenerationRun, *, now: dt.datetime) -> GenerationRun:

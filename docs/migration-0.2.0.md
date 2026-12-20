@@ -277,7 +277,13 @@ The HTTP runtime derives each run's execution deadline from
 `GENERATION_RUN_LEASE_MARGIN_SECONDS` (default `60`). The margin must be
 positive and smaller than the lease. Startup refuses when
 `OPENAI_TIMEOUT_SECONDS` exceeds the execution window (`lease - margin`), so a
-provider timeout cannot outlive the lease.
+provider timeout cannot outlive the lease. `OPENAI_TIMEOUT_SECONDS` bounds the
+total elapsed time of each provider attempt as well as HTTPX's per-operation
+timeouts, so a slowly progressing stream cannot exceed its attempt budget.
+Drafts persisted to the event log keep the provider call's detailed
+`provider_call_usage`, allowing the recovery sweep to price reclaimed drafts
+with the same cached and audio metrics as in-process paths; legacy events fall
+back to aggregate usage, and malformed usage is reported as unledgered.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed
@@ -312,8 +318,11 @@ the `episodic.dev/operational-owner` annotation and passes as
 `GENERATION_RUN_RECOVERY_OWNER`. Turning off observe-only mode also requires an
 ISO `runRecovery.alertRouteVerifiedOn` date recording the owner's
 acknowledgement of a test alert; the chart renders it as the
-`episodic.dev/alert-route-verified-on` annotation. Configure the alert route,
-run `episodic-run-recovery alert-test`, and record the acknowledgement date
+`episodic.dev/alert-route-verified-on` annotation. The CronJob copies only the
+chart `volumeMounts` covering `config.PRICING_SNAPSHOT_DIRECTORY` and the
+`volumes` they reference, so a volume-supplied pricing catalogue is readable by
+the sweep without mounting unrelated volumes. Configure the alert route, run
+`episodic-run-recovery alert-test`, and record the acknowledgement date
 following the rollout order in `charts/episodic/README.md`.
 
 ## Authorization logging and adapter failures

@@ -51,9 +51,13 @@ one successful and three failed Jobs. Its Pod reuses the Deployment image, pull
 secrets, service account, and security contexts. It mounts `DATABASE_URL` from
 the resolved Secret, and mounts `SENTRY_DSN` only when `alerting.provider` is
 `sentry`; rendering fails if a needed key is missing from `secretEnvFromKeys`.
-The CronJob and its Job and Pod templates use the recovery-only
-`app.kubernetes.io/name` label, never the API selector labels, so deleting Jobs
-by that label does not select the API Deployment.
+It also copies only the chart `volumeMounts` whose `mountPath` equals or is a
+parent of `config.PRICING_SNAPSHOT_DIRECTORY` (default
+`/app/config/pricing-snapshots`), with the `volumes` they reference, so a
+volume-supplied pricing catalogue is readable without mounting unrelated
+volumes such as `/tmp`. The CronJob and its Job and Pod templates use the
+recovery-only `app.kubernetes.io/name` label, never the API selector labels, so
+deleting Jobs by that label does not select the API Deployment.
 
 ### Rollout order
 
@@ -62,7 +66,10 @@ by that label does not select the API Deployment.
 2. Enable the CronJob in observe-only mode with an operational owner:
    `--set runRecovery.enabled=true --set runRecovery.operationalOwner="..."`.
    When using Sentry, also add `secretEnvFromKeys.SENTRY_DSN`,
-   `runRecovery.alerting.provider=sentry`, and the alert environment.
+   `runRecovery.alerting.provider=sentry`, and the alert environment. If the
+   pricing catalogue lives on a volume rather than in the image, declare its
+   `volumeMounts`/`volumes` entries covering
+   `config.PRICING_SNAPSHOT_DIRECTORY` before enabling the CronJob.
 3. Configure the alert provider's route to the named owner. Run
    `episodic-run-recovery alert-test` with the deployment's settings, and have
    the owner acknowledge the test alert.

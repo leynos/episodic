@@ -333,8 +333,9 @@ provider request:
 - `OPENAI_TOKEN_LIMIT_PARAM` selects the request field used to cap output
   tokens: `max_tokens` (the default) or `max_completion_tokens`, which
   reasoning models require instead. Any other value is rejected at boot.
-- `OPENAI_TIMEOUT_SECONDS` sets the provider HTTP timeout in seconds. It must
-  be a positive number and defaults to `30`.
+- `OPENAI_TIMEOUT_SECONDS` bounds the total elapsed time of each provider
+  attempt in seconds, while also setting HTTPX's per-operation timeouts. It
+  must be a positive number and defaults to `30`.
 
 #### Resumable orchestration
 
@@ -409,7 +410,11 @@ and records `launcher.execution_timeout`; with the default 900-second lease and
 the default five-minute sweep schedule, an abandoned run is therefore failed
 within one lease plus one sweep interval, normally within 20 minutes of its
 claim. The default chart ships with the CronJob disabled and, when enabled,
-observe-only; observe-only reports reclaimable runs without failing them.
+observe-only; observe-only reports reclaimable runs without failing them. When
+enabled, the chart's CronJob mounts only the `volumeMounts` that cover
+`config.PRICING_SNAPSHOT_DIRECTORY` (the same path or a parent directory) and
+the `volumes` they reference, so a volume-supplied pricing catalogue is
+readable without mounting unrelated volumes.
 
 Stuck detection is read-only. A run left `pending` for at least four hours is
 reported as `pending_unclaimed` and is never failed automatically, because it
@@ -435,7 +440,9 @@ The command has three subcommands:
   a completed or refused sweep whose alert or heartbeat was not delivered exits
   3. A sweep that observes more reclaimable runs than `--max-reclaim` refuses
   to reclaim any of them and leaves the decision to the operator; rerun by hand
-  with a higher limit only after confirming the cause.
+  with a higher limit only after confirming the cause. Ordinary observation
+  errors and reclamation errors both produce an `error` report, publish the
+  `sweep.failed` finding, and finish the heartbeat as failed.
 - `episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]`
   fails one abandoned pending run.
 - `episodic-run-recovery alert-test` sends a marked test finding and complete
@@ -452,7 +459,8 @@ The recovery command reads these environment settings:
   `CronJob` requires it.
 - `PRICING_SNAPSHOT_DIRECTORY` names an existing pricing-snapshot directory,
   defaults to `config/pricing-snapshots`, and is validated for `sweep` and
-  `fail-pending`; the sweep uses it to cost reclaimed drafts.
+  `fail-pending`; the sweep uses it to cost reclaimed drafts. The recovery
+  CronJob mounts matching chart volumes covering this path.
 - `EPISODIC_ALERT_PROVIDER` selects `log` (the default) or `sentry`.
 - `EPISODIC_ALERT_ENVIRONMENT` sets the finding and heartbeat scope and
   defaults to `production`.
@@ -466,12 +474,14 @@ The HTTP runtime derives the execution deadline from
 `GENERATION_RUN_LEASE_SECONDS` (default 900) and
 `GENERATION_RUN_LEASE_MARGIN_SECONDS` (default 60). The margin must be positive
 and smaller than the lease. `OPENAI_TIMEOUT_SECONDS` must not exceed the
-execution window (`lease - margin`), or startup fails. A provider may still
+execution window (`lease - margin`), or startup fails; it bounds each provider
+attempt in total, not just inactivity between chunks. A provider may still
 charge for a request that this system timed out or closed; because no usage
 response was received, that spend cannot appear in the cost ledger. A draft
-whose usage was received before failure is costed; a reclaimed draft whose
-`draft.generated` event predates provider metadata is counted in the report as
-`unledgered_drafts` rather than guessed.
+whose usage was received before failure is costed, and reclamation preserves
+the detailed provider usage recorded in the `draft.generated` event; a
+reclaimed draft whose event predates provider metadata is counted in the report
+as `unledgered_drafts` rather than guessed.
 
 #### Failure behaviour
 
@@ -844,10 +854,12 @@ application pod restart, re-upload the source documents and attach the fresh
 uploads before starting a generation run.
 
 The chart's `volumes` and `volumeMounts` values are passed through verbatim to
-the pod template and container spec, so any writable path needed under the
-chart's default `readOnlyRootFilesystem` (such as the source-intake object
-store root) must be declared there. `charts/episodic/values.local.yaml` sets
-both to mount the `emptyDir` described above at `/tmp`.
+the Deployment pod template and container spec, so any writable path needed
+under the chart's default `readOnlyRootFilesystem` (such as the source-intake
+object store root) must be declared there. The recovery CronJob copies only the
+mounts covering `config.PRICING_SNAPSHOT_DIRECTORY` and their referenced
+volumes. `charts/episodic/values.local.yaml` sets both to mount the `emptyDir`
+described above at `/tmp`.
 
 If a cluster with the configured name already exists, `local-k8s-up` reuses it
 only when its ingress port matches the requested port. `local-k8s-status` and

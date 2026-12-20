@@ -211,12 +211,19 @@ CronJob and is rendered as an annotation and passed as
 The CronJob runs in `Etc/UTC` with `concurrencyPolicy: Forbid`, a 120-second
 starting deadline, a 240-second active deadline, no retries, and bounded Job
 history. It mounts `DATABASE_URL` from the resolved Secret and, only when
-`runRecovery.alerting.provider=sentry`, `SENTRY_DSN`. In the `log` provider
-mode, findings remain in Loki/structured logs and no provider egress is needed.
-In `sentry` mode, the cluster network policy must allow HTTPS egress from the
-CronJob Pod to the Sentry ingest host named by the DSN; a blocked host turns
-every delivery into a failed receipt, so egress drift is alerted on as
-configuration drift rather than discovered through missed check-ins.
+`runRecovery.alerting.provider=sentry`, `SENTRY_DSN`. It also mounts only the
+chart `volumeMounts` whose `mountPath` equals or is a parent of
+`config.PRICING_SNAPSHOT_DIRECTORY` (default `/app/config/pricing-snapshots`),
+together with the `volumes` they reference, so a volume-supplied pricing
+catalogue is readable without exposing unrelated volumes to the sweep. In the
+`log` provider mode, findings remain in Loki/structured logs and no provider
+egress is needed. In `sentry` mode, the cluster network policy must allow HTTPS
+egress from the CronJob Pod to the Sentry ingest host named by the DSN; a
+blocked host turns every delivery into a failed receipt, so egress drift is
+alerted on as configuration drift rather than discovered through missed
+check-ins. An observation or reclamation error still produces an `error`
+report, publishes `sweep.failed`, and finishes the heartbeat with an error
+status.
 
 The alert provider and its route to a person are deployment concerns outside
 this repository: the owner configures alert rules, integrations, quotas, and

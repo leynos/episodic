@@ -219,24 +219,37 @@ def event_payload(
 
 def envelope_body(
     snapshot: FindingSnapshot,
-    active: tuple[OperationalFinding, ...],
+    finding: OperationalFinding,
 ) -> bytes:
-    """Serialize one Sentry envelope containing an item per active finding."""
-    events = [event_payload(finding, snapshot) for finding in active]
+    """Serialize one Sentry envelope containing a single event item.
+
+    Sentry permits at most one ``event`` item in an envelope, so callers must
+    send one envelope request for each active finding.
+
+    Returns
+    -------
+    bytes
+        UTF-8 JSON envelope with one event item.
+    """
+    event = event_payload(finding, snapshot)
     envelope_header: dict[str, object] = {
-        "event_id": typ.cast("str", events[0]["event_id"]),
+        "event_id": typ.cast("str", event["event_id"]),
         "sent_at": snapshot.evaluated_at.isoformat(),
     }
-    lines = [canonical_json_bytes(envelope_header)]
-    for event in events:
-        event_bytes = canonical_json_bytes(event)
-        item_header: dict[str, object] = {
-            "type": "event",
-            "length": len(event_bytes),
-            "content_type": "application/json",
-        }
-        lines.extend((canonical_json_bytes(item_header), event_bytes))
-    return b"\n".join(lines) + b"\n"
+    event_bytes = canonical_json_bytes(event)
+    item_header: dict[str, object] = {
+        "type": "event",
+        "length": len(event_bytes),
+        "content_type": "application/json",
+    }
+    return (
+        b"\n".join((
+            canonical_json_bytes(envelope_header),
+            canonical_json_bytes(item_header),
+            event_bytes,
+        ))
+        + b"\n"
+    )
 
 
 def active_findings(

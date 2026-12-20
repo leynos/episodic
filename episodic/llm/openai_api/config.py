@@ -27,7 +27,8 @@ class OpenAICompatibleLLMConfig:
         Exponential backoff multiplier, in seconds, used between retry
         attempts.
     timeout_seconds
-        Per-request HTTP timeout, in seconds.
+        Total timeout for one provider attempt, in seconds. It also bounds
+        HTTPX's per-operation timeout.
     chars_per_token
         Positive finite character-per-token divisor used for preflight prompt
         budget estimation. For example, ``4.0`` estimates one token per four
