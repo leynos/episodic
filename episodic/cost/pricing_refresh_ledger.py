@@ -35,16 +35,23 @@ if typ.TYPE_CHECKING:
     from episodic.cost.pricing_snapshot import PricingSnapshot, PricingSubject
     from episodic.cost.pricing_snapshot_ports import SnapshotEnsureOutcome
 
+    DuplicateKey = tuple[PricingSubject, str]
+
 _EARLIEST = dt.datetime.min.replace(tzinfo=dt.UTC)
 _REVISION_WINDOW = dt.timedelta(hours=24)
 
 
 @dc.dataclass(frozen=True, slots=True)
 class LoadedRevisions:
-    """Revisions loaded for one binding plus newly counted duplicates."""
+    """Revisions loaded for one binding plus unreported duplicate keys."""
 
     revisions: tuple[PricingSnapshot, ...]
-    duplicate_count: int = 0
+    duplicate_keys: tuple[DuplicateKey, ...] = ()
+
+    @property
+    def duplicate_count(self) -> int:
+        """Number of unreported duplicate keys."""
+        return len(self.duplicate_keys)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -81,11 +88,22 @@ class RevisionLedgerCache:
         self._revisions.setdefault(subject, {})
         async with self._lock:
             stored = await self._ledger.revisions(subject)
-        duplicate_count = self._merge_revisions(binding, stored)
+        self._merge_revisions(binding, stored)
+        ordered = self._ordered_revisions(subject)
         return LoadedRevisions(
-            revisions=self._ordered_revisions(subject),
-            duplicate_count=duplicate_count,
+            revisions=ordered,
+            duplicate_keys=self._duplicate_keys(subject, ordered),
         )
+
+    def mark_duplicates_reported(self, keys: tuple[DuplicateKey, ...]) -> int:
+        """Mark duplicate keys reported and return the newly reported count."""
+        count = 0
+        for key in keys:
+            if key in self._counted_duplicates:
+                continue
+            self._counted_duplicates.add(key)
+            count += 1
+        return count
 
     async def record_candidate(
         self,
@@ -152,30 +170,28 @@ class RevisionLedgerCache:
         self,
         binding: EvaluatorPricingBinding,
         stored: tuple[StoredRevision, ...],
-    ) -> int:
-        """Merge a complete read by content hash and return new duplicate count."""
-        subject = binding.subject
-        known = self._revisions[subject]
+    ) -> None:
+        """Merge a complete read by content hash."""
+        known = self._revisions[binding.subject]
         for revision in stored:
             known[revision.snapshot.content_hash] = revision.snapshot
-        return self._duplicate_count(binding, self._ordered_revisions(subject))
 
-    def _duplicate_count(
+    def _duplicate_keys(
         self,
-        binding: EvaluatorPricingBinding,
+        subject: PricingSubject,
         ordered: tuple[PricingSnapshot, ...],
-    ) -> int:
-        """Count each adjacent same-content duplicate row once per process."""
-        subject = binding.subject
-        count = 0
+    ) -> tuple[DuplicateKey, ...]:
+        """Return unreported adjacent same-content duplicate keys."""
+        seen = set(self._counted_duplicates)
+        keys: list[DuplicateKey] = []
         for previous, current in itertools.pairwise(ordered):
             key = (subject, current.content_hash)
-            if key in self._counted_duplicates:
+            if key in seen:
                 continue
             if has_same_pricing_content(previous, current):
-                self._counted_duplicates.add(key)
-                count += 1
-        return count
+                seen.add(key)
+                keys.append(key)
+        return tuple(keys)
 
     def _ordered_revisions(
         self,

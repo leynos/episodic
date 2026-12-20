@@ -39,10 +39,8 @@ def _openapi_version(document: cabc.Mapping[str, object]) -> str:
     swagger = document.get("swagger")
     if type(swagger) is str and swagger == "2.0":
         return swagger
-    got = openapi if openapi is not None else swagger
     msg = (
-        f"unsupported OpenAPI version {got!r}; "
-        "expected an OpenAPI 3.x or Swagger 2.0 document."
+        "unsupported OpenAPI version; expected an OpenAPI 3.x or Swagger 2.0 document."
     )
     raise Sla4OaiReferenceError(msg)
 

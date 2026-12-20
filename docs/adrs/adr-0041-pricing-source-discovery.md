@@ -145,9 +145,10 @@ nothing, and selects from stored revisions; refusing only applies at or after
 subjects or a binding sharing a rate-card subject fail start-up with
 `PricingBindingConflictError`. Discovery errors are `LookupError` subclasses
 carrying the binding name and bounded category but no document URI, path,
-query, reference, untrusted header value, decoder document key, or document
-snippet; origin allow-list refusals retain the canonical origin so operators
-and behavioural tests can identify the refused host.
+query, reference, untrusted header value, document-supplied currency or metric
+value, decoder document key, or document snippet; origin allow-list refusals
+retain the canonical origin so operators and behavioural tests can identify the
+refused host.
 
 ### D9: refresher and operations
 
@@ -163,24 +164,25 @@ hash) through a read-only load that returns loaded revisions, unavailable
 bindings, and integrity failures without changing state, observer calls, or
 metrics. An explicit apply step then installs the returned revisions, logs
 unavailable bindings, reports duplicate counts through the observer, and
-applies integrity outcomes only when due. The pass installs a view first,
-discovers due bindings concurrently inside per-binding timeouts, records
-candidates one at a time through the ledger cache, installs the updated view,
-and delegates archival and observation. A per-binding
-`PricingSnapshotIntegrityError` during revision loading becomes the permanent
-`ledger_integrity` outcome for that binding without aborting other bindings or
-archival, and that binding is skipped on the second load of the same pass. The
-integrity outcome is applied only when the binding is due, so intervening
-passes neither consume strikes nor move its `next_attempt_at`; a binding with a
-valid revision is refused only after three due attempts. Success schedules
-after the refresh interval with ±20% jitter. Transient failures keep revisions,
-mark the binding stale, and retry after the smaller of 15 seconds and the
-refresh interval, doubling up to the refresh interval with jitter. Permanent
-failures refuse a binding with no stored revisions at once; a binding with a
-valid revision is refused after three consecutive due permanent outcomes and
-retries after 60 seconds. Refused and warming bindings back off from 60 seconds
-to 15 minutes. The loop sleeps until the earliest next attempt after a start
-delay of up to five seconds.
+applies integrity outcomes only when due. A duplicate key is marked reported
+only when the apply step emits it, so an interrupted load before apply reports
+the duplicate on the next pass. The pass installs a view first, discovers due
+bindings concurrently inside per-binding timeouts, records candidates one at a
+time through the ledger cache, installs the updated view, and delegates
+archival and observation. A per-binding `PricingSnapshotIntegrityError` during
+revision loading becomes the permanent `ledger_integrity` outcome for that
+binding without aborting other bindings or archival, and that binding is
+skipped on the second load of the same pass. The integrity outcome is applied
+only when the binding is due, so intervening passes neither consume strikes nor
+move its `next_attempt_at`; a binding with a valid revision is refused only
+after three due attempts. Success schedules after the refresh interval with
+±20% jitter. Transient failures keep revisions, mark the binding stale, and
+retry after the smaller of 15 seconds and the refresh interval, doubling up to
+the refresh interval with jitter. Permanent failures refuse a binding with no
+stored revisions at once; a binding with a valid revision is refused after
+three consecutive due permanent outcomes and retries after 60 seconds. Refused
+and warming bindings back off from 60 seconds to 15 minutes. The loop sleeps
+until the earliest next attempt after a start delay of up to five seconds.
 
 The churn breaker is enforced inside the subject-locked recording transaction:
 the refresher reads `latest()`, computes the candidate revision, reads
@@ -263,8 +265,8 @@ single-key `$ref` object, refuses an OpenAPI 3.2 `$self` base, rejects unsafe
 or ambiguous references, and resolves against the final retrieval URI under RFC
 3986. Fetch and reference refusal messages carry bounded categories and status
 or origin context without echoing document URIs, paths, queries, references,
-untrusted header values, decoder document keys or snippets, or raw transport
-exception text.
+untrusted header values, document-supplied values, decoder document keys or
+snippets, or raw transport exception text.
 
 ### D11: bindings and settings
 

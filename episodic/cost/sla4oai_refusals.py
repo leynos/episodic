@@ -15,6 +15,10 @@ if typ.TYPE_CHECKING:
 
 __all__ = ["Sla4OaiPricingError"]
 
+# Only metrics that are fixed vocabulary may be echoed in a refusal; any other
+# metric key is document-supplied and may embed a URI or secret.
+_REPORTABLE_METRICS = frozenset({"requests"})
+
 
 @dc.dataclass(frozen=True, slots=True)
 class _RefusalExtra:
@@ -38,9 +42,11 @@ class Sla4OaiPricingError(CostAccountingError):
     operation : str
         ``METHOD path`` of the bound operation.
     metric : str
-        Metric that failed, or ``"-"`` when no metric applies.
+        Bounded metric label when it is fixed vocabulary, or ``"-"`` when
+        the failed metric is document-supplied or no metric applies.
     pointer : str
-        RFC 6901 JSON pointer into the plans document.
+        RFC 6901 JSON pointer into the plans document, built only from safe
+        configured and schema tokens.
     reason : str
         Deterministic snake-case reason code.
     category : str
@@ -56,20 +62,22 @@ class Sla4OaiPricingError(CostAccountingError):
         extra: _RefusalExtra | None = None,
     ) -> None:
         """Record the refusal location and reason in the message."""
-        metric = None if extra is None else extra.metric
+        raw_metric = None if extra is None else extra.metric
         detail = None if extra is None else extra.detail
         self.plan = binding.plan
         self.path = binding.path
         self.method = binding.method
         self.operation = f"{binding.method.upper()} {binding.path}"
+        metric = raw_metric if raw_metric in _REPORTABLE_METRICS else None
         self.metric = metric if metric is not None else "-"
         self.pointer = pointer
         self.reason = reason
         self.category = reason
         message = detail if detail is not None else reason.replace("_", " ")
+        metric_clause = f" for metric {metric!r}" if metric is not None else ""
         super().__init__(
-            f"SLA4OAI plan {binding.plan!r} cannot price {self.operation} for metric "
-            f"{self.metric!r} at {pointer or '/'}: {message} ({reason})."
+            f"SLA4OAI plan {binding.plan!r} cannot price {self.operation}"
+            f"{metric_clause} at {pointer or '/'}: {message} ({reason})."
         )
 
 

@@ -18,6 +18,7 @@ from tests.cost_pricing_refresh_test_support import (
 from tests.cost_pricing_refresher_support import (
     BOUND_SUBJECT,
     NOW,
+    SECOND_SUBJECT,
     FakeLedger,
     RefresherOptions,
     build_refresher,
@@ -40,6 +41,30 @@ def _metric_labels(
         for observation in metrics.observations
         if observation.name == name
     ]
+
+
+def _duplicate_ledger() -> FakeLedger:
+    """Return a ledger with two adjacent same-content revisions."""
+    first_at = dt.datetime(2026, 6, 1, tzinfo=dt.UTC)
+    second_at = dt.datetime(2026, 6, 2, tzinfo=dt.UTC)
+    first = make_snapshot(
+        BOUND_SUBJECT,
+        amount=1,
+        effective_from=None,
+        retrieved_at=first_at,
+    )
+    duplicate = make_snapshot(
+        BOUND_SUBJECT,
+        amount=1,
+        effective_from=second_at,
+        retrieved_at=second_at,
+    )
+    return FakeLedger({
+        BOUND_SUBJECT: (
+            StoredRevision(snapshot=first, recorded_at=first_at),
+            StoredRevision(snapshot=duplicate, recorded_at=second_at),
+        )
+    })
 
 
 @pytest.mark.asyncio
@@ -100,26 +125,7 @@ async def test_duplicate_counter_emits_only_on_apply_command(
 ) -> None:
     """A duplicate row emits its counter only when the load command applies it."""
     binding = make_binding("pedante", BOUND_SUBJECT)
-    first_at = dt.datetime(2026, 6, 1, tzinfo=dt.UTC)
-    second_at = dt.datetime(2026, 6, 2, tzinfo=dt.UTC)
-    first = make_snapshot(
-        BOUND_SUBJECT,
-        amount=1,
-        effective_from=None,
-        retrieved_at=first_at,
-    )
-    duplicate = make_snapshot(
-        BOUND_SUBJECT,
-        amount=1,
-        effective_from=second_at,
-        retrieved_at=second_at,
-    )
-    ledger = FakeLedger({
-        BOUND_SUBJECT: (
-            StoredRevision(snapshot=first, recorded_at=first_at),
-            StoredRevision(snapshot=duplicate, recorded_at=second_at),
-        )
-    })
+    ledger = _duplicate_ledger()
     metrics = RecordingMetrics()
     refresher = build_refresher(
         tmp_path,
@@ -146,3 +152,80 @@ async def test_duplicate_counter_emits_only_on_apply_command(
     assert _metric_labels(metrics, "pricing_revision_duplicates_total") == [
         {"binding": "pedante"}
     ], "the apply command must emit the duplicate counter once"
+
+
+@pytest.mark.asyncio
+async def test_repeated_loads_and_applies_report_duplicates_once(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Discarded loads and repeated applies must emit the counter only once."""
+    binding = make_binding("pedante", BOUND_SUBJECT)
+    ledger = _duplicate_ledger()
+    metrics = RecordingMetrics()
+    refresher = build_refresher(
+        tmp_path,
+        ledger,
+        options=RefresherOptions(
+            bindings=(binding,),
+            metrics=metrics,
+            observer=make_refresh_observer(metrics),
+            policy=make_policy(),
+        ),
+    )
+
+    first = await refresher._load_stored_revisions()
+    discarded = await refresher._load_stored_revisions()
+
+    assert first.loaded[0][1].duplicate_count == 1, (
+        "the first load must report the duplicate"
+    )
+    assert discarded.loaded[0][1].duplicate_count == 1, (
+        "the discarded load must still report the duplicate"
+    )
+    assert _metric_labels(metrics, "pricing_revision_duplicates_total") == [], (
+        "reads must not emit duplicate telemetry"
+    )
+
+    refresher._apply_revision_load(first)
+    refresher._apply_revision_load(first)
+    refresher._apply_revision_load(discarded)
+
+    assert _metric_labels(metrics, "pricing_revision_duplicates_total") == [
+        {"binding": "pedante"}
+    ], "only the first application may emit the duplicate counter"
+
+
+@pytest.mark.asyncio
+async def test_interrupted_load_reports_duplicates_on_retry(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A load aborted before apply must not lose the duplicate counter."""
+    pedante = make_binding("pedante", BOUND_SUBJECT)
+    chrono = make_binding("chrono", SECOND_SUBJECT)
+    ledger = _duplicate_ledger()
+    ledger.revision_errors[SECOND_SUBJECT] = RuntimeError("load failed")
+    metrics = RecordingMetrics()
+    refresher = build_refresher(
+        tmp_path,
+        ledger,
+        options=RefresherOptions(
+            bindings=(pedante, chrono),
+            metrics=metrics,
+            observer=make_refresh_observer(metrics),
+            policy=make_policy(),
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="load failed"):
+        await refresher.run_pass()
+    assert _metric_labels(metrics, "pricing_revision_duplicates_total") == [], (
+        "an interrupted load must not emit the duplicate counter"
+    )
+
+    del ledger.revision_errors[SECOND_SUBJECT]
+    await refresher.run_pass()
+    await refresher.run_pass()
+
+    assert _metric_labels(metrics, "pricing_revision_duplicates_total") == [
+        {"binding": "pedante"}
+    ], "the retry must report the first binding's duplicate exactly once"

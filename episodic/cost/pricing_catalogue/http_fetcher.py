@@ -89,7 +89,7 @@ def _check_declared_length(response: httpx.Response, *, max_bytes: int) -> None:
         msg = "invalid Content-Length header."
         raise _refusal(msg, category="content_length_invalid") from exc
     if length > max_bytes:
-        msg = f"declared Content-Length {length} exceeds limit {max_bytes} bytes."
+        msg = f"declared Content-Length exceeds limit {max_bytes} bytes."
         raise _refusal(msg, category="document_too_large")
 
 
