@@ -1,0 +1,168 @@
+# ADR-0035: Generation-run execution deadline and recovery sweep
+
+## Status
+
+Accepted, 2026-12-20. A generation run executes under a lease-derived deadline,
+and a scheduled recovery sweep reclaims expired leases once while reporting
+every other stuck state without mutating it.
+
+## Date
+
+2026-12-20.
+
+## Context and problem statement
+
+A generation run moves from `pending` to `running` through a conditional claim
+that writes `lease_expires_at` and a claim token. The claim token fences
+terminal writes, but the lease previously bounded nothing: a healthy run could
+outlive it, and no production caller invoked `fail_expired_leases`. A process
+crash therefore left an orphaned `running` row forever, while an unclaimed
+`pending` run was invisible to lease reclamation.
+
+Putting the existing reclamation primitive on a timer without changing the
+lease would fail healthy work. The repository also lacked a cost record when a
+run failed, was cancelled, or was reclaimed after a draft had been generated;
+lacked a way to report a complete view of non-terminal runs without hiding a
+newer stuck run behind older healthy ones; and lacked a provider-neutral
+operational alerting contract for the owner who must act on those findings.
+
+The design constraints were: preserve the review-checkpoint guard and
+claim-token fence; add no schema change or dependency; keep domain policy and
+ports free of framework and storage imports; keep alerting separate from
+metrics, logging, and tracing; and leave no automatic retry or reassignment of
+a reclaimed run.
+
+## Decision drivers
+
+- An expired lease must mean that no correctly functioning worker still holds
+  the run, without relying on lease renewal or cancellation alone.
+- Recovery must be safe to run unattended, including under overlapping
+  Kubernetes Jobs, crashes, and a slow database.
+- Stuck detection must be complete, explainable, and read-only.
+- A draft's provider cost must survive every in-process ending and reclamation.
+- An operator must be able to stop a sweep and must be warned when input looks
+  implausibly large.
+- The operational owner must be recorded and the owner's alert route must be
+  demonstrated before automatic reclamation is enabled.
+
+## Decision outcome
+
+**Deadline and provider boundary (D3, D13).** Each run has an execution
+deadline of `lease - margin`, defaulting to 900 seconds minus 60 seconds. The
+launcher enforces that deadline with `asyncio.timeout`, and every provider and
+evaluator request made for the run carries the same `ExecutionDeadline`. An
+adapter starts a request only when the remaining time admits its entire
+timeout; otherwise it raises `LLMDeadlineExceededError` before sending. The
+completion path is therefore not the only protection: a task that ignores
+cancellation still cannot start new paid work after the deadline. A provider
+may continue generating or charging after the client times out; that limit is
+recorded as an axiom and counted rather than claimed to be prevented (D13).
+
+**Configuration rule.** Start-up accepts a lease configuration only when one
+provider attempt fits: `provider timeout <= lease - margin`. A complete retry
+schedule that does not fit logs a warning, because the deadline rule will
+refuse its later attempts. The execution timeout maps to the stable
+`launcher.execution_timeout` category and the
+`generation_run_execution_timeouts_total{cause}` counter, with `cause` either
+`deadline` or `provider_start_refused`.
+
+**Cost on every terminal path (D14).** The session remembers a draft as soon as
+its `draft.generated` event commits, before validation. Success, failure,
+cancellation, timeout, and escalation write the draft's cost entry in the
+transaction that applies the terminal transition. A reclaimed run has no
+session, so the sweep reads `draft.generated` events and records their costs
+inside the reclaiming transaction. A missing or unpriceable legacy event is
+counted as `unledgered_drafts` instead of being invented. Each path is atomic
+with the one terminal transition a run can have.
+
+**Scheduling and at-most-once reclamation (D2, D4, D5).** The sweep is a
+one-shot application command run by a Kubernetes `CronJob`, not an API
+background loop, Celery Beat task, or database job. Kubernetes may start a tick
+zero, one, or several times. Safety comes from the database effect: one
+transaction per batch, the row lock, the `running` predicate re-evaluated on
+the locked row version, and the terminal guard. The candidate query uses
+`FOR UPDATE SKIP LOCKED`; a run locked by another writer is treated as not mine
+rather than blocking every later batch. Every reclaimed run receives one
+`run.failed` event and one terminal status with the stored claim token.
+
+**Automatic detection is read-only (D6).** Age is suspicion, not proof of
+abandonment. The sweep reports old pending runs and other stuck shapes but
+never mutates them automatically. The owner has one audited remedy,
+`episodic-run-recovery fail-pending RUN_ID`, which claims and fails one pending
+run in one transaction with `operator.abandoned`.
+
+**Complete observation and one eligibility rule (D8, D15).** A new
+`GenerationRunLivenessPort` reads every non-terminal run in one read-only
+snapshot, ordered by identifier and paged through the whole set. The service
+classifies each observation in Python; Table 2 defines the ordered liveness
+rule, with the first matching row winning. `is_reclaimable` is the single
+definition of eligibility, and a property test requires the SQL candidate query
+to select exactly the runs it accepts at the same database instant. A 200-page
+ceiling prevents a runaway pass; reaching it produces an `incomplete` report
+and finding rather than silent truncation.
+
+**Fail visibly, not with savepoints (D9).** Reclamation does not isolate
+candidates with savepoints. A failing batch fails the sweep with outcome
+`error`, preserving the committed prefix and making the fault visible rather
+than silently swallowing a broken invariant.
+
+**Exit status and findings (D11).** Findings do not change the sweep's exit
+status: exit 0 means the sweep completed or refused, even if it found stuck
+runs. Non-completion exits 1, invalid settings or arguments exit 2, and a
+completed or refused sweep whose alerts or heartbeat were not delivered exits 3.
+
+**Complete reporting and operator stop (D19).** The command prints one stable
+JSON report with outcome `completed`, `refused`, `incomplete`, `interrupted`, or
+`error`. It handles `SIGTERM` and `SIGINT` by cancelling the sweep: the open
+batch rolls back, committed batches stand, and the report is still printed with
+outcome `interrupted`. A sweep that observes more reclaimable runs than
+`max_reclaim` refuses to reclaim any of them, records
+`reclaim.refused_mass_expiry`, and leaves the decision to the owner, who can
+rerun by hand with a higher limit. A committed reclamation cannot be undone.
+
+## Consequences
+
+### Positive
+
+- An orphaned running run is failed exactly once and a client polling the run
+  sees a terminal failure instead of waiting forever.
+- Healthy work cannot outlive its lease through a single hung provider call or
+  a missed retry window.
+- Draft provider spend is recorded on success, failure, cancellation, timeout,
+  and reclamation, with a visible count for legacy events that cannot be priced.
+- Every non-terminal run is observed and stuck states are distinguishable
+  without weakening the review guard.
+- Operators can stop an in-flight sweep and can refuse implausibly large
+  batches before any terminal write.
+- Reclamation is verifiable against an independent SQL predicate and a
+  real-PostgreSQL contention transcript.
+
+### Negative
+
+- Detection latency is about one lease plus one sweep interval; a deployment
+  with long provider timeouts must lengthen its lease, and explicit lease
+  renewal remains future work.
+- A reclaimed run is failed rather than retried or reassigned; the client must
+  start a new run with a new idempotency key.
+- A provider may charge for a request that this system timed out or closed;
+  the ledger cannot show usage that was never received.
+- A database clock fault or a bad release can trigger a mass-expiry refusal
+  until the owner investigates and reruns by hand.
+- Reclamation is not reversible once committed.
+
+### Neutral
+
+- No schema change or new dependency is introduced for the sweep; the command
+  reuses the existing claim, cost, and pricing ports.
+- The lease and claim fields stay out of the public run representation.
+- The review-checkpoint guard remains unchanged; checkpoint expiry remains a
+  separate roadmap item.
+
+## References
+
+- ExecPlan: `docs/execplans/2-6-5-lease-reclamation-and-stuck-run-detection.md`
+- [ADR-0017: No-QA generation execution and TEI persistence](adr-0017-no-qa-generation-run-execution-and-tei-persistence.md)
+- [ADR-0024: Review checkpoint persistence](adr-0024-review-checkpoint-persistence.md)
+- [ADR-0029: QA-gated mode branching and the content-generation graph](adr-0029-qa-gated-mode-branching-and-content-generation-graph.md)
+- [ADR-0032: Cost accounting ports and pricing engine](adr-0032-cost-accounting-ports-and-pricing-engine.md)
+- [ADR-0036: Operational alerting port and provisional Sentry adapter](adr-0036-operational-alerting-port-and-provisional-sentry-adapter.md)

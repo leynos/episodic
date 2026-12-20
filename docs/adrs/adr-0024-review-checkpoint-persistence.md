@@ -4,6 +4,10 @@
 
 Accepted, 2026-10-21.
 
+> **Amended by ADR-0035 (2026-12-20):** a scheduled recovery sweep now calls
+> lease reclamation and preserves the review-checkpoint guard; see
+> [Amendments](#amendments).
+
 ## Context
 
 Roadmap item `2.6.2` asks for repository contracts and Alembic migrations for
@@ -221,6 +225,21 @@ well as a mixin would.
   `fail_expired_leases` primitive, but no worker calls it. Until roadmap item
   2.6.5 supplies a scheduler, the manual `psql` procedure in the developers'
   guide remains the operative recovery path.
+
+## Amendments
+
+### Scheduled lease reclamation (2026-12-20)
+
+Amended by
+[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+The decision that nothing schedules lease reclamation is superseded. The
+recovery sweep, run as a Kubernetes CronJob through
+`episodic-run-recovery sweep`, is now the production caller of
+`fail_expired_leases`. It uses `FOR UPDATE SKIP LOCKED` so a locked candidate
+does not block later batches, rechecks the checkpoint guard under the row lock,
+and never reclaims a run with a checkpoint still in `created`. The manual
+`psql` procedure in the developers' guide remains documented for diagnosis and
+emergency repair, not as the ordinary recovery path.
 
 ## References
 
