@@ -961,11 +961,15 @@ full_name = [
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._record_locked",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache.archive",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._merge_revisions",
+    "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._duplicate_count",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._ordered_revisions",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._is_reverted",
     "episodic.cost.pricing_discovery_observation.PricingRefreshObserver.record_outcome",
     "episodic.cost.pricing_discovery_observation.PricingRefreshObserver.record_pass",
     "episodic.cost.pricing_discovery_observation.PricingRefreshObserver.record_crash",
+    "episodic.cost.pricing_discovery_observation.PricingRefreshObserver.record_revision_created",
+    "episodic.cost.pricing_discovery_observation.PricingRefreshObserver.record_revision_reverted",
+    "episodic.cost.pricing_discovery_observation.PricingRefreshObserver.record_revision_duplicates",
     "episodic.cost.pricing_refresh_archival.RateCardArchiver.archive_loaded",
     "episodic.cost.pricing_refresh_archival.RateCardArchiver._archive_one",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher.start",
@@ -976,6 +980,9 @@ full_name = [
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._next_sleep_seconds",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._run_supervised_pass",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._load_stored_revisions",
+    "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._apply_revision_load",
+    "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._install_loaded_revisions",
+    "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._apply_integrity_failures",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._refresh_sources",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._discover",
     "episodic.cost.pricing_refresher.PricingDiscoveryRefresher._record_candidate",
@@ -987,7 +994,7 @@ full_name = [
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger.archive",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger.subject_revisions",
 ]
-reason = "InProcessGenerationRunLauncher resolves through PricingCataloguePort, which calls DiscoveringPricingCatalogue.resolve; the pricing runtime startup hook calls PricingDiscoveryRefresher.start, which schedules run_forever on a task and registers _on_task_done, and the loop calls run_pass, whose per-pass helpers call the revision cache, _refresh_sources, _discover, _record_candidate, _apply_outcome, _record_pass_observation, _next_sleep_seconds, the injected PricingRefreshObserver and RateCardArchiver collaborators, install, loaded_rate_cards, and the PricingRevisionLedgerPort methods subject_revisions, revisions, count_recent, and archive. Skylos does not follow protocol dispatch, asyncio task callbacks, or calls made from a class entrypoint."
+reason = "InProcessGenerationRunLauncher resolves through PricingCataloguePort, which calls DiscoveringPricingCatalogue.resolve; the pricing runtime startup hook calls PricingDiscoveryRefresher.start, which schedules run_forever on a task and registers _on_task_done, and the loop calls run_pass, whose per-pass helpers call the revision cache, _apply_revision_load, _install_loaded_revisions, _apply_integrity_failures, _refresh_sources, _discover, _record_candidate, _apply_outcome, _record_pass_observation, _next_sleep_seconds, the injected PricingRefreshObserver and RateCardArchiver collaborators (including revision-created, reverted, and duplicate counters), install, loaded_rate_cards, and the PricingRevisionLedgerPort methods subject_revisions, revisions, count_recent, and archive. Skylos does not follow protocol dispatch, asyncio task callbacks, or calls made from a class entrypoint."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"
@@ -1255,8 +1262,8 @@ reason = "Annotation-only TYPE_CHECKING import blocks: each module imports the d
 members = ["episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_runs_events.py", "episodic/api/resources/qa_artefacts.py"]
 reason = "Three Falcon resources share a constructor storing the unit-of-work factory and tracer, and a span envelope around parse-path-id, open-unit-of-work and error mapping. Each endpoint parses different parameters and maps different domain errors to the HTTP envelope, so a shared template would hide the per-endpoint error contract."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/entity_protocols.py::EpisodeRepository", "episodic/canonical/entity_protocols.py::EpisodeTemplateRepository", "episodic/canonical/entity_protocols.py::IngestionJobRepository", "episodic/canonical/entity_protocols.py::SeriesProfileRepository", "episodic/canonical/generation_checkpoint_ports.py::GenerationCheckpointPort", "episodic/canonical/generation_run_ports.py::GenerationRunRepository", "episodic/canonical/history_protocols.py::EpisodeTemplateHistoryRepository", "episodic/canonical/history_protocols.py::SeriesProfileHistoryRepository", "episodic/canonical/reference_protocols.py::ReferenceBindingRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRevisionRepository", "episodic/canonical/upload_protocols.py::IdempotencyStore", "episodic/canonical/upload_protocols.py::IngestionJobSourceRepository", "episodic/canonical/upload_protocols.py::UploadRepository", "episodic/cost/ports.py::CostLedgerPort", "episodic/cost/pricing_discovery_ports.py::PricingRevisionLedgerPort"]
-reason = "Protocol classes for different aggregates share only the async abstract-method and docstring layout. The operations, arguments and results are each port's own contract; merging them would couple unrelated ports."
+members = ["episodic/canonical/entity_protocols.py::EpisodeRepository", "episodic/canonical/entity_protocols.py::EpisodeTemplateRepository", "episodic/canonical/entity_protocols.py::IngestionJobRepository", "episodic/canonical/entity_protocols.py::SeriesProfileRepository", "episodic/canonical/generation_checkpoint_ports.py::GenerationCheckpointPort", "episodic/canonical/generation_run_ports.py::GenerationRunRepository", "episodic/canonical/history_protocols.py::EpisodeTemplateHistoryRepository", "episodic/canonical/history_protocols.py::SeriesProfileHistoryRepository", "episodic/canonical/reference_protocols.py::ReferenceBindingRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRevisionRepository", "episodic/canonical/upload_protocols.py::IdempotencyStore", "episodic/canonical/upload_protocols.py::IngestionJobSourceRepository", "episodic/canonical/upload_protocols.py::UploadRepository", "episodic/cost/ports.py::CostLedgerPort", "episodic/cost/pricing_discovery_observation.py::RefreshObserver"]
+reason = "Protocol classes for different aggregates and collaborators share only the abstract-method and docstring layout. The operations, arguments and results are each protocol's own contract; merging them would couple unrelated boundaries."
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/adapters/generation_runs.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/review_checkpoints.py"]
 reason = "The in-memory adapters and the SQLAlchemy stores implement the same generation-run port twice. The matching signatures and validation preludes are the port contract, enforced by the shared contract scenarios; one side filters a list and the other builds a query."

@@ -1,9 +1,10 @@
 """Ledger-backed revision cache and recording for pricing discovery refreshes.
 
 `RevisionLedgerCache` owns the refresher's revision cache, complete-row
-reloads, churn-breaker checks, reverted-revision and duplicate detection, and
-archival calls. Keeping ledger interactions here lets the refresher remain a
-thin scheduler within the repository's file-size limit.
+reloads, subject-locked recording with dedupe and churn policy, reverted and
+duplicate detection, and archival calls. Revision metrics go through the
+injected `RefreshObserver`; keeping ledger interactions here lets the refresher
+remain a thin scheduler within the repository's file-size limit.
 """
 
 import asyncio
@@ -26,16 +27,24 @@ from episodic.cost.pricing_refresh_state import (
 from episodic.cost.pricing_selection import has_same_pricing_content, next_revision
 
 if typ.TYPE_CHECKING:
+    from episodic.cost.pricing_discovery_observation import RefreshObserver
     from episodic.cost.pricing_discovery_ports import (
         EvaluatorPricingBinding,
         SubjectRevisions,
     )
     from episodic.cost.pricing_snapshot import PricingSnapshot, PricingSubject
     from episodic.cost.pricing_snapshot_ports import SnapshotEnsureOutcome
-    from episodic.observability import ValueMetricsPort
 
 _EARLIEST = dt.datetime.min.replace(tzinfo=dt.UTC)
 _REVISION_WINDOW = dt.timedelta(hours=24)
+
+
+@dc.dataclass(frozen=True, slots=True)
+class LoadedRevisions:
+    """Revisions loaded for one binding plus newly counted duplicates."""
+
+    revisions: tuple[PricingSnapshot, ...]
+    duplicate_count: int = 0
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -53,12 +62,12 @@ class RevisionLedgerCache:
         ledger: PricingRevisionLedgerPort,
         *,
         policy: RefreshPolicy,
-        metrics: ValueMetricsPort,
+        observer: RefreshObserver,
     ) -> None:
-        """Store the ledger port, policy, and metrics sink."""
+        """Store the ledger port, policy, and observer."""
         self._ledger = ledger
         self._policy = policy
-        self._metrics = metrics
+        self._observer = observer
         self._lock = asyncio.Lock()
         self._revisions: dict[PricingSubject, dict[str, PricingSnapshot]] = {}
         self._counted_duplicates: set[tuple[PricingSubject, str]] = set()
@@ -66,14 +75,17 @@ class RevisionLedgerCache:
     async def load_revisions(
         self,
         binding: EvaluatorPricingBinding,
-    ) -> tuple[PricingSnapshot, ...]:
-        """Reload every revision for *binding* and return them in selection order."""
+    ) -> LoadedRevisions:
+        """Reload revisions for *binding* without emitting telemetry."""
         subject = binding.subject
         self._revisions.setdefault(subject, {})
         async with self._lock:
             stored = await self._ledger.revisions(subject)
-        self._merge_revisions(binding, stored)
-        return self._ordered_revisions(subject)
+        duplicate_count = self._merge_revisions(binding, stored)
+        return LoadedRevisions(
+            revisions=self._ordered_revisions(subject),
+            duplicate_count=duplicate_count,
+        )
 
     async def record_candidate(
         self,
@@ -100,14 +112,8 @@ class RevisionLedgerCache:
         except (PricingLedgerUnavailableError, PricingSnapshotIntegrityError) as exc:
             return classify_refresh_failure(exc)
         if reverted:
-            self._metrics.increment_counter(
-                "pricing_revision_reverted_total",
-                labels={"binding": binding.name},
-            )
-        self._metrics.increment_counter(
-            "pricing_discovery_revisions_created_total",
-            labels={"binding": binding.name},
-        )
+            self._observer.record_revision_reverted(binding.name)
+        self._observer.record_revision_created(binding.name)
         return RefreshOutcome(success=True)
 
     async def _record_locked(
@@ -146,31 +152,30 @@ class RevisionLedgerCache:
         self,
         binding: EvaluatorPricingBinding,
         stored: tuple[StoredRevision, ...],
-    ) -> None:
-        """Merge a complete read by content hash and count duplicate rows once."""
+    ) -> int:
+        """Merge a complete read by content hash and return new duplicate count."""
         subject = binding.subject
         known = self._revisions[subject]
         for revision in stored:
             known[revision.snapshot.content_hash] = revision.snapshot
-        self._count_duplicates(binding, self._ordered_revisions(subject))
+        return self._duplicate_count(binding, self._ordered_revisions(subject))
 
-    def _count_duplicates(
+    def _duplicate_count(
         self,
         binding: EvaluatorPricingBinding,
         ordered: tuple[PricingSnapshot, ...],
-    ) -> None:
+    ) -> int:
         """Count each adjacent same-content duplicate row once per process."""
         subject = binding.subject
+        count = 0
         for previous, current in itertools.pairwise(ordered):
             key = (subject, current.content_hash)
             if key in self._counted_duplicates:
                 continue
             if has_same_pricing_content(previous, current):
                 self._counted_duplicates.add(key)
-                self._metrics.increment_counter(
-                    "pricing_revision_duplicates_total",
-                    labels={"binding": binding.name},
-                )
+                count += 1
+        return count
 
     def _ordered_revisions(
         self,

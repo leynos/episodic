@@ -1372,8 +1372,9 @@ The revision ledger also emits `pricing_revision.revisions`,
 `pricing_revision.count_recent`, and `pricing_revision.record` spans, with
 matching `.latency_ms` latency observations labelled by `outcome` and optional
 `failure_category`. They carry no subject or document content. When rate-card
-archival is deferred because the ledger is unavailable, the pass logs the
-number of deferred snapshots and retries them on the next pass.
+archival is deferred because the ledger is unavailable, the pass stops before
+trying later snapshots, logs the number of deferred snapshots, and retries them
+on the next pass.
 
 Most deployments mount a bindings file as read-only configuration. The Helm
 chart runs the container with `readOnlyRootFilesystem: true`, so declare a

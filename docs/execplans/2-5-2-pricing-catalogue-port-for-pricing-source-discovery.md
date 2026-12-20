@@ -5,8 +5,10 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: COMPLETED (runtime discovery in scope per the user, 2026-11-30;
-implemented 2026-12-19; post-implementation review repairs completed 2026-12-20)
+Status: IMPLEMENTATION COMPLETE; CLOSURE BLOCKED on the maintainer decision for
+the size-tolerance variance (runtime discovery in scope per the user,
+2026-11-30; implemented 2026-12-19; post-implementation review repairs
+completed 2026-12-20)
 
 Branch: `2-5-2-pricing-catalogue-port-for-pricing-source-discovery`
 
@@ -559,10 +561,13 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   suggested later split of observability from `PricingDiscoveryRefresher` is
   now implemented: `PricingRefreshObserver` in
   `pricing_discovery_observation.py` owns outcome metrics, transition logs,
-  pass health, last-success age, and staleness alarms; `RateCardArchiver` in
-  `pricing_refresh_archival.py` owns the per-process archive record, deferred
-  retries, and archive failure counting; and the refresher coordinates passes
-  through narrow injected protocols.
+  pass health, last-success age, staleness alarms, and revision-ledger metrics;
+  `RateCardArchiver` in `pricing_refresh_archival.py` owns the per-process
+  archive record, deferred retries, and archive failure counting; and the
+  refresher coordinates passes through narrow injected protocols. Revision
+  loading is read-only and returns loaded revisions, unavailable bindings, and
+  integrity failures; an explicit apply step installs revisions, reports
+  duplicate counters through the observer, and applies due integrity outcomes.
 
 ## Decision log
 
@@ -743,19 +748,20 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   injected `PricingRefreshObserver` and `RateCardArchiver` collaborators, with
   an injected clock, sleeper, and random source. `PricingRefreshObserver` (in
   `pricing_discovery_observation.py`) owns outcome metrics, transition logs,
-  pass health, last-success age, and staleness alarms; `RateCardArchiver` (in
-  `pricing_refresh_archival.py`) owns the per-process archive record, deferred
-  retries, and archive failure counting. `run_pass()` is serialized by an
-  `asyncio.Lock`. Each pass:
+  pass health, last-success age, staleness alarms, and revision-ledger metrics;
+  `RateCardArchiver` (in `pricing_refresh_archival.py`) owns the per-process
+  archive record, deferred retries, and archive failure counting. `run_pass()`
+  is serialized by an `asyncio.Lock`. Each pass:
 
   1. reloads every stored revision for every binding (merging by content hash)
-     and installs a view, so stored prices serve before any network call; a
-     per-binding `PricingSnapshotIntegrityError` becomes the permanent
-     `ledger_integrity` outcome for that binding while other bindings and
-     rate-card archival continue, and the binding is skipped on the second
-     load of the same pass; the outcome is applied only when the binding is
-     due, so intervening passes neither consume strikes nor move its
-     `next_attempt_at`;
+     through a read-only load and then applies the result: installs the loaded
+     revisions and a view, so stored prices serve before any network call;
+     reports newly counted duplicate rows through the observer; logs unavailable
+     bindings; and treats a per-binding `PricingSnapshotIntegrityError` as the
+     permanent `ledger_integrity` outcome while other bindings and rate-card
+     archival continue, skipping that binding on the second load of the same
+     pass. The integrity outcome is applied only when the binding is due, so
+     intervening passes neither consume strikes nor move its `next_attempt_at`;
   2. fetches and ingests every binding whose `next_attempt_at` has passed,
      concurrently with `asyncio.gather(..., return_exceptions=True)`, each
      inside its own `asyncio.timeout` (`PRICING_DISCOVERY_TIMEOUT_SECONDS`,
@@ -799,11 +805,12 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `pricing_discovery_pass_total{outcome="crashed"}`, and continues after
   backoff; a done-callback logs at error level if the task ever ends except by
   cancellation. Observability through `PricingRefreshObserver` and the existing
-  ports (there is no gauge type): `pricing_discovery_pass_total{outcome}` every
-  pass as a heartbeat;
+  ports (there is no gauge type), with revision metrics routed through the
+  observer: `pricing_discovery_pass_total{outcome}` every pass as a heartbeat;
   `pricing_discovery_refresh_total{binding,outcome,category}`; the age of the
   last success through `ValueMetricsPort.observe_value` every pass;
   `pricing_discovery_revisions_created_total{binding}`;
+  `pricing_revision_reverted_total{binding}`;
   `pricing_revision_duplicates_total{binding}` for tolerated duplicate rows; and
   `pricing_snapshot_archive_failures_total`. Discovery operations emit bounded
   `pricing_discovery.fetch`, `pricing_discovery.discover`, and
@@ -983,12 +990,12 @@ Final size counts against `Tolerances` (base `e35f94f7`, the current merge base
 with `origin/main`, including the 2026-12-20 assessment repairs and the new
 test modules):
 
-- Files: 130 non-ExecPlan files, exceeding the 95-file limit by 35.
-- Code: 19,275 net lines, exceeding the 9,000-line limit by 10,275.
-- Configuration: 626 net lines, exceeding the 550-line limit by 76 (the
+- Files: 131 non-ExecPlan files, exceeding the 95-file limit by 36.
+- Code: 19,562 net lines, exceeding the 9,000-line limit by 10,562.
+- Configuration: 633 net lines, exceeding the 550-line limit by 83 (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 915 net lines, within the 1,200-line limit.
+- Documentation: 932 net lines, within the 1,200-line limit.
 
 Variance: `EP-M3` landed 6,546 code lines in one commit, above the 3,000-line
 per-milestone limit, and the cumulative file and code limits were already
@@ -996,7 +1003,7 @@ exceeded before `EP-M7` began. The 2026-12-20 ExecPlan assessment recount (125
 files, 17,797 code lines, 618 configuration lines) showed that the earlier
 retrospective under-counted the change and incorrectly described configuration
 as within tolerance; this revision records the corrected second-round
-post-repair counts (130 files, 19,275 code lines, 626 configuration lines, 915
+post-repair counts (131 files, 19,562 code lines, 633 configuration lines, 932
 documentation lines). Retrieving the overrun would mean dropping substantive
 production or test coverage or rewriting already-pushed milestone history. The
 approved plan's `Tolerances` require escalation with a proposed split and make
@@ -1132,6 +1139,29 @@ restoring it passed. Reverting `http_fetcher.py` and `_decoding.py` to the
 pre-repair messages failed 8 of 15 refusal tests; restoring the repairs passed
 all 15.
 
+On 2026-12-20 the reconciliation reply confirmed the integrity retry, refusal
+sanitization, and observer/archiver split, and found one remaining archival
+defect: a ledger-unavailable timeout returned from one card but the loop
+continued to later cards instead of stopping the pass. `RateCardArchiver` now
+returns control to `archive_loaded` so ledger unavailability stops the pass
+without counting a snapshot failure, while individual snapshot failures still
+continue. The timeout regression test now asserts one archive attempt before
+the next pass and three attempts after retrying. Reverting the stop condition
+failed that test; restoring it passed.
+
+The refreshed pre-merge Unit Architecture check on head `696f058c` found a
+read/command boundary violation: `_load_stored_revisions` applied integrity
+outcomes and logged telemetry, `RevisionLedgerCache.load_revisions` emitted
+duplicate metrics, and the ledger cache emitted revision metrics directly.
+`_load_stored_revisions` now returns a read-only `_RevisionLoad` without
+changing schedules, states, observer calls, or metrics; `_apply_revision_load`
+installs revisions, logs unavailable bindings, reports duplicate counts through
+the observer, and applies due integrity outcomes. `RevisionLedgerCache` returns
+`LoadedRevisions` with a duplicate count, emits no telemetry, and routes
+created and reverted metrics through the injected `RefreshObserver`. New
+boundary tests prove the load step is read-only on an integrity failure and
+that duplicate counters emit only from the apply command.
+
 ## Context and orientation
 
 Episodic is a Python 3.14 service that generates podcast scripts with LangGraph
@@ -1188,8 +1218,8 @@ New modules, with their Hecate groups:
   operation vocabulary.
 - `episodic/cost/pricing_refresh_state.py`, `pricing_refresh_ledger.py`,
   `pricing_refresh_archival.py` (application): scheduling policy, revision
-  recording cache, and rate-card archival (`RateCardArchiver` behind the
-  `RateCardArchive` protocol).
+  recording cache returning `LoadedRevisions`, and rate-card archival
+  (`RateCardArchiver` behind the `RateCardArchive` protocol).
 - `episodic/cost/pricing_refresher.py` (application):
   `PricingDiscoveryRefresher`.
 - `episodic/cost/pricing_catalogue/_decoding.py`, `http_fetcher.py`,
@@ -1850,7 +1880,8 @@ The item is accepted when all of the following hold:
 5. OB-12 holds: `resolve` performs no input/output.
 6. No temporary Skylos exception exists for any symbol this item adds.
 7. Size counts are within `Tolerances` and recorded in
-   `Outcomes & retrospective`.
+   `Outcomes & retrospective`; the recorded counts exceed `Tolerances`, so
+   closure is blocked on the required maintainer decision recorded there.
 
 ## Idempotence and recovery
 
@@ -2102,3 +2133,15 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   attempts; header and decoder refusals are sanitized with regression tests; and
   `PricingRefreshObserver` and `RateCardArchiver` were split out behind narrow
   protocols. The tolerance variance remains escalated for a maintainer decision.
+- 2026-12-20 (reconciliation repair, this revision): CodeRabbit's reconciliation
+  reply confirmed the earlier two repairs and the collaborator split, and found
+  that ledger unavailability during rate-card archival continued to later cards.
+  `RateCardArchiver` now stops the archival pass on ledger unavailability,
+  while individual snapshot failures continue; the regression test asserts the
+  attempt count across the outage and next pass. The refreshed Unit
+  Architecture check also required separating revision loading from state
+  changes and telemetry; `_load_stored_revisions` is read-only, apply handles
+  integrity outcomes and duplicate counters through the observer, and
+  `RevisionLedgerCache` no longer emits metrics directly. Boundary tests cover
+  both changes. The tolerance variance remains escalated for a maintainer
+  decision.

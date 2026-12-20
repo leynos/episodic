@@ -3788,7 +3788,7 @@ The discovery path keeps each responsibility in its own module:
   protocols; `pricing_discovery_observation.py` owns the shared tracer,
   latency, transition-log vocabulary, and `PricingRefreshObserver` (with the
   narrow `RefreshObserver` protocol), which records outcome metrics, pass
-  health, last-success age, and staleness alarms.
+  health, last-success age, staleness alarms, and revision-ledger metrics.
 - The `episodic/cost/pricing_catalogue/` adapters decode strictly in
   `_decoding.py`, validate origins in `_origins.py`, fetch over HTTP in
   `http_fetcher.py`, and load bindings in `evaluator_bindings.py`.
@@ -3798,14 +3798,19 @@ The discovery path keeps each responsibility in its own module:
   `pricing_revision_ledger_telemetry.py` supplying their bounded operation
   observations. `episodic/cost/pricing_refresh_state.py`,
   `pricing_refresh_ledger.py`, `pricing_refresh_archival.py`, and
-  `pricing_refresher.py` own scheduling, recording policy, rate-card archival,
-  and the background pass. `RateCardArchiver` (behind the narrow
-  `RateCardArchive` protocol) owns the per-process archive record, deferred
-  retries, and archive failure counting; `PricingDiscoveryRefresher`
-  coordinates passes and injects both collaborators.
-  `episodic/api/pricing_settings.py` validates the discovery settings described
-  under "Runtime environment", and `episodic/api/pricing_runtime.py` is the
-  composition root consuming `RuntimeConfig.pricing_discovery`.
+  `pricing_refresher.py` own scheduling, revision caching and subject-locked
+  recording, rate-card archival, and the background pass. `RevisionLedgerCache`
+  returns `LoadedRevisions` with a duplicate count and emits no telemetry;
+  `PricingDiscoveryRefresher` loads without mutating state and then applies the
+  load to install revisions, log unavailable bindings, report duplicate counts
+  through the observer, and apply due integrity outcomes. `RateCardArchiver`
+  (behind the narrow `RateCardArchive` protocol) owns the per-process archive
+  record, deferred retries that stop on ledger unavailability, and archive
+  failure counting; `PricingDiscoveryRefresher` coordinates passes and injects
+  both collaborators. `episodic/api/pricing_settings.py` validates the
+  discovery settings described under "Runtime environment", and
+  `episodic/api/pricing_runtime.py` is the composition root consuming
+  `RuntimeConfig.pricing_discovery`.
 
 The revision protocol is D7 in
 [ADR-0036](adrs/adr-0036-pricing-source-discovery.md). `next_revision` stores
@@ -3826,18 +3831,19 @@ permanent. `revisions(subject)` returns every stored row: PostgreSQL's `now()`
 default uses transaction-start time, so a `recorded_at` cursor could hide a
 late-committing revision; the refresher instead reloads all rows and merges by
 content hash. Adjacent stored rows with equal pricing content, tolerated after
-an untestable race, increment `pricing_revision_duplicates_total{binding}` once
-per process. A per-binding integrity failure during revision loading is
-classified as permanent `ledger_integrity` without aborting other bindings or
-rate-card archival; the binding is skipped on the second load of the same pass,
-and the outcome is applied only when its retry schedule is due so intervening
-passes neither consume strikes nor move `next_attempt_at`. Refusal messages
-keep bounded categories and origin names needed by operators but never echo
-document URIs, paths, queries, references, untrusted header values, decoder
-document keys or snippets, or raw transport exception text. The additive index
-`ix_pricing_snapshots_subject_effective` comes from Alembic revision
-`20261218_000020`. Revision-ledger steps emit bounded
-`pricing_revision.revisions`, `pricing_revision.subject_lock`,
+an untestable race, are reported by the apply command to the observer for
+`pricing_revision_duplicates_total{binding}` once per process. A per-binding
+integrity failure during revision loading is returned without changing state,
+observer calls, or metrics, then classified as permanent `ledger_integrity`
+without aborting other bindings or rate-card archival; the binding is skipped
+on the second load of the same pass, and the outcome is applied only when its
+retry schedule is due so intervening passes neither consume strikes nor move
+`next_attempt_at`. Refusal messages keep bounded categories and origin names
+needed by operators but never echo document URIs, paths, queries, references,
+untrusted header values, decoder document keys or snippets, or raw transport
+exception text. The additive index `ix_pricing_snapshots_subject_effective`
+comes from Alembic revision `20261218_000020`. Revision-ledger steps emit
+bounded `pricing_revision.revisions`, `pricing_revision.subject_lock`,
 `pricing_revision.latest`, `pricing_revision.count_recent`, and
 `pricing_revision.record` spans with matching `.latency_ms` latency
 observations. A real concurrent advisory-lock race needs two live PostgreSQL

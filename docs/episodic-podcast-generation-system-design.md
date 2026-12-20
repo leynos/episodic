@@ -1655,28 +1655,29 @@ at least the refresh interval.
 One `PricingDiscoveryRefresher` runs per API process behind an injected clock,
 sleeper, and random source, with injected `PricingRefreshObserver` and
 `RateCardArchiver` collaborators. The observer owns outcome metrics, transition
-logs, pass health, last-success age, and staleness alarms; the archiver owns
-the per-process archive record, deferred retries, and archive failure counting.
-A serialized pass first reloads every binding's stored revisions (merging by
-content hash rather than a timestamp cursor that a late commit could fall
-behind), with a per-binding `PricingSnapshotIntegrityError` classified as
-permanent `ledger_integrity` without aborting other bindings. The integrity
-outcome is applied only when the binding's retry schedule is due, so
-intervening passes neither consume strikes nor move its `next_attempt_at`. The
-pass then installs an immutable view so stored prices serve before any network
-call. It then discovers each due binding concurrently inside its own timeout,
-records changed candidates one at a time under the revision ledger lock,
-installs the updated view, and delegates archival and observation. A successful
-attempt schedules the next after the refresh interval with ±20 percent jitter.
-A transient failure—timeout, connection error, HTTP 5xx or 429, or an
-unavailable ledger—keeps the stored revisions, marks the binding stale, and
-retries from the smaller of 15 seconds and the refresh interval, doubling up to
-the refresh interval with jitter. A permanent failure refuses a binding with no
-stored revision at once, because there is no old price to keep serving. A
-binding with a valid revision is refused only after three consecutive permanent
-outcomes, retried after 60 seconds, so a brief 404 during a redeploy does not
-cut billing off. Refused and warming bindings back off from 60 seconds to 15
-minutes.
+logs, pass health, last-success age, staleness alarms, and revision-ledger
+metrics; the archiver owns the per-process archive record, deferred retries,
+and archive failure counting. A serialized pass first reloads every binding's
+stored revisions (merging by content hash rather than a timestamp cursor that a
+late commit could fall behind) through a read-only load; an explicit apply step
+installs the returned revisions, reports duplicate counts through the observer,
+and classifies a per-binding `PricingSnapshotIntegrityError` as permanent
+`ledger_integrity` without aborting other bindings. The integrity outcome is
+applied only when the binding's retry schedule is due, so intervening passes
+neither consume strikes nor move its `next_attempt_at`. The pass then installs
+an immutable view so stored prices serve before any network call. It then
+discovers each due binding concurrently inside its own timeout, records changed
+candidates one at a time under the revision ledger lock, installs the updated
+view, and delegates archival and observation. A successful attempt schedules
+the next after the refresh interval with ±20 percent jitter. A transient
+failure—timeout, connection error, HTTP 5xx or 429, or an unavailable
+ledger—keeps the stored revisions, marks the binding stale, and retries from
+the smaller of 15 seconds and the refresh interval, doubling up to the refresh
+interval with jitter. A permanent failure refuses a binding with no stored
+revision at once, because there is no old price to keep serving. A binding with
+a valid revision is refused only after three consecutive permanent outcomes,
+retried after 60 seconds, so a brief 404 during a redeploy does not cut billing
+off. Refused and warming bindings back off from 60 seconds to 15 minutes.
 
 Revisions follow a pure protocol: the first revision carries no
 `effective_from` and so applies to earlier calls, unchanged pricing content
@@ -1695,8 +1696,9 @@ hours, keeps serving the last revision, and logs an error on each blocked pass.
 The count is read inside the same subject-locked transaction that records the
 revision, so concurrent processes recording the same subject serialize and
 cannot exceed the limit. A candidate reverting to older content increments
-`pricing_revision_reverted_total`, and adjacent same-content duplicates
-increment `pricing_revision_duplicates_total` once per process. Passes emit
+`pricing_revision_reverted_total` through the observer, and adjacent
+same-content duplicates increment `pricing_revision_duplicates_total` once per
+process when the apply step reports them. Passes emit
 `pricing_discovery_pass_total{outcome}`, per-binding refresh outcomes and
 categories, last-success age through `ValueMetricsPort.observe_value`,
 `pricing_discovery_revisions_created_total`, and
@@ -1705,10 +1707,10 @@ bounded category (plus the canonical origin for allow-list refusals) but no
 document URI, path, query, reference, untrusted header value, decoder document
 key, or document snippet. Revision-ledger storage steps also emit bounded
 `pricing_revision.*` spans and matching `.latency_ms` latency observations, and
-a ledger timeout during rate-card archival logs the count of deferred
-snapshots. Logs are written on state transitions, with stale logs including the
-consecutive transient retry attempt count; a binding stale beyond the
-configured limit logs an error once per stale period. The staleness clock
+a ledger timeout during rate-card archival stops the pass and logs the count of
+deferred snapshots. Logs are written on state transitions, with stale logs
+including the consecutive transient retry attempt count; a binding stale beyond
+the configured limit logs an error once per stale period. The staleness clock
 resets on restart, so operators alert on missing heartbeats and on the
 cluster-wide absence of successful refreshes.
 

@@ -7,6 +7,10 @@ import typing as typ
 from episodic.cost import pricing_discovery_observation as observation_module
 from episodic.cost import pricing_refresh_archival as archival_module
 from episodic.cost import pricing_refresher as refresher_module
+from episodic.cost.pricing_discovery_observation import (
+    PricingDiscoveryObservation,
+    PricingRefreshObserver,
+)
 from episodic.cost.pricing_refresher import RefreshPolicy
 from episodic.logging import LoggerHandle
 from tests.cost_pricing_refresher_support import NOW
@@ -15,6 +19,12 @@ if typ.TYPE_CHECKING:
     import pytest
 
     from episodic._logging_types import LogLevel
+    from episodic.cost.discovering_catalogue import BindingStatus
+    from episodic.cost.pricing_discovery_observation import (
+        RefreshOutcomeObservation,
+        RefreshPassObservation,
+    )
+    from tests.generation_run_launcher_observation_support import RecordingMetrics
 
 
 class MutableClock:
@@ -102,6 +112,51 @@ def make_policy(
         max_staleness_seconds=max_staleness_seconds,
         max_revisions_per_day=max_revisions_per_day,
     )
+
+
+def make_refresh_observer(metrics: RecordingMetrics) -> PricingRefreshObserver:
+    """Build a real refresh observer over *metrics*."""
+    return PricingRefreshObserver(PricingDiscoveryObservation(metrics=metrics))
+
+
+class RecordingObserver:
+    """Capture refresher and revision observations without emitting metrics."""
+
+    def __init__(self) -> None:
+        """Start with empty observation collections."""
+        self.outcomes: list[tuple[str, BindingStatus, int]] = []
+        self.passes: list[RefreshPassObservation] = []
+        self.crashes = 0
+        self.revision_events: list[tuple[str, str, int]] = []
+
+    def record_outcome(self, record: RefreshOutcomeObservation) -> None:
+        """Capture one binding outcome observation."""
+        self.outcomes.append((
+            record.binding_name,
+            record.updated.status,
+            record.retry_attempt,
+        ))
+
+    def record_pass(self, record: RefreshPassObservation) -> frozenset[str]:
+        """Capture one pass observation and request no staleness alerts."""
+        self.passes.append(record)
+        return frozenset()
+
+    def record_crash(self) -> None:
+        """Count one crashed pass observation."""
+        self.crashes += 1
+
+    def record_revision_created(self, binding_name: str) -> None:
+        """Capture one created-revision observation."""
+        self.revision_events.append(("created", binding_name, 1))
+
+    def record_revision_reverted(self, binding_name: str) -> None:
+        """Capture one reverted-revision observation."""
+        self.revision_events.append(("reverted", binding_name, 1))
+
+    def record_revision_duplicates(self, binding_name: str, count: int) -> None:
+        """Capture one duplicate-revision observation."""
+        self.revision_events.append(("duplicates", binding_name, count))
 
 
 DISCOVERY_PERMANENT_CATEGORIES = (

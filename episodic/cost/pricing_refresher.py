@@ -33,7 +33,7 @@ from episodic.cost.pricing_discovery_ports import (
     PricingSnapshotIntegrityError,
 )
 from episodic.cost.pricing_refresh_archival import RateCardArchive, RateCardArchiver
-from episodic.cost.pricing_refresh_ledger import RevisionLedgerCache
+from episodic.cost.pricing_refresh_ledger import LoadedRevisions, RevisionLedgerCache
 from episodic.cost.pricing_refresh_state import (
     BindingSchedule,
     RefreshContext,
@@ -73,6 +73,15 @@ class RefreshRuntime:
     archiver: RateCardArchive | None = None
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _RevisionLoad:
+    """Read-only outcome of loading stored revisions for one pass."""
+
+    loaded: tuple[tuple[EvaluatorPricingBinding, LoadedRevisions], ...]
+    unavailable: tuple[EvaluatorPricingBinding, ...]
+    integrity: tuple[tuple[EvaluatorPricingBinding, PricingSnapshotIntegrityError], ...]
+
+
 class PricingDiscoveryRefresher:
     """Supervise discovery passes and delegate observation and archival."""
 
@@ -87,15 +96,15 @@ class PricingDiscoveryRefresher:
         """Store the catalogue, sources, ledger, and runtime services."""
         self._catalogue = catalogue
         self._sources = {source.binding.name: source for source in sources}
-        self._cache = RevisionLedgerCache(
-            ledger,
-            policy=runtime.policy,
-            metrics=runtime.metrics,
-        )
         self._observer = (
             PricingRefreshObserver(runtime.observation)
             if runtime.observer is None
             else runtime.observer
+        )
+        self._cache = RevisionLedgerCache(
+            ledger,
+            policy=runtime.policy,
+            observer=self._observer,
         )
         self._archiver = (
             RateCardArchiver(catalogue, self._cache, metrics=runtime.metrics)
@@ -154,10 +163,14 @@ class PricingDiscoveryRefresher:
         observation = self._observation.operation(REFRESH_OPERATION)
         with observation:
             async with self._pass_lock:
-                integrity_failed = await self._load_stored_revisions()
+                integrity_failed = self._apply_revision_load(
+                    await self._load_stored_revisions()
+                )
                 self._install_view()
                 if self._sources and await self._refresh_sources():
-                    await self._load_stored_revisions(skip=integrity_failed)
+                    self._apply_revision_load(
+                        await self._load_stored_revisions(skip=integrity_failed)
+                    )
                     self._install_view()
                 await self._archiver.archive_loaded()
             self._record_pass_observation()
@@ -293,33 +306,71 @@ class PricingDiscoveryRefresher:
 
     async def _load_stored_revisions(
         self, *, skip: frozenset[str] = frozenset()
-    ) -> frozenset[str]:
-        """Reload every non-skipped binding and schedule due integrity failures."""
-        integrity_failed: set[str] = set()
-        now = self._clock()
+    ) -> _RevisionLoad:
+        """Reload non-skipped bindings without changing state or telemetry."""
+        loaded: list[tuple[EvaluatorPricingBinding, LoadedRevisions]] = []
+        unavailable: list[EvaluatorPricingBinding] = []
+        integrity: list[
+            tuple[EvaluatorPricingBinding, PricingSnapshotIntegrityError]
+        ] = []
         for binding in self._catalogue.bindings:
             if binding.name in skip:
                 continue
             try:
                 revisions = await self._cache.load_revisions(binding)
             except PricingLedgerUnavailableError:
-                log_warning(
-                    logger,
-                    "pricing_discovery ledger unavailable for binding %s",
-                    binding.name,
-                )
+                unavailable.append(binding)
                 continue
             except PricingSnapshotIntegrityError as exc:
-                integrity_failed.add(binding.name)
-                if self._schedules[binding.name].is_due(now):
-                    self._apply_outcome(binding, classify_refresh_failure(exc))
+                integrity.append((binding, exc))
                 continue
+            loaded.append((binding, revisions))
+        return _RevisionLoad(
+            loaded=tuple(loaded),
+            unavailable=tuple(unavailable),
+            integrity=tuple(integrity),
+        )
+
+    def _apply_revision_load(self, load: _RevisionLoad) -> frozenset[str]:
+        """Install loaded revisions and apply due integrity outcomes."""
+        for binding in load.unavailable:
+            log_warning(
+                logger,
+                "pricing_discovery ledger unavailable for binding %s",
+                binding.name,
+            )
+        self._install_loaded_revisions(load.loaded)
+        self._apply_integrity_failures(load.integrity)
+        return frozenset(binding.name for binding, _ in load.integrity)
+
+    def _install_loaded_revisions(
+        self,
+        loaded: tuple[tuple[EvaluatorPricingBinding, LoadedRevisions], ...],
+    ) -> None:
+        """Install loaded revisions and report newly counted duplicates."""
+        for binding, revisions in loaded:
             current = self._states[binding.name]
             self._states[binding.name] = dc.replace(
                 current,
-                revisions=revisions,
+                revisions=revisions.revisions,
             )
-        return frozenset(integrity_failed)
+            if revisions.duplicate_count:
+                self._observer.record_revision_duplicates(
+                    binding.name,
+                    revisions.duplicate_count,
+                )
+
+    def _apply_integrity_failures(
+        self,
+        integrity: tuple[
+            tuple[EvaluatorPricingBinding, PricingSnapshotIntegrityError], ...
+        ],
+    ) -> None:
+        """Apply due integrity outcomes without consuming intervening strikes."""
+        now = self._clock()
+        for binding, exc in integrity:
+            if self._schedules[binding.name].is_due(now):
+                self._apply_outcome(binding, classify_refresh_failure(exc))
 
     def _install_view(self) -> None:
         """Build and install a new immutable view from current binding states."""

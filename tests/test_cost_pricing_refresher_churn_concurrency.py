@@ -9,7 +9,10 @@ import pytest
 
 from episodic.cost.pricing_discovery_ports import StoredRevision
 from episodic.cost.pricing_refresh_ledger import RevisionLedgerCache
-from tests.cost_pricing_refresh_test_support import make_policy
+from tests.cost_pricing_refresh_test_support import (
+    make_policy,
+    make_refresh_observer,
+)
 from tests.cost_pricing_refresher_support import (
     BOUND_SUBJECT,
     NOW,
@@ -65,8 +68,16 @@ async def test_overlapping_records_hold_the_churn_limit() -> None:
     ledger = _ExclusiveFakeLedger()
     policy = make_policy(max_revisions_per_day=2)
     caches = (
-        RevisionLedgerCache(ledger, policy=policy, metrics=RecordingMetrics()),
-        RevisionLedgerCache(ledger, policy=policy, metrics=RecordingMetrics()),
+        RevisionLedgerCache(
+            ledger,
+            policy=policy,
+            observer=make_refresh_observer(RecordingMetrics()),
+        ),
+        RevisionLedgerCache(
+            ledger,
+            policy=policy,
+            observer=make_refresh_observer(RecordingMetrics()),
+        ),
     )
     candidates = (
         make_snapshot(BOUND_SUBJECT, amount=2, retrieved_at=NOW),

@@ -4,7 +4,7 @@ Span names are a fixed vocabulary and span attributes carry only the operation,
 the configured binding name, and bounded outcome or failure-category values.
 URIs, headers, credentials, and document bodies never enter these signals.
 `PricingRefreshObserver` records refresh outcomes, pass health, last-success
-age, and staleness alarms on behalf of the refresher.
+age, staleness alarms, and revision-ledger metrics on behalf of the refresher.
 """
 
 import dataclasses as dc
@@ -155,9 +155,21 @@ class RefreshObserver(typ.Protocol):
         """Record an unexpected pass crash."""
         raise NotImplementedError
 
+    def record_revision_created(self, binding_name: str) -> None:
+        """Record one newly created revision."""
+        raise NotImplementedError
+
+    def record_revision_reverted(self, binding_name: str) -> None:
+        """Record one candidate reverted to older content."""
+        raise NotImplementedError
+
+    def record_revision_duplicates(self, binding_name: str, count: int) -> None:
+        """Record duplicate rows discovered by a revision reload."""
+        raise NotImplementedError
+
 
 class PricingRefreshObserver:
-    """Record refresher outcomes, pass health, age, and staleness alarms."""
+    """Record refresher outcomes, pass health, age, staleness, and revisions."""
 
     def __init__(self, observation: PricingDiscoveryObservation) -> None:
         """Store the shared observation sinks."""
@@ -233,6 +245,28 @@ class PricingRefreshObserver:
             "pricing_discovery_pass_total",
             labels={"outcome": "crashed"},
         )
+
+    def record_revision_created(self, binding_name: str) -> None:
+        """Increment the created-revision counter for a binding."""
+        self._observation.metrics.increment_counter(
+            "pricing_discovery_revisions_created_total",
+            labels={"binding": binding_name},
+        )
+
+    def record_revision_reverted(self, binding_name: str) -> None:
+        """Increment the reverted-revision counter for a binding."""
+        self._observation.metrics.increment_counter(
+            "pricing_revision_reverted_total",
+            labels={"binding": binding_name},
+        )
+
+    def record_revision_duplicates(self, binding_name: str, count: int) -> None:
+        """Increment the duplicate-revision counter once per duplicate row."""
+        for _ in range(count):
+            self._observation.metrics.increment_counter(
+                "pricing_revision_duplicates_total",
+                labels={"binding": binding_name},
+            )
 
 
 @dc.dataclass(frozen=True, slots=True)

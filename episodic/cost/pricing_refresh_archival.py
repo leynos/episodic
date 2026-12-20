@@ -1,7 +1,8 @@
 """Archive loaded rate-card snapshots for pricing discovery.
 
 `RateCardArchiver` owns one process's record of rate cards already ensured in
-the revision ledger and retries deferred ledger work on later passes.
+the revision ledger, stops an archival pass when the ledger is unavailable, and
+retries deferred ledger work on later passes.
 """
 
 import typing as typ
@@ -52,27 +53,28 @@ class RateCardArchiver:
             if snapshot.content_hash not in self._archived_hashes
         )
         for index, snapshot in enumerate(pending):
-            await self._archive_one(snapshot, pending, index)
+            if not await self._archive_one(snapshot, pending, index):
+                return
 
     async def _archive_one(
         self,
         snapshot: PricingSnapshot,
         pending: tuple[PricingSnapshot, ...],
         index: int,
-    ) -> None:
-        """Archive one card, logging and counting only per-snapshot failures."""
+    ) -> bool:
+        """Archive one card and return whether later cards should be attempted."""
         try:
             await self._cache.archive(snapshot)
         except PricingLedgerUnavailableError:
-            # Retry the remaining cards on the next pass; a lock timeout is
-            # not a snapshot failure.
+            # Stop the pass so an outage does not repeat ledger waits; a lock
+            # timeout is not a snapshot failure.
             log_warning(
                 logger,
                 "pricing_discovery deferred %d rate-card archive(s): "
                 "ledger unavailable",
                 len(pending) - index,
             )
-            return
+            return False
         except Exception:  # ruff: ignore[blind-except] - one bad snapshot must not stop the pass.
             log_error(
                 logger,
@@ -84,5 +86,6 @@ class RateCardArchiver:
                 "pricing_snapshot_archive_failures_total",
                 labels={},
             )
-            return
+            return True
         self._archived_hashes.add(snapshot.content_hash)
+        return True
