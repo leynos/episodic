@@ -1292,7 +1292,7 @@ refusal errors name the binding and bounded category, and origin allow-list
 refusals also name the refused origin, but never include document URIs, paths,
 queries, references, untrusted header values, document-supplied keys or values
 (including currency, metric, schema-colliding, and parser pointer keys), or
-decoding details such as document keys.
+decoding details such as document keys or invalid port text.
 
 Each API process runs one background refresher. A successful discovery
 schedules the next attempt after the refresh interval with up to 20 percent

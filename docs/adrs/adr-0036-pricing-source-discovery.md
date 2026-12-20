@@ -151,7 +151,9 @@ carrying the binding name and bounded category but no document URI, path,
 query, reference, untrusted header value, document-supplied key or value
 (including keys whose value matches schema vocabulary), decoder document key,
 or document snippet; origin allow-list refusals retain the canonical origin so
-operators and behavioural tests can identify the refused host.
+operators and behavioural tests can identify the refused host. Malformed
+references become typed `reference_refused` refusals instead of escaping as
+parser exceptions, and invalid ports use a fixed diagnostic without port text.
 
 ### D9: refresher and operations
 

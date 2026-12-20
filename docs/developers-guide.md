@@ -3846,7 +3846,7 @@ retry schedule is due so intervening passes neither consume strikes nor move
 needed by operators but never echo document URIs, paths, queries, references,
 untrusted header values, document-supplied keys or values (including currency,
 metric, schema-colliding, and parser pointer keys), decoder document keys or
-snippets, or raw transport exception text. The additive index
+snippets, raw transport exception text, or invalid port text. The additive index
 `ix_pricing_snapshots_subject_effective` comes from Alembic revision
 `20261218_000020`. Revision-ledger steps emit bounded
 `pricing_revision.revisions`, `pricing_revision.subject_lock`,
