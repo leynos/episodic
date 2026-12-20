@@ -718,18 +718,19 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   the refresh interval (`PRICING_DISCOVERY_REFRESH_SECONDS`, default 3,600)
   with ±20 percent jitter. A transient failure (timeout, connection error, HTTP
   5xx or 429, or `PricingLedgerUnavailableError`) keeps the revisions, sets
-  `stale`, and retries after 15 seconds doubling per failure up to the refresh
-  interval, with jitter. A permanent failure (any other fetch refusal, decoding
-  error, D4 or D5 refusal, or `ledger_integrity`) refuses at once a binding
-  with no stored revision; a binding with a valid revision is refused only
-  after three consecutive permanent outcomes, retried after 60 seconds, so a
-  brief 404 during an evaluator redeploy does not cut billing off. `refused` and
-  `warming` bindings retry after 60 seconds, backing off to 15 minutes. The
-  loop sleeps until the earliest `next_attempt_at`, after a random start delay
-  of up to 5 seconds. The churn breaker is enforced inside the subject-locked
-  recording transaction: it reads `latest()`, computes the candidate revision,
-  reads `revisions.count_recent(since)` for the binding's subject, and records
-  only when fewer than `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (default 6)
+  `stale`, and retries after the smaller of 15 seconds and the refresh
+  interval, doubling per failure up to the refresh interval, with jitter. A
+  permanent failure (any other fetch refusal, decoding error, D4 or D5 refusal,
+  or `ledger_integrity`) refuses at once a binding with no stored revision; a
+  binding with a valid revision is refused only after three consecutive
+  permanent outcomes, retried after 60 seconds, so a brief 404 during an
+  evaluator redeploy does not cut billing off. `refused` and `warming` bindings
+  retry after 60 seconds, backing off to 15 minutes. The loop sleeps until the
+  earliest `next_attempt_at`, after a random start delay of up to 5 seconds.
+  The churn breaker is enforced inside the subject-locked recording
+  transaction: it reads `latest()`, computes the candidate revision, reads
+  `revisions.count_recent(since)` for the binding's subject, and records only
+  when fewer than `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (default 6)
   revisions of that subject became effective in the last 24 hours. When the
   limit is reached it stops recording, keeps serving its last revision, and
   logs an error on every pass until the rolling window clears. Because the
