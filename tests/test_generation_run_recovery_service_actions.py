@@ -9,14 +9,19 @@ import pytest
 from episodic.canonical.domain import GenerationRunStatus
 from episodic.canonical.generation_run_errors import RunNotFound
 from episodic.canonical.generation_run_liveness_ports import (  # ruff: ignore[typing-only-first-party-import] - annotations are evaluated at runtime.
+    GenerationRunLivenessPort,
     RunObservationPage,
 )
 from episodic.generation.run_recovery import (
-    PendingRunRefusalError,
+    SWEEP_TIMEOUT_SECONDS,
     RunRecoveryService,
 )
+from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
+from episodic.generation.run_recovery_pending import (
+    PendingRunFailer,
+    PendingRunRefusalError,
+)
 from episodic.generation.run_recovery_report import RecoveryOutcome
-from episodic.observability import NoopValueMetrics
 from tests.canonical_storage._generation_run_support import NOW
 from tests.generation_run_recovery_service_harness import (
     RUN_A,
@@ -52,6 +57,26 @@ def _cast_uow_factory(
     )
 
 
+def _coordinator(
+    liveness: GenerationRunLivenessPort,
+    store: FakeGenerationRunStore,
+    *,
+    operation_timeout_seconds: float = SWEEP_TIMEOUT_SECONDS,
+) -> RecoverySweepCoordinator:
+    """Build a sweep coordinator over a fake store and recording ports."""
+    return RecoverySweepCoordinator(
+        service=RunRecoveryService(
+            liveness=liveness,
+            uow_factory=_cast_uow_factory(store),
+            clock=lambda: NOW,
+            cost_recorder_factory=None,
+            operation_timeout_seconds=operation_timeout_seconds,
+        ),
+        alert_port=RecordingAlertPort(),
+        heartbeat_port=RecordingHeartbeatPort(),
+    )
+
+
 class _SweepLimitOverrides(typ.TypedDict, total=False):
     """Optional sweep limits accepted by :func:`_service_with_limits`."""
 
@@ -64,16 +89,18 @@ class _SweepLimitOverrides(typ.TypedDict, total=False):
 def _service_with_limits(
     liveness: ScriptedLiveness,
     **overrides: typ.Unpack[_SweepLimitOverrides],
-) -> RunRecoveryService:
-    """Build a service over a fake store with explicit sweep limits."""
-    return RunRecoveryService(
-        liveness=liveness,
-        uow_factory=_cast_uow_factory(FakeGenerationRunStore()),
-        clock=lambda: NOW,
-        page_size=overrides.get("page_size", 500),
-        page_ceiling=overrides.get("page_ceiling", 200),
-        batch_size=overrides.get("batch_size", 20),
-        max_reclaim=overrides.get("max_reclaim", 20),
+) -> RecoverySweepCoordinator:
+    """Build a coordinator over a fake store with explicit sweep limits."""
+    return RecoverySweepCoordinator(
+        service=RunRecoveryService(
+            liveness=liveness,
+            uow_factory=_cast_uow_factory(FakeGenerationRunStore()),
+            clock=lambda: NOW,
+            page_size=overrides.get("page_size", 500),
+            page_ceiling=overrides.get("page_ceiling", 200),
+            batch_size=overrides.get("batch_size", 20),
+            max_reclaim=overrides.get("max_reclaim", 20),
+        ),
         alert_port=RecordingAlertPort(),
         heartbeat_port=RecordingHeartbeatPort(),
     )
@@ -163,16 +190,7 @@ async def test_missing_cost_recorder_counts_unledgered() -> None:
             )
         ]
     )
-    service = RunRecoveryService(
-        liveness=liveness,
-        uow_factory=_cast_uow_factory(store),
-        clock=lambda: NOW,
-        metrics=NoopValueMetrics(),
-        cost_recorder_factory=None,
-        alert_port=RecordingAlertPort(),
-        heartbeat_port=RecordingHeartbeatPort(),
-    )
-    report = await service.sweep()
+    report = await _coordinator(liveness, store).sweep()
     assert report.unledgered_drafts == 1, report.unledgered_drafts
 
 
@@ -199,14 +217,11 @@ async def test_fail_pending_run_claims_and_fails_in_one_transaction() -> None:
         created_at=NOW - dt.timedelta(hours=5),
     )
     store = FakeGenerationRunStore(runs={RUN_A: run})
-    service = RunRecoveryService(
-        liveness=ScriptedLiveness(pages=[page()]),
+    failer = PendingRunFailer(
         uow_factory=_cast_uow_factory(store),
         clock=lambda: NOW,
-        alert_port=RecordingAlertPort(),
-        heartbeat_port=RecordingHeartbeatPort(),
     )
-    result = await service.fail_pending_run(
+    result = await failer.fail(
         RUN_A,
         minimum_age=dt.timedelta(hours=4),
     )
@@ -235,21 +250,18 @@ async def test_fail_pending_run_refuses_non_pending_and_young_runs() -> None:
         created_at=NOW - dt.timedelta(minutes=5),
     )
     store = FakeGenerationRunStore(runs={RUN_A: running, RUN_B: young})
-    service = RunRecoveryService(
-        liveness=ScriptedLiveness(pages=[page()]),
+    failer = PendingRunFailer(
         uow_factory=_cast_uow_factory(store),
         clock=lambda: NOW,
-        alert_port=RecordingAlertPort(),
-        heartbeat_port=RecordingHeartbeatPort(),
     )
     with pytest.raises(PendingRunRefusalError, match="not pending"):
-        await service.fail_pending_run(RUN_A, minimum_age=dt.timedelta(0))
+        await failer.fail(RUN_A, minimum_age=dt.timedelta(0))
     with pytest.raises(PendingRunRefusalError, match="younger"):
-        await service.fail_pending_run(RUN_B, minimum_age=dt.timedelta(hours=4))
+        await failer.fail(RUN_B, minimum_age=dt.timedelta(hours=4))
     with pytest.raises(RunNotFound):
-        await service.fail_pending_run(RUN_C, minimum_age=dt.timedelta(0))
+        await failer.fail(RUN_C, minimum_age=dt.timedelta(0))
     with pytest.raises(ValueError, match="negative"):
-        await service.fail_pending_run(RUN_A, minimum_age=dt.timedelta(seconds=-1))
+        await failer.fail(RUN_A, minimum_age=dt.timedelta(seconds=-1))
     assert store.commits == 0, store.commits
 
 
@@ -275,12 +287,9 @@ async def test_timeout_during_observe_reports_interrupted() -> None:
 
             return pages()
 
-    service = RunRecoveryService(
-        liveness=_SlowLiveness(),
-        uow_factory=_cast_uow_factory(FakeGenerationRunStore()),
-        clock=lambda: NOW,
-        alert_port=RecordingAlertPort(),
-        heartbeat_port=RecordingHeartbeatPort(),
+    service = _coordinator(
+        _SlowLiveness(),
+        FakeGenerationRunStore(),
         operation_timeout_seconds=0.01,
     )
     report = await service.sweep()

@@ -1441,7 +1441,11 @@ Add `episodic/generation/run_recovery.py` with `RunRecoveryService`:
   appends `run.failed`, and applies the terminal status with the claim's token,
   in one transaction, as `GenerationRunClaimer.claim_for_failure` already does.
   It refuses a run that is not `pending` or is younger than `minimum_age`. The
-  category is `operator.abandoned`.
+  category is `operator.abandoned`. During implementation this remedy moved out
+  of `RunRecoveryService` into `PendingRunFailer.fail` in
+  `episodic/generation/run_recovery_pending.py`, sharing the narrow
+  `claim_run_for_failure` helper with the claimer; see the 2026-12-20 revision
+  note.
 
 To share cost recording between launcher and sweep, move the body of
 `record_costs` into `episodic/generation/draft_cost_recording.py` as a function
@@ -2305,8 +2309,17 @@ In `episodic/generation/run_recovery.py` (group `application`):
 
 ```python
 class RunRecoveryService:
+    async def observe_and_reclaim(
+        self, state: SweepState, *, on_reclaimed: ...
+    ) -> None: ...
+
+
+class RecoverySweepCoordinator:
     async def sweep(self) -> RecoveryReport: ...
-    async def fail_pending_run(
+
+
+class PendingRunFailer:
+    async def fail(
         self, run_id: uuid.UUID, *, minimum_age: dt.timedelta
     ) -> GenerationRun: ...
 ```
@@ -2622,3 +2635,14 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   expired leases (D19). `--max-batches` and `--observe-limit` were removed. The
   work grew by one milestone and about 2,800 lines of budget; it is now three
   pull requests. Implementation still awaits approval.
+
+- 2026-12-20: post-publication review restored narrow dependencies and split
+  responsibilities without changing behaviour. `PendingRunFailer.fail` calls a
+  shared `claim_run_for_failure` helper instead of fabricating a claimer
+  runtime; `RecoverySweepCoordinator` and `RecoveryMetrics` own alert
+  orchestration and metric emission around the `RunRecoveryService` engine;
+  `DeliveryTestRequest` replaces hidden delivery-test keyword fields and
+  carries explicit timeout overrides; `SentryAlertAdapter` accepts an injected
+  check-in identifier factory; and `docs/migration-0.2.0.md` documents the
+  recovery command, failure categories, lease startup check, and CronJob
+  configuration.

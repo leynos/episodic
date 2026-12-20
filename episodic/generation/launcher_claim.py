@@ -31,6 +31,7 @@ from episodic.generation.launcher_support import (
     ClaimedRun,
     ClaimedRunResult,
     ClaimToken,
+    Clock,
     GenerationSourceLimitError,
     RunClaim,
     draft_request,
@@ -52,6 +53,52 @@ _METRIC_DRAFT_LATENCY = "generation_run_draft_latency_ms"
 _METRIC_RECONCILE_TIMEOUT = "generation_run_claim_reconcile_timeouts_total"
 
 logger = get_logger(__name__)
+
+
+async def claim_run_for_failure(
+    uow: CanonicalUnitOfWork,
+    run_id: uuid.UUID,
+    claim: RunClaim,
+    *,
+    clock: Clock,
+) -> ClaimToken | None:
+    """Claim a still-pending run so only its owner can fail it.
+
+    The compare-and-set runs inside the caller's transaction, so a won claim
+    commits or rolls back with the failure write it authorizes. This helper
+    depends only on the unit of work, run, claim proof, and clock, so callers
+    that fail runs do not need the claim-and-hydrate runtime view.
+
+    Parameters
+    ----------
+    uow : CanonicalUnitOfWork
+        Open unit of work in which the claim and failure commit together.
+    run_id : uuid.UUID
+        Identifier of the pending run to claim.
+    claim : RunClaim
+        Per-invocation claim record whose proof authorizes the failure write.
+    clock : Clock
+        Clock supplying the claim start instant.
+
+    Returns
+    -------
+    ClaimToken | None
+        This invocation's token, or ``None`` when another owns the run.
+    """
+    started_at = clock()
+    run = await uow.generation_runs.claim_run_for_execution(
+        run_id,
+        ExecutionClaim(
+            current_node=None,
+            started_at=started_at,
+            # No lease: this claim and the terminal write that authorizes it
+            # commit in one transaction, so a lease would never become durable
+            # without the failure that already ends the run.
+            lease_expires_at=None,
+            claim_token=claim.proof,
+        ),
+    )
+    return None if run is None else ClaimToken(run_id, proof=claim.proof)
 
 
 @dc.dataclass(slots=True)
@@ -305,20 +352,12 @@ class GenerationRunClaimer:
         ClaimToken | None
             This invocation's token, or ``None`` when another owns the run.
         """
-        started_at = self.runtime.clock()
-        run = await uow.generation_runs.claim_run_for_execution(
+        return await claim_run_for_failure(
+            uow,
             run_id,
-            ExecutionClaim(
-                current_node=None,
-                started_at=started_at,
-                # No lease: this claim and the terminal write that authorizes
-                # it commit in one transaction, so a lease would never become
-                # durable without the failure that already ends the run.
-                lease_expires_at=None,
-                claim_token=claim.proof,
-            ),
+            claim,
+            clock=self.runtime.clock,
         )
-        return None if run is None else ClaimToken(run_id, proof=claim.proof)
 
     async def reconcile(
         self,
@@ -346,4 +385,9 @@ class GenerationRunClaimer:
         return ClaimToken(run_id, proof=claim.proof)
 
 
-__all__ = ["ClaimerContext", "ClaimerRuntime", "GenerationRunClaimer"]
+__all__ = [
+    "ClaimerContext",
+    "ClaimerRuntime",
+    "GenerationRunClaimer",
+    "claim_run_for_failure",
+]

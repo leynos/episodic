@@ -22,8 +22,10 @@ from episodic.generation.run_recovery_alert_delivery import (
 )
 from episodic.generation.run_recovery_alerting import (
     AlertTestResult,
-    run_delivery_test,
+    DeliveryTestRequest,
 )
+from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
+from episodic.generation.run_recovery_pending import PendingRunFailer
 from episodic.generation.run_recovery_report import (
     RecoveryMode,
     RecoveryOutcome,
@@ -32,6 +34,7 @@ from episodic.generation.run_recovery_report import (
 from episodic.maintenance.run_recovery_alerting import AlertPorts, build_alert_ports
 from episodic.maintenance.run_recovery_requests import (
     AlertTestRequest,
+    FailPendingRequest,
     RecoveryRequest,
     SweepRequest,
 )
@@ -132,8 +135,8 @@ def _build_service(
     context: RunContext,
     alert_ports: AlertPorts,
     request: SweepRequest,
-) -> RunRecoveryService:
-    """Assemble the recovery service from command inputs."""
+) -> RecoverySweepCoordinator:
+    """Assemble the recovery sweep coordinator from command inputs."""
     settings = typ.cast("RecoverySettings", context.settings)
     session_factory = typ.cast("SessionFactory", context.session_factory)
     catalogue = typ.cast("FilePricingCatalogue", context.catalogue)
@@ -143,18 +146,21 @@ def _build_service(
         context.tracer,
     )
     mode = RecoveryMode.OBSERVE_ONLY if request.observe_only else RecoveryMode.RECLAIM
-    return RunRecoveryService(
+    service = RunRecoveryService(
         liveness=SqlAlchemyGenerationRunLivenessReader(session_factory),
         uow_factory=uow_factory,
         clock=utc_now,
-        metrics=context.metrics,
         cost_recorder_factory=_build_cost_recorder_factory(catalogue),
-        alert_port=alert_ports.alert_port,
-        heartbeat_port=alert_ports.heartbeat_port,
         owner=settings.owner,
         mode=mode,
         batch_size=request.batch_size,
         max_reclaim=request.max_reclaim,
+    )
+    return RecoverySweepCoordinator(
+        service=service,
+        alert_port=alert_ports.alert_port,
+        heartbeat_port=alert_ports.heartbeat_port,
+        metrics=context.metrics,
         alert_provider=settings.alert_provider,
         alert_scope=settings.alert_environment,
         heartbeat_schedule=settings.recovery_schedule,
@@ -171,7 +177,9 @@ def _build_service(
     )
 
 
-async def _sweep_with_signals(service: RunRecoveryService) -> RecoveryReport:
+async def _sweep_with_signals(
+    service: RecoverySweepCoordinator,
+) -> RecoveryReport:
     """Run the sweep, cancelling it cleanly on ``SIGTERM`` or ``SIGINT``."""
     task = asyncio.create_task(service.sweep(), name="episodic-run-recovery-sweep")
     loop = asyncio.get_running_loop()
@@ -210,39 +218,57 @@ async def execute_request(
     context: RunContext,
 ) -> tuple[dict[str, object], int]:
     """Execute one parsed request and return its JSON output and exit code."""
-    if isinstance(request, AlertTestRequest):
-        return await _execute_alert_test(context)
+    match request:
+        case AlertTestRequest():
+            return await _execute_alert_test(context)
+        case FailPendingRequest():
+            return await _execute_fail_pending(request, context)
+        case SweepRequest():
+            return await _execute_sweep(context, request)
+
+
+async def _execute_sweep(
+    context: RunContext,
+    request: SweepRequest,
+) -> tuple[dict[str, object], int]:
+    """Run one recovery sweep with alert-port cleanup."""
     alert_ports = build_alert_ports(context.settings)
     try:
-        if isinstance(request, SweepRequest):
-            service = _build_service(
-                context=context,
-                alert_ports=alert_ports,
-                request=request,
-            )
-            report = await _sweep_with_signals(service)
-            return report.as_json(), sweep_exit_code(report)
         service = _build_service(
             context=context,
             alert_ports=alert_ports,
-            request=SweepRequest(),
+            request=request,
         )
-        run = await service.fail_pending_run(
-            request.run_id,
-            minimum_age=dt.timedelta(seconds=request.minimum_age_seconds),
-        )
-        return (
-            {
-                "schema": 1,
-                "outcome": "completed",
-                "run_id": str(run.id),
-                "status": run.status.value,
-                "error_category": run.error_category,
-            },
-            0,
-        )
+        report = await _sweep_with_signals(service)
+        return report.as_json(), sweep_exit_code(report)
     finally:
         await alert_ports.aclose()
+
+
+async def _execute_fail_pending(
+    request: FailPendingRequest,
+    context: RunContext,
+) -> tuple[dict[str, object], int]:
+    """Fail one abandoned pending run through the operator remedy."""
+    session_factory = typ.cast("SessionFactory", context.session_factory)
+    failer = PendingRunFailer(
+        _build_uow_factory(session_factory, context.metrics, context.tracer),
+        clock=utc_now,
+    )
+    run = await failer.fail(
+        request.run_id,
+        minimum_age=dt.timedelta(seconds=request.minimum_age_seconds),
+    )
+    return (
+        {
+            "schema": 1,
+            "outcome": "completed",
+            "run_id": str(run.id),
+            "status": run.status.value,
+            "error_category": run.error_category,
+        },
+        0,
+    )
 
 
 async def _execute_alert_test(
@@ -251,14 +277,17 @@ async def _execute_alert_test(
     """Run the database-free delivery test and map receipts to an exit code."""
     alert_ports = build_alert_ports(context.settings)
     try:
-        result: AlertTestResult = await run_delivery_test(
+        request = DeliveryTestRequest(
             alert_port=alert_ports.alert_port,
             heartbeat_port=alert_ports.heartbeat_port,
             provider=context.settings.alert_provider,
             scope=context.settings.alert_environment,
             schedule=context.settings.recovery_schedule,
             evaluated_at=utc_now(),
+            heartbeat_start_timeout_seconds=context.heartbeat_start_timeout_seconds,
+            alert_phase_timeout_seconds=context.alert_phase_timeout_seconds,
         )
+        result: AlertTestResult = await request.run()
     finally:
         await alert_ports.aclose()
     return result.as_json(), 0 if result.delivered else 3

@@ -30,6 +30,8 @@ ignore = [
     "`color`",
     # Public service name whose British spelling is part of the Python API.
     "\\bmaterialise_episode_from_ingestion\\b",
+    # Operator remedy type name; the suffix is a deliberate API identifier.
+    "\\bPendingRunFailer\\b",
 ]
 
 [files]

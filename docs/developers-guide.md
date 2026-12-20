@@ -3446,10 +3446,12 @@ and `record_costs` authority; a failure raised after an escalation adds nothing.
 #### The recovery sweep and its phases
 
 `episodic-run-recovery` (`episodic/maintenance/run_recovery.py`) is a one-shot
-Cyclopts command. Its `sweep` subcommand runs `RunRecoveryService.sweep()`
-(`episodic/generation/run_recovery.py`) in four phases, with observation and
-reclamation inside a 120-second `asyncio.timeout`, and a `SIGTERM`/`SIGINT`
-handler that cancels the sweep task:
+Cyclopts command. Its `sweep` subcommand runs `RecoverySweepCoordinator.sweep()`
+(`episodic/generation/run_recovery_coordinator.py`), which composes alert
+delivery and metric recording around the `RunRecoveryService` observation and
+reclamation engine (`episodic/generation/run_recovery.py`). The sweep runs in
+four phases, with observation and reclamation inside a 120-second
+`asyncio.timeout`, and a `SIGTERM`/`SIGINT` handler that cancels the sweep task:
 
 1. Observe. `SqlAlchemyGenerationRunLivenessReader`
    (`episodic/canonical/storage/generation_run_liveness.py`) opens one
@@ -3489,11 +3491,12 @@ fires first. The terminal guard rejects late writes from a worker that resumes
 after reclamation: once the run is `failed`, `update_run_status` and
 `append_event` raise `RunAlreadyTerminal`.
 
-`fail_pending_run` (the `fail-pending` subcommand) claims one pending run
-without a lease, refuses one that is not pending or is younger than
-`minimum_age`, and in one transaction appends `run.failed` and sets status
-`failed` with category `operator.abandoned`. Detection never mutates a pending
-run automatically; it only reports it.
+`PendingRunFailer.fail` (the `fail-pending` subcommand) claims one pending run
+without a lease through the shared `claim_run_for_failure` helper, refuses one
+that is not pending or is younger than `minimum_age`, and in one transaction
+appends `run.failed` and sets status `failed` with category
+`operator.abandoned`. Detection never mutates a pending run automatically; it
+only reports it.
 
 Table 2 gives the liveness rule. The first matching row wins, "at least" is
 inclusive, and an open checkpoint means a checkpoint in `created`:

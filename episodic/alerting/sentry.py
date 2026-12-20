@@ -7,6 +7,7 @@ places response content or credentials in a receipt.
 """
 
 import asyncio
+import collections.abc as cabc  # ruff: ignore[typing-only-standard-library-import] - dataclass annotation is evaluated at runtime.
 import dataclasses as dc
 import uuid
 
@@ -52,10 +53,14 @@ class SentryAlertAdapter:
         Client used for every request.
     dsn : SentryDsn
         Parsed DSN providing endpoints and the public key.
+    check_in_id_factory : collections.abc.Callable[[], uuid.UUID]
+        Source of check-in identifiers; defaults to :func:`uuid.uuid7` and can
+        be replaced by tests with a fixed identifier.
     """
 
     client: httpx.AsyncClient
     dsn: SentryDsn
+    check_in_id_factory: cabc.Callable[[], uuid.UUID] = uuid.uuid7
 
     async def publish(self, snapshot: FindingSnapshot) -> DeliveryReceipt:
         """Send one envelope containing one event per active finding.
@@ -97,7 +102,7 @@ class SentryAlertAdapter:
         HeartbeatToken
             Correlation token with the start check-in's delivery receipt.
         """
-        check_in_id = uuid.uuid7()
+        check_in_id = self.check_in_id_factory()
         receipt = await self._post(
             _PostRequest(
                 url=self.dsn.check_in_url(check.name),

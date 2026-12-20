@@ -2,13 +2,12 @@
 
 import dataclasses as dc
 import datetime as dt
-import types
 import typing as typ
 
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
 from episodic.canonical.generation_run_errors import RunNotFound
 from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
-from episodic.generation.launcher_claim import GenerationRunClaimer
+from episodic.generation.launcher_claim import claim_run_for_failure
 from episodic.generation.launcher_support import ClaimToken, RunClaim
 from episodic.runtime_providers import Clock, utc_now
 
@@ -17,14 +16,13 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
-    from episodic.generation.launcher_claim_context import ClaimerRuntime
 
 _PENDING_ABANDONED_CATEGORY = "operator.abandoned"
 _PENDING_ABANDONED_MESSAGE = "Pending generation run abandoned by operator."
 
 
 class PendingRunRefusalError(ValueError):
-    """Raised when ``fail_pending_run`` declines to fail a run."""
+    """Raised when the pending-run remedy declines to fail a run."""
 
 
 @dc.dataclass(slots=True)
@@ -41,14 +39,6 @@ class PendingRunFailer:
 
     uow_factory: cabc.Callable[[], CanonicalUnitOfWork]
     clock: Clock = utc_now
-    _claimer: GenerationRunClaimer = dc.field(init=False, repr=False)
-
-    def __post_init__(self) -> None:
-        """Build a claimer bound to the configured clock."""
-        runtime = types.SimpleNamespace(clock=self.clock)
-        self._claimer = GenerationRunClaimer(
-            runtime=typ.cast("ClaimerRuntime", runtime)
-        )
 
     async def fail(
         self,
@@ -88,7 +78,12 @@ class PendingRunFailer:
             if now is None:
                 raise RunNotFound(run_id)
             claim = RunClaim()
-            token = await self._claimer.claim_for_failure(uow, run_id, claim)
+            token = await claim_run_for_failure(
+                uow,
+                run_id,
+                claim,
+                clock=self.clock,
+            )
             if token is None:
                 msg = f"generation run {run_id} could not be claimed."
                 raise PendingRunRefusalError(msg)

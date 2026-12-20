@@ -1,6 +1,6 @@
 """Command tests for ``alert-test`` and failed alert delivery."""
 
-import asyncio  # ruff: ignore[typing-only-standard-library-import] - fixture annotations are evaluated at runtime.
+import asyncio
 import datetime as dt
 import json
 import typing as typ
@@ -9,12 +9,20 @@ import pytest
 
 from episodic.canonical.domain import GenerationRunStatus
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
+from episodic.maintenance import run_recovery_execution
 from episodic.maintenance.run_recovery import main
+from episodic.maintenance.run_recovery_alerting import AlertPorts
+from episodic.maintenance.run_recovery_requests import AlertTestRequest
+from episodic.maintenance.run_recovery_settings import AlertSettings
 from tests.canonical_storage._generation_run_lease_support import (
     claim_run,
     create_runs,
 )
 from tests.canonical_storage._generation_run_support import make_generation_run
+from tests.generation_run_recovery_service_harness import (
+    RecordingAlertPort,
+    RecordingHeartbeatPort,
+)
 from tests.log_record_support import preserve_logging_levels
 from tests.sentry_loopback_support import sentry_server
 
@@ -192,3 +200,38 @@ def test_sweep_with_unreachable_provider_exits_three_and_reclaims(
     status, kinds = _function_scoped_runner.run(_load())
     assert status is GenerationRunStatus.FAILED, status
     assert kinds.count("run.failed") == 1, kinds
+
+
+@pytest.mark.asyncio
+async def test_execute_alert_test_applies_context_timeout_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RunContext timeouts bound the alert-test path before adapters settle."""
+    alert_ports = AlertPorts(
+        alert_port=RecordingAlertPort(provider="sentry", delay_seconds=1.0),
+        heartbeat_port=RecordingHeartbeatPort(provider="sentry", delay_seconds=1.0),
+    )
+    monkeypatch.setattr(
+        run_recovery_execution,
+        "build_alert_ports",
+        lambda _settings: alert_ports,
+    )
+    context = run_recovery_execution.RunContext(
+        settings=AlertSettings(
+            log_level="ERROR",
+            alert_provider="sentry",
+            alert_environment="staging",
+            recovery_schedule="*/10 * * * *",
+        ),
+        heartbeat_start_timeout_seconds=0.01,
+        alert_phase_timeout_seconds=0.02,
+    )
+    output, exit_code = await asyncio.wait_for(
+        run_recovery_execution.execute_request(AlertTestRequest(), context=context),
+        timeout=1.0,
+    )
+    assert exit_code == 3, exit_code
+    assert output["outcome"] == "alerting_failed", output
+    receipts = typ.cast("dict[str, dict[str, object]]", output["receipts"])
+    assert receipts["heartbeat_begin"]["failure"] == "timeout", receipts
+    assert receipts["findings"]["failure"] == "timeout", receipts
