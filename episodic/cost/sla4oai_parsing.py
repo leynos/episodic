@@ -27,6 +27,7 @@ from episodic.cost.pricing_amounts import (
 from episodic.cost.pricing_snapshot import UsageUnit
 from episodic.cost.primitives import CurrencyCode
 from episodic.cost.sla4oai_document import (
+    SchemaToken,
     Sla4OaiContext,
     Sla4OaiDocument,
     Sla4OaiDocumentError,
@@ -39,11 +40,23 @@ from episodic.cost.sla4oai_document import (
 __all__ = ["parse_sla4oai_document"]
 
 _DRAFT_KEYS = frozenset({"sla", "sla4oas"})
+_SCHEMA_CONTEXT = SchemaToken("context")
+_SCHEMA_PLANS = SchemaToken("plans")
+_SCHEMA_PRICING = SchemaToken("pricing")
+_SCHEMA_QUOTAS = SchemaToken("quotas")
+_SCHEMA_RATES = SchemaToken("rates")
+_SCHEMA_VERSION = SchemaToken("version")
+_SCHEMA_SLA = SchemaToken("sla")
+_SCHEMA_ID = SchemaToken("id")
+_SCHEMA_API = SchemaToken("api")
 _EMPTY: cabc.Mapping[str, object] = types.MappingProxyType({})
 _EMPTY_PLANS: cabc.Mapping[str, Sla4OaiPlan] = types.MappingProxyType({})
 
 
-def _fail(pointer: tuple[str | int, ...], message: str) -> typ.NoReturn:
+def _fail(
+    pointer: tuple[str | int | SchemaToken, ...],
+    message: str,
+) -> typ.NoReturn:
     """Raise a document error naming a sanitized JSON pointer."""
     location = safe_json_pointer(*pointer)
     msg = f"{location}: {message}."
@@ -52,24 +65,24 @@ def _fail(pointer: tuple[str | int, ...], message: str) -> typ.NoReturn:
 
 def _optional_mapping(
     mapping: cabc.Mapping[str, object],
-    key: str,
+    key: SchemaToken,
     *,
-    pointer: tuple[str | int, ...],
+    pointer: tuple[str | int | SchemaToken, ...],
 ) -> cabc.Mapping[str, object] | None:
     """Return an optional mapping section or raise when it is not a mapping."""
-    if key not in mapping:
+    if key.value not in mapping:
         return None
-    value = mapping[key]
+    value = mapping[key.value]
     if not isinstance(value, cabc.Mapping):
-        _fail((*pointer, key), f"{key} must be a mapping")
+        _fail((*pointer, key), f"{key.value} must be a mapping")
     return typ.cast("cabc.Mapping[str, object]", value)
 
 
 def _mapping_or_empty(
     mapping: cabc.Mapping[str, object],
-    key: str,
+    key: SchemaToken,
     *,
-    pointer: tuple[str | int, ...],
+    pointer: tuple[str | int | SchemaToken, ...],
 ) -> cabc.Mapping[str, object]:
     """Return an optional mapping section, defaulting to an empty mapping."""
     value = _optional_mapping(mapping, key, pointer=pointer)
@@ -78,27 +91,27 @@ def _mapping_or_empty(
 
 def _context_version(context: cabc.Mapping[str, object]) -> str:
     """Return the normalized version from ``version`` or ``sla``."""
-    for key in ("version", "sla"):
-        if key in context and context[key] is not None:
-            value = context[key]
+    for key in (_SCHEMA_VERSION, _SCHEMA_SLA):
+        if key.value in context and context[key.value] is not None:
+            value = context[key.value]
             if type(value) is bool or not isinstance(
                 value, (str, int, decimal.Decimal)
             ):
-                _fail(("context", key), "version must be a string or number")
+                _fail((_SCHEMA_CONTEXT, key), "version must be a string or number")
             return str(value)
-    _fail(("context",), "expected a 'version' or 'sla' value")
+    _fail((_SCHEMA_CONTEXT,), "expected a 'version' or 'sla' value")
 
 
 def _optional_context_string(
     context: cabc.Mapping[str, object],
-    key: str,
+    key: SchemaToken,
 ) -> str | None:
     """Return an optional context string field."""
-    value = context.get(key)
+    value = context.get(key.value)
     if value is None:
         return None
     if type(value) is not str:
-        _fail(("context", key), "expected a string")
+        _fail((_SCHEMA_CONTEXT, key), "expected a string")
     return value
 
 
@@ -106,7 +119,7 @@ def _parse_context(document: cabc.Mapping[str, object]) -> Sla4OaiContext:
     """Parse the dialect-identifying context object."""
     mapping = document.get("context")
     if not isinstance(mapping, cabc.Mapping):
-        _fail(("context",), "expected a mapping")
+        _fail((_SCHEMA_CONTEXT,), "expected a mapping")
     value = typ.cast("cabc.Mapping[str, object]", mapping)
     version = _context_version(value)
     doc_type = value.get("type")
@@ -119,15 +132,15 @@ def _parse_context(document: cabc.Mapping[str, object]) -> Sla4OaiContext:
     return Sla4OaiContext(
         version=version,
         type=doc_type,
-        identifier=_optional_context_string(value, "id"),
-        api=_optional_context_string(value, "api"),
+        identifier=_optional_context_string(value, _SCHEMA_ID),
+        api=_optional_context_string(value, _SCHEMA_API),
     )
 
 
 def _mapping_items(
     value: object,
     *,
-    pointer: tuple[str | int, ...],
+    pointer: tuple[str | int | SchemaToken, ...],
     label: str,
 ) -> cabc.ItemsView[str, object]:
     """Require a mapping and return its typed items."""
@@ -138,7 +151,7 @@ def _mapping_items(
 
 def _validate_limit_tree(
     value: object,
-    pointer: tuple[str | int, ...],
+    pointer: tuple[str | int | SchemaToken, ...],
 ) -> None:
     """Validate the path, method, metric, limit-list shape."""
     paths = _mapping_items(value, pointer=pointer, label="expected a mapping")
@@ -164,7 +177,7 @@ def _validate_limit_tree(
 def _validate_limit_list(
     value: object,
     *,
-    pointer: tuple[str | int, ...],
+    pointer: tuple[str | int | SchemaToken, ...],
 ) -> None:
     """Validate that one metric's limits are objects in a list."""
     if not isinstance(value, (tuple, list)):
@@ -175,7 +188,9 @@ def _validate_limit_list(
             _fail((*pointer, index), "expected a limit object")
 
 
-def _check_amount_scale(value: object, pointer: tuple[str | int, ...]) -> None:
+def _check_amount_scale(
+    value: object, pointer: tuple[str | int | SchemaToken, ...]
+) -> None:
     """Validate the decimal scale of a numeric value."""
     if isinstance(value, decimal.Decimal) and value.is_finite():
         try:
@@ -200,7 +215,7 @@ def _is_negative_or_non_finite(value: int | decimal.Decimal) -> bool:
 
 def _check_cost_amount(
     value: int | decimal.Decimal,
-    pointer: tuple[str | int, ...],
+    pointer: tuple[str | int | SchemaToken, ...],
 ) -> None:
     """Validate one cost amount against the snapshot rate bounds."""
     if _is_negative_or_non_finite(value):
@@ -213,7 +228,7 @@ def _check_cost_amount(
 
 def _validate_amount_scales(
     value: object,
-    pointer: tuple[str | int, ...],
+    pointer: tuple[str | int | SchemaToken, ...],
 ) -> None:
     """Check representability of every amount in a pricing-relevant section."""
     match value:
@@ -238,18 +253,18 @@ def _validate_amount_scales(
 def _parse_plan(name: str, value: object) -> Sla4OaiPlan:
     """Parse one plan's pricing-relevant sections."""
     if not isinstance(value, cabc.Mapping):
-        _fail(("plans", name), "expected a mapping")
+        _fail((_SCHEMA_PLANS, name), "expected a mapping")
     plan = typ.cast("cabc.Mapping[str, object]", value)
-    pointer = ("plans", name)
-    pricing = _optional_mapping(plan, "pricing", pointer=pointer)
-    quotas = _mapping_or_empty(plan, "quotas", pointer=pointer)
-    rates = _mapping_or_empty(plan, "rates", pointer=pointer)
+    pointer = (_SCHEMA_PLANS, name)
+    pricing = _optional_mapping(plan, _SCHEMA_PRICING, pointer=pointer)
+    quotas = _mapping_or_empty(plan, _SCHEMA_QUOTAS, pointer=pointer)
+    rates = _mapping_or_empty(plan, _SCHEMA_RATES, pointer=pointer)
     if pricing is not None:
-        _validate_amount_scales(pricing, (*pointer, "pricing"))
-    _validate_limit_tree(quotas, (*pointer, "quotas"))
-    _validate_limit_tree(rates, (*pointer, "rates"))
-    _validate_amount_scales(quotas, (*pointer, "quotas"))
-    _validate_amount_scales(rates, (*pointer, "rates"))
+        _validate_amount_scales(pricing, (*pointer, _SCHEMA_PRICING))
+    _validate_limit_tree(quotas, (*pointer, _SCHEMA_QUOTAS))
+    _validate_limit_tree(rates, (*pointer, _SCHEMA_RATES))
+    _validate_amount_scales(quotas, (*pointer, _SCHEMA_QUOTAS))
+    _validate_amount_scales(rates, (*pointer, _SCHEMA_RATES))
     return Sla4OaiPlan(
         name=name,
         pricing=pricing,
@@ -267,7 +282,7 @@ def _parse_plans(
         return _EMPTY_PLANS
     value = document["plans"]
     if not isinstance(value, cabc.Mapping):
-        _fail(("plans",), "expected a mapping")
+        _fail((_SCHEMA_PLANS,), "expected a mapping")
     parsed = typ.cast("cabc.Mapping[str, object]", value)
     plans = {name: _parse_plan(name, plan) for name, plan in parsed.items()}
     return types.MappingProxyType(plans)
@@ -318,15 +333,15 @@ def parse_sla4oai_document(data: cabc.Mapping[str, object]) -> Sla4OaiDocument:
         raise Sla4OaiUnsupportedDialectError(msg)
     raw = typ.cast("cabc.Mapping[str, object]", freeze_sla4oai_value(data))
     context = _parse_context(raw)
-    pricing = _optional_mapping(raw, "pricing", pointer=())
-    quotas = _mapping_or_empty(raw, "quotas", pointer=())
-    rates = _mapping_or_empty(raw, "rates", pointer=())
+    pricing = _optional_mapping(raw, _SCHEMA_PRICING, pointer=())
+    quotas = _mapping_or_empty(raw, _SCHEMA_QUOTAS, pointer=())
+    rates = _mapping_or_empty(raw, _SCHEMA_RATES, pointer=())
     if pricing is not None:
-        _validate_amount_scales(pricing, ("pricing",))
-    _validate_limit_tree(quotas, ("quotas",))
-    _validate_limit_tree(rates, ("rates",))
-    _validate_amount_scales(quotas, ("quotas",))
-    _validate_amount_scales(rates, ("rates",))
+        _validate_amount_scales(pricing, (_SCHEMA_PRICING,))
+    _validate_limit_tree(quotas, (_SCHEMA_QUOTAS,))
+    _validate_limit_tree(rates, (_SCHEMA_RATES,))
+    _validate_amount_scales(quotas, (_SCHEMA_QUOTAS,))
+    _validate_amount_scales(rates, (_SCHEMA_RATES,))
     plans = _parse_plans(raw)
     return Sla4OaiDocument(
         context=context,

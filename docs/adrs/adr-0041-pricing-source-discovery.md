@@ -104,8 +104,9 @@ must be UTF-8 without a byte-order mark. Accepted media types are
 `application/openapi+yaml`, and `application/openapi+json`, optionally with a
 UTF-8 charset. Parsers use strict types. Decode and document-shape failures
 name the bounded category and reason without echoing untrusted document keys or
-snippets; shape error pointers retain only fixed schema tokens and integer
-indices, redacting every other key token.
+snippets; shape error pointers retain only origin-marked schema tokens and
+integer indices, redacting every other key token even when its value matches
+schema vocabulary.
 
 ### D7: revision protocol and ledger
 
@@ -147,10 +148,10 @@ nothing, and selects from stored revisions; refusing only applies at or after
 subjects or a binding sharing a rate-card subject fail start-up with
 `PricingBindingConflictError`. Discovery errors are `LookupError` subclasses
 carrying the binding name and bounded category but no document URI, path,
-query, reference, untrusted header value, document-supplied key or value,
-decoder document key, or document snippet; origin allow-list refusals retain
-the canonical origin so operators and behavioural tests can identify the
-refused host.
+query, reference, untrusted header value, document-supplied key or value
+(including keys whose value matches schema vocabulary), decoder document key,
+or document snippet; origin allow-list refusals retain the canonical origin so
+operators and behavioural tests can identify the refused host.
 
 ### D9: refresher and operations
 

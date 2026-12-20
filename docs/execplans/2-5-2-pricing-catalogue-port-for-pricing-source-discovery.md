@@ -990,12 +990,12 @@ Final size counts against `Tolerances` (base `e35f94f7`, the current merge base
 with `origin/main`, including the 2026-12-20 assessment repairs and the new
 test modules):
 
-- Files: 132 non-ExecPlan files, exceeding the 95-file limit by 37.
-- Code: 20,199 net lines, exceeding the 9,000-line limit by 11,199.
+- Files: 134 non-ExecPlan files, exceeding the 95-file limit by 39.
+- Code: 20,388 net lines, exceeding the 9,000-line limit by 11,388.
 - Configuration: 634 net lines, exceeding the 550-line limit by 84 (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 945 net lines, within the 1,200-line limit.
+- Documentation: 947 net lines, within the 1,200-line limit.
 
 Variance: `EP-M3` landed 6,546 code lines in one commit, above the 3,000-line
 per-milestone limit, and the cumulative file and code limits were already
@@ -1003,7 +1003,7 @@ exceeded before `EP-M7` began. The 2026-12-20 ExecPlan assessment recount (125
 files, 17,797 code lines, 618 configuration lines) showed that the earlier
 retrospective under-counted the change and incorrectly described configuration
 as within tolerance; this revision records the corrected final post-repair
-counts (132 files, 20,199 code lines, 634 configuration lines, 945
+counts (134 files, 20,388 code lines, 634 configuration lines, 947
 documentation lines). Retrieving the overrun would mean dropping substantive
 production or test coverage or rewriting already-pushed milestone history. The
 approved plan's `Tolerances` require escalation with a proposed split and make
@@ -2172,3 +2172,17 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   before the repair and pass after it). The counts were updated to 132 files,
   20,199 code lines, 634 configuration lines, and 945 documentation lines. The
   tolerance variance remains escalated for a maintainer decision.
+- 2026-12-20 (schema-token collision repair, this revision): CodeRabbit replies
+  `7882487683`, `7882510508`, and `7882571553` confirmed the parser pointer
+  token redaction for URI-bearing keys but found that a document key whose
+  value matched schema vocabulary was still retained (for example, a malformed
+  plan named `currency`). `SchemaToken` origin markers now distinguish fixed
+  schema tokens from document keys; `safe_json_pointer` retains only
+  `SchemaToken` values and integer indices, so colliding document keys are
+  redacted in plan, quota, rate, and nested amount pointers while bounded
+  categories, safe diagnostics, and list indices remain. New direct and
+  catalogue tests in `tests/test_cost_sla4oai_refusal_collisions.py` failed all
+  8 cases before the repair, and the targeted suite passed 116 tests
+  afterwards. Counts updated to 134 files, 20,388 code lines, 634 configuration
+  lines, and 947 documentation lines. The tolerance variance remains escalated
+  for a maintainer decision.
