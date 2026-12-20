@@ -1250,7 +1250,9 @@ The runtime reads six pricing-discovery settings:
   path; unset by default.
 
 Numeric settings must be positive integers, and a contradictory timeout or
-staleness setting stops start-up with an explanatory error.
+staleness setting stops start-up with an explanatory error. The refresh
+interval may be shorter than 15 seconds; in that case the transient retry
+backoff starts at the refresh interval rather than 15 seconds.
 
 What is priced, and what is refused, is intentionally narrow because every
 accepted price must be reproducible exactly per call by the current engine:
@@ -1290,18 +1292,19 @@ schedules the next attempt after the refresh interval with up to 20 percent
 jitter. A transient failure—timeout, connection error, HTTP 5xx or 429, or an
 unavailable revision ledger—keeps serving stored revisions, marks the binding
 stale, and retries from 15 seconds with exponential backoff up to the refresh
-interval. A permanent failure on a binding with no stored revision refuses it
-immediately. A binding with a valid stored revision is refused only after three
-consecutive permanent failures, retried every 60 seconds, so a brief redeploy
-404 does not cut billing off; refused and warming bindings back off to 15
-minutes. A refusal applies only to calls captured at or after the refusal
-instant. Each API process checks the ledger's count of that binding's revisions
-inside the same subject-locked transaction that records them and stops when at
-least the configured number of revisions for the subject became effective in 24
-hours; it keeps serving its last revision and logs an error until the window
-clears. Because the count and record share the subject advisory lock,
-concurrent API processes recording the same subject serialize and cannot exceed
-the limit.
+interval; when the refresh interval is shorter than 15 seconds, the first retry
+waits the refresh interval instead. A permanent failure on a binding with no
+stored revision refuses it immediately. A binding with a valid stored revision
+is refused only after three consecutive permanent failures, retried every 60
+seconds, so a brief redeploy 404 does not cut billing off; refused and warming
+bindings back off to 15 minutes. A refusal applies only to calls captured at or
+after the refusal instant. Each API process checks the ledger's count of that
+binding's revisions inside the same subject-locked transaction that records
+them and stops when at least the configured number of revisions for the subject
+became effective in 24 hours; it keeps serving its last revision and logs an
+error until the window clears. Because the count and record share the subject
+advisory lock, concurrent API processes recording the same subject serialize
+and cannot exceed the limit.
 
 A published price change reaches each API process only on its next successful
 refresh. That can take up to about 1.2 times the refresh interval after the

@@ -422,12 +422,15 @@ Pricing discovery adds six optional settings:
 
 *Table 4: Optional pricing-discovery configuration.*
 
-Setting `PRICING_EVALUATOR_BINDINGS` in a deployment without an LLM configured
-fails start-up. The Helm chart runs with `readOnlyRootFilesystem: true`;
-deployments that enable discovery must declare a volume and mount the bindings
-file read-only at the path named by `PRICING_EVALUATOR_BINDINGS`. The chart
-passes `volumes` and `volumeMounts` through verbatim and renders `config` into
-the ConfigMap. See
+The refresh interval must be positive and greater than the timeout. Short
+intervals below 15 seconds are valid; the transient retry backoff then starts
+at the refresh interval instead of 15 seconds. Setting
+`PRICING_EVALUATOR_BINDINGS` in a deployment without an LLM configured fails
+start-up. The Helm chart runs with `readOnlyRootFilesystem: true`; deployments
+that enable discovery must declare a volume and mount the bindings file
+read-only at the path named by `PRICING_EVALUATOR_BINDINGS`. The chart passes
+`volumes` and `volumeMounts` through verbatim and renders `config` into the
+ConfigMap. See
 [Discover evaluator prices](users-guide.md#discover-evaluator-prices) for a
 ConfigMap example and the full settings rules.
 

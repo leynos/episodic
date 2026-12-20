@@ -148,13 +148,13 @@ Serialized passes load new revisions and install a view first, discover due
 bindings concurrently inside per-binding timeouts, record candidates one at a
 time through the ledger cache, install the updated view, and archive loaded
 rate cards. Success schedules after the refresh interval with ±20% jitter.
-Transient failures keep revisions, mark the binding stale, and retry after 15
-seconds doubling up to the refresh interval with jitter. Permanent failures
-refuse a binding with no stored revisions at once; a binding with a valid
-revision is refused after three consecutive permanent outcomes and retries
-after 60 seconds. Refused and warming bindings back off from 60 seconds to 15
-minutes. The loop sleeps until the earliest next attempt after a start delay of
-up to five seconds.
+Transient failures keep revisions, mark the binding stale, and retry after the
+smaller of 15 seconds and the refresh interval, doubling up to the refresh
+interval with jitter. Permanent failures refuse a binding with no stored
+revisions at once; a binding with a valid revision is refused after three
+consecutive permanent outcomes and retries after 60 seconds. Refused and
+warming bindings back off from 60 seconds to 15 minutes. The loop sleeps until
+the earliest next attempt after a start delay of up to five seconds.
 
 The churn breaker is enforced inside the subject-locked recording transaction:
 the refresher reads `latest()`, computes the candidate revision, reads
@@ -241,7 +241,9 @@ validated in `episodic/api/pricing_settings.py` and attached to
 (3600), timeout seconds (30), maximum staleness seconds (86400), maximum
 revisions per rolling day (6), and CA bundle (unset). Numeric settings are
 positive integers; timeout must be below the refresh interval and maximum
-staleness at least the refresh interval. The Helm chart carries commented
+staleness at least the refresh interval. A refresh interval below the 15-second
+transient backoff default caps that backoff at the refresh interval so the
+documented settings remain constructible. The Helm chart carries commented
 examples, creates no bindings file, and leaves a bindings file to a mounted
 volume under `readOnlyRootFilesystem`.
 

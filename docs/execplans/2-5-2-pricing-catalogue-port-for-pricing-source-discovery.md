@@ -419,6 +419,12 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   jitter, and outcome-sequence scheduling invariants; ADR-0036 and the
   developer guide document the injectable seams and deliberate churn coupling;
   focused runtime, BDD, and property tests pass; local gates clean.
+- [x] (2026-12-20) Short-refresh repair from CodeRabbit pre-merge
+  reconciliation: `_refresh_runtime` caps the transient initial backoff at the
+  refresh interval when it is below the 15-second default; regression tests
+  cover refresh intervals 10, 14, 15, and 16 seconds; users' guide, developer
+  guide, system design, migration guide, and ADR-0036 describe the short
+  interval behaviour.
 
 ## Surprises & discoveries
 
@@ -514,7 +520,11 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   properties for backoff bounds, monotonicity, retry caps, jitter, and
   revision-preserving future scheduling. `RefreshPolicy` now rejects a
   transient initial backoff longer than the refresh interval so the bounds
-  property holds for every constructible policy.
+  property holds for every constructible policy. CodeRabbit's reconciliation
+  reply then found that a documented valid refresh interval below 15 seconds
+  failed runtime construction; `_refresh_runtime` caps the transient backoff at
+  the refresh interval while normal intervals keep 15 seconds, with regression
+  tests for 10, 14, 15, and 16 seconds and updated docs.
 
 ## Decision log
 
@@ -817,11 +827,14 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   below the refresh interval and the maximum staleness is at least the refresh
   interval. Post-implementation review moved them out of `pricing_runtime.py`
   so configuration flows through the injectable environment mapping and
-  `pricing_runtime` never reads `os.environ`. The Helm chart's ConfigMap test
-  asserts exact equality and commented entries do not render, so the chart
-  gains commented examples and the test does not change; a bindings file needs
-  a volume under `readOnlyRootFilesystem`, documented with the existing
-  `volumes` and `volumeMounts` values. No bindings file ships.
+  `pricing_runtime` never reads `os.environ`. A refresh interval below the
+  15-second transient backoff default caps that backoff at the refresh interval
+  so documented short intervals construct while normal intervals keep 15
+  seconds. The Helm chart's ConfigMap test asserts exact equality and commented
+  entries do not render, so the chart gains commented examples and the test
+  does not change; a bindings file needs a volume under
+  `readOnlyRootFilesystem`, documented with the existing `volumes` and
+  `volumeMounts` values. No bindings file ships.
 - D12. Decision: retire the handwritten `sla4oai_plan` rate-card form. A rate
   card with `source_kind: sla4oai_plan` fails with a `PricingCatalogueError`
   naming the file and pointing at evaluator bindings. The test
@@ -950,11 +963,15 @@ documentation repairs requested by CodeRabbit's first pre-merge check. On
 (Property / Proof) warning were addressed: settings validation moved into
 `RuntimeConfig`, runtime construction consumes only injected configuration and
 collaborators, and Hypothesis property tests cover the refresh scheduling
-invariants. The discovery path now opens bounded `pricing_discovery.fetch`,
-`pricing_discovery.discover`, and `pricing_discovery.refresh_pass` spans and
-matching `.latency_ms` observations through the existing `OperationObservation`
-and `PricingDiscoveryObservation` helpers; transition logs include elapsed
-seconds and bounded category; and `docs/migration-0.2.0.md` covers the retired
+invariants. CodeRabbit's pre-merge reconciliation confirmed those repairs and
+identified a short-refresh construction failure; `_refresh_runtime` now caps
+the transient initial backoff at the refresh interval when it is below the
+15-second default, preserving 15 seconds for normal intervals. The discovery
+path now opens bounded `pricing_discovery.fetch`, `pricing_discovery.discover`,
+and `pricing_discovery.refresh_pass` spans and matching `.latency_ms`
+observations through the existing `OperationObservation` and
+`PricingDiscoveryObservation` helpers; transition logs include elapsed seconds
+and bounded category; and `docs/migration-0.2.0.md` covers the retired
 handwritten `sla4oai_plan` form, optional settings, Helm mount, and additive
 migration `20261218_000020`. `PricingCataloguePort.resolve` is async but pure
 and performs no I/O.

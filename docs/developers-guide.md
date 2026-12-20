@@ -753,9 +753,12 @@ Runtime environment:
   `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (6), and
   `PRICING_DISCOVERY_CA_BUNDLE` (unset). Numeric values must be positive
   integers; the timeout must be less than the refresh interval and maximum
-  staleness at least the refresh interval. Setting `PRICING_EVALUATOR_BINDINGS`
-  without an LLM fails configuration validation with an error saying the
-  bindings cannot take effect.
+  staleness at least the refresh interval. A refresh interval shorter than the
+  15-second default transient backoff still constructs: `_refresh_runtime` caps
+  `transient_initial_backoff_seconds` at the refresh interval while normal
+  intervals keep 15 seconds. Setting `PRICING_EVALUATOR_BINDINGS` without an
+  LLM fails configuration validation with an error saying the bindings cannot
+  take effect.
 - When the OpenAI settings are configured, startup builds an
   `OpenAICompatibleLLMAdapter`, an `InProcessGenerationRunLauncher`, and the
   pricing discovery runtime. `_build_pricing_runtime(...)` consumes

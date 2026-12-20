@@ -116,6 +116,28 @@ def _dependencies(
     )
 
 
+def _runtime_environment(
+    tmp_path: pathlib.Path,
+    *,
+    refresh_seconds: int = 600,
+    timeout_seconds: int = 20,
+) -> dict[str, str]:
+    """Build a complete injected environment mapping for runtime tests."""
+    return {
+        "DATABASE_URL": "postgresql://example.test/episodic",
+        "SOURCE_INTAKE_OBJECT_STORE_ROOT": str(tmp_path),
+        "PRICING_SNAPSHOT_DIRECTORY": str(tmp_path),
+        "API_AUTHORIZATION_BEARER_TOKEN": "test-token",
+        "API_AUTHORIZATION_PRINCIPAL_ID": "test-principal",
+        "OPENAI_BASE_URL": "https://llm.example.test/v1",
+        "OPENAI_API_KEY": "test-key",
+        "PRICING_DISCOVERY_REFRESH_SECONDS": str(refresh_seconds),
+        "PRICING_DISCOVERY_TIMEOUT_SECONDS": str(timeout_seconds),
+        "PRICING_DISCOVERY_MAX_STALENESS_SECONDS": str(max(1200, refresh_seconds)),
+        "PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY": "3",
+    }
+
+
 def test_defaults_match_the_operator_contract() -> None:
     """Unset settings use the documented defaults."""
     settings = _load_pricing_settings({})
@@ -204,6 +226,9 @@ def test_runtime_policy_wires_operational_settings(tmp_path: pathlib.Path) -> No
     assert policy.discovery_timeout_seconds == 20, "timeout setting must be wired"
     assert policy.max_staleness_seconds == 1200, "staleness setting must be wired"
     assert policy.max_revisions_per_day == 3, "churn setting must be wired"
+    assert policy.transient_initial_backoff_seconds == 15, (
+        "normal intervals keep the fifteen-second transient backoff"
+    )
 
 
 def test_missing_bindings_file_fails_with_catalogue_error(
@@ -227,19 +252,7 @@ def test_runtime_build_reads_only_the_injected_environment(
     tmp_path: pathlib.Path,
 ) -> None:
     """Configuration and runtime construction never touch os.environ."""
-    environment = {
-        "DATABASE_URL": "postgresql://example.test/episodic",
-        "SOURCE_INTAKE_OBJECT_STORE_ROOT": str(tmp_path),
-        "PRICING_SNAPSHOT_DIRECTORY": str(tmp_path),
-        "API_AUTHORIZATION_BEARER_TOKEN": "test-token",
-        "API_AUTHORIZATION_PRINCIPAL_ID": "test-principal",
-        "OPENAI_BASE_URL": "https://llm.example.test/v1",
-        "OPENAI_API_KEY": "test-key",
-        "PRICING_DISCOVERY_REFRESH_SECONDS": "600",
-        "PRICING_DISCOVERY_TIMEOUT_SECONDS": "20",
-        "PRICING_DISCOVERY_MAX_STALENESS_SECONDS": "1200",
-        "PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY": "3",
-    }
+    environment = _runtime_environment(tmp_path)
     with monkeypatch.context() as scope:
         scope.setattr(os, "environ", _ForbiddenEnvironment())
         config = _load_runtime_config(environment)
@@ -251,6 +264,44 @@ def test_runtime_build_reads_only_the_injected_environment(
     policy = runtime.refresher._policy
     assert policy.refresh_interval_seconds == 600, "injected refresh must be used"
     assert policy.max_revisions_per_day == 3, "injected churn limit must be used"
+
+
+@pytest.mark.parametrize(
+    ("refresh_seconds", "expected_backoff"),
+    [
+        (10, 10.0),
+        (14, 14.0),
+        (15, 15.0),
+        (16, 15.0),
+    ],
+)
+def test_short_refresh_intervals_bound_transient_backoff(
+    tmp_path: pathlib.Path,
+    refresh_seconds: int,
+    expected_backoff: float,
+) -> None:
+    """Short refresh intervals cap transient backoff at the refresh interval."""
+    environment = _runtime_environment(
+        tmp_path,
+        refresh_seconds=refresh_seconds,
+        timeout_seconds=1,
+    )
+    config = _load_runtime_config(environment)
+    runtime = _build_pricing_runtime(
+        config,
+        _dependencies(document_fetcher=_StubFetcher()),
+    )
+
+    policy = runtime.refresher._policy
+    assert policy.refresh_interval_seconds == refresh_seconds, (
+        "refresh interval must match the injected setting"
+    )
+    assert policy.discovery_timeout_seconds == 1, (
+        "timeout must match the injected setting"
+    )
+    assert policy.transient_initial_backoff_seconds == expected_backoff, (
+        "short intervals must cap the transient backoff at the refresh interval"
+    )
 
 
 @pytest.mark.asyncio
