@@ -49,6 +49,25 @@ _STUCK_CONDITIONS: tuple[tuple[StuckReason, str], ...] = (
 )
 
 
+class _FindingFields(typ.TypedDict, total=False):
+    """Optional fields resolved when constructing one finding."""
+
+    is_active: typ.Required[bool]
+    count: int | None
+    since: dt.datetime | None
+    attributes: dict[str, ScalarAttribute] | None
+    severity: FindingSeverity | None
+    occurrence_id: uuid.UUID | None
+
+
+class _OccurrenceFindingFields(typ.TypedDict, total=False):
+    """Fields that identify one occurrence finding."""
+
+    evaluated_at: typ.Required[dt.datetime]
+    count: typ.Required[int]
+    attributes: typ.Required[dict[str, ScalarAttribute]]
+
+
 def build_recovery_findings(
     report: RecoveryReport,
     scope: str,
@@ -127,21 +146,21 @@ def _state_findings(
     )
     definitions = _CATALOGUE_BY_CONDITION
     findings: list[OperationalFinding] = [
-        _state_finding(
+        _finding(
             definitions["sweep.failed"],
             scope=scope,
             observed_at=report.swept_at,
             is_active=outcome in {RecoveryOutcome.ERROR, RecoveryOutcome.INTERRUPTED},
             attributes={"outcome": outcome.value},
         ),
-        _state_finding(
+        _finding(
             definitions["sweep.observation_incomplete"],
             scope=scope,
             observed_at=report.swept_at,
             is_active=outcome is RecoveryOutcome.INCOMPLETE,
             attributes={"outcome": outcome.value},
         ),
-        _state_finding(
+        _finding(
             definitions["reclaim.refused_mass_expiry"],
             scope=scope,
             observed_at=report.swept_at,
@@ -151,7 +170,7 @@ def _state_findings(
         ),
     ]
     findings.append(
-        _state_finding(
+        _finding(
             definitions["reclaim.backlog"],
             scope=scope,
             observed_at=report.swept_at,
@@ -164,10 +183,29 @@ def _state_findings(
             severity=backlog_severity,
         )
     )
+    findings.extend(_stuck_state_findings(definitions, report, scope))
+    findings.append(
+        _finding(
+            definitions["clock.skew"],
+            scope=scope,
+            observed_at=report.swept_at,
+            is_active=abs(report.clock_offset_seconds) > CLOCK_SKEW_THRESHOLD_SECONDS,
+        )
+    )
+    return tuple(findings)
+
+
+def _stuck_state_findings(
+    definitions: dict[str, RecoveryFindingDefinition],
+    report: RecoveryReport,
+    scope: str,
+) -> list[OperationalFinding]:
+    """Build the state finding for every stuck reason."""
+    findings: list[OperationalFinding] = []
     for reason, condition in _STUCK_CONDITIONS:
         stuck = report.stuck[reason]
         findings.append(
-            _state_finding(
+            _finding(
                 definitions[condition],
                 scope=scope,
                 observed_at=report.swept_at,
@@ -176,15 +214,7 @@ def _state_findings(
                 count=stuck.count,
             )
         )
-    findings.append(
-        _state_finding(
-            definitions["clock.skew"],
-            scope=scope,
-            observed_at=report.swept_at,
-            is_active=abs(report.clock_offset_seconds) > CLOCK_SKEW_THRESHOLD_SECONDS,
-        )
-    )
-    return tuple(findings)
+    return findings
 
 
 def _occurrence_findings(
@@ -216,39 +246,11 @@ def _occurrence_findings(
     return tuple(findings)
 
 
-# pylint: disable-next=too-many-arguments  # Explicit catalogue finding fields.
-def _state_finding(  # ruff: ignore[too-many-arguments] - explicit catalogue finding fields.
+def _occurrence_finding(
     definition: RecoveryFindingDefinition,
     *,
     scope: str,
-    observed_at: dt.datetime,
-    is_active: bool,
-    count: int | None = None,
-    since: dt.datetime | None = None,
-    attributes: dict[str, ScalarAttribute] | None = None,
-    severity: FindingSeverity | None = None,
-) -> OperationalFinding:
-    """Build one state finding from its catalogue definition."""
-    return _finding(
-        definition,
-        scope=scope,
-        observed_at=observed_at,
-        is_active=is_active,
-        count=count,
-        since=since,
-        attributes={} if attributes is None else attributes,
-        severity=definition.severity if severity is None else severity,
-    )
-
-
-# pylint: disable-next=too-many-arguments  # Explicit catalogue finding fields.
-def _occurrence_finding(  # ruff: ignore[too-many-arguments] - explicit catalogue finding fields.
-    definition: RecoveryFindingDefinition,
-    *,
-    scope: str,
-    evaluated_at: dt.datetime,
-    count: int,
-    attributes: dict[str, ScalarAttribute],
+    **fields: typ.Unpack[_OccurrenceFindingFields],
 ) -> OperationalFinding:
     """Build one occurrence finding with its derived occurrence identifier."""
     identity = FindingIdentity(
@@ -256,14 +258,15 @@ def _occurrence_finding(  # ruff: ignore[too-many-arguments] - explicit catalogu
         condition=definition.condition,
         scope=scope,
     )
+    evaluated_at = fields["evaluated_at"]
     return _finding(
         definition,
         scope=scope,
         observed_at=evaluated_at,
         is_active=True,
-        count=count,
+        count=fields["count"],
         since=None,
-        attributes=attributes,
+        attributes=fields["attributes"],
         severity=definition.severity,
         occurrence_id=_occurrence_id(identity, evaluated_at),
     )
@@ -298,21 +301,19 @@ def validate_catalogue_attributes(
         raise ValueError(msg)
 
 
-# pylint: disable-next=too-many-arguments  # Explicit catalogue finding fields.
-def _finding(  # ruff: ignore[too-many-arguments] - explicit catalogue finding fields.
+def _finding(
     definition: RecoveryFindingDefinition,
     *,
     scope: str,
     observed_at: dt.datetime,
-    is_active: bool,
-    count: int | None,
-    since: dt.datetime | None,
-    attributes: dict[str, ScalarAttribute],
-    severity: FindingSeverity,
-    occurrence_id: uuid.UUID | None = None,
+    **fields: typ.Unpack[_FindingFields],
 ) -> OperationalFinding:
     """Validate catalogue attributes and construct one finding."""
-    validate_catalogue_attributes(definition.condition, attributes)
+    attributes = fields.get("attributes")
+    resolved_attributes = {} if attributes is None else attributes
+    validate_catalogue_attributes(definition.condition, resolved_attributes)
+    severity = fields.get("severity")
+    count = fields.get("count")
     summary_count = 0 if count is None else count
     return OperationalFinding(
         identity=FindingIdentity(
@@ -321,15 +322,15 @@ def _finding(  # ruff: ignore[too-many-arguments] - explicit catalogue finding f
             scope=scope,
         ),
         kind=definition.kind,
-        severity=severity,
-        is_active=is_active,
+        severity=definition.severity if severity is None else severity,
+        is_active=fields["is_active"],
         summary=definition.summary_template.format(count=summary_count),
         runbook=definition.runbook,
         observed_at=observed_at,
-        since=since,
+        since=fields.get("since"),
         count=count,
-        occurrence_id=occurrence_id,
-        attributes=attributes,
+        occurrence_id=fields.get("occurrence_id"),
+        attributes=resolved_attributes,
     )
 
 

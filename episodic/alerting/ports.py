@@ -9,6 +9,7 @@ import dataclasses as dc
 import datetime as dt
 import enum
 import typing as typ
+from itertools import starmap
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -96,25 +97,64 @@ class OperationalFinding:
 
     def __post_init__(self) -> None:
         """Keep occurrence identity, activity, and scalar attributes valid."""
-        if self.kind is FindingKind.OCCURRENCE:
-            if not self.is_active:
-                msg = "occurrence findings must be active."
-                raise ValueError(msg)
-            if self.occurrence_id is None:
-                msg = "occurrence findings require an occurrence identifier."
-                raise ValueError(msg)
-        elif self.occurrence_id is not None:
-            msg = "state findings must not carry an occurrence identifier."
-            raise ValueError(msg)
-        if self.count is not None and self.count < 0:
-            msg = "finding count must not be negative."
-            raise ValueError(msg)
-        if not all(
-            isinstance(key, str) and isinstance(value, (str, int, float, bool))
-            for key, value in self.attributes.items()
-        ):
-            msg = "finding attributes must map strings to scalar values."
-            raise TypeError(msg)
+        _validate_occurrence_state(
+            self.kind,
+            is_active=self.is_active,
+            occurrence_id=self.occurrence_id,
+        )
+        _validate_count(self.count)
+        _validate_attributes(self.attributes)
+
+
+def _validate_occurrence_state(
+    kind: FindingKind,
+    *,
+    is_active: bool,
+    occurrence_id: uuid.UUID | None,
+) -> None:
+    """Validate occurrence activity and identifier rules."""
+    if kind is FindingKind.OCCURRENCE:
+        _validate_occurrence_active(
+            is_active=is_active,
+            occurrence_id=occurrence_id,
+        )
+        return
+    if occurrence_id is not None:
+        msg = "state findings must not carry an occurrence identifier."
+        raise ValueError(msg)
+
+
+def _validate_occurrence_active(
+    *,
+    is_active: bool,
+    occurrence_id: uuid.UUID | None,
+) -> None:
+    """Validate an occurrence is active and carries its identifier."""
+    if not is_active:
+        msg = "occurrence findings must be active."
+        raise ValueError(msg)
+    if occurrence_id is None:
+        msg = "occurrence findings require an occurrence identifier."
+        raise ValueError(msg)
+
+
+def _validate_count(count: int | None) -> None:
+    """Reject a negative finding count."""
+    if count is not None and count < 0:
+        msg = "finding count must not be negative."
+        raise ValueError(msg)
+
+
+def _validate_attributes(attributes: cabc.Mapping[str, object]) -> None:
+    """Reject attribute mappings that are not strings to scalar values."""
+    if not all(starmap(_is_scalar_attribute, attributes.items())):
+        msg = "finding attributes must map strings to scalar values."
+        raise TypeError(msg)
+
+
+def _is_scalar_attribute(key: object, value: object) -> bool:
+    """Return whether one attribute entry is a string key with a scalar value."""
+    return isinstance(key, str) and isinstance(value, (str, int, float, bool))
 
 
 @dc.dataclass(frozen=True, slots=True)

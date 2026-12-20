@@ -100,6 +100,39 @@ def _build_launcher(
     return dc.replace(run_launcher, **overrides)
 
 
+async def _run_to_failure(
+    session_factory: async_sessionmaker[AsyncSession],
+    generator: object,
+    *,
+    settings: LeaseSettings | None = None,
+    metrics: RecordingMetrics | None = None,
+) -> tuple[GenerationRun, list[str]]:
+    """Launch one run to terminal failure and return its persisted state."""
+    run_id, _ = await prepare_pending_run(session_factory)
+    run_launcher = _build_launcher(
+        session_factory,
+        generator,
+        settings=settings,
+        metrics=metrics,
+    )
+    await run_launcher.launch(run_id)
+    await run_launcher.drain()
+    return await _load_state(session_factory, run_id)
+
+
+async def _launch_blocking(
+    session_factory: async_sessionmaker[AsyncSession],
+    generator: BlockingDraftGenerator,
+    *,
+    settings: LeaseSettings,
+) -> tuple[uuid.UUID, InProcessGenerationRunLauncher]:
+    """Launch a blocking generator and return its run id and launcher."""
+    run_id, _ = await prepare_pending_run(session_factory)
+    run_launcher = _build_launcher(session_factory, generator, settings=settings)
+    await run_launcher.launch(run_id)
+    return run_id, run_launcher
+
+
 def test_lease_settings_rejects_invalid_windows() -> None:
     """Margins must be positive and strictly shorter than the lease."""
     with pytest.raises(ValueError, match="margin_seconds must be positive"):
@@ -178,59 +211,64 @@ async def test_run_within_lease_passes_external_cancellation_through() -> None:
         await task
 
 
-@pytest.mark.asyncio
-async def test_launcher_deadline_fails_a_slow_run(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """A run exceeding its execution deadline fails with the timeout category."""
-    metrics = RecordingMetrics()
-    run_id, _ = await prepare_pending_run(session_factory)
-    run_launcher = _build_launcher(
-        session_factory,
-        _SlowDraftGenerator(5.0),
-        settings=LeaseSettings(lease_seconds=0.6, margin_seconds=0.4),
-        metrics=metrics,
-    )
-
-    await run_launcher.launch(run_id)
-    await run_launcher.drain()
-
-    run, kinds = await _load_state(session_factory, run_id)
+def _assert_failed_once(run: GenerationRun, kinds: list[str]) -> None:
+    """Assert one terminal failure was recorded with one failure event."""
     assert run.status is GenerationRunStatus.FAILED, run.status
-    assert run.error_category == "launcher.execution_timeout", (
-        run.error_category,
-        run.error_message,
-    )
     assert kinds.count("run.failed") == 1, kinds
-    timeout_observations = [
-        observation
-        for observation in metrics.observations
-        if observation.name == _METRIC_EXECUTION_TIMEOUTS
-    ]
-    assert timeout_observations, metrics.observations
-    assert timeout_observations[-1].labels == {"cause": "deadline"}, (
-        timeout_observations[-1].labels
-    )
+
+
+_LAUNCH_FAILURE_CASES = (
+    pytest.param(
+        _SlowDraftGenerator(5.0),
+        LeaseSettings(lease_seconds=0.6, margin_seconds=0.4),
+        "deadline",
+        id="launcher-deadline",
+    ),
+    pytest.param(
+        _RefusingDraftGenerator(),
+        None,
+        "provider_start_refused",
+        id="provider-start-refusal",
+    ),
+)
+
+_CANCELLATION_CASES = (
+    pytest.param(
+        LeaseSettings(lease_seconds=10.0, margin_seconds=1.0),
+        None,
+        frozenset({"launcher.shutdown"}),
+        id="shutdown-before-deadline",
+    ),
+    pytest.param(
+        LeaseSettings(lease_seconds=0.2, margin_seconds=0.1),
+        0.1,
+        frozenset({"launcher.execution_timeout", "launcher.shutdown"}),
+        id="deadline-shutdown-race",
+    ),
+)
 
 
 @pytest.mark.asyncio
-async def test_provider_start_refusal_counts_its_own_cause(
+@pytest.mark.parametrize(
+    ("generator", "settings", "expected_cause"),
+    _LAUNCH_FAILURE_CASES,
+)
+async def test_launcher_deadline_and_refusal_record_their_cause(
     session_factory: async_sessionmaker[AsyncSession],
+    generator: object,
+    settings: LeaseSettings | None,
+    expected_cause: str,
 ) -> None:
-    """A refused provider start fails the run and labels the refusal cause."""
+    """Deadline and provider refusal fail the run with distinct metric causes."""
     metrics = RecordingMetrics()
-    run_id, _ = await prepare_pending_run(session_factory)
-    run_launcher = _build_launcher(
+    run, kinds = await _run_to_failure(
         session_factory,
-        _RefusingDraftGenerator(),
+        generator,
+        settings=settings,
         metrics=metrics,
     )
 
-    await run_launcher.launch(run_id)
-    await run_launcher.drain()
-
-    run, _ = await _load_state(session_factory, run_id)
-    assert run.status is GenerationRunStatus.FAILED, run.status
+    _assert_failed_once(run, kinds)
     assert run.error_category == "launcher.execution_timeout", (
         run.error_category,
         run.error_message,
@@ -241,7 +279,7 @@ async def test_provider_start_refusal_counts_its_own_cause(
         if observation.name == _METRIC_EXECUTION_TIMEOUTS
     ]
     assert timeout_observations, metrics.observations
-    assert timeout_observations[-1].labels == {"cause": "provider_start_refused"}, (
+    assert timeout_observations[-1].labels == {"cause": expected_cause}, (
         timeout_observations[-1].labels
     )
 
@@ -263,50 +301,29 @@ async def test_launcher_does_not_reclassify_inner_timeout(
 
 
 @pytest.mark.asyncio
-async def test_shutdown_cancellation_stays_shutdown(
+@pytest.mark.parametrize(
+    ("settings", "sleep_seconds", "expected_categories"),
+    _CANCELLATION_CASES,
+)
+async def test_shutdown_cancellation_and_deadline_race_terminate_once(
     session_factory: async_sessionmaker[AsyncSession],
+    settings: LeaseSettings,
+    sleep_seconds: float | None,
+    expected_categories: frozenset[str],
 ) -> None:
-    """Shutdown cancellation before the deadline keeps launcher.shutdown."""
-    run_id, _ = await prepare_pending_run(session_factory)
+    """Shutdown cancellation and a racing deadline leave one failure."""
     generator = BlockingDraftGenerator()
-    run_launcher = _build_launcher(
+    run_id, run_launcher = await _launch_blocking(
         session_factory,
         generator,
-        settings=LeaseSettings(lease_seconds=10.0, margin_seconds=1.0),
+        settings=settings,
     )
 
-    await run_launcher.launch(run_id)
     await asyncio.wait_for(generator.started.wait(), timeout=30)
+    if sleep_seconds is not None:
+        await asyncio.sleep(sleep_seconds)
     await run_launcher.shutdown()
 
     run, kinds = await _load_state(session_factory, run_id)
-    assert run.status is GenerationRunStatus.FAILED, run.status
-    assert run.error_category == "launcher.shutdown", run.error_category
-    assert kinds.count("run.failed") == 1, kinds
-
-
-@pytest.mark.asyncio
-async def test_deadline_and_shutdown_coincide_terminate_once(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """A deadline racing shutdown still leaves exactly one terminal failure."""
-    run_id, _ = await prepare_pending_run(session_factory)
-    generator = BlockingDraftGenerator()
-    run_launcher = _build_launcher(
-        session_factory,
-        generator,
-        settings=LeaseSettings(lease_seconds=0.2, margin_seconds=0.1),
-    )
-
-    await run_launcher.launch(run_id)
-    await asyncio.wait_for(generator.started.wait(), timeout=30)
-    await asyncio.sleep(0.1)
-    await run_launcher.shutdown()
-
-    run, kinds = await _load_state(session_factory, run_id)
-    assert run.status is GenerationRunStatus.FAILED, run.status
-    assert run.error_category in {
-        "launcher.execution_timeout",
-        "launcher.shutdown",
-    }, run.error_category
-    assert kinds.count("run.failed") == 1, kinds
+    _assert_failed_once(run, kinds)
+    assert run.error_category in expected_categories, run.error_category

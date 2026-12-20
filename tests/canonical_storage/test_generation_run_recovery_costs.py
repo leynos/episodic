@@ -113,24 +113,27 @@ async def _seed_claimed_expired(
     return run.id
 
 
+async def _rows[RowT](
+    session_factory: async_sessionmaker[AsyncSession],
+    statement: sa.Select[tuple[RowT]],
+) -> list[RowT]:
+    """Execute one scalar select through a fresh session."""
+    async with session_factory() as session:
+        return list((await session.execute(statement)).scalars().all())
+
+
 async def _ledger_rows(
     session_factory: async_sessionmaker[AsyncSession],
     run_id: uuid.UUID,
 ) -> list[CostLedgerEntryRecord]:
     """Return ledger entries written for one run."""
-    async with session_factory() as session:
-        return list(
-            (
-                await session.execute(
-                    sa
-                    .select(CostLedgerEntryRecord)
-                    .where(CostLedgerEntryRecord.workflow_run_id == str(run_id))
-                    .order_by(CostLedgerEntryRecord.scope)
-                )
-            )
-            .scalars()
-            .all()
-        )
+    statement = (
+        sa
+        .select(CostLedgerEntryRecord)
+        .where(CostLedgerEntryRecord.workflow_run_id == str(run_id))
+        .order_by(CostLedgerEntryRecord.scope)
+    )
+    return await _rows(session_factory, statement)
 
 
 async def _pin_rows(
@@ -138,18 +141,10 @@ async def _pin_rows(
     run_id: uuid.UUID,
 ) -> list[RunPricingPinRecord]:
     """Return pricing pins written for one run."""
-    async with session_factory() as session:
-        return list(
-            (
-                await session.execute(
-                    sa.select(RunPricingPinRecord).where(
-                        RunPricingPinRecord.workflow_run_id == str(run_id)
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+    statement = sa.select(RunPricingPinRecord).where(
+        RunPricingPinRecord.workflow_run_id == str(run_id)
+    )
+    return await _rows(session_factory, statement)
 
 
 class _FailingCostRecorder:

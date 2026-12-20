@@ -25,18 +25,25 @@ if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
-# pylint: disable-next=too-many-arguments  # Explicit fixture fields.
-async def seed_run(  # ruff: ignore[too-many-arguments] - explicit fixture fields.
+class SeedRunFields(typ.TypedDict, total=False):
+    """Lifecycle fields accepted by :func:`seed_run`."""
+
+    run_id: typ.Required[uuid.UUID]
+    status: GenerationRunStatus
+    created_at: dt.datetime
+    updated_at: dt.datetime | None
+    started_at: dt.datetime | None
+    lease_expires_at: dt.datetime | None
+
+
+async def seed_run(
     session_factory: async_sessionmaker[AsyncSession],
-    *,
-    run_id: uuid.UUID,
-    status: GenerationRunStatus = GenerationRunStatus.PENDING,
-    created_at: dt.datetime = NOW,
-    updated_at: dt.datetime | None = None,
-    started_at: dt.datetime | None = None,
-    lease_expires_at: dt.datetime | None = None,
+    **fields: typ.Unpack[SeedRunFields],
 ) -> None:
     """Persist a run with explicit storage-only lifecycle fields."""
+    run_id = fields["run_id"]
+    created_at = fields.get("created_at", NOW)
+    updated_at = fields.get("updated_at")
     run = make_generation_run(
         GenerationRunFixture(run_id=run_id, created_at=created_at)
     )
@@ -50,11 +57,11 @@ async def seed_run(  # ruff: ignore[too-many-arguments] - explicit fixture field
             .update(GenerationRunRecord)
             .where(GenerationRunRecord.id == run_id)
             .values(
-                status=status,
+                status=fields.get("status", GenerationRunStatus.PENDING),
                 created_at=created_at,
                 updated_at=created_at if updated_at is None else updated_at,
-                started_at=started_at,
-                lease_expires_at=lease_expires_at,
+                started_at=fields.get("started_at"),
+                lease_expires_at=fields.get("lease_expires_at"),
             )
         )
         await session.commit()

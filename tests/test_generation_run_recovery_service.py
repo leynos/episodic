@@ -9,10 +9,14 @@ from syrupy.assertion import (  # ruff: ignore[typing-only-third-party-import] -
 
 from episodic.canonical.domain import GenerationRunStatus
 from episodic.canonical.generation_run_liveness import StuckReason
+from episodic.canonical.generation_run_liveness_ports import (  # ruff: ignore[typing-only-first-party-import] - annotations are evaluated at runtime.
+    RunObservationPage,
+)
 from episodic.generation.run_recovery_findings import build_recovery_findings
 from episodic.generation.run_recovery_report import (
     RecoveryMode,
     RecoveryOutcome,
+    RecoveryReport,
 )
 from tests.canonical_storage._generation_run_support import NOW
 from tests.generation_run_recovery_service_harness import (
@@ -30,6 +34,17 @@ from tests.generation_run_recovery_service_support import (
     observation,
 )
 from tests.snapshot_redaction import redact_snapshot_uuids
+
+
+def _assert_nothing_reclaimed(
+    report: RecoveryReport,
+    store: FakeGenerationRunStore,
+    snapshot: SnapshotAssertion,
+) -> None:
+    """Assert a sweep reclaimed nothing and matches its snapshot."""
+    assert report.reclaimed == 0, report.reclaimed
+    assert redact_snapshot_uuids(report.as_json()) == snapshot, report.as_json()
+    assert not store.calls, store.calls
 
 
 @pytest.mark.asyncio
@@ -171,16 +186,31 @@ async def test_fully_stuck_sweep_counts_each_reason(
     assert redact_snapshot_uuids(report.as_json()) == snapshot, report.as_json()
 
 
+def _reclamation_harness(
+    pages: list[RunObservationPage],
+    *,
+    page_size: int = 500,
+    page_ceiling: int = 200,
+    max_reclaim: int = 20,
+) -> ServiceHarness:
+    """Build a harness whose fake store has one reclaimable run."""
+    store = FakeGenerationRunStore(eligible=[generation_run(RUN_A)])
+    return ServiceHarness(
+        pages=pages,
+        store=store,
+        page_size=page_size,
+        page_ceiling=page_ceiling,
+        max_reclaim=max_reclaim,
+    )
+
+
 @pytest.mark.asyncio
 async def test_incomplete_sweep_stops_at_page_ceiling(
     snapshot: SnapshotAssertion,
 ) -> None:
     """Reaching the observation ceiling reports incomplete and reclaims none."""
-    store = FakeGenerationRunStore(
-        eligible=[generation_run(RUN_A)],
-    )
-    harness = ServiceHarness(
-        pages=[
+    harness = _reclamation_harness(
+        [
             page(
                 observation(
                     RUN_A,
@@ -194,16 +224,13 @@ async def test_incomplete_sweep_stops_at_page_ceiling(
                 )
             ),
         ],
-        store=store,
         page_size=1,
         page_ceiling=1,
     )
     report = await harness.service.sweep()
     assert report.outcome is RecoveryOutcome.INCOMPLETE, report.outcome
     assert report.observation_complete is False, report.observation_complete
-    assert report.reclaimed == 0, report.reclaimed
-    assert redact_snapshot_uuids(report.as_json()) == snapshot, report.as_json()
-    assert not store.calls, store.calls
+    _assert_nothing_reclaimed(report, harness.store, snapshot)
 
 
 @pytest.mark.asyncio
@@ -211,9 +238,8 @@ async def test_refused_mass_expiry_reclaims_none(
     snapshot: SnapshotAssertion,
 ) -> None:
     """More reclaimable runs than the limit produces a refusal."""
-    store = FakeGenerationRunStore(eligible=[generation_run(RUN_A)])
-    harness = ServiceHarness(
-        pages=[
+    harness = _reclamation_harness(
+        [
             page(
                 observation(
                     RUN_A,
@@ -225,16 +251,13 @@ async def test_refused_mass_expiry_reclaims_none(
                 ),
             )
         ],
-        store=store,
         max_reclaim=1,
     )
     report = await harness.service.sweep()
     assert report.outcome is RecoveryOutcome.REFUSED, report.outcome
     assert report.reclaimable == 2, report.reclaimable
-    assert report.reclaimed == 0, report.reclaimed
     assert report.backlog.count == 2, report.backlog.count
-    assert redact_snapshot_uuids(report.as_json()) == snapshot, report.as_json()
-    assert not store.calls, store.calls
+    _assert_nothing_reclaimed(report, harness.store, snapshot)
 
 
 @pytest.mark.asyncio

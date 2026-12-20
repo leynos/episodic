@@ -52,24 +52,28 @@ def _cast_uow_factory(
     )
 
 
-# pylint: disable-next=too-many-arguments  # Explicit sweep-limit options.
+class _SweepLimitOverrides(typ.TypedDict, total=False):
+    """Optional sweep limits accepted by :func:`_service_with_limits`."""
+
+    page_size: int
+    page_ceiling: int
+    batch_size: int
+    max_reclaim: int
+
+
 def _service_with_limits(
     liveness: ScriptedLiveness,
-    *,
-    page_size: int = 500,
-    page_ceiling: int = 200,
-    batch_size: int = 20,
-    max_reclaim: int = 20,
+    **overrides: typ.Unpack[_SweepLimitOverrides],
 ) -> RunRecoveryService:
     """Build a service over a fake store with explicit sweep limits."""
     return RunRecoveryService(
         liveness=liveness,
         uow_factory=_cast_uow_factory(FakeGenerationRunStore()),
         clock=lambda: NOW,
-        page_size=page_size,
-        page_ceiling=page_ceiling,
-        batch_size=batch_size,
-        max_reclaim=max_reclaim,
+        page_size=overrides.get("page_size", 500),
+        page_ceiling=overrides.get("page_ceiling", 200),
+        batch_size=overrides.get("batch_size", 20),
+        max_reclaim=overrides.get("max_reclaim", 20),
         alert_port=RecordingAlertPort(),
         heartbeat_port=RecordingHeartbeatPort(),
     )

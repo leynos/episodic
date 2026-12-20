@@ -210,47 +210,45 @@ def classify_run_liveness(
         msg = f"cannot classify terminal generation run {observation.run_id}."
         raise ValueError(msg)
 
-    pending = _pending_liveness(observation, policy, now)
-    if pending is not None:
-        return pending
-    review = _review_liveness(observation, policy, now)
-    if review is not None:
-        return review
+    pre_review = _pre_review_liveness(observation, policy, now)
+    if pre_review is not None:
+        return pre_review
     return _runtime_liveness(observation, policy, now)
 
 
-def _pending_liveness(
+def _pre_review_liveness(
     observation: RunObservation,
     policy: StuckRunPolicy,
     now: dt.datetime,
 ) -> RunLiveness | None:
-    """Apply the pending-run rules, or return ``None`` for later rules."""
-    if observation.status is not GenerationRunStatus.PENDING:
-        return None
-    if now - observation.created_at >= policy.pending_unclaimed_after:
-        return RunLiveness(
-            state=LivenessState.STUCK,
-            reason=StuckReason.PENDING_UNCLAIMED,
-            since=observation.created_at,
+    """Apply pending and open-checkpoint rules before runtime rules."""
+    if observation.status is GenerationRunStatus.PENDING:
+        return _age_liveness(
+            now,
+            observation.created_at,
+            policy.pending_unclaimed_after,
+            StuckReason.PENDING_UNCLAIMED,
         )
-    return RunLiveness(state=LivenessState.HEALTHY)
-
-
-def _review_liveness(
-    observation: RunObservation,
-    policy: StuckRunPolicy,
-    now: dt.datetime,
-) -> RunLiveness | None:
-    """Apply the open-checkpoint rules, or return ``None`` when none is open."""
     opened_at = observation.oldest_open_checkpoint_at
     if opened_at is None:
         return None
-    if now - opened_at >= policy.review_overdue_after:
-        return RunLiveness(
-            state=LivenessState.STUCK,
-            reason=StuckReason.REVIEW_OVERDUE,
-            since=opened_at,
-        )
+    return _age_liveness(
+        now,
+        opened_at,
+        policy.review_overdue_after,
+        StuckReason.REVIEW_OVERDUE,
+    )
+
+
+def _age_liveness(
+    now: dt.datetime,
+    since: dt.datetime,
+    threshold: dt.timedelta,
+    reason: StuckReason,
+) -> RunLiveness:
+    """Classify a timed condition as stuck once its age reaches the threshold."""
+    if now - since >= threshold:
+        return RunLiveness(state=LivenessState.STUCK, reason=reason, since=since)
     return RunLiveness(state=LivenessState.HEALTHY)
 
 

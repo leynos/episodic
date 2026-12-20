@@ -80,6 +80,35 @@ type _CostRecorderFactory = cabc.Callable[
 ]
 
 
+def _validate_positive_limits(limits: tuple[tuple[str, int], ...]) -> None:
+    """Reject non-positive positive-integer sweep limits."""
+    for name, value in limits:
+        if value < 1:
+            msg = f"{name} must be a positive integer."
+            raise ValueError(msg)
+
+
+def _validate_positive_timeouts(
+    operation_timeout_seconds: float,
+    heartbeat_start_timeout_seconds: float,
+    alert_phase_timeout_seconds: float,
+) -> None:
+    """Reject non-positive operation and alerting delivery budgets."""
+    if operation_timeout_seconds <= 0:
+        msg = "operation_timeout_seconds must be positive."
+        raise ValueError(msg)
+    if heartbeat_start_timeout_seconds <= 0 or alert_phase_timeout_seconds <= 0:
+        msg = "alert delivery timeouts must be positive."
+        raise ValueError(msg)
+
+
+def _validate_alert_settings(labels: tuple[str, ...]) -> None:
+    """Reject empty alert provider, scope, or heartbeat schedule."""
+    if "" in labels:
+        msg = "alert provider, scope, and schedule must not be empty."
+        raise ValueError(msg)
+
+
 @dc.dataclass(slots=True)
 class RunRecoveryService:
     """Observe, reclaim, report, and alert over generation-run liveness."""
@@ -108,31 +137,23 @@ class RunRecoveryService:
 
     def __post_init__(self) -> None:
         """Validate sweep limits before any query."""
-        for name, value in (
+        _validate_positive_limits((
             ("page_size", self.page_size),
             ("page_ceiling", self.page_ceiling),
             ("batch_size", self.batch_size),
             ("max_reclaim", self.max_reclaim),
-        ):
-            if value < 1:
-                msg = f"{name} must be a positive integer."
-                raise ValueError(msg)
-        if self.operation_timeout_seconds <= 0:
-            msg = "operation_timeout_seconds must be positive."
-            raise ValueError(msg)
-        if (
-            self.heartbeat_start_timeout_seconds <= 0
-            or self.alert_phase_timeout_seconds <= 0
-        ):
-            msg = "alert delivery timeouts must be positive."
-            raise ValueError(msg)
-        if "" in {self.alert_provider, self.alert_scope, self.heartbeat_schedule}:
-            msg = "alert provider, scope, and schedule must not be empty."
-            raise ValueError(msg)
-        self._pending_failer = PendingRunFailer(
-            uow_factory=self.uow_factory,
-            clock=self.clock,
+        ))
+        _validate_positive_timeouts(
+            self.operation_timeout_seconds,
+            self.heartbeat_start_timeout_seconds,
+            self.alert_phase_timeout_seconds,
         )
+        _validate_alert_settings((
+            self.alert_provider,
+            self.alert_scope,
+            self.heartbeat_schedule,
+        ))
+        self._pending_failer = PendingRunFailer(self.uow_factory, clock=self.clock)
 
     async def sweep(self) -> RecoveryReport:
         """Observe, reclaim, report, and alert in one bounded sweep.

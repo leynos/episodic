@@ -9,6 +9,7 @@ receipt, so alerting never changes what a sweep reclaims.
 
 import dataclasses as dc
 import datetime as dt  # ruff: ignore[typing-only-standard-library-import] - annotations are evaluated at runtime.
+import typing as typ
 
 from episodic.alerting.ports import (  # ruff: ignore[typing-only-first-party-import] - dataclass annotations are evaluated at runtime.
     DeliveryReceipt,
@@ -216,15 +217,19 @@ class AlertTestResult:
         }
 
 
-# pylint: disable-next=too-many-arguments  # Explicit delivery-test inputs.
-async def run_delivery_test(  # ruff: ignore[too-many-arguments] - explicit delivery-test inputs.
-    *,
-    alert_port: OperationalAlertPort,
-    heartbeat_port: HeartbeatPort,
-    provider: str,
-    scope: str,
-    schedule: str,
-    evaluated_at: dt.datetime,
+class _DeliveryTestFields(typ.TypedDict, total=False):
+    """Inputs accepted by :func:`run_delivery_test`."""
+
+    alert_port: typ.Required[OperationalAlertPort]
+    heartbeat_port: typ.Required[HeartbeatPort]
+    provider: typ.Required[str]
+    scope: typ.Required[str]
+    schedule: typ.Required[str]
+    evaluated_at: typ.Required[dt.datetime]
+
+
+async def run_delivery_test(
+    **fields: typ.Unpack[_DeliveryTestFields],
 ) -> AlertTestResult:
     """Send the complete alert-test heartbeat and one test occurrence.
 
@@ -248,6 +253,11 @@ async def run_delivery_test(  # ruff: ignore[too-many-arguments] - explicit deli
     AlertTestResult
         Receipts for both heartbeat check-ins and the test finding.
     """
+    alert_port = fields["alert_port"]
+    heartbeat_port = fields["heartbeat_port"]
+    scope = fields["scope"]
+    schedule = fields["schedule"]
+    evaluated_at = fields["evaluated_at"]
     check = build_heartbeat_check(
         scope=scope,
         schedule=schedule,
@@ -256,7 +266,7 @@ async def run_delivery_test(  # ruff: ignore[too-many-arguments] - explicit deli
     start = await bounded_begin(
         heartbeat_port,
         check,
-        provider=provider,
+        provider=fields["provider"],
         timeout_seconds=HEARTBEAT_START_TIMEOUT_SECONDS,
     )
     snapshot = build_delivery_test_snapshot(
@@ -267,7 +277,7 @@ async def run_delivery_test(  # ruff: ignore[too-many-arguments] - explicit deli
         ports=PhasePorts(
             alert_port=alert_port,
             heartbeat_port=heartbeat_port,
-            provider=provider,
+            provider=fields["provider"],
             timeout_seconds=ALERT_PHASE_TIMEOUT_SECONDS,
         ),
         snapshot=snapshot,
@@ -276,11 +286,11 @@ async def run_delivery_test(  # ruff: ignore[too-many-arguments] - explicit deli
     )
     finish_receipt = phase.finish
     if finish_receipt is None:
-        finish_receipt = failed_receipt(provider, "not_started")
+        finish_receipt = failed_receipt(fields["provider"], "not_started")
     log_begin_failure(start.receipt)
     log_phase_failures(phase, findings_phase="test")
     return AlertTestResult(
-        provider=provider,
+        provider=fields["provider"],
         begin_receipt=start.receipt,
         finish_receipt=finish_receipt,
         publish_receipt=phase.publish,
