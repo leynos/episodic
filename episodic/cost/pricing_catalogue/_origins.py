@@ -13,9 +13,16 @@ Examples
 
 import ipaddress
 import re
-import urllib.parse
+import typing as typ
 
-from episodic.cost.uri_policy import is_loopback_host, reject_unsafe_uri_text
+from episodic.cost.uri_policy import (
+    is_loopback_host,
+    reject_unsafe_uri_text,
+    split_uri_text,
+)
+
+if typ.TYPE_CHECKING:
+    import urllib.parse
 
 __all__ = [
     "OriginError",
@@ -129,7 +136,11 @@ def _parsed_port(parts: urllib.parse.SplitResult) -> int | None:
 def _split_uri(uri: str) -> tuple[str, str, int, bool]:
     """Return scheme, canonical host, port, and whether a port was explicit."""
     reject_unsafe_uri_text(uri, what="URI", error=OriginError)
-    parts = urllib.parse.urlsplit(uri)
+    parts = split_uri_text(
+        uri,
+        malformed_message="URI is malformed.",
+        error=OriginError,
+    )
     scheme = _allowed_scheme(parts.scheme)
     if _has_userinfo(parts):
         msg = "URI must not carry userinfo."
@@ -205,7 +216,11 @@ def canonicalize_configured_origin(value: str) -> str:
     if not _SCHEME_HOST.match(value.lower()):
         msg = f"origin {value!r} must start with a scheme and '://'."
         raise OriginError(msg)
-    parts = urllib.parse.urlsplit(value)
+    parts = split_uri_text(
+        value,
+        malformed_message="URI is malformed.",
+        error=OriginError,
+    )
     if _has_origin_extras(parts):
         msg = f"origin {value!r} must not include a path, query, or fragment."
         raise OriginError(msg)

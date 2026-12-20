@@ -1,5 +1,6 @@
 """Malformed pricing URIs become bounded refusals without raw parser text."""
 
+import dataclasses as dc
 import datetime as dt
 import typing as typ
 
@@ -48,6 +49,29 @@ _OPENAPI_INVALID_PORT = (
 _OPENAPI_BROKEN_REFERENCE = (
     b'{"openapi": "3.0.3", "info": {"x-sla": "https://[broken"}}'
 )
+_MALFORMED_URI_DETAIL = "URI is malformed."
+_REDIRECT_LOCATION_DETAIL = "redirect Location is malformed."
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _RefusalExpectation:
+    """Expected permanent refusal category and fixed diagnostic."""
+
+    category: str
+    detail: str
+    forbidden: str
+
+
+_REFERENCE_EXPECTATION = _RefusalExpectation(
+    category="reference_refused",
+    detail="SLA reference resolved to a malformed URI.",
+    forbidden="broken",
+)
+_REDIRECT_EXPECTATION = _RefusalExpectation(
+    category="redirect_refused",
+    detail=_REDIRECT_LOCATION_DETAIL,
+    forbidden="broken",
+)
 
 
 def test_malformed_reference_raises_typed_refusal() -> None:
@@ -58,6 +82,57 @@ def test_malformed_reference_raises_typed_refusal() -> None:
     message = str(exc_info.value)
     assert "broken" not in message, f"refusal echoed the reference: {message}"
     _assert_no_uri_disclosure(message)
+
+
+@pytest.mark.asyncio
+async def test_malformed_fetch_uri_refusal_omits_uri_text() -> None:
+    """A malformed direct fetch URI becomes an origin_refused refusal."""
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        """Fail if the malformed URI reaches the transport."""
+        msg = "transport must not be called"
+        raise AssertionError(msg)
+
+    with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
+        await _fetcher(handler).fetch(_BROKEN_REFERENCE, policy=_POLICY)
+
+    message = str(exc_info.value)
+    assert exc_info.value.category == "origin_refused", (
+        "a malformed direct URI must keep the origin_refused category"
+    )
+    assert message == _MALFORMED_URI_DETAIL, (
+        "the refusal must use the fixed malformed-URI diagnostic"
+    )
+    assert "broken" not in message, "the refusal must not echo the URI"
+    _assert_no_uri_disclosure(message)
+
+
+@pytest.mark.asyncio
+async def test_malformed_redirect_location_refusal_omits_location_text() -> None:
+    """A malformed redirect Location is a bounded redirect_refused refusal."""
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Record the request and answer with a malformed redirect Location."""
+        requests.append(str(request.url))
+        return httpx.Response(302, headers={"Location": _BROKEN_REFERENCE})
+
+    with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
+        await _fetcher(handler).fetch(
+            "https://api.example/openapi.json",
+            policy=_POLICY,
+        )
+
+    message = str(exc_info.value)
+    assert exc_info.value.category == "redirect_refused", (
+        "a malformed redirect Location must keep redirect_refused"
+    )
+    assert message == _REDIRECT_LOCATION_DETAIL, (
+        "the refusal must use the fixed redirect Location diagnostic"
+    )
+    assert "broken" not in message, "the refusal must not echo the Location"
+    _assert_no_uri_disclosure(message)
+    assert len(requests) == 1, "the malformed redirect must not be followed"
 
 
 @pytest.mark.asyncio
@@ -107,6 +182,24 @@ async def test_invalid_idna_host_refusal_omits_parser_text() -> None:
 
 
 @pytest.mark.asyncio
+async def test_catalogue_malformed_redirect_refusal_keeps_category() -> None:
+    """A catalogue refusal keeps redirect_refused without the Location text."""
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        """Answer every request with a malformed redirect Location."""
+        return httpx.Response(302, headers={"Location": _BROKEN_REFERENCE})
+
+    error = await _catalogue_refusal(handler)
+    message = str(error)
+    assert error.category == "redirect_refused", (
+        "a malformed redirect Location must keep redirect_refused"
+    )
+    assert "pedante" in message, "the refusal must still name the binding"
+    assert "broken" not in message, "the refusal must not echo the Location"
+    _assert_no_uri_disclosure(message)
+
+
+@pytest.mark.asyncio
 async def test_catalogue_invalid_port_refusal_omits_port_text() -> None:
     """A catalogue refusal keeps origin_refused without the invalid port."""
 
@@ -128,21 +221,32 @@ async def test_catalogue_invalid_port_refusal_omits_port_text() -> None:
     _assert_no_uri_disclosure(message)
 
 
-def _malformed_reference_handler(
+def _recording_handler(
     requests: list[str],
+    response_factory: cabc.Callable[[], httpx.Response],
 ) -> cabc.Callable[[httpx.Request], httpx.Response]:
-    """Build a client handler recording requests and serving a broken x-sla."""
+    """Build a client handler recording requests and returning a response."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """Serve an OpenAPI document whose x-sla is malformed."""
+        """Record the request and return the configured response."""
         requests.append(str(request.url))
-        return httpx.Response(
-            200,
-            headers={"Content-Type": "application/json"},
-            content=_OPENAPI_BROKEN_REFERENCE,
-        )
+        return response_factory()
 
     return handler
+
+
+def _broken_reference_response() -> httpx.Response:
+    """Return an OpenAPI document whose x-sla is malformed."""
+    return httpx.Response(
+        200,
+        headers={"Content-Type": "application/json"},
+        content=_OPENAPI_BROKEN_REFERENCE,
+    )
+
+
+def _malformed_redirect_response() -> httpx.Response:
+    """Return a redirect response with a malformed Location."""
+    return httpx.Response(302, headers={"Location": _BROKEN_REFERENCE})
 
 
 def _build_two_binding_refresher(
@@ -178,19 +282,19 @@ async def _assert_first_pass_outcomes(
     refresher: PricingDiscoveryRefresher,
     chrono_source: ScriptedSource,
     ledger: FakeLedger,
-    requests: list[str],
+    expected: _RefusalExpectation,
 ) -> dt.datetime:
     """Assert first-pass refusal scheduling, continued discovery, and archival."""
     pedante_state = refresher._states["pedante"]
     assert pedante_state.status is BindingStatus.REFUSED, (
-        "a malformed reference must produce a refused binding"
+        "a permanent refusal must produce a refused binding"
     )
-    assert pedante_state.refusal_category == "reference_refused", (
-        "a malformed reference must use the reference_refused category"
+    assert pedante_state.refusal_category == expected.category, (
+        "binding state must keep the bounded refusal category"
     )
-    assert pedante_state.refusal_detail == (
-        "SLA reference resolved to a malformed URI."
-    ), "the fixed reference diagnostic must reach binding state"
+    assert pedante_state.refusal_detail == expected.detail, (
+        "the fixed refusal diagnostic must reach binding state"
+    )
     retry_at = refresher._schedules["pedante"].next_attempt_at
     assert retry_at is not None, "the refused binding must schedule a retry"
     now = refresher._clock()
@@ -207,12 +311,14 @@ async def _assert_first_pass_outcomes(
     )
     with pytest.raises(PricingDiscoveryRefusedError) as refusal:
         await refresher._catalogue.resolve(BOUND_SUBJECT)
-    assert refusal.value.category == "reference_refused", (
-        "callers must see the reference_refused category"
+    assert refusal.value.category == expected.category, (
+        "callers must see the bounded refusal category"
     )
-    assert "broken" not in str(refusal.value), "refusal echoed the reference"
+    assert expected.forbidden not in str(refusal.value), (
+        "refusal echoed the document-controlled value"
+    )
+    _assert_no_uri_disclosure(str(refusal.value))
     assert len(ledger.archived) == 2, "rate cards must still archive on the pass"
-    assert len(requests) == 1, "the malformed reference binding fetches once"
     return retry_at
 
 
@@ -228,21 +334,22 @@ def _assert_retry_pass_outcomes(
     assert len(ledger.archived) == 2, "archival must stay idempotent"
 
 
-@pytest.mark.asyncio
-async def test_malformed_reference_schedules_refusal_and_keeps_pass_alive(
-    tmp_path: pathlib.Path,
+async def _assert_two_binding_scheduling(
+    directory: pathlib.Path,
+    handler: cabc.Callable[[httpx.Request], httpx.Response],
+    requests: list[str],
+    expected: _RefusalExpectation,
 ) -> None:
-    """A malformed reference is scheduled as a refusal without aborting a pass."""
-    write_cards(tmp_path)
+    """Assert refusal scheduling, continued discovery, and archival across passes."""
+    write_cards(directory)
     clock = MutableClock()
     ledger = FakeLedger()
-    requests: list[str] = []
     async with httpx.AsyncClient(
-        transport=httpx.MockTransport(_malformed_reference_handler(requests)),
+        transport=httpx.MockTransport(handler),
         follow_redirects=False,
     ) as client:
         refresher, chrono_source = _build_two_binding_refresher(
-            tmp_path,
+            directory,
             client,
             clock=clock,
             ledger=ledger,
@@ -252,8 +359,9 @@ async def test_malformed_reference_schedules_refusal_and_keeps_pass_alive(
             refresher,
             chrono_source,
             ledger,
-            requests,
+            expected,
         )
+        assert len(requests) == 1, "the refused binding fetches once"
 
         await refresher.run_pass()
         assert len(requests) == 1, "a pass inside the retry window must not retry"
@@ -264,3 +372,26 @@ async def test_malformed_reference_schedules_refusal_and_keeps_pass_alive(
         await refresher.run_pass()
         assert len(requests) == 2, "the refused binding becomes due at retry_at"
         _assert_retry_pass_outcomes(refresher, retry_at, ledger)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response_factory", "expected"),
+    [
+        (_broken_reference_response, _REFERENCE_EXPECTATION),
+        (_malformed_redirect_response, _REDIRECT_EXPECTATION),
+    ],
+)
+async def test_malformed_uri_schedules_refusal_and_keeps_pass_alive(
+    tmp_path: pathlib.Path,
+    response_factory: cabc.Callable[[], httpx.Response],
+    expected: _RefusalExpectation,
+) -> None:
+    """A malformed URI is scheduled as a refusal without aborting a pass."""
+    requests: list[str] = []
+    await _assert_two_binding_scheduling(
+        tmp_path,
+        _recording_handler(requests, response_factory),
+        requests,
+        expected,
+    )

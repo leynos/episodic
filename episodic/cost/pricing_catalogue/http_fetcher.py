@@ -165,7 +165,11 @@ def _redirect_target(response: httpx.Response, base_uri: str) -> str:
     if not location:
         msg = f"redirect status {response.status_code} lacks Location."
         raise _refusal(msg, category="redirect_refused")
-    return urllib.parse.urljoin(base_uri, location)
+    try:
+        return urllib.parse.urljoin(base_uri, location)
+    except ValueError as exc:
+        msg = "redirect Location is malformed."
+        raise _refusal(msg, category="redirect_refused") from exc
 
 
 def _require_success_status(status: int) -> None:
