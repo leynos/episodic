@@ -957,11 +957,12 @@ full_name = [
     "episodic.cost.discovering_catalogue.DiscoveringPricingCatalogue.install",
     "episodic.cost.discovering_catalogue.DiscoveringPricingCatalogue.resolve",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache.load_revisions",
+    "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache.mark_duplicates_reported",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache.record_candidate",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._record_locked",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache.archive",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._merge_revisions",
-    "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._duplicate_count",
+    "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._duplicate_keys",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._ordered_revisions",
     "episodic.cost.pricing_refresh_ledger.RevisionLedgerCache._is_reverted",
     "episodic.cost.pricing_discovery_observation.PricingRefreshObserver.record_outcome",
@@ -994,7 +995,7 @@ full_name = [
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger.archive",
     "episodic.cost.storage.pricing_revision_ledger.SqlAlchemyPricingRevisionLedger.subject_revisions",
 ]
-reason = "InProcessGenerationRunLauncher resolves through PricingCataloguePort, which calls DiscoveringPricingCatalogue.resolve; the pricing runtime startup hook calls PricingDiscoveryRefresher.start, which schedules run_forever on a task and registers _on_task_done, and the loop calls run_pass, whose per-pass helpers call the revision cache, _apply_revision_load, _install_loaded_revisions, _apply_integrity_failures, _refresh_sources, _discover, _record_candidate, _apply_outcome, _record_pass_observation, _next_sleep_seconds, the injected PricingRefreshObserver and RateCardArchiver collaborators (including revision-created, reverted, and duplicate counters), install, loaded_rate_cards, and the PricingRevisionLedgerPort methods subject_revisions, revisions, count_recent, and archive. Skylos does not follow protocol dispatch, asyncio task callbacks, or calls made from a class entrypoint."
+reason = "InProcessGenerationRunLauncher resolves through PricingCataloguePort, which calls DiscoveringPricingCatalogue.resolve; the pricing runtime startup hook calls PricingDiscoveryRefresher.start, which schedules run_forever on a task and registers _on_task_done, and the loop calls run_pass, whose per-pass helpers call the revision cache and mark_duplicates_reported, _apply_revision_load, _install_loaded_revisions, _apply_integrity_failures, _refresh_sources, _discover, _record_candidate, _apply_outcome, _record_pass_observation, _next_sleep_seconds, the injected PricingRefreshObserver and RateCardArchiver collaborators (including revision-created, reverted, and duplicate counters), install, loaded_rate_cards, and the PricingRevisionLedgerPort methods subject_revisions, revisions, count_recent, and archive. Skylos does not follow protocol dispatch, asyncio task callbacks, or calls made from a class entrypoint."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"

@@ -66,7 +66,7 @@ def _reject_other_metrics(terms: EffectivePlanTerms) -> None:
             pointer=terms.quota_pointers[metric],
             extra=_RefusalExtra(
                 metric=metric,
-                detail=f"quota metric {metric!r} cannot be priced by today's engine",
+                detail="quota metric cannot be priced by today's engine",
             ),
         )
 

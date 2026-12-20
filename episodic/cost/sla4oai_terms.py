@@ -78,6 +78,9 @@ def _include_global_pricing(
             pointers[key] = json_pointer("pricing", key)
 
 
+_SAFE_PRICING_KEYS = frozenset({"currency", "cost", "custom"})
+
+
 def _require_plan_covers_global(
     document: Sla4OaiDocument,
     plan_pricing: cabc.Mapping[str, object],
@@ -87,13 +90,14 @@ def _require_plan_covers_global(
     """Refuse a plan that omits a global pricing field instead of overriding it."""
     for key in document.pricing:
         if document.pricing[key] is not None and key not in plan_pricing:
+            pointer = (
+                _at(plan_pointer, key) if key in _SAFE_PRICING_KEYS else plan_pointer
+            )
             _refuse(
                 binding,
                 reason="pricing_ambiguous",
-                pointer=_at(plan_pointer, key),
-                extra=_RefusalExtra(
-                    detail=f"plan pricing omits the global {key!r} field"
-                ),
+                pointer=pointer,
+                extra=_RefusalExtra(detail="plan pricing omits a global pricing field"),
             )
 
 
@@ -150,7 +154,7 @@ def _effective_currency(
             reason="unsupported_currency",
             pointer=pointer,
             extra=_RefusalExtra(
-                detail=f"currency {raw!r} has no supported minor-unit exponent"
+                detail="pricing.currency has no supported minor-unit exponent"
             ),
         )
     return CurrencyCode(raw)
@@ -287,18 +291,20 @@ def _method_metrics(
                 _refuse(
                     binding,
                     reason="method_ambiguous",
-                    pointer=json_pointer(*tokens, key, name),
+                    pointer=json_pointer(*tokens, key),
                     extra=_RefusalExtra(
                         metric=name,
-                        detail=(
-                            f"both method {binding.method!r} and 'all' define "
-                            f"metric {name!r}"
-                        ),
+                        detail="both the bound method and 'all' define a metric",
                     ),
                 )
+            metric_pointer = (
+                json_pointer(*tokens, key, name)
+                if name == "requests"
+                else json_pointer(*tokens, key)
+            )
             entries[name] = (
                 tuple(typ.cast("cabc.Sequence[cabc.Mapping[str, object]]", limits)),
-                json_pointer(*tokens, key, name),
+                metric_pointer,
             )
     return entries
 
@@ -317,10 +323,8 @@ def _level_metrics(
             _refuse(
                 binding,
                 reason="path_glob_match",
-                pointer=json_pointer(*tokens, path_key),
-                extra=_RefusalExtra(
-                    detail=f"globbed path {path_key!r} matches the bound path"
-                ),
+                pointer=json_pointer(*tokens),
+                extra=_RefusalExtra(detail="a globbed path matches the bound path"),
             )
     if exact is None:
         return {}

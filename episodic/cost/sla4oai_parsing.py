@@ -112,7 +112,7 @@ def _parse_context(document: cabc.Mapping[str, object]) -> Sla4OaiContext:
     doc_type = value.get("type")
     if type(doc_type) is not str or doc_type != "plans":
         msg = (
-            f"SLA4OAI document type {doc_type!r} is not supported; "
+            "SLA4OAI document type is not supported; "
             "expected a research-dialect 'plans' document"
         )
         raise Sla4OaiUnsupportedDialectError(msg)

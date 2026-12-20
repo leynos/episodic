@@ -3803,14 +3803,15 @@ The discovery path keeps each responsibility in its own module:
   returns `LoadedRevisions` with a duplicate count and emits no telemetry;
   `PricingDiscoveryRefresher` loads without mutating state and then applies the
   load to install revisions, log unavailable bindings, report duplicate counts
-  through the observer, and apply due integrity outcomes. `RateCardArchiver`
-  (behind the narrow `RateCardArchive` protocol) owns the per-process archive
-  record, deferred retries that stop on ledger unavailability, and archive
-  failure counting; `PricingDiscoveryRefresher` coordinates passes and injects
-  both collaborators. `episodic/api/pricing_settings.py` validates the
-  discovery settings described under "Runtime environment", and
-  `episodic/api/pricing_runtime.py` is the composition root consuming
-  `RuntimeConfig.pricing_discovery`.
+  through the observer, and apply due integrity outcomes. Duplicate keys are
+  marked reported only in the apply step, so an interrupted load before apply
+  reports them on the next pass. `RateCardArchiver` (behind the narrow
+  `RateCardArchive` protocol) owns the per-process archive record, deferred
+  retries that stop on ledger unavailability, and archive failure counting;
+  `PricingDiscoveryRefresher` coordinates passes and injects both collaborators.
+  `episodic/api/pricing_settings.py` validates the discovery settings
+  described under "Runtime environment", and `episodic/api/pricing_runtime.py`
+  is the composition root consuming `RuntimeConfig.pricing_discovery`.
 
 The revision protocol is D7 in
 [ADR-0036](adrs/adr-0036-pricing-source-discovery.md). `next_revision` stores
@@ -3840,10 +3841,11 @@ on the second load of the same pass, and the outcome is applied only when its
 retry schedule is due so intervening passes neither consume strikes nor move
 `next_attempt_at`. Refusal messages keep bounded categories and origin names
 needed by operators but never echo document URIs, paths, queries, references,
-untrusted header values, decoder document keys or snippets, or raw transport
-exception text. The additive index `ix_pricing_snapshots_subject_effective`
-comes from Alembic revision `20261218_000020`. Revision-ledger steps emit
-bounded `pricing_revision.revisions`, `pricing_revision.subject_lock`,
+untrusted header values, document-supplied currency or metric values, decoder
+document keys or snippets, or raw transport exception text. The additive index
+`ix_pricing_snapshots_subject_effective` comes from Alembic revision
+`20261218_000020`. Revision-ledger steps emit bounded
+`pricing_revision.revisions`, `pricing_revision.subject_lock`,
 `pricing_revision.latest`, `pricing_revision.count_recent`, and
 `pricing_revision.record` spans with matching `.latency_ms` latency
 observations. A real concurrent advisory-lock race needs two live PostgreSQL

@@ -990,20 +990,20 @@ Final size counts against `Tolerances` (base `e35f94f7`, the current merge base
 with `origin/main`, including the 2026-12-20 assessment repairs and the new
 test modules):
 
-- Files: 131 non-ExecPlan files, exceeding the 95-file limit by 36.
-- Code: 19,562 net lines, exceeding the 9,000-line limit by 10,562.
-- Configuration: 633 net lines, exceeding the 550-line limit by 83 (the
+- Files: 132 non-ExecPlan files, exceeding the 95-file limit by 37.
+- Code: 19,906 net lines, exceeding the 9,000-line limit by 10,906.
+- Configuration: 634 net lines, exceeding the 550-line limit by 84 (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 932 net lines, within the 1,200-line limit.
+- Documentation: 939 net lines, within the 1,200-line limit.
 
 Variance: `EP-M3` landed 6,546 code lines in one commit, above the 3,000-line
 per-milestone limit, and the cumulative file and code limits were already
 exceeded before `EP-M7` began. The 2026-12-20 ExecPlan assessment recount (125
 files, 17,797 code lines, 618 configuration lines) showed that the earlier
 retrospective under-counted the change and incorrectly described configuration
-as within tolerance; this revision records the corrected second-round
-post-repair counts (131 files, 19,562 code lines, 633 configuration lines, 932
+as within tolerance; this revision records the corrected final post-repair
+counts (132 files, 19,906 code lines, 634 configuration lines, 939
 documentation lines). Retrieving the overrun would mean dropping substantive
 production or test coverage or rewriting already-pushed milestone history. The
 approved plan's `Tolerances` require escalation with a proposed split and make
@@ -1160,7 +1160,9 @@ the observer, and applies due integrity outcomes. `RevisionLedgerCache` returns
 `LoadedRevisions` with a duplicate count, emits no telemetry, and routes
 created and reverted metrics through the injected `RefreshObserver`. New
 boundary tests prove the load step is read-only on an integrity failure and
-that duplicate counters emit only from the apply command.
+that duplicate counters emit only from the apply command; a duplicate key is
+marked reported only in the apply step, so an interrupted load retries the
+report on the next pass (two-binding regression test fails before the fix).
 
 ## Context and orientation
 
@@ -2142,6 +2144,19 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   Architecture check also required separating revision loading from state
   changes and telemetry; `_load_stored_revisions` is read-only, apply handles
   integrity outcomes and duplicate counters through the observer, and
-  `RevisionLedgerCache` no longer emits metrics directly. Boundary tests cover
-  both changes. The tolerance variance remains escalated for a maintainer
-  decision.
+  `RevisionLedgerCache` no longer emits metrics directly. Duplicate keys are
+  marked reported only by the apply command, so an interrupted load before
+  apply reports them on the next pass; a two-binding regression test covers
+  this. The tolerance variance remains escalated for a maintainer decision.
+- 2026-12-20 (final assessment repair, this revision): the whole-plan assessment
+  `EP-2-5-2-ASSESS-20261220T0559Z` found duplicate metric loss across an
+  interrupted load/apply pass and remaining refusal detail leaks for
+  document-supplied currency and metric values and a numeric `Content-Length`.
+  Duplicate keys are now marked reported only by the apply command, and
+  regression tests cover the interrupted two-binding load, repeated or
+  discarded loads, and repeated application. SLA4OAI refusals bound metric
+  labels and pointer tokens, omit document-supplied currency, metric, OpenAPI
+  version and dialect-type values, and `_check_declared_length` omits the raw
+  header value; direct and catalogue-level refusal tests failed 9 cases before
+  the repair and pass after it. The tolerance variance remains escalated for a
+  maintainer decision.

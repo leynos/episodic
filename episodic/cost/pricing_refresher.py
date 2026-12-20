@@ -354,10 +354,13 @@ class PricingDiscoveryRefresher:
                 current,
                 revisions=revisions.revisions,
             )
-            if revisions.duplicate_count:
+            duplicate_count = self._cache.mark_duplicates_reported(
+                revisions.duplicate_keys
+            )
+            if duplicate_count:
                 self._observer.record_revision_duplicates(
                     binding.name,
-                    revisions.duplicate_count,
+                    duplicate_count,
                 )
 
     def _apply_integrity_failures(
