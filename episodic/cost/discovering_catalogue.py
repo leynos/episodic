@@ -164,7 +164,10 @@ class DiscoveringPricingCatalogue:
         return self._rate_cards.loaded_snapshots()
 
     def install(self, view: PricingCatalogueView) -> None:
-        """Install a newer immutable view, ignoring an older generation.
+        """Install an equal or newer view, ignoring an older generation.
+
+        An equal-generation view intentionally replaces the current one so a
+        refreshed view for the same generation is never discarded.
 
         Parameters
         ----------

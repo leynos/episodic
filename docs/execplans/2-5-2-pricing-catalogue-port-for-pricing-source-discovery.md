@@ -286,9 +286,9 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
 - Risk: a volatile plans document (embedded timestamps or build identifiers)
   mints a revision per fetch. Severity: medium. Likelihood: low. Mitigation: a
   churn breaker stops recording for a binding after
-  `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` new revisions in 24 hours, logs an
-  error, and keeps serving the last revision (D9); revision reads use the D7
-  index.
+  `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` effective revisions in 24 hours,
+  logs an error, and keeps serving the last revision (D9); revision reads use
+  the D7 index.
 - Risk: SLA4OAI has two incompatible dialects, and the specification's samples
   contradict its prose. Severity: high. Likelihood: high. Evidence: the
   research specification 0.10.0 (2023) uses `info.x-sla: <uri>`, a numeric
@@ -425,6 +425,16 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   cover refresh intervals 10, 14, 15, and 16 seconds; users' guide, developer
   guide, system design, migration guide, and ADR-0036 describe the short
   interval behaviour.
+- [x] (2026-12-20) Final advisory review repairs: added a cookie-persistence
+  regression test and removed the redundant explicit `cookies={}` guard in
+  `http_fetcher.py`; returned a typed `_RecordedCandidate` result from
+  `_record_locked`; named effective revisions in the churn-breaker message and
+  docs; expanded the thin module docstrings; documented the `pyyaml` runtime
+  dependency and `.yamllint.yml` fixture exemption; added the stale-log retry
+  attempt count; added the equal-generation install test and contract; removed
+  the redundant `asyncio.CancelledError` branch from the pure refresh
+  classifier; and added Hypothesis dedupe-idempotence properties in
+  `tests/test_cost_pricing_refresh_ledger_properties.py`.
 
 ## Surprises & discoveries
 
@@ -525,6 +535,26 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   failed runtime construction; `_refresh_runtime` caps the transient backoff at
   the refresh interval while normal intervals keep 15 seconds, with regression
   tests for 10, 14, 15, and 16 seconds and updated docs.
+- Observation: CodeRabbit's post-repair pre-merge checks passed all ten checks
+  and left only non-blocking advisory observations covering thin module
+  docstrings, mutable record-result flow, churn message wording, an
+  equal-generation install test, transition-log retry count, a
+  dedupe-idempotence property test, and build documentation. Evidence: PR #439
+  CodeRabbit summary comment 7086087425. Impact: the three thin module
+  docstrings were expanded; `RevisionLedgerCache` returns a typed
+  `_RecordedCandidate` result; churn messages and docs say "effective
+  revisions"; the equal-generation install test and contract were added; stale
+  transition logs carry the transient retry attempt count; Hypothesis
+  dedupe-idempotence properties were added; the `pyyaml` runtime dependency and
+  `.yamllint.yml` fixture exemption are documented; the cookie-persistence
+  regression test was added and the redundant explicit cookie map removed; and
+  the redundant `asyncio.CancelledError` classifier branch was removed. The
+  suggested later split of observability from `PricingDiscoveryRefresher`
+  remains a future refactor: the class stays within the 400-line limit,
+  `RevisionLedgerCache` and `PricingDiscoveryObservation` already separate
+  recording policy and telemetry vocabulary, and direct logging and
+  observability imports match the existing `recorder.py` pattern in the
+  application layer.
 
 ## Decision log
 
@@ -731,14 +761,15 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   transaction: it reads `latest()`, computes the candidate revision, reads
   `revisions.count_recent(since)` for the binding's subject, and records only
   when fewer than `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (default 6)
-  revisions of that subject became effective in the last 24 hours. When the
-  limit is reached it stops recording, keeps serving its last revision, and
-  logs an error on every pass until the rolling window clears. Because the
-  count and record share the advisory lock, concurrent processes recording the
-  same subject serialize and cannot exceed the limit; a candidate equal to an
-  older, non-latest revision increments `pricing_revision_reverted_total`.
-  Supervision: `run_forever` wraps each pass in a handler that logs the
-  exception with `exc_info`, counts
+  effective revisions of that subject fall in the last 24 hours; rows with a
+  populated `effective_from` after the window start count, while a binding's
+  first undated revision does not. When the limit is reached it stops
+  recording, keeps serving its last revision, and logs an error on every pass
+  until the rolling window clears. Because the count and record share the
+  advisory lock, concurrent processes recording the same subject serialize and
+  cannot exceed the limit; a candidate equal to an older, non-latest revision
+  increments `pricing_revision_reverted_total`. Supervision: `run_forever`
+  wraps each pass in a handler that logs the exception with `exc_info`, counts
   `pricing_discovery_pass_total{outcome="crashed"}`, and continues after
   backoff; a done-callback logs at error level if the task ever ends except by
   cancellation. Observability through the existing ports (there is no gauge
@@ -972,10 +1003,11 @@ path now opens bounded `pricing_discovery.fetch`, `pricing_discovery.discover`,
 and `pricing_discovery.refresh_pass` spans and matching `.latency_ms`
 observations through the existing `OperationObservation` and
 `PricingDiscoveryObservation` helpers; transition logs include elapsed seconds
-and bounded category; and `docs/migration-0.2.0.md` covers the retired
-handwritten `sla4oai_plan` form, optional settings, Helm mount, and additive
-migration `20261218_000020`. `PricingCataloguePort.resolve` is async but pure
-and performs no I/O.
+and bounded category, with stale logs also carrying the transient retry attempt
+count; and `docs/migration-0.2.0.md` covers the retired handwritten
+`sla4oai_plan` form, optional settings, Helm mount, and additive migration
+`20261218_000020`. `PricingCataloguePort.resolve` is async but pure and
+performs no I/O.
 
 ## Context and orientation
 

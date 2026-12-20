@@ -1692,9 +1692,10 @@ categories, last-success age through `ValueMetricsPort.observe_value`,
 `pricing_snapshot_archive_failures_total`. Revision-ledger storage steps also
 emit bounded `pricing_revision.*` spans and matching `.latency_ms` latency
 observations, and a ledger timeout during rate-card archival logs the count of
-deferred snapshots. Logs are written on state transitions; a binding stale
-beyond the configured limit logs an error once per stale period. The staleness
-clock resets on restart, so operators alert on missing heartbeats and on the
+deferred snapshots. Logs are written on state transitions, with stale logs
+including the consecutive transient retry attempt count; a binding stale beyond
+the configured limit logs an error once per stale period. The staleness clock
+resets on restart, so operators alert on missing heartbeats and on the
 cluster-wide absence of successful refreshes.
 
 The accepted SLA4OAI subset is deliberately narrow. Only the research dialect

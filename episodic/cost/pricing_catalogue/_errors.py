@@ -1,4 +1,9 @@
-"""Errors raised while loading a file-backed pricing catalogue."""
+"""Errors raised while loading a file-backed pricing catalogue or bindings.
+
+The file loader, strict document reader, and evaluator bindings loader raise
+``PricingCatalogueError`` naming the offending file so start-up failures point
+operators at the broken input.
+"""
 
 import typing as typ
 

@@ -1,4 +1,9 @@
-"""Shared validation values for HTTP runtime configuration settings."""
+"""Shared validation values for HTTP runtime configuration settings.
+
+``_load_runtime_config`` and ``_load_pricing_settings`` use these helpers so
+invalid deployment settings fail before application construction with one
+``RuntimeConfigurationError`` contract.
+"""
 
 import typing as typ
 

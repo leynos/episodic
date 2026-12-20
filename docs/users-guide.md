@@ -1342,7 +1342,8 @@ watch the metrics and logs that discovery emits:
   transitions, `churn breaker` blocks, and crashed passes, in addition to the
   warning emitted when a binding becomes stale. Transition logs for fresh,
   stale, and refused outcomes include the elapsed seconds and bounded category
-  for that binding attempt.
+  for that binding attempt; stale logs also include the consecutive transient
+  retry attempt count.
 
 Discovery also emits operation traces and latency observations through the
 configured observability ports. Each serialized pass opens a

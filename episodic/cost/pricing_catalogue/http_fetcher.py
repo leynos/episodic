@@ -281,7 +281,6 @@ class HttpPricingDocumentFetcher:
                         "application/x-yaml, text/yaml"
                     ),
                 },
-                cookies={},
                 timeout=policy.timeout_seconds,
             )
             return await self._client.send(request, stream=True)

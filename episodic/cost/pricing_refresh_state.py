@@ -4,7 +4,6 @@ Keeping these pure rules out of the refresher lets the refresher stay a thin
 supervisor and lets the scheduling table be tested without I/O.
 """
 
-import asyncio
 import dataclasses as dc
 import datetime as dt
 import typing as typ
@@ -169,8 +168,6 @@ def _failure(
 def classify_refresh_failure(exc: BaseException) -> RefreshOutcome:
     """Classify a discovery or recording failure as transient or permanent."""
     match exc:
-        case asyncio.CancelledError():
-            raise exc
         case TimeoutError():
             return RefreshOutcome(
                 success=False,

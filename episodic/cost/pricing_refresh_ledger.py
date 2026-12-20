@@ -7,6 +7,7 @@ thin scheduler within the repository's file-size limit.
 """
 
 import asyncio
+import dataclasses as dc
 import datetime as dt
 import typing as typ
 
@@ -36,6 +37,13 @@ _EARLIEST = dt.datetime.min.replace(tzinfo=dt.UTC)
 _REVISION_WINDOW = dt.timedelta(hours=24)
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _RecordedCandidate:
+    """Marker for a candidate recorded under the subject lock."""
+
+    reverted: bool = False
+
+
 class RevisionLedgerCache:
     """Cache and record one refresher's discovered pricing revisions."""
 
@@ -53,7 +61,6 @@ class RevisionLedgerCache:
         self._lock = asyncio.Lock()
         self._revisions: dict[PricingSubject, dict[str, StoredRevision]] = {}
         self._high_water: dict[PricingSubject, dt.datetime] = {}
-        self._last_reverted = False
 
     async def load_revisions(
         self,
@@ -83,15 +90,15 @@ class RevisionLedgerCache:
                 self._lock,
                 self._ledger.subject_revisions(binding.subject) as revisions,
             ):
-                outcome = await self._record_locked(
+                result = await self._record_locked(
                     revisions,
                     binding,
                     candidate,
                     now,
                 )
-                if outcome is not None:
-                    return outcome
-                reverted = self._last_reverted
+                if not isinstance(result, _RecordedCandidate):
+                    return result
+                reverted = result.reverted
         except (PricingLedgerUnavailableError, PricingSnapshotIntegrityError) as exc:
             return classify_refresh_failure(exc)
         if reverted:
@@ -111,9 +118,8 @@ class RevisionLedgerCache:
         binding: EvaluatorPricingBinding,
         candidate: PricingSnapshot,
         now: dt.datetime,
-    ) -> RefreshOutcome | None:
+    ) -> RefreshOutcome | _RecordedCandidate:
         """Apply dedupe, churn limit, and recording under the subject lock."""
-        self._last_reverted = False
         latest = await revisions.latest()
         revision = next_revision(latest, candidate)
         if revision is None:
@@ -125,13 +131,13 @@ class RevisionLedgerCache:
                 churn_blocked=True,
                 category="churn_breaker",
                 detail=(
-                    f"{recent} revisions in the last 24 hours reach "
+                    f"{recent} effective revisions in the last 24 hours reach "
                     f"limit {self._policy.max_revisions_per_day}"
                 ),
             )
-        self._last_reverted = self._is_reverted(binding.subject, candidate, latest)
+        reverted = self._is_reverted(binding.subject, candidate, latest)
         await revisions.record(revision)
-        return None
+        return _RecordedCandidate(reverted=reverted)
 
     async def archive(self, snapshot: PricingSnapshot) -> SnapshotEnsureOutcome:
         """Ensure *snapshot* is archived under the ledger lock."""

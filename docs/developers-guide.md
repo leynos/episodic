@@ -3822,14 +3822,16 @@ from Alembic revision `20261218_000020`. Revision-ledger steps emit bounded
 observations. A real concurrent advisory-lock race needs two live PostgreSQL
 backends and remains tracked by roadmap item `2.6.7`.
 
-The strict decoder uses `decimal.Decimal` for JSON floats, rejects duplicate
-keys and non-finite constants, and configures PyYAML with a unique-key loader
-restricted to the YAML 1.2 core subset. Anchors, aliases, explicit tags,
-non-string keys, NUL characters, timestamps, sexagesimal, octal, hexadecimal,
-merge, and value resolution are refused. Text must be UTF-8 without a
-byte-order mark. Accepted JSON and YAML media types and the 1 MiB OpenAPI and
-262,144-byte plans caps are in D6 and D10 of ADR-0036; `httpx.MockTransport`
-covers adapter edge cases, while real loopback sockets cover the runtime path.
+`pyyaml` is a runtime dependency in `pyproject.toml` because discovery decodes
+YAML documents in production, and the strict decoder uses `decimal.Decimal` for
+JSON floats, rejects duplicate keys and non-finite constants, and configures
+PyYAML with a unique-key loader restricted to the YAML 1.2 core subset.
+Anchors, aliases, explicit tags, non-string keys, NUL characters, timestamps,
+sexagesimal, octal, hexadecimal, merge, and value resolution are refused. Text
+must be UTF-8 without a byte-order mark. Accepted JSON and YAML media types and
+the 1 MiB OpenAPI and 262,144-byte plans caps are in D6 and D10 of ADR-0036;
+`httpx.MockTransport` covers adapter edge cases, while real loopback sockets
+cover the runtime path.
 
 `PricingDiscoveryRefresher` is built only through
 `_build_pricing_runtime(..., autostart=True)` in the LLM-configured runtime.
@@ -4336,11 +4338,14 @@ file, reading `.yamllint.yml`, which extends the estate base
 `.yamllint-estate.yml` (a verbatim copy of the estate canon; do not edit it).
 The base ignores Helm chart templates (`**/charts/**/templates/`), so a tracked
 file there is passed to yamllint but not checked, and a local `ignore` in
-`.yamllint.yml` replaces that entry rather than adding to it. Run it from the
-repository root, because yamllint resolves `extends` against the current
-directory. `make actionlint` checks the GitHub Actions workflows, accepting the
-runner labels in `.github/actionlint.yaml`, and runs ShellCheck over their Bash
-and `sh` `run:` scripts when it is on `PATH` (it skips PowerShell steps).
+`.yamllint.yml` replaces that entry rather than adding to it. The local
+`ignore` also exempts `tests/fixtures/sla4oai/metered-plans.yaml`, which
+deliberately stores CRLF line endings, non-ASCII text, and no trailing newline.
+Run it from the repository root, because yamllint resolves `extends` against
+the current directory. `make actionlint` checks the GitHub Actions workflows,
+accepting the runner labels in `.github/actionlint.yaml`, and runs ShellCheck
+over their Bash and `sh` `run:` scripts when it is on `PATH` (it skips
+PowerShell steps).
 
 Install the tools locally at the versions CI uses:
 `uv tool install yamllint==1.38.0`, and the `actionlint` 1.7.12 and
