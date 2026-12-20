@@ -963,7 +963,7 @@ with `origin/main`, including the 2026-12-20 assessment repairs and the new
 test modules):
 
 - Files: 129 non-ExecPlan files, exceeding the 95-file limit by 34.
-- Code: 18,849 net lines, exceeding the 9,000-line limit by 9,849.
+- Code: 18,830 net lines, exceeding the 9,000-line limit by 9,830.
 - Configuration: 618 net lines, exceeding the 550-line limit by 68 (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
@@ -975,7 +975,7 @@ exceeded before `EP-M7` began. The 2026-12-20 ExecPlan assessment recount (125
 files, 17,797 code lines, 618 configuration lines) showed that the earlier
 retrospective under-counted the change and incorrectly described configuration
 as within tolerance; this revision records the corrected post-repair counts
-(129 files, 18,849 code lines, 618 configuration lines, 881 documentation
+(129 files, 18,830 code lines, 618 configuration lines, 881 documentation
 lines). Retrieving the overrun would mean dropping substantive production or
 test coverage or rewriting already-pushed milestone history. The approved plan's
 `Tolerances` require escalation with a proposed split and make the limits an
