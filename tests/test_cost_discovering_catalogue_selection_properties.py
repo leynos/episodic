@@ -155,16 +155,14 @@ def _card_text(
     return "\n".join(lines)
 
 
-# pylint: disable-next=too-many-arguments  # Each argument is one oracle input.
 def _assert_matches_oracle(
     catalogue: DiscoveringPricingCatalogue,
     subject: PricingSubject,
     candidates: tuple[PricingSnapshot, ...],
     at: dt.datetime,
-    *,
-    label: str,
 ) -> None:
     """Resolve through the catalogue and classify its oracle outcome."""
+    label = "cards" if subject == _RATE_SUBJECT else "bound"
     expected = _oracle(candidates, subject, at)
     if expected is None:
         event(f"{label}:miss")
@@ -247,20 +245,8 @@ def _run_case(
         catalogue, revisions, card_candidates = _scenario(
             cards_path, revision_dates, unrelated_count, at
         )
-        _assert_matches_oracle(
-            catalogue,
-            _RATE_SUBJECT,
-            card_candidates,
-            at,
-            label="cards",
-        )
-        _assert_matches_oracle(
-            catalogue,
-            _BOUND_SUBJECT,
-            revisions,
-            at,
-            label="bound",
-        )
+        _assert_matches_oracle(catalogue, _RATE_SUBJECT, card_candidates, at)
+        _assert_matches_oracle(catalogue, _BOUND_SUBJECT, revisions, at)
 
 
 @st.composite

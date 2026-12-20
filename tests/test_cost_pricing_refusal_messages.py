@@ -53,19 +53,35 @@ def _assert_no_uri_disclosure(message: str) -> None:
         assert fragment not in message, f"refusal disclosed {fragment!r}: {message}"
 
 
-@pytest.mark.asyncio
-async def test_http_status_refusal_omits_the_requested_uri() -> None:
-    """An HTTP refusal reports its status and category without the URI."""
+def _constant_response(
+    status: int,
+) -> cabc.Callable[[httpx.Request], httpx.Response]:
+    """Return a transport handler that answers every request with *status*."""
 
     def handler(_: httpx.Request) -> httpx.Response:
-        """Answer every request with a permanent 404 refusal."""
-        return httpx.Response(404)
+        """Answer every request with the configured status."""
+        return httpx.Response(status)
 
+    return handler
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "category"),
+    [(404, "http_refused"), (302, "redirect_refused")],
+)
+async def test_status_refusal_omits_the_requested_uri(
+    status: int,
+    category: str,
+) -> None:
+    """HTTP and redirect refusals report their category without the URI."""
     with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
-        await _fetcher(handler).fetch(_URI_WITH_QUERY_MARKER, policy=_POLICY)
+        await _fetcher(_constant_response(status)).fetch(
+            _URI_WITH_QUERY_MARKER, policy=_POLICY
+        )
 
-    assert exc_info.value.category == "http_refused", (
-        "an HTTP error must report the http_refused category"
+    assert exc_info.value.category == category, (
+        "the refusal must preserve its bounded category"
     )
     _assert_no_uri_disclosure(str(exc_info.value))
 
@@ -133,23 +149,6 @@ async def test_transport_errors_omit_uri_and_raw_exception_text(
     _assert_no_uri_disclosure(str(exc_info.value))
 
 
-@pytest.mark.asyncio
-async def test_redirect_refusal_omits_the_requested_uri() -> None:
-    """A redirect without Location reports the status without the URI."""
-
-    def handler(_: httpx.Request) -> httpx.Response:
-        """Return a redirect that omits its Location header."""
-        return httpx.Response(302)
-
-    with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
-        await _fetcher(handler).fetch(_URI_WITH_QUERY_MARKER, policy=_POLICY)
-
-    assert exc_info.value.category == "redirect_refused", (
-        "a redirect without Location must report redirect_refused"
-    )
-    _assert_no_uri_disclosure(str(exc_info.value))
-
-
 def test_reference_refusals_omit_uri_and_reference_values() -> None:
     """SLA reference refusals avoid echoing retrieval URIs and references."""
     with pytest.raises(Sla4OaiReferenceError) as retrieval_info:
@@ -172,12 +171,8 @@ async def test_catalogue_refusal_does_not_disclose_the_binding_uri() -> None:
         allowed_origins=frozenset({"https://api.example:443"}),
     )
 
-    def handler(_: httpx.Request) -> httpx.Response:
-        """Refuse the request with HTTP 404."""
-        return httpx.Response(404)
-
     with tempfile.TemporaryDirectory(prefix="episodic-refusal-") as cards:
-        source = Sla4OaiPricingSource(binding, _fetcher(handler))
+        source = Sla4OaiPricingSource(binding, _fetcher(_constant_response(404)))
         refresher = build_refresher(
             pathlib.Path(cards),
             FakeLedger(),
