@@ -127,20 +127,25 @@ def _build_adapter(
     )
 
 
-# pylint: disable-next=too-many-arguments  # Independent request controls.
+class _GenerateOptions(typ.TypedDict, total=False):
+    """Options accepted by :func:`_generate_with_transport`."""
+
+    timeout_seconds: typ.Required[float]
+    max_attempts: int
+    deadline: ExecutionDeadline | None
+
+
 async def _generate_with_transport(
     transport: _CountingTransport,
     clock: _FakeClock,
-    *,
-    timeout_seconds: float,
-    max_attempts: int = 3,
-    deadline: ExecutionDeadline | None = None,
+    **options: typ.Unpack[_GenerateOptions],
 ) -> tuple[typ.Any, int]:
     """Run one adapter request and return its result or exception."""
+    timeout_seconds = options["timeout_seconds"]
     request = LLMRequest(
         model="gpt-4o-mini",
         prompt="Draft the episode opener.",
-        deadline=deadline,
+        deadline=options.get("deadline"),
     )
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(transport.handler),
@@ -150,13 +155,34 @@ async def _generate_with_transport(
             client,
             clock=clock,
             timeout_seconds=timeout_seconds,
-            max_attempts=max_attempts,
+            max_attempts=options.get("max_attempts", 3),
         )
         try:
             response = await adapter.generate(request)
         except Exception as exc:  # ruff: ignore[blind-except] - the test inspects the exception.
             return exc, transport.requests
     return response, transport.requests
+
+
+async def _run_deadline_refusal(
+    clock: _FakeClock,
+    transport: _CountingTransport,
+    *,
+    expires_in: float,
+    max_attempts: int = 3,
+) -> tuple[typ.Any, int]:
+    """Run one request whose deadline is set relative to the fake clock."""
+    deadline = ExecutionDeadline(
+        expires_at=clock.monotonic_seconds() + expires_in,
+        clock=clock,
+    )
+    return await _generate_with_transport(
+        transport,
+        clock,
+        timeout_seconds=10.0,
+        max_attempts=max_attempts,
+        deadline=deadline,
+    )
 
 
 @pytest.mark.asyncio
@@ -181,16 +207,11 @@ async def test_first_attempt_that_does_not_fit_sends_no_request() -> None:
     """A deadline shorter than the timeout refuses the first attempt."""
     clock = _FakeClock()
     transport = _CountingTransport(clock)
-    deadline = ExecutionDeadline(
-        expires_at=clock.monotonic_seconds() + 9.0,
-        clock=clock,
-    )
 
-    result, requests = await _generate_with_transport(
-        transport,
+    result, requests = await _run_deadline_refusal(
         clock,
-        timeout_seconds=10.0,
-        deadline=deadline,
+        transport,
+        expires_in=9.0,
     )
 
     assert requests == 0, requests
@@ -203,17 +224,11 @@ async def test_retry_that_does_not_fit_is_refused_and_chained() -> None:
     """A retry that no longer fits raises from the previous transient error."""
     clock = _FakeClock()
     transport = _CountingTransport(clock, advance_on_request=6.0)
-    deadline = ExecutionDeadline(
-        expires_at=clock.monotonic_seconds() + 15.0,
-        clock=clock,
-    )
 
-    result, requests = await _generate_with_transport(
-        transport,
+    result, requests = await _run_deadline_refusal(
         clock,
-        timeout_seconds=10.0,
-        max_attempts=3,
-        deadline=deadline,
+        transport,
+        expires_in=15.0,
     )
 
     assert requests == 1, requests

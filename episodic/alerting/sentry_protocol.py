@@ -133,25 +133,53 @@ def _dsn_scheme(parsed: urllib.parse.SplitResult) -> str:
     return scheme
 
 
+def _dsn_path_parts(parsed: urllib.parse.SplitResult) -> list[str]:
+    """Return the non-empty path segments of a split DSN."""
+    return [part for part in parsed.path.split("/") if part]
+
+
+def _dsn_hostname(parsed: urllib.parse.SplitResult) -> str:
+    """Return the validated hostname from a split DSN."""
+    hostname = parsed.hostname
+    if hostname is None or parsed.password is not None:
+        msg = "SENTRY_DSN must name a host, public key, and numeric project."
+        raise SentryConfigurationError(msg)
+    return hostname
+
+
+def _dsn_public_key(parsed: urllib.parse.SplitResult) -> str:
+    """Return the validated public key from a split DSN."""
+    username = parsed.username
+    public_key = None if username is None else urllib.parse.unquote(username)
+    if not public_key:
+        msg = "SENTRY_DSN must name a host, public key, and numeric project."
+        raise SentryConfigurationError(msg)
+    return public_key
+
+
+def _require_project_id(path_parts: list[str]) -> None:
+    """Reject a DSN path whose last segment is not a numeric project id."""
+    if not path_parts or not path_parts[-1].isdigit():
+        msg = "SENTRY_DSN must name a host, public key, and numeric project."
+        raise SentryConfigurationError(msg)
+
+
+def _dsn_identity(
+    parsed: urllib.parse.SplitResult,
+    path_parts: list[str],
+) -> tuple[str, str]:
+    """Return the validated host and public key from a split DSN."""
+    _require_project_id(path_parts)
+    return _dsn_hostname(parsed), _dsn_public_key(parsed)
+
+
 def _dsn_components(
     parsed: urllib.parse.SplitResult,
     scheme: str,
 ) -> tuple[str, str, str]:
     """Return the base URL, project id, and public key from a split DSN."""
-    public_key = (
-        None if parsed.username is None else urllib.parse.unquote(parsed.username)
-    )
-    path_parts = [part for part in parsed.path.split("/") if part]
-    hostname = parsed.hostname
-    if hostname is None or parsed.password is not None:
-        msg = "SENTRY_DSN must name a host, public key, and numeric project."
-        raise SentryConfigurationError(msg)
-    if public_key is None or not public_key:
-        msg = "SENTRY_DSN must name a host, public key, and numeric project."
-        raise SentryConfigurationError(msg)
-    if not path_parts or not path_parts[-1].isdigit():
-        msg = "SENTRY_DSN must name a host, public key, and numeric project."
-        raise SentryConfigurationError(msg)
+    path_parts = _dsn_path_parts(parsed)
+    hostname, public_key = _dsn_identity(parsed, path_parts)
     host = f"[{hostname}]" if ":" in hostname else hostname
     netloc = host if parsed.port is None else f"{host}:{parsed.port}"
     prefix = "/".join(path_parts[:-1])

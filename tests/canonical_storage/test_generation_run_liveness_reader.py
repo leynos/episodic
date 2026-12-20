@@ -20,6 +20,44 @@ from tests.canonical_storage._generation_run_support import NOW
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from episodic.canonical.generation_run_liveness_ports import RunObservationPage
+
+
+async def _seed_ordered_runs(
+    session_factory: async_sessionmaker[AsyncSession],
+    run_ids: list[uuid.UUID],
+) -> None:
+    """Seed one terminal run and ordered non-terminal runs for paging."""
+    await seed_run(
+        session_factory,
+        run_id=uuid.UUID(int=0),
+        status=GenerationRunStatus.SUCCEEDED,
+        created_at=NOW,
+    )
+    statuses = (
+        GenerationRunStatus.PENDING,
+        GenerationRunStatus.RUNNING,
+        GenerationRunStatus.PAUSED,
+    )
+    for index, run_id in enumerate(run_ids):
+        await seed_run(
+            session_factory,
+            run_id=run_id,
+            status=statuses[index % len(statuses)],
+            created_at=NOW + dt.timedelta(seconds=index),
+            lease_expires_at=NOW + dt.timedelta(minutes=5),
+        )
+
+
+def _page_sizes(pages: list[RunObservationPage]) -> list[int]:
+    """Return the observation count of each page."""
+    return [len(page.observations) for page in pages]
+
+
+def _observed_ids(pages: list[RunObservationPage]) -> list[uuid.UUID]:
+    """Return observed run identifiers across pages in order."""
+    return [observation.run_id for page in pages for observation in page.observations]
+
 
 @pytest.mark.asyncio
 async def test_empty_database_yields_one_empty_page(
@@ -38,38 +76,15 @@ async def test_pages_are_ordered_complete_and_share_one_snapshot(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """Non-terminal runs arrive in id order, one page at a time."""
-    terminal_id = uuid.UUID(int=0)
     run_ids = [uuid.UUID(int=index) for index in range(1, 6)]
-    await seed_run(
-        session_factory,
-        run_id=terminal_id,
-        status=GenerationRunStatus.SUCCEEDED,
-        created_at=NOW,
-    )
-    for index, run_id in enumerate(run_ids):
-        await seed_run(
-            session_factory,
-            run_id=run_id,
-            status=(
-                GenerationRunStatus.PENDING,
-                GenerationRunStatus.RUNNING,
-                GenerationRunStatus.PAUSED,
-            )[index % 3],
-            created_at=NOW + dt.timedelta(seconds=index),
-            lease_expires_at=NOW + dt.timedelta(minutes=5),
-        )
+    await _seed_ordered_runs(session_factory, run_ids)
     reader = SqlAlchemyGenerationRunLivenessReader(session_factory)
     pages = [page async for page in reader.observe_non_terminal_runs(page_size=2)]
-    assert [len(page.observations) for page in pages] == [2, 2, 1], [
-        len(page.observations) for page in pages
-    ]
+    assert _page_sizes(pages) == [2, 2, 1], _page_sizes(pages)
     assert all(page.database_now == pages[0].database_now for page in pages), (
         "expected all((page.database_now == pages[0].database_now for page in pages))"
     )
-    observed_ids = [
-        observation.run_id for page in pages for observation in page.observations
-    ]
-    assert observed_ids == run_ids, observed_ids
+    assert _observed_ids(pages) == run_ids, _observed_ids(pages)
 
 
 @pytest.mark.asyncio

@@ -530,6 +530,20 @@ reason = "FanoutAlertAdapter.__post_init__ and FanoutHeartbeatAdapter.__post_ini
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
+full_name = [
+    "episodic.alerting.ports._validate_occurrence_state",
+    "episodic.alerting.ports._validate_occurrence_active",
+    "episodic.alerting.ports._validate_count",
+    "episodic.alerting.ports._validate_attributes",
+    "episodic.alerting.ports._is_scalar_attribute",
+    "episodic.generation.run_recovery._validate_positive_limits",
+    "episodic.generation.run_recovery._validate_positive_timeouts",
+    "episodic.generation.run_recovery._validate_alert_settings",
+]
+reason = "OperationalFinding.__post_init__ and RunRecoveryService.__post_init__ call these validators on every construction; Skylos does not follow the dataclass __post_init__ hook."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
 full_name = ["episodic.orchestration.prometheus_asgi.create_scrape_app"]
 reason = "Host composition roots and the ASGI scrape tests call create_scrape_app to build the /metrics application."
 
@@ -564,6 +578,7 @@ reason = "Live runtime views constructed by InProcessGenerationRunLauncher._comp
 type = "method"
 full_name = [
     "episodic.generation.launcher.InProcessGenerationRunLauncher._components",
+    "episodic.generation.launcher.InProcessGenerationRunLauncher._execution_deadline",
     "episodic.generation.launcher.InProcessGenerationRunLauncher._execute_run",
     "episodic.generation.launcher.InProcessGenerationRunLauncher._read_quality_mode",
     "episodic.generation.launcher.InProcessGenerationRunLauncher._record_cancellation",
@@ -572,7 +587,7 @@ full_name = [
     "episodic.generation.launcher_failure.GenerationRunFailurePersistence._write_failure",
     "episodic.generation.launcher_failure.GenerationRunFailurePersistence.record_failure",
 ]
-reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run on the same class."
+reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run on the same class, with _execution_deadline deriving the deadline it passes down."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"
@@ -691,6 +706,13 @@ full_name = [
     "episodic.canonical.adapters.generation_run_lease_reclamation.InMemoryGenerationRunLeaseReclamationMixin.fail_expired_leases.limit",
 ]
 reason = "The mixin's no-op must match GenerationRunLeaseReclamationPort.fail_expired_leases, which GenerationRunPort composes; InMemoryGenerationRunStore mixes it in and the port contract tests call it through the protocol."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = [
+    "episodic.canonical.storage.generation_run_lease_reclamation.expired_lease_candidates",
+]
+reason = "GenerationRunLeaseReclamationMixin.fail_expired_leases calls this query builder, and RunRecoveryService._reclaim_batch reaches that method through the GenerationRunLeaseReclamationPort seam on SqlAlchemyGenerationRunStore; Skylos does not follow calls from the mixin method."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"

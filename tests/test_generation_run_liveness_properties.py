@@ -112,9 +112,19 @@ def _oracle(
 ) -> RunLiveness:
     """Handwritten Table 2 decision rule, independent of the implementation."""
     if observation.status is GenerationRunStatus.PENDING:
-        return _oracle_pending(observation, policy, now)
+        return _oracle_age(
+            now,
+            observation.created_at,
+            policy.pending_unclaimed_after,
+            StuckReason.PENDING_UNCLAIMED,
+        )
     if observation.oldest_open_checkpoint_at is not None:
-        return _oracle_review(observation, policy, now)
+        return _oracle_age(
+            now,
+            observation.oldest_open_checkpoint_at,
+            policy.review_overdue_after,
+            StuckReason.REVIEW_OVERDUE,
+        )
     runtime = _oracle_reclaimable(observation, policy, now)
     if runtime is not None:
         return runtime
@@ -128,34 +138,15 @@ def _oracle(
     return RunLiveness(state=LivenessState.HEALTHY)
 
 
-def _oracle_pending(
-    observation: RunObservation,
-    policy: StuckRunPolicy,
+def _oracle_age(
     now: dt.datetime,
+    since: dt.datetime,
+    threshold: dt.timedelta,
+    reason: StuckReason,
 ) -> RunLiveness:
-    """Apply rows 1 and 2 of Table 2."""
-    if now - observation.created_at >= policy.pending_unclaimed_after:
-        return RunLiveness(
-            state=LivenessState.STUCK,
-            reason=StuckReason.PENDING_UNCLAIMED,
-            since=observation.created_at,
-        )
-    return RunLiveness(state=LivenessState.HEALTHY)
-
-
-def _oracle_review(
-    observation: RunObservation,
-    policy: StuckRunPolicy,
-    now: dt.datetime,
-) -> RunLiveness:
-    """Apply rows 3 and 4 of Table 2."""
-    opened_at = typ.cast("dt.datetime", observation.oldest_open_checkpoint_at)
-    if now - opened_at >= policy.review_overdue_after:
-        return RunLiveness(
-            state=LivenessState.STUCK,
-            reason=StuckReason.REVIEW_OVERDUE,
-            since=opened_at,
-        )
+    """Apply a timed stuck rule from Table 2."""
+    if now - since >= threshold:
+        return RunLiveness(state=LivenessState.STUCK, reason=reason, since=since)
     return RunLiveness(state=LivenessState.HEALTHY)
 
 

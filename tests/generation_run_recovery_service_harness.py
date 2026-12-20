@@ -103,40 +103,49 @@ def draft_event(
     )
 
 
+class ServiceHarnessOptions(typ.TypedDict, total=False):
+    """Optional collaborators and service settings for :class:`ServiceHarness`."""
+
+    cost_recorder: RecordingCostRecorder | None
+    alert_port: RecordingAlertPort | None
+    heartbeat_port: RecordingHeartbeatPort | None
+    metrics: RecordingMetrics | None
+    mode: RecoveryMode
+    max_reclaim: int
+    page_size: int
+    page_ceiling: int
+    owner: str | None
+    alert_provider: str
+    alert_scope: str
+    heartbeat_schedule: str
+    heartbeat_start_timeout_seconds: float
+    alert_phase_timeout_seconds: float
+
+
 class ServiceHarness:
     """Bundle a service under test with its recording collaborators."""
 
-    # pylint: disable-next=too-many-arguments  # Explicit test harness options.
-    def __init__(  # ruff: ignore[too-many-arguments] - explicit test harness options.
+    def __init__(
         self,
         *,
         pages: list[RunObservationPage],
         store: FakeGenerationRunStore,
-        cost_recorder: RecordingCostRecorder | None = None,
-        alert_port: RecordingAlertPort | None = None,
-        heartbeat_port: RecordingHeartbeatPort | None = None,
-        metrics: RecordingMetrics | None = None,
-        mode: RecoveryMode = RecoveryMode.RECLAIM,
-        max_reclaim: int = 20,
-        page_size: int = 500,
-        page_ceiling: int = 200,
-        owner: str | None = None,
-        alert_provider: str = "log",
-        alert_scope: str = "production",
-        heartbeat_schedule: str = "*/5 * * * *",
-        heartbeat_start_timeout_seconds: float = 5.0,
-        alert_phase_timeout_seconds: float = 20.0,
+        **options: typ.Unpack[ServiceHarnessOptions],
     ) -> None:
         """Wire the fake store and recording collaborators into a service."""
         self.store = store
         self.liveness = ScriptedLiveness(pages=pages)
+        cost_recorder = options.get("cost_recorder")
         self.cost_recorder = (
             RecordingCostRecorder() if cost_recorder is None else cost_recorder
         )
+        alert_port = options.get("alert_port")
         self.alert_port = RecordingAlertPort() if alert_port is None else alert_port
+        heartbeat_port = options.get("heartbeat_port")
         self.heartbeat_port = (
             RecordingHeartbeatPort() if heartbeat_port is None else heartbeat_port
         )
+        metrics = options.get("metrics")
         self.metrics = RecordingMetrics() if metrics is None else metrics
         self.service = RunRecoveryService(
             liveness=self.liveness,
@@ -149,16 +158,20 @@ class ServiceHarness:
             cost_recorder_factory=lambda _uow: self.cost_recorder,
             alert_port=self.alert_port,
             heartbeat_port=self.heartbeat_port,
-            mode=mode,
-            max_reclaim=max_reclaim,
-            page_size=page_size,
-            page_ceiling=page_ceiling,
-            owner=owner,
-            alert_provider=alert_provider,
-            alert_scope=alert_scope,
-            heartbeat_schedule=heartbeat_schedule,
-            heartbeat_start_timeout_seconds=heartbeat_start_timeout_seconds,
-            alert_phase_timeout_seconds=alert_phase_timeout_seconds,
+            mode=options.get("mode", RecoveryMode.RECLAIM),
+            max_reclaim=options.get("max_reclaim", 20),
+            page_size=options.get("page_size", 500),
+            page_ceiling=options.get("page_ceiling", 200),
+            owner=options.get("owner"),
+            alert_provider=options.get("alert_provider", "log"),
+            alert_scope=options.get("alert_scope", "production"),
+            heartbeat_schedule=options.get("heartbeat_schedule", "*/5 * * * *"),
+            heartbeat_start_timeout_seconds=options.get(
+                "heartbeat_start_timeout_seconds", 5.0
+            ),
+            alert_phase_timeout_seconds=options.get(
+                "alert_phase_timeout_seconds", 20.0
+            ),
         )
 
 

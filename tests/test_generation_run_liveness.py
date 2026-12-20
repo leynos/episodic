@@ -33,25 +33,29 @@ TERMINAL = (
 )
 
 
-# pylint: disable-next=too-many-arguments  # Explicit observation fields.
-def _observation(
-    *,
-    status: GenerationRunStatus = GenerationRunStatus.PENDING,
-    created_at: dt.datetime = NOW,
-    updated_at: dt.datetime | None = None,
-    started_at: dt.datetime | None = None,
-    lease_expires_at: dt.datetime | None = None,
-    oldest_open_checkpoint_at: dt.datetime | None = None,
-) -> RunObservation:
+class _ObservationOverrides(typ.TypedDict, total=False):
+    """Optional fields accepted by :func:`_observation`."""
+
+    status: GenerationRunStatus
+    created_at: dt.datetime
+    updated_at: dt.datetime | None
+    started_at: dt.datetime | None
+    lease_expires_at: dt.datetime | None
+    oldest_open_checkpoint_at: dt.datetime | None
+
+
+def _observation(**overrides: typ.Unpack[_ObservationOverrides]) -> RunObservation:
     """Build one deterministic observation."""
+    created_at = overrides.get("created_at", NOW)
+    updated_at = overrides.get("updated_at")
     return RunObservation(
         run_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
-        status=status,
+        status=overrides.get("status", GenerationRunStatus.PENDING),
         created_at=created_at,
         updated_at=created_at if updated_at is None else updated_at,
-        started_at=started_at,
-        lease_expires_at=lease_expires_at,
-        oldest_open_checkpoint_at=oldest_open_checkpoint_at,
+        started_at=overrides.get("started_at"),
+        lease_expires_at=overrides.get("lease_expires_at"),
+        oldest_open_checkpoint_at=overrides.get("oldest_open_checkpoint_at"),
     )
 
 

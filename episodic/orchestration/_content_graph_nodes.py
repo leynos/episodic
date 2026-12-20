@@ -184,18 +184,47 @@ def _inconsistent_evaluation(
     )
 
 
-async def _invoke_evaluator(
-    evaluator: QualityEvaluatorPort,
+def _require_evaluator_start(
     subject: EvaluationSubject,
     timeout_seconds: float,
-) -> QualityEvaluation:
-    """Invoke one evaluator, converting every failure into an inconclusive verdict."""
+) -> None:
+    """Refuse an evaluator whose timeout cannot fit the run deadline."""
     if subject.deadline is not None and not subject.deadline.admits(timeout_seconds):
         msg = (
             "Evaluator cannot finish before the run's execution deadline; "
             "the evaluator was not started."
         )
         raise LLMDeadlineExceededError(msg)
+
+
+def _finalize_evaluation(
+    evaluator: QualityEvaluatorPort,
+    evaluation: QualityEvaluation,
+    *,
+    run_id: str,
+    is_expired: bool,
+) -> QualityEvaluation:
+    """Resolve the verdict for a returned evaluation after the timeout scope."""
+    if is_expired:
+        # An adapter can swallow the cancellation and return a verdict. The
+        # deadline still governs, so a late result never counts as a pass.
+        return _timeout_after_late_result(evaluator, run_id)
+    if evaluation.error_type is not None:
+        return _inconsistent_evaluation(evaluator, evaluation, run_id)
+    return QualityEvaluation(
+        evaluator=evaluator.name,
+        verdict=evaluation.verdict,
+        summary=evaluation.summary,
+    )
+
+
+async def _invoke_evaluator(
+    evaluator: QualityEvaluatorPort,
+    subject: EvaluationSubject,
+    timeout_seconds: float,
+) -> QualityEvaluation:
+    """Invoke one evaluator, converting every failure into an inconclusive verdict."""
+    _require_evaluator_start(subject, timeout_seconds)
     run_id = str(subject.run_id)
     try:
         async with asyncio.timeout(timeout_seconds) as scope:
@@ -242,16 +271,11 @@ async def _invoke_evaluator(
             verdict=QualityVerdict.INCONCLUSIVE,
             error_type=type(exc).__name__,
         )
-    if scope.expired():
-        # An adapter can swallow the cancellation and return a verdict. The
-        # deadline still governs, so a late result never counts as a pass.
-        return _timeout_after_late_result(evaluator, run_id)
-    if evaluation.error_type is not None:
-        return _inconsistent_evaluation(evaluator, evaluation, run_id)
-    return QualityEvaluation(
-        evaluator=evaluator.name,
-        verdict=evaluation.verdict,
-        summary=evaluation.summary,
+    return _finalize_evaluation(
+        evaluator,
+        evaluation,
+        run_id=run_id,
+        is_expired=scope.expired(),
     )
 
 

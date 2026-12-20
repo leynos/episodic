@@ -24,6 +24,39 @@ class _LeveledLogger(typ.Protocol):
         """Set the logger's minimum level name."""
 
 
+def _unique_loggers(
+    loggers: cabc.Iterable[object],
+) -> tuple[list[object], set[int]]:
+    """Return loggers unique by identity and the set of their ids."""
+    seen: set[int] = set()
+    unique: list[object] = []
+    for logger in loggers:
+        if id(logger) not in seen:
+            seen.add(id(logger))
+            unique.append(logger)
+    return unique, seen
+
+
+def _capture_levels(
+    loggers: cabc.Iterable[object],
+) -> tuple[list[tuple[object, str]], set[int]]:
+    """Snapshot levels of the unique loggers and record their ids."""
+    unique, seen = _unique_loggers(loggers)
+    saved = [(logger, typ.cast("_LeveledLogger", logger).level) for logger in unique]
+    return saved, seen
+
+
+def _restore_new_loggers(
+    loggers: cabc.Iterable[object],
+    seen: set[int],
+    fallback_level: str,
+) -> None:
+    """Set the fallback level on loggers not present in the snapshot."""
+    for logger in loggers:
+        if id(logger) not in seen:
+            typ.cast("_LeveledLogger", logger).set_level(fallback_level)
+
+
 @contextlib.contextmanager
 def preserve_logging_levels() -> cabc.Generator[None]:
     """Restore femtologging levels changed by an in-process command call.
@@ -37,13 +70,7 @@ def preserve_logging_levels() -> cabc.Generator[None]:
     from episodic._logging_types import _named_loggers
 
     root_logger = femtologging.get_logger("root")
-    seen: set[int] = set()
-    saved: list[tuple[object, str]] = []
-    for logger in [*_named_loggers.loggers, root_logger]:
-        if id(logger) in seen:
-            continue
-        seen.add(id(logger))
-        saved.append((logger, typ.cast("_LeveledLogger", logger).level))
+    saved, seen = _capture_levels([*_named_loggers.loggers, root_logger])
     previous_registry_level = _named_loggers.level
     try:
         yield
@@ -52,9 +79,7 @@ def preserve_logging_levels() -> cabc.Generator[None]:
         for logger, level in saved:
             typ.cast("_LeveledLogger", logger).set_level(level)
         fallback_level = previous_registry_level or "INFO"
-        for logger in _named_loggers.loggers:
-            if id(logger) not in seen:
-                typ.cast("_LeveledLogger", logger).set_level(fallback_level)
+        _restore_new_loggers(_named_loggers.loggers, seen, fallback_level)
 
 
 class RecordCollector:

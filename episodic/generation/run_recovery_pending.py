@@ -9,7 +9,7 @@ from episodic.canonical.domain import GenerationRun, GenerationRunStatus
 from episodic.canonical.generation_run_errors import RunNotFound
 from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
 from episodic.generation.launcher_claim import GenerationRunClaimer
-from episodic.generation.launcher_support import RunClaim
+from episodic.generation.launcher_support import ClaimToken, RunClaim
 from episodic.runtime_providers import Clock, utc_now
 
 if typ.TYPE_CHECKING:
@@ -84,43 +84,66 @@ class PendingRunFailer:
             msg = "minimum_age must not be negative."
             raise ValueError(msg)
         async with self.uow_factory() as uow:
-            run = await uow.generation_runs.get_run(run_id)
-            if run is None:
+            now = await self._require_failable_run(uow, run_id, minimum_age)
+            if now is None:
                 raise RunNotFound(run_id)
-            if run.status is not GenerationRunStatus.PENDING:
-                msg = f"generation run {run_id} is not pending."
-                raise PendingRunRefusalError(msg)
-            now = self.clock()
-            if now - run.created_at < minimum_age:
-                msg = f"generation run {run_id} is younger than the minimum age."
-                raise PendingRunRefusalError(msg)
             claim = RunClaim()
             token = await self._claimer.claim_for_failure(uow, run_id, claim)
             if token is None:
                 msg = f"generation run {run_id} could not be claimed."
                 raise PendingRunRefusalError(msg)
-            await uow.generation_runs.append_event(
-                run_id,
-                kind="run.failed",
-                payload={
-                    "error_message": _PENDING_ABANDONED_MESSAGE,
-                    "error_category": _PENDING_ABANDONED_CATEGORY,
-                },
-                occurred_at=now,
-            )
-            updated = await uow.generation_runs.update_run_status(
-                run_id,
-                update=GenerationRunStatusUpdate(
-                    status=GenerationRunStatus.FAILED,
-                    current_node=None,
-                    ended_at=now,
-                    error_message=_PENDING_ABANDONED_MESSAGE,
-                    error_category=_PENDING_ABANDONED_CATEGORY,
-                    claim_token=token.proof,
-                ),
-            )
+            updated = await _record_abandonment(uow, run_id, now=now, token=token)
             await uow.commit()
             return updated
+
+    async def _require_failable_run(
+        self,
+        uow: CanonicalUnitOfWork,
+        run_id: uuid.UUID,
+        minimum_age: dt.timedelta,
+    ) -> dt.datetime | None:
+        """Return the failure instant, or ``None`` when the run is missing."""
+        run = await uow.generation_runs.get_run(run_id)
+        if run is None:
+            return None
+        if run.status is not GenerationRunStatus.PENDING:
+            msg = f"generation run {run_id} is not pending."
+            raise PendingRunRefusalError(msg)
+        now = self.clock()
+        if now - run.created_at < minimum_age:
+            msg = f"generation run {run_id} is younger than the minimum age."
+            raise PendingRunRefusalError(msg)
+        return now
+
+
+async def _record_abandonment(
+    uow: CanonicalUnitOfWork,
+    run_id: uuid.UUID,
+    *,
+    now: dt.datetime,
+    token: ClaimToken,
+) -> GenerationRun:
+    """Append the failure event and apply the terminal status update."""
+    await uow.generation_runs.append_event(
+        run_id,
+        kind="run.failed",
+        payload={
+            "error_message": _PENDING_ABANDONED_MESSAGE,
+            "error_category": _PENDING_ABANDONED_CATEGORY,
+        },
+        occurred_at=now,
+    )
+    return await uow.generation_runs.update_run_status(
+        run_id,
+        update=GenerationRunStatusUpdate(
+            status=GenerationRunStatus.FAILED,
+            current_node=None,
+            ended_at=now,
+            error_message=_PENDING_ABANDONED_MESSAGE,
+            error_category=_PENDING_ABANDONED_CATEGORY,
+            claim_token=token.proof,
+        ),
+    )
 
 
 __all__ = [

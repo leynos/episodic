@@ -7,6 +7,7 @@ whether a returned receipt, an exception, or a timeout, has one representation.
 import asyncio
 import dataclasses as dc
 import datetime as dt
+import typing as typ
 
 from episodic.alerting.ports import (
     DeliveryReceipt,
@@ -17,6 +18,9 @@ from episodic.alerting.ports import (
     OperationalAlertPort,
 )
 from episodic.logging import log_event
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 HEARTBEAT_MONITOR_NAME = "generation-run-recovery"
 HEARTBEAT_TEST_MONITOR_NAME = "generation-run-recovery-test"
@@ -134,17 +138,14 @@ async def deliver_phase(
     finish_attempted = False
     try:
         async with asyncio.timeout(ports.timeout_seconds):
-            publish_receipt = await _deliver_findings(
-                ports.alert_port,
-                snapshot,
+            publish_receipt = await _deliver_call(
+                ports.alert_port.publish(snapshot),
                 provider=ports.provider,
             )
             if token is not None:
                 finish_attempted = True
-                finish_receipt = await _deliver_finish(
-                    ports.heartbeat_port,
-                    token,
-                    succeeded=succeeded,
+                finish_receipt = await _deliver_call(
+                    ports.heartbeat_port.finish(token, succeeded=succeeded),
                     provider=ports.provider,
                 )
     except TimeoutError:
@@ -211,31 +212,14 @@ async def _deliver_begin(
     return token.begin_receipt, token
 
 
-async def _deliver_findings(
-    alert_port: OperationalAlertPort,
-    snapshot: FindingSnapshot,
+async def _deliver_call(
+    request: cabc.Awaitable[DeliveryReceipt],
     *,
     provider: str,
 ) -> DeliveryReceipt:
-    """Call the findings adapter and convert exceptions to receipts."""
+    """Await an adapter call and convert exceptions to receipts."""
     try:
-        return await alert_port.publish(snapshot)
-    except TimeoutError:
-        return failed_receipt(provider, "timeout")
-    except Exception:  # ruff: ignore[blind-except] - adapter isolation requires every failure
-        return failed_receipt(provider, "adapter_error")
-
-
-async def _deliver_finish(
-    heartbeat_port: HeartbeatPort,
-    token: HeartbeatToken,
-    *,
-    succeeded: bool,
-    provider: str,
-) -> DeliveryReceipt:
-    """Call the heartbeat finish adapter and convert exceptions to receipts."""
-    try:
-        return await heartbeat_port.finish(token, succeeded=succeeded)
+        return await request
     except TimeoutError:
         return failed_receipt(provider, "timeout")
     except Exception:  # ruff: ignore[blind-except] - adapter isolation requires every failure

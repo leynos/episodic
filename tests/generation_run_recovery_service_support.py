@@ -30,26 +30,32 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.generation_claim import ExecutionClaim
 
 
-# pylint: disable-next=too-many-arguments  # Explicit observation fields.
-def observation(  # ruff: ignore[too-many-arguments] - explicit observation fields.
+class ObservationOverrides(typ.TypedDict, total=False):
+    """Optional fields accepted by :func:`observation`."""
+
+    status: GenerationRunStatus
+    created_at: dt.datetime
+    updated_at: dt.datetime | None
+    started_at: dt.datetime | None
+    lease_expires_at: dt.datetime | None
+    oldest_open_checkpoint_at: dt.datetime | None
+
+
+def observation(
     run_id: uuid.UUID,
-    *,
-    status: GenerationRunStatus = GenerationRunStatus.RUNNING,
-    created_at: dt.datetime = NOW,
-    updated_at: dt.datetime | None = None,
-    started_at: dt.datetime | None = None,
-    lease_expires_at: dt.datetime | None = None,
-    oldest_open_checkpoint_at: dt.datetime | None = None,
+    **overrides: typ.Unpack[ObservationOverrides],
 ) -> RunObservation:
     """Build one deterministic observation for a fake liveness port."""
+    created_at = overrides.get("created_at", NOW)
+    updated_at = overrides.get("updated_at")
     return RunObservation(
         run_id=run_id,
-        status=status,
+        status=overrides.get("status", GenerationRunStatus.RUNNING),
         created_at=created_at,
         updated_at=created_at if updated_at is None else updated_at,
-        started_at=started_at,
-        lease_expires_at=lease_expires_at,
-        oldest_open_checkpoint_at=oldest_open_checkpoint_at,
+        started_at=overrides.get("started_at"),
+        lease_expires_at=overrides.get("lease_expires_at"),
+        oldest_open_checkpoint_at=overrides.get("oldest_open_checkpoint_at"),
     )
 
 
@@ -225,6 +231,27 @@ class FakeGenerationRunStore:
             return self.claim_tokens[run_id]
         return None
 
+    def _require_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
+        """Return a mutable run or raise its not-found or terminal error."""
+        run = self.runs.get(run_id)
+        if run is None:
+            raise RunNotFound(run_id)
+        if run.status.is_terminal():
+            raise RunAlreadyTerminal(run_id)
+        return run
+
+    def _require_matching_claim(
+        self,
+        run_id: uuid.UUID,
+        update: GenerationRunStatusUpdate,
+    ) -> None:
+        """Reject a terminal update that omits or mismatches the claimed token."""
+        stored_claim = self.claim_tokens.get(run_id)
+        if not update.status.is_terminal() or stored_claim is None:
+            return
+        if update.claim_token != stored_claim:
+            raise RunClaimMismatch(run_id)
+
     async def append_event(
         self,
         run_id: uuid.UUID,
@@ -234,11 +261,7 @@ class FakeGenerationRunStore:
         occurred_at: dt.datetime | None = None,
     ) -> GenerationEvent:
         """Append one event while the run is mutable."""
-        run = self.runs.get(run_id)
-        if run is None:
-            raise RunNotFound(run_id)
-        if run.status.is_terminal():
-            raise RunAlreadyTerminal(run_id)
+        self._require_mutable_run(run_id)
         existing = self.events.setdefault(run_id, [])
         instant = occurred_at or NOW
         event = GenerationEvent(
@@ -260,14 +283,8 @@ class FakeGenerationRunStore:
         update: GenerationRunStatusUpdate,
     ) -> GenerationRun:
         """Apply a lifecycle transition to a stored run."""
-        run = self.runs.get(run_id)
-        if run is None:
-            raise RunNotFound(run_id)
-        if run.status.is_terminal():
-            raise RunAlreadyTerminal(run_id)
-        if update.status.is_terminal() and self.claim_tokens.get(run_id) is not None:  # ruff: ignore[collapsible-if] - keep claim check readable.
-            if update.claim_token != self.claim_tokens.get(run_id):
-                raise RunClaimMismatch(run_id)
+        run = self._require_mutable_run(run_id)
+        self._require_matching_claim(run_id, update)
         updated = dc.replace(
             run,
             status=update.status,

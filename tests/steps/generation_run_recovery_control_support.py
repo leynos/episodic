@@ -35,11 +35,13 @@ from tests.log_record_support import preserve_logging_levels
 from tests.sentry_loopback_support import sentry_server
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import uuid
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from episodic.canonical.domain import CanonicalEpisode, GenerationRunStatus
+    from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from tests.steps.generation_run_recovery_support import RecoveryScenarioContext
 
 _PRICING_DIRECTORY = (
@@ -218,20 +220,33 @@ def fail_pending_operator(context: RecoveryScenarioContext) -> None:
     )
 
 
+def _load_persisted[LoadedT](
+    context: RecoveryScenarioContext,
+    loader: cabc.Callable[[CanonicalUnitOfWork], cabc.Awaitable[LoadedT | None]],
+    description: str,
+) -> LoadedT:
+    """Load one persisted entity through a fresh unit of work."""
+
+    async def _load() -> LoadedT:
+        """Read the entity and assert it exists."""
+        async with SqlAlchemyUnitOfWork(context.session_factory) as uow:
+            entity = await loader(uow)
+        assert entity is not None, f"{description} was not persisted"
+        return entity
+
+    return context.runner.run(_load())
+
+
 def load_run_status(
     context: RecoveryScenarioContext,
     run_id: uuid.UUID,
 ) -> GenerationRunStatus:
     """Return one run's persisted status."""
-
-    async def _load() -> GenerationRunStatus:
-        """Read the run status."""
-        async with SqlAlchemyUnitOfWork(context.session_factory) as uow:
-            run = await uow.generation_runs.get_run(run_id)
-        assert run is not None, f"run {run_id} was not persisted"
-        return run.status
-
-    return context.runner.run(_load())
+    return _load_persisted(
+        context,
+        lambda uow: uow.generation_runs.get_run(run_id),
+        f"run {run_id}",
+    ).status
 
 
 def load_event_kinds(
@@ -254,15 +269,11 @@ def load_episode_state(
     episode_id: uuid.UUID,
 ) -> CanonicalEpisode:
     """Return one episode's persisted state."""
-
-    async def _load() -> CanonicalEpisode:
-        """Read the episode."""
-        async with SqlAlchemyUnitOfWork(context.session_factory) as uow:
-            episode = await uow.episodes.get(episode_id)
-        assert episode is not None, f"episode {episode_id} was not persisted"
-        return episode
-
-    return context.runner.run(_load())
+    return _load_persisted(
+        context,
+        lambda uow: uow.episodes.get(episode_id),
+        f"episode {episode_id}",
+    )
 
 
 def run_sweep_command(context: RecoveryScenarioContext) -> None:

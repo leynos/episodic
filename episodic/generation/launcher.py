@@ -284,6 +284,12 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         """Cancel and drain all scheduled generation tasks."""
         await self._scheduler.shutdown()
 
+    def _execution_deadline(self) -> ExecutionDeadline:
+        """Derive this run's execution deadline from the configured lease."""
+        clock = self.monotonic_clock
+        expires_at = clock.monotonic_seconds() + self.lease.execution_seconds
+        return ExecutionDeadline(expires_at=expires_at, clock=clock)
+
     async def _execute_run(
         self,
         run_id: uuid.UUID,
@@ -291,12 +297,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     ) -> ExecutionOutcome:
         """Execute one generation run through the content-generation graph."""
         claimer, persistence, failures = self._components
-        deadline = ExecutionDeadline(
-            expires_at=(
-                self.monotonic_clock.monotonic_seconds() + self.lease.execution_seconds
-            ),
-            clock=self.monotonic_clock,
-        )
+        deadline = self._execution_deadline()
         session = _LauncherRunSession(
             claimer=claimer,
             persistence=persistence,
@@ -311,16 +312,11 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             quality_mode = await self._read_quality_mode(run_id)
             if quality_mode is None:
                 return ExecutionOutcome(outcome="not_claimed")
+            request = ContentGenerationRequest(
+                run_id=run_id, quality_mode=quality_mode, deadline=deadline
+            )
             terminal = await run_within_lease(
-                self.content_graph.run(
-                    ContentGenerationRequest(
-                        run_id=run_id,
-                        quality_mode=quality_mode,
-                        deadline=deadline,
-                    ),
-                    steps=session,
-                ),
-                self.lease,
+                self.content_graph.run(request, steps=session), self.lease
             )
         except RunNotClaimedError:
             return ExecutionOutcome(outcome="not_claimed")
@@ -353,10 +349,9 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 failure_category=failure.category,
             )
         else:
-            branch = route_quality_mode(quality_mode)
             return ExecutionOutcome(
                 outcome=_terminal_outcome_name(terminal),
-                quality_branch=branch.value,
+                quality_branch=route_quality_mode(quality_mode).value,
                 terminal=terminal.value,
             )
         finally:

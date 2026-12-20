@@ -1,6 +1,7 @@
 """Property and contract tests for recovery finding snapshots."""
 
 import datetime as dt
+import typing as typ
 import uuid
 
 import hypothesis.strategies as st
@@ -223,17 +224,27 @@ def _occurrence_expected(condition: str, report: RecoveryReport) -> bool:
     return report.reclaimed > 0
 
 
-# pylint: disable-next=too-many-arguments  # Explicit sample-report fields.
+class _SampleReportOverrides(typ.TypedDict, total=False):
+    """Optional report fields accepted by :func:`_sample_report`."""
+
+    outcome: RecoveryOutcome
+    mode: RecoveryMode
+    reclaimable: int
+    backlog: BacklogReport | None
+    clock_offset_seconds: float
+    swept_at: dt.datetime
+
+
 def _sample_report(
-    *,
-    outcome: RecoveryOutcome = RecoveryOutcome.COMPLETED,
-    mode: RecoveryMode = RecoveryMode.RECLAIM,
-    reclaimable: int = 1,
-    backlog: BacklogReport | None = None,
-    clock_offset_seconds: float = 0.0,
-    swept_at: dt.datetime = INSTANT,
+    **overrides: typ.Unpack[_SampleReportOverrides],
 ) -> RecoveryReport:
     """Build one representative report for mapping tests."""
+    outcome = overrides.get("outcome", RecoveryOutcome.COMPLETED)
+    mode = overrides.get("mode", RecoveryMode.RECLAIM)
+    reclaimable = overrides.get("reclaimable", 1)
+    backlog = overrides.get("backlog")
+    clock_offset_seconds = overrides.get("clock_offset_seconds", 0.0)
+    swept_at = overrides.get("swept_at", INSTANT)
     stuck = {
         reason: StuckReasonReport(
             count=1 if reason is StuckReason.PENDING_UNCLAIMED else 0,

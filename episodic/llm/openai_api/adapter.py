@@ -235,6 +235,17 @@ class OpenAICompatibleLLMAdapter(LLMPort):
             _validate_usage_budget(response, token_budget, operation)
         return response
 
+    def _require_attempt_fits(
+        self,
+        deadline: ExecutionDeadline | None,
+        last_error: BaseException | None,
+    ) -> None:
+        """Refuse a provider attempt that cannot finish within the deadline."""
+        if deadline is None or deadline.admits(self._timeout_seconds):
+            return
+        msg = "Provider attempt cannot finish before the run's execution deadline."
+        raise LLMDeadlineExceededError(msg) from last_error
+
     async def _send_with_retries(
         self,
         *,
@@ -259,14 +270,7 @@ class OpenAICompatibleLLMAdapter(LLMPort):
                 reraise=False,
             ):
                 with attempt:
-                    if deadline is not None and not deadline.admits(
-                        self._timeout_seconds
-                    ):
-                        msg = (
-                            "Provider attempt cannot finish before the run's "
-                            "execution deadline."
-                        )
-                        raise LLMDeadlineExceededError(msg) from last_error
+                    self._require_attempt_fits(deadline, last_error)
                     try:
                         return await self._send_once(
                             path=path,
