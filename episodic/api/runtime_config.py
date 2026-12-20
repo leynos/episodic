@@ -16,6 +16,7 @@ import typing as typ
 from episodic.api.runtime_config_lease import lease_settings_from_environment
 from episodic.generation import GenerationSourceLimits
 from episodic.generation.launcher_deadline import LeaseSettings
+from episodic.generation.pricing_snapshot_settings import resolve_pricing_directory
 from episodic.logging import get_logger, log_info, log_warning
 
 if typ.TYPE_CHECKING:
@@ -28,9 +29,6 @@ _DEFAULT_LLM_TIMEOUT_SECONDS = 30.0
 _DEFAULT_PROVIDER_MAX_ATTEMPTS = 3
 _DEFAULT_GENERATION_MAX_OUTPUT_TOKENS = 4_096
 _DEFAULT_GENERATION_MAX_RESPONSE_BYTES = 1_048_576
-_REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
-_DEFAULT_PRICING_DIRECTORY = _REPOSITORY_ROOT / "config/pricing-snapshots"
-_PRICING_DIRECTORY_SETTING = "PRICING_SNAPSHOT_DIRECTORY"
 
 logger = get_logger(__name__)
 
@@ -322,14 +320,10 @@ def _pricing_snapshot_directory(
     environment: cabc.Mapping[str, str],
 ) -> pathlib.Path:
     """Return the configured immutable pricing-catalogue directory."""
-    configured = environment.get(_PRICING_DIRECTORY_SETTING, "").strip()
-    candidate = pathlib.Path(configured) if configured else _DEFAULT_PRICING_DIRECTORY
-    directory = candidate if candidate.is_absolute() else _REPOSITORY_ROOT / candidate
-    resolved = directory.resolve()
-    if not resolved.is_dir():
-        msg = f"{_PRICING_DIRECTORY_SETTING} must name an existing directory."
-        raise RuntimeConfigurationError(msg)
-    return resolved
+    return resolve_pricing_directory(
+        environment,
+        error_type=RuntimeConfigurationError,
+    )
 
 
 def _load_runtime_config(

@@ -9,6 +9,9 @@ import sqlalchemy as sa
 
 from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
+from episodic.canonical.storage.generation_run_liveness import (
+    SqlAlchemyGenerationRunLivenessReader,
+)
 from episodic.cost.engine import PricingEngine
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.cost.recorder import CostRecorder
@@ -18,10 +21,16 @@ from episodic.generation.draft_script import (
     LLMDraftScriptGeneratorConfig,
 )
 from episodic.generation.launcher_deadline import LeaseSettings
+from episodic.generation.run_recovery import RunRecoveryService
+from episodic.generation.run_recovery_report import (
+    RecoveryMode,
+    RecoveryReport,
+)
 from episodic.llm.openai_adapter import (
     OpenAICompatibleLLMAdapter,
     OpenAICompatibleLLMConfig,
 )
+from episodic.runtime_providers import utc_now
 from tests.generation_run_launcher_support import (
     NOW,
     LauncherOptions,
@@ -49,6 +58,8 @@ if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from episodic.canonical.domain import GenerationRunStatus
+    from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from episodic.cost.recorder import CostRecorderPort
     from episodic.generation.launcher import InProcessGenerationRunLauncher
 
 _PRICING_DIRECTORY = (
@@ -172,6 +183,23 @@ class RecoveryScenarioContext:
 
         return self.runner.run(_load())
 
+    def run_recovery_sweep(
+        self,
+        *,
+        mode: RecoveryMode = RecoveryMode.RECLAIM,
+        max_reclaim: int = 20,
+    ) -> RecoveryReport:
+        """Run one recovery sweep and return its report."""
+        service = RunRecoveryService(
+            liveness=SqlAlchemyGenerationRunLivenessReader(self.session_factory),
+            uow_factory=lambda: SqlAlchemyUnitOfWork(self.session_factory),
+            clock=utc_now,
+            cost_recorder_factory=_cost_recorder_factory(),
+            mode=mode,
+            max_reclaim=max_reclaim,
+        )
+        return self.runner.run(service.sweep())
+
     def load_ledger_rows(self) -> list[CostLedgerEntryRecord]:
         """Return the cost ledger rows recorded for the run."""
         run_id = require(self.run_id, "run identifier")
@@ -215,11 +243,11 @@ def require[RequiredValue](
     return value
 
 
-def _cost_recorder_factory() -> cabc.Callable[[SqlAlchemyUnitOfWork], CostRecorder]:
+def _cost_recorder_factory() -> cabc.Callable[[CanonicalUnitOfWork], CostRecorderPort]:
     """Return a factory building a real cost recorder over the unit of work."""
     catalogue = FilePricingCatalogue(_PRICING_DIRECTORY, now=lambda: NOW)
 
-    def build(uow: SqlAlchemyUnitOfWork) -> CostRecorder:
+    def build(uow: CanonicalUnitOfWork) -> CostRecorderPort:
         """Build a recorder bound to the unit of work's cost stores."""
         return CostRecorder(
             ledger=uow.cost_ledger,

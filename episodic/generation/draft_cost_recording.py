@@ -5,6 +5,7 @@ run. Sharing this operation keeps the pinned pricing, provider-call record, and
 run roll-up identical on every terminal path.
 """
 
+import collections.abc as cabc
 import dataclasses as dc
 import typing as typ
 
@@ -19,13 +20,14 @@ from episodic.cost.recorder import (
     CostProviderOperation,
     ProviderCallRecord,
 )
+from episodic.llm import LLMUsage
 
 if typ.TYPE_CHECKING:
     import datetime as dt
     import uuid
 
     from episodic.cost.recorder import CostRecorderPort
-    from episodic.llm import LLMUsage, ProviderCallUsage
+    from episodic.llm import ProviderCallUsage
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -124,7 +126,87 @@ async def record_draft_cost(
     await recorder.finalize_run(str(record.run_id), "draft")
 
 
+def draft_cost_from_event(
+    run_id: uuid.UUID,
+    payload: cabc.Mapping[str, object],
+    *,
+    recorded_at: dt.datetime,
+) -> DraftCostRecord | None:
+    """Build a draft cost record from a ``draft.generated`` event payload.
+
+    Events written before ``EP-M1`` lack the provider fields, and any malformed
+    event is returned as ``None`` so the sweep can count it as an unledgered
+    draft rather than guess a price.
+
+    Parameters
+    ----------
+    run_id : uuid.UUID
+        Generation run whose event carries the draft facts.
+    payload : collections.abc.Mapping[str, object]
+        Decoded ``draft.generated`` event payload.
+    recorded_at : dt.datetime
+        Instant the reclaiming transaction records the cost at.
+
+    Returns
+    -------
+    DraftCostRecord | None
+        The cost facts, or ``None`` when the payload lacks required fields.
+    """
+    provider_name = _non_empty_string(payload.get("provider_name"))
+    provider_operation = _non_empty_string(payload.get("provider_operation"))
+    model = _non_empty_string(payload.get("model"))
+    provider_response_id = _non_empty_string(payload.get("provider_response_id"))
+    usage = _usage_from_payload(payload.get("usage"))
+    if provider_name is None or provider_operation is None:
+        return None
+    if model is None or provider_response_id is None:
+        return None
+    if usage is None:
+        return None
+    return DraftCostRecord(
+        run_id=run_id,
+        model=model,
+        usage=usage,
+        provider_name=provider_name,
+        provider_operation=provider_operation,
+        provider_response_id=provider_response_id,
+        recorded_at=recorded_at,
+    )
+
+
+def _non_empty_string(value: object) -> str | None:
+    """Return a non-empty string value, or ``None``."""
+    return value if isinstance(value, str) and value else None
+
+
+def _integer(value: object) -> int | None:
+    """Return an integer value, rejecting booleans, or ``None``."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _usage_from_payload(value: object) -> LLMUsage | None:
+    """Decode normalized token usage from an event payload."""
+    if not isinstance(value, cabc.Mapping):
+        return None
+    mapping = typ.cast("cabc.Mapping[str, object]", value)
+    input_tokens = _integer(mapping.get("input_tokens"))
+    output_tokens = _integer(mapping.get("output_tokens"))
+    total_tokens = _integer(mapping.get("total_tokens"))
+    if input_tokens is None or output_tokens is None:
+        return None
+    if total_tokens is None:
+        return None
+    return LLMUsage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=total_tokens,
+    )
+
+
 __all__ = [
     "DraftCostRecord",
+    "draft_cost_from_event",
     "record_draft_cost",
 ]

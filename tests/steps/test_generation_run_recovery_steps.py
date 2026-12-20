@@ -141,6 +141,7 @@ def cost_ledger_holds_provider_call(
 def recovery_report_counts_no_reclaimed_runs(
     recovery_context: RecoveryScenarioContext,
 ) -> None:
-    """Fail if the timeout run still exists, pending the EP-M3 report."""
-    _ = recovery_context
-    pytest.skip("Pending until EP-M3: the recovery report reads the sweep output.")
+    """Assert a sweep after the deadline failure reclaims nothing."""
+    report = recovery_context.run_recovery_sweep()
+    assert report.reclaimed == 0, report
+    assert report.non_terminal == 0, report

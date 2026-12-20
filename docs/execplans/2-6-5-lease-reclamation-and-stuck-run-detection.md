@@ -286,7 +286,18 @@ documents). Each is coherent on its own.
   skips locked candidates, uses the new lease-expiry message, and logs after
   failing; the sequence property, compiled-SQL assertion, and PostgreSQL 17
   concurrency transcript are recorded.
-- [ ] `EP-M3` one command sweeps, reports, and remedies.
+- [x] (2026-12-19) `EP-M3` one command sweeps, reports, and remedies. The
+  liveness policy, SQL observation reader, recovery service, cost-on-reclaim,
+  report snapshots, maintenance CLI, and pending-run remedy are implemented;
+  negative controls and the PostgreSQL 17 `SIGTERM` transcript are under
+  `Artefacts and notes`. Conformance check: the assigned requirements and gaps
+  (`REQ-stuck`, `GAP-pending`, `GAP-hidden`, `GAP-disagree`, and the
+  reclamation half of `GAP-cost`) are satisfied; the implementation follows the
+  approved design, with pricing-directory resolution extracted to an internal
+  helper shared by both composition roots; no upstream assumption was
+  falsified; no existing port, dependency, trust boundary, schema, or public
+  HTTP surface changed, and the new domain liveness port is the one planned;
+  trace links and acceptance evidence are current.
 - [ ] `EP-M4` findings and a heartbeat reach an alert provider.
 - [ ] `EP-M5` the sweep is scheduled, owned, and stoppable.
 - [ ] `EP-M6` documentation and delivery closure.
@@ -401,6 +412,18 @@ documents). Each is coherent on its own.
   recheck drops it, and the eligible run is not reclaimed. Impact: the pinned
   reviewed-run sequence asserts this ordering and records both
   `reviewed-run-spared` and `limit-below-eligible` events.
+- Observation: `ambrleaks` rejects deterministic fixture UUIDs in Syrupy
+  snapshots. Evidence: the three `sample_run_ids` entries in
+  `test_generation_run_recovery_service.ambr` were reported as
+  `[snapshot-uuid]` findings. Impact: snapshots pass through
+  `tests.snapshot_redaction.redact_snapshot_uuids` while remaining otherwise
+  unchanged.
+- Observation: `episodic.api.runtime_config` belongs to Hecate's
+  `inbound_adapter` group, so it cannot import an `outbound_adapter` helper.
+  Evidence: Hecate rejected the shared pricing-directory resolver when it lived
+  in `episodic.cost.pricing_catalogue`. Impact: the resolver lives in
+  `episodic/generation/pricing_snapshot_settings.py` under the application
+  group, which both composition roots may import.
 
 ## Decision log
 
@@ -1918,6 +1941,60 @@ Negative controls, each applied, observed and reverted:
    failed, the locked-candidate test failed with a lock-timeout failure naming
    the held candidate, and the three-way race test failed by timing out on the
    held lock.
+
+### `EP-M3` command, liveness, and real-PostgreSQL stop (2026-12-19)
+
+Implementation artefacts are `episodic/canonical/generation_run_liveness.py`,
+`episodic/canonical/generation_run_liveness_ports.py`,
+`episodic/canonical/storage/generation_run_liveness.py`,
+`episodic/generation/run_recovery.py` with its report, state, event, alert, and
+cost modules, and the `episodic/maintenance` command package. The focused suite
+covering liveness, the reader, eligibility agreement, recovery costs, service
+behaviour, the command, settings, runtime configuration, and BDD scenario 3
+reported:
+
+```text
+93 passed, 1 skipped, 8 snapshots passed
+```
+
+The skipped test was the real-PostgreSQL stop test before a DSN was supplied.
+Its PostgreSQL 17 transcript, with `docker.io/library/postgres:17-alpine` on
+`127.0.0.1:55433` and the container removed afterwards:
+
+```text
+$ EPISODIC_TEST_POSTGRES_DSN=postgresql+psycopg://postgres:test@127.0.0.1:55433/episodic_test \
+  UV_PYTHON=3.14 uv run pytest -q -s \
+  tests/test_run_recovery_command.py::test_sigterm_during_held_batch_rolls_back_real_postgres
+.
+1 passed, 1 warning in 4.01s
+```
+
+Negative controls, each applied, observed to fail a named assertion, and
+reverted:
+
+1. `INV-TOTAL`: swap the pending and review precedence rules in
+   `classify_run_liveness`. `test_pending_rule_precedes_open_checkpoint_rule`
+   failed with `pending must take precedence over review`, and the Hypothesis
+   property failed with `REVIEW_OVERDUE` where `HEALTHY` was expected
+   (`2 failed, 20 passed`).
+2. `INV-AGREE`: change `lease_expires_at <= now` to `<` in
+   `expired_lease_candidates`. Both agreement tests failed:
+   `test_sql_reclamation_selects_exactly_domain_reclaimable_runs` and
+   `test_excluded_shapes_are_not_reclaimed` (`2 failed`).
+3. `INV-AGREE`: drop the running-status test from `is_reclaimable`. The two
+   agreement tests and three liveness tests failed, including
+   `test_is_reclaimable_matches_eligibility_rule[paused-...]` with actual value
+   `True` and the paused unleased witness classified `RECLAIMABLE`
+   (`5 failed, 18 passed`).
+4. `INV-COMPLETE`: stop the reader after the first page. Three reader tests
+   failed: the ordered-pages and exact-multiple tests observed `[2]` pages, and
+   `test_stuck_run_last_in_key_order_is_observed_across_pages` lost the final
+   stuck run (`3 failed, 4 passed`).
+5. `INV-ALERT-ISOLATED` (ordering control): publish the preliminary report
+   before reclamation commits. `test_alert_failure_is_isolated` failed at
+   `commits_at_publish == [1]` with `[0, 1]`; the empty and error sweeps also
+   failed because a preliminary report had been published
+   (`3 failed, 7 passed`).
 
 ## Interfaces and dependencies
 
