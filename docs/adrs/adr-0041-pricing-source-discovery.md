@@ -155,13 +155,18 @@ One `PricingDiscoveryRefresher` per API process owns scheduling and
 coordination, with injected clock, sleeper, and random source. Two injected
 collaborators keep it cohesive: `PricingRefreshObserver` in
 `pricing_discovery_observation.py` owns outcome metrics, transition logs, pass
-health, last-success age, and staleness alarms, and `RateCardArchiver` in
-`pricing_refresh_archival.py` owns the per-process archive record, deferred
-archive retries, and archive failure counting. Serialized passes reload every
-binding's stored revisions (merging by content hash) and install a view first,
-discover due bindings concurrently inside per-binding timeouts, record
-candidates one at a time through the ledger cache, install the updated view,
-and delegate archival and observation. A per-binding
+health, last-success age, staleness alarms, and revision-ledger metrics, and
+`RateCardArchiver` in `pricing_refresh_archival.py` owns the per-process
+archive record, deferred archive retries, and archive failure counting.
+Serialized passes reload every binding's stored revisions (merging by content
+hash) through a read-only load that returns loaded revisions, unavailable
+bindings, and integrity failures without changing state, observer calls, or
+metrics. An explicit apply step then installs the returned revisions, logs
+unavailable bindings, reports duplicate counts through the observer, and
+applies integrity outcomes only when due. The pass installs a view first,
+discovers due bindings concurrently inside per-binding timeouts, records
+candidates one at a time through the ledger cache, installs the updated view,
+and delegates archival and observation. A per-binding
 `PricingSnapshotIntegrityError` during revision loading becomes the permanent
 `ledger_integrity` outcome for that binding without aborting other bindings or
 archival, and that binding is skipped on the second load of the same pass. The
@@ -190,13 +195,15 @@ same subject serialize and cannot exceed the limit. Keeping the churn policy
 inside `RevisionLedgerCache.record_candidate` is a deliberate coupling: the
 count, latest read, and record must remain in one advisory-locked transaction,
 so the refresher does not re-check the limit outside the lock. A candidate
-matching an older non-latest revision increments
-`pricing_revision_reverted_total`. Supervision logs crashes, counts
-`pricing_discovery_pass_total{outcome="crashed"}`, and continues after backoff.
-Observability uses the existing value-metrics port: pass heartbeats,
-`pricing_discovery_refresh_total{binding,outcome,category}`, last-success age,
-`pricing_discovery_revisions_created_total`,
-`pricing_revision_duplicates_total`, and
+matching an older non-latest revision reports a reverted event to the observer
+for `pricing_revision_reverted_total`, and the apply step reports newly counted
+duplicates for `pricing_revision_duplicates_total`. Supervision logs crashes,
+counts `pricing_discovery_pass_total{outcome="crashed"}`, and continues after
+backoff. Observability uses the existing value-metrics port, with revision
+metrics routed through the observer rather than emitted by the ledger cache:
+pass heartbeats, `pricing_discovery_refresh_total{binding,outcome,category}`,
+last-success age, `pricing_discovery_revisions_created_total`,
+`pricing_revision_reverted_total`, `pricing_revision_duplicates_total`, and
 `pricing_snapshot_archive_failures_total`. Operation observation crosses the
 new network and background-task boundaries: `pricing_discovery.fetch` spans
 each outbound OpenAPI or plans request, `pricing_discovery.discover` spans each
@@ -213,16 +220,17 @@ subject-locked transaction from lock acquisition through commit, and
 `<span>.latency_ms` observation with bounded `outcome` and optional
 `failure_category` labels and `operation`, `outcome`, and `failure_category`
 span attributes; subjects and document content never enter these signals. When
-rate-card archival cannot reach the ledger, the pass logs a warning with the
-number of deferred snapshots and retries them on the next pass. Logs are
-emitted on state transitions with elapsed seconds and bounded category, and
-stale logs also carry the consecutive transient retry attempt count; staleness
-beyond `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` logs an error once per stale
-period. The staleness clock resets on restart, so operators alert on missing
-heartbeats and the cluster-wide absence of successful refreshes. A price change
-becomes visible in each process at its next successful attempt, at most about
-1.2 times the refresh interval after publication; evaluators should announce
-changes ahead of that lag.
+rate-card archival cannot reach the ledger, the pass stops without trying
+further cards, logs a warning with the number of deferred snapshots, and
+retries them on the next pass. Logs are emitted on state transitions with
+elapsed seconds and bounded category, and stale logs also carry the consecutive
+transient retry attempt count; staleness beyond
+`PRICING_DISCOVERY_MAX_STALENESS_SECONDS` logs an error once per stale period.
+The staleness clock resets on restart, so operators alert on missing heartbeats
+and the cluster-wide absence of successful refreshes. A price change becomes
+visible in each process at its next successful attempt, at most about 1.2 times
+the refresh interval after publication; evaluators should announce changes
+ahead of that lag.
 
 The composition module `episodic/api/pricing_runtime.py` provides the runtime
 builder, startup hook, and shutdown hook. `PricingDiscoverySettings` and its

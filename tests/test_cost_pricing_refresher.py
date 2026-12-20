@@ -15,7 +15,10 @@ from episodic.cost.pricing_discovery_ports import (
 )
 from episodic.cost.pricing_refresher import PricingDiscoveryRefresher, RefreshPolicy
 from episodic.logging import LoggerHandle
-from tests.cost_pricing_refresh_test_support import capture_refresher_logs
+from tests.cost_pricing_refresh_test_support import (
+    RecordingObserver,
+    capture_refresher_logs,
+)
 from tests.cost_pricing_refresher_support import (
     BOUND_SUBJECT,
     NOW,
@@ -33,38 +36,6 @@ from tests.generation_run_launcher_observation_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
     import pathlib
-
-    from episodic.cost.pricing_discovery_observation import (
-        RefreshOutcomeObservation,
-        RefreshPassObservation,
-    )
-
-
-class _FakeObserver:
-    """Capture refresher observations without emitting metrics or logs."""
-
-    def __init__(self) -> None:
-        """Start with empty observation collections."""
-        self.outcomes: list[tuple[str, BindingStatus, int]] = []
-        self.passes: list[RefreshPassObservation] = []
-        self.crashes = 0
-
-    def record_outcome(self, record: RefreshOutcomeObservation) -> None:
-        """Capture one binding outcome observation."""
-        self.outcomes.append((
-            record.binding_name,
-            record.updated.status,
-            record.retry_attempt,
-        ))
-
-    def record_pass(self, record: RefreshPassObservation) -> frozenset[str]:
-        """Capture one pass observation and request no staleness alerts."""
-        self.passes.append(record)
-        return frozenset()
-
-    def record_crash(self) -> None:
-        """Count one crashed pass observation."""
-        self.crashes += 1
 
 
 class _FakeArchiver:
@@ -206,6 +177,9 @@ async def test_lock_timeout_stops_archival_without_counting_a_failure(
         if observation.name == "pricing_snapshot_archive_failures_total"
     ]
     assert failures == [], "a ledger timeout must not count as a snapshot failure"
+    assert len(ledger.archive_attempts) == 1, (
+        "ledger unavailability must stop the pass before later cards are attempted"
+    )
     assert any(
         "deferred 2 rate-card archive(s)" in message for message in logs.warnings
     ), "the pass must log how many snapshot archives were deferred"
@@ -213,6 +187,9 @@ async def test_lock_timeout_stops_archival_without_counting_a_failure(
     ledger.archive_error = None
     await refresher.run_pass()
     assert len(ledger.archived) == 2, "the retry after the timeout must archive both"
+    assert len(ledger.archive_attempts) == 3, (
+        "the next pass must retry the deferred cards"
+    )
 
 
 @pytest.mark.asyncio
@@ -339,7 +316,7 @@ async def test_refresher_delegates_observation_and_archival(
     """Scheduling transitions go through injected observer and archiver."""
     binding = make_binding("pedante", BOUND_SUBJECT)
     source = ScriptedSource(binding, clock=lambda: NOW)
-    observer = _FakeObserver()
+    observer = RecordingObserver()
     archiver = _FakeArchiver()
     refresher = build_refresher(
         tmp_path,

@@ -141,10 +141,8 @@ class _FakeSubjectRevisions:
             raise self._ledger.record_error
         recorded_at = self._ledger.next_recorded_at()
         existing = self._ledger.revisions_by_subject.setdefault(self._subject, ())
-        self._ledger.revisions_by_subject[self._subject] = (
-            *existing,
-            StoredRevision(snapshot=snapshot, recorded_at=recorded_at),
-        )
+        updated = (*existing, StoredRevision(snapshot, recorded_at))
+        self._ledger.revisions_by_subject[self._subject] = updated
         self._ledger.recorded.append(snapshot)
         return snapshot
 
@@ -161,6 +159,7 @@ class FakeLedger:
         self.revision_calls: list[PricingSubject] = []
         self.count_recent_calls: list[tuple[PricingSubject, dt.datetime]] = []
         self.archived: list[PricingSnapshot] = []
+        self.archive_attempts: list[PricingSnapshot] = []
         self.recorded: list[PricingSnapshot] = []
         self.open_calls = 0
         self.max_open_calls = 0
@@ -230,6 +229,7 @@ class FakeLedger:
         self.max_open_calls = max(self.max_open_calls, self.open_calls)
         try:
             await asyncio.sleep(0)
+            self.archive_attempts.append(snapshot)
             if snapshot.content_hash in self.fail_archive:
                 msg = "archive refused snapshot"
                 raise ValueError(msg)

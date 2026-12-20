@@ -7,7 +7,10 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from episodic.cost.pricing_refresh_ledger import RevisionLedgerCache
-from tests.cost_pricing_refresh_test_support import make_policy
+from tests.cost_pricing_refresh_test_support import (
+    make_policy,
+    make_refresh_observer,
+)
 from tests.cost_pricing_refresher_support import (
     BOUND_SUBJECT,
     NOW,
@@ -40,7 +43,7 @@ async def _check_record_sequence(amounts: list[int]) -> None:
     cache = RevisionLedgerCache(
         ledger,
         policy=make_policy(max_revisions_per_day=10_000),
-        metrics=RecordingMetrics(),
+        observer=make_refresh_observer(RecordingMetrics()),
     )
     await cache.load_revisions(binding)
     expected: list[int] = []
