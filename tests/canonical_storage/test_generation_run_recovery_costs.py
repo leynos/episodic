@@ -8,6 +8,10 @@ import uuid  # ruff: ignore[typing-only-standard-library-import] - annotations a
 import pytest
 import sqlalchemy as sa
 
+from episodic.alerting.structured_log import (
+    StructuredLogAlertAdapter,
+    StructuredLogHeartbeatAdapter,
+)
 from episodic.canonical.domain import GenerationRunStatus
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.generation_run_liveness import (
@@ -77,6 +81,8 @@ def _service(
     return RunRecoveryService(
         liveness=SqlAlchemyGenerationRunLivenessReader(session_factory),
         uow_factory=lambda: SqlAlchemyUnitOfWork(session_factory),
+        alert_port=StructuredLogAlertAdapter(),
+        heartbeat_port=StructuredLogHeartbeatAdapter(),
         clock=lambda: NOW,
         cost_recorder_factory=_cost_recorder_factory(catalogue),
     )

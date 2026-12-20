@@ -9,6 +9,7 @@ from syrupy.assertion import (  # ruff: ignore[typing-only-third-party-import] -
 
 from episodic.canonical.domain import GenerationRunStatus
 from episodic.canonical.generation_run_liveness import StuckReason
+from episodic.generation.run_recovery_findings import build_recovery_findings
 from episodic.generation.run_recovery_report import (
     RecoveryMode,
     RecoveryOutcome,
@@ -49,7 +50,10 @@ async def test_empty_sweep_reports_zeroes(
     assert report.unledgered_drafts == 0, report.unledgered_drafts
     assert redact_snapshot_uuids(report.as_json()) == snapshot, report.as_json()
     assert harness.liveness.closed is True, harness.liveness.closed
-    assert harness.alert_port.published == [report], harness.alert_port.published
+    expected_snapshot = build_recovery_findings(report, scope="production")
+    assert harness.alert_port.published == [expected_snapshot], (
+        harness.alert_port.published
+    )
 
 
 @pytest.mark.asyncio
@@ -322,7 +326,10 @@ async def test_reclamation_error_reports_committed_progress() -> None:
     report = await harness.service.sweep()
     assert report.outcome is RecoveryOutcome.ERROR, report.outcome
     assert report.reclaimed == 0, report.reclaimed
-    assert harness.alert_port.published == [report], harness.alert_port.published
+    expected_snapshot = build_recovery_findings(report, scope="production")
+    assert harness.alert_port.published == [expected_snapshot], (
+        harness.alert_port.published
+    )
 
 
 @pytest.mark.asyncio
@@ -332,8 +339,9 @@ async def test_alert_failure_is_isolated() -> None:
     store = FakeGenerationRunStore(eligible=[run], runs={RUN_A: run})
     commits_at_publish: list[int] = []
     alert = RecordingAlertPort(
+        provider="sentry",
         error=RuntimeError("provider refused"),
-        on_publish=lambda _report: commits_at_publish.append(store.commits),
+        on_publish=lambda _snapshot: commits_at_publish.append(store.commits),
     )
     harness = ServiceHarness(
         pages=[
@@ -346,10 +354,15 @@ async def test_alert_failure_is_isolated() -> None:
         ],
         store=store,
         alert_port=alert,
+        alert_provider="sentry",
     )
     report = await harness.service.sweep()
     assert report.outcome is RecoveryOutcome.COMPLETED, report.outcome
     assert report.reclaimed == 1, report.reclaimed
     assert store.commits == 1, store.commits
     assert commits_at_publish == [1], commits_at_publish
-    assert alert.published == [report], alert.published
+    expected_snapshot = build_recovery_findings(report, scope="production")
+    assert alert.published == [expected_snapshot], alert.published
+    assert report.alerting.provider == "sentry", report.alerting.provider
+    assert report.alerting.delivered is False, report.alerting.delivered
+    assert report.alerting.heartbeat is True, report.alerting.heartbeat

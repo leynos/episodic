@@ -85,6 +85,33 @@ class BacklogReport:
 
 
 @dc.dataclass(frozen=True, slots=True)
+class AlertingReport:
+    """Delivery outcome of one sweep's alert snapshot and heartbeat.
+
+    Attributes
+    ----------
+    provider : str
+        Configured alert provider name.
+    delivered : bool
+        Whether the findings snapshot was acknowledged by the provider.
+    heartbeat : bool
+        Whether the heartbeat start and finish were acknowledged.
+    """
+
+    provider: str = "none"
+    delivered: bool = False
+    heartbeat: bool = False
+
+    def as_json(self) -> dict[str, object]:
+        """Render the alerting outcome as JSON values."""
+        return {
+            "provider": self.provider,
+            "delivered": self.delivered,
+            "heartbeat": self.heartbeat,
+        }
+
+
+@dc.dataclass(frozen=True, slots=True)
 class RecoveryReport:
     """Complete result of one generation-run recovery sweep.
 
@@ -116,6 +143,8 @@ class RecoveryReport:
         Reclaimed ``draft.generated`` events that could not be costed.
     stuck : collections.abc.Mapping[StuckReason, StuckReasonReport]
         Observations for every stuck reason, including zero counts.
+    alerting : AlertingReport
+        Alert provider, findings delivery, and heartbeat delivery outcome.
     """
 
     outcome: RecoveryOutcome
@@ -130,6 +159,7 @@ class RecoveryReport:
     backlog: BacklogReport
     unledgered_drafts: int
     stuck: cabc.Mapping[StuckReason, StuckReasonReport]
+    alerting: AlertingReport = dc.field(default_factory=AlertingReport)
 
     def as_json(self) -> dict[str, object]:
         """Render the report as the stable JSON object printed by the command.
@@ -155,6 +185,7 @@ class RecoveryReport:
             "stuck": {
                 reason.value: self.stuck[reason].as_json() for reason in StuckReason
             },
+            "alerting": self.alerting.as_json(),
         }
 
 
@@ -164,6 +195,7 @@ def _isoinstant(value: dt.datetime | None) -> str | None:
 
 
 __all__ = [
+    "AlertingReport",
     "BacklogReport",
     "RecoveryMode",
     "RecoveryOutcome",

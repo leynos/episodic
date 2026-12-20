@@ -298,7 +298,21 @@ documents). Each is coherent on its own.
   falsified; no existing port, dependency, trust boundary, schema, or public
   HTTP surface changed, and the new domain liveness port is the one planned;
   trace links and acceptance evidence are current.
-- [ ] `EP-M4` findings and a heartbeat reach an alert provider.
+- [x] (2026-12-20) `EP-M4` findings and a heartbeat reach an alert provider. The
+  provider-neutral alerting ports, structured-log and fan-out adapters, Sentry
+  check-in and envelope adapter, finding catalogue and pure recovery mapping,
+  bounded fourth sweep phase, `alert-test` subcommand, and settings are
+  implemented; the focused suite, snapshot tests, and negative controls are
+  recorded under `Artefacts and notes`. Conformance check: `REQ-alert` and the
+  deliverable part of `GAP-unrouted` are satisfied; the approved design is
+  followed, with the alert-test delivery module merged into
+  `run_recovery_alerting.py` during lint clean-up so the duplication gate stays
+  at zero; no upstream assumption was falsified; no existing metric, tracing,
+  logging, or schema contract changed (empty diff of `episodic/observability`
+  and `episodic/logging.py` against `8df0c85b`), `episodic.alerting.sentry` is
+  the package's only `httpx` importer, `episodic.generation` imports only
+  `episodic.alerting.ports`, the new modules are registered in Hecate, and
+  trace links and acceptance evidence are current.
 - [ ] `EP-M5` the sweep is scheduled, owned, and stoppable.
 - [ ] `EP-M6` documentation and delivery closure.
 
@@ -1995,6 +2009,78 @@ reverted:
    `commits_at_publish == [1]` with `[0, 1]`; the empty and error sweeps also
    failed because a preliminary report had been published
    (`3 failed, 7 passed`).
+
+### `EP-M4` findings, heartbeat, and Sentry adapter (2026-12-20)
+
+Implementation artefacts are `episodic/alerting/ports.py`,
+`episodic/alerting/structured_log.py`, `episodic/alerting/fanout.py`,
+`episodic/alerting/sentry.py`, `episodic/alerting/sentry_protocol.py`,
+`episodic/generation/run_recovery_finding_catalogue.py`,
+`episodic/generation/run_recovery_findings.py`,
+`episodic/generation/run_recovery_alert_delivery.py`, and
+`episodic/generation/run_recovery_alerting.py`, which carries both
+`RecoveryAlerting` and the `alert-test` result and delivery logic. The fourth
+alerting phase is wired through `episodic/generation/run_recovery.py` and
+`episodic/generation/run_recovery_report.py`; the command's alerting
+composition, execution, request, and settings modules live under
+`episodic/maintenance/`. The focused suite covering findings, the Sentry wire
+contract, alerting isolation, delivery tests, settings, the service, the
+command, BDD, and recovery costs reported:
+
+```text
+82 passed, 1 skipped, 10 snapshots passed
+```
+
+The skipped test was the real-PostgreSQL stop test before a DSN was supplied.
+The separate `run_recovery_alert_test.py` module was merged into
+`run_recovery_alerting.py` while clearing the duplication gate: the two files
+had copied the same alerting-defence import block, and the merged module keeps
+the module count lower without changing the public names. The Sentry payload
+encoder now reuses `canonical_json_bytes`, `DeliveryReceipt.as_json` uses
+`dataclasses.asdict`, and reasoned duplication exceptions cover the alerting
+adapter import preambles and the two parallel `urlsplit` guards.
+
+Negative controls, each applied, observed to fail named assertions, and
+reverted:
+
+1. `INV-ALERT-CLOSED`: put the sample run identifiers into the allowed
+   `reclaimable` attribute of the active `reclaim.refused_mass_expiry` finding.
+   `test_snapshot_names_each_condition_once_and_only_allowlisted_data` failed
+   with a sample UUID in the snapshot repr, the envelope snapshot failed, and
+   `test_request_bodies_match_closed_allow_list` failed with
+   `0f3c7a52-5d0e-4c58-9d36-6f0c1f1f6c11` in the request body
+   (`3 failed, 11 passed`).
+2. `INV-ALERT-ISOLATED`: publish a preliminary report before reclamation
+   commits. `test_alert_failure_is_isolated` failed at
+   `commits_at_publish == [1]` with `[0, 1]`; the empty and error sweeps also
+   failed because a preliminary snapshot had been published
+   (`3 failed, 7 passed`).
+
+Test-isolation repairs found by the full suite: in-process command tests set
+`EPISODIC_LOG_LEVEL=ERROR` for the process-wide logging configuration, so
+`preserve_logging_levels` in `tests/log_record_support.py` now snapshots and
+restores the root, tracked named-logger, and registry levels around
+`test_run_recovery_command.py` and `test_run_recovery_alert_test.py`. The
+focused reproduction (command tests followed by the lease-warning test) then
+reported `4 passed`. A full `make test` still failed
+`test_runtime_config_lease.py::test_retry_schedule_that_does_not_fit_warns`
+because the `isolated_femtologging` fixtures in `tests/test_logging.py` and
+`tests/test_logging_integration.py` called `femtologging.reset_manager()`,
+discarding logger handles cached at module import. The tests removed those
+manager resets and pin their own unique loggers to `INFO`; the reproduction of
+`test_logging.py`, `test_logging_integration.py`, and
+`test_runtime_config_lease.py` reported `25 passed`. Adding the restore fixture
+pushed `tests/test_run_recovery_command.py` four lines over the 400-line cap;
+the seeding and state-loading helpers moved to
+`tests/test_run_recovery_command_support.py`, leaving the test module at 369
+lines and its focused suite at `15 passed, 1 skipped`. The next full
+`make test` passed every logging test and failed once in
+`test_worker_startup_logging.py::test_worker_entrypoint_delivers_startup_events_in_fresh_process[INFO]`
+with empty subprocess stderr, while the sibling `[DEBUG]` case passed and the
+module passed in isolation (`15 passed`). The fresh-process probe now flushes
+the `root` and named femtologging handlers before the child exits, so the
+assertion cannot race the asynchronous handler worker; its focused suite still
+reports `15 passed`.
 
 ## Interfaces and dependencies
 

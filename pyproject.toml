@@ -525,6 +525,11 @@ reason = "The ValueMetricsPort callbacks call _observe; the ASGI scrape adapter 
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
+full_name = ["episodic.alerting.fanout._validate_fanout"]
+reason = "FanoutAlertAdapter.__post_init__ and FanoutHeartbeatAdapter.__post_init__ call this validator on every construction; Skylos does not follow the dataclass __post_init__ hook."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
 full_name = ["episodic.orchestration.prometheus_asgi.create_scrape_app"]
 reason = "Host composition roots and the ASGI scrape tests call create_scrape_app to build the /metrics application."
 
@@ -707,6 +712,7 @@ full_name = [
     "episodic.maintenance.run_recovery.main",
     "episodic.maintenance.run_recovery.build_app.sweep_command",
     "episodic.maintenance.run_recovery.build_app.fail_pending_command",
+    "episodic.maintenance.run_recovery.build_app.alert_test_command",
 ]
 reason = "The generated `episodic-run-recovery` console script calls `main`, and cyclopts invokes the decorator-registered commands."
 
@@ -1136,8 +1142,8 @@ members = ["episodic/generation/guest_bios_tei.py", "episodic/generation/show_no
 reason = "Per-tool TEI enrichment modules: an identical import surface over the shared tei_payload helpers, each binding its own domain models and div_type at the point of use; merging them would couple two independent enrichment features."
 
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/storage/qa_artefact_storage_runtime.py", "episodic/cli/client.py", "episodic/llm/openai_api/adapter.py"]
-reason = "The observability port and default-adapter import block is a port surface, not logic: the QA storage runtime, the CLI client, and the OpenAI adapter each bind the no-op and production adapters their own runtime composes. Re-exporting the same names through an indirection module would add a hop every reader must follow without removing behaviour."
+members = ["episodic/canonical/storage/qa_artefact_storage_runtime.py", "episodic/cli/client.py", "episodic/llm/openai_api/adapter.py", "episodic/generation/launcher.py", "episodic/maintenance/run_recovery_execution.py"]
+reason = "The observability port and default-adapter import block is a port surface, not logic: the QA storage runtime, the CLI client, the OpenAI adapter, the launcher, and the recovery command each bind the no-op and production adapters their own runtime composes. Re-exporting the same names through an indirection module would add a hop every reader must follow without removing behaviour."
 
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/dependencies.py", "episodic/api/handlers.py", "episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_run_checkpoints.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_checkpoint_ports.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/ingestion_service.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_event_log.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/source_intake_repositories.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/storage/metering.py", "episodic/generation/checkpoint_submission.py", "episodic/generation/draft_cost_recording.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py", "episodic/generation/run_offers.py", "episodic/generation/run_recovery.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py"]
@@ -1481,8 +1487,11 @@ reason = "The graph node and checkpoint files import shared orchestration types.
 members = ["episodic/orchestration/prometheus.py::__init__", "episodic/orchestration/prometheus.py::_observe", "episodic/orchestration/prometheus.py::_render_lines"]
 reason = "Registration, measurement and exposition each traverse the bounded metric family and sample maps for a distinct operation."
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/source_intake_support.py", "episodic/api/source_idempotency.py"]
-reason = "The shared span is a standard adapter import preamble (errors, canonicalization and observability) in two unrelated units; import lists cannot be factored into a helper."
+members = ["episodic/alerting/fanout.py", "episodic/alerting/structured_log.py", "episodic/generation/run_recovery_alert_delivery.py"]
+reason = "Alerting adapter import preambles: the fan-out, structured-log, and bounded-delivery modules each import the port surface they implement or wrap. Import statements cannot be factored into a shared helper, and a re-export facade would add a hop every reader must follow."
+[[tool.duplication_gate.allow]]
+members = ["episodic/cli/base_url.py::_parse_base_url", "episodic/alerting/sentry_protocol.py::_split_dsn"]
+reason = "Each wraps urllib.parse.urlsplit in a two-line guard that translates ValueError into its own configuration error; sharing the guard would couple the alerting DSN parser to the CLI error type."
 [tool.hecate]
 root_packages = ["episodic"]
 default_rule_id = "ARCH001"
@@ -1602,6 +1611,9 @@ prefixes = [
     "episodic.canonical.unit_of_work_protocols",
     "episodic.canonical.upload_protocols",
     "episodic.canonical.uploads",
+    "episodic.alerting.fanout",
+    "episodic.alerting.ports",
+    "episodic.alerting.structured_log",
     "episodic.cost.ports",
     "episodic.cost.pricing_snapshot",
     "episodic.cost.pricing_snapshot_hash",
@@ -1722,6 +1734,8 @@ allowed = [
 [[tool.hecate.groups]]
 name = "outbound_adapter"
 prefixes = [
+    "episodic.alerting.sentry",
+    "episodic.alerting.sentry_protocol",
     "episodic.canonical.adapters",
     "episodic.canonical.storage",
     "episodic.canonical.storage.qa_artefact_mappers",

@@ -1,90 +1,57 @@
 """Command-line composition root for generation-run recovery inspection.
 
-``episodic-run-recovery`` is a short-lived maintenance command. It reads only
-database, logging, owner, and pricing-catalogue settings, runs one sweep or
-operator remedy, prints one line of JSON on standard output, and exits with a
-status that distinguishes completion from invalid configuration.
+``episodic-run-recovery`` is a short-lived maintenance command. It reads
+database, logging, owner, pricing-catalogue, and alerting settings, runs one
+sweep, operator remedy, or delivery test, prints one line of JSON on standard
+output, and exits with a status that distinguishes completion, invalid
+configuration, and failed alert delivery.
 """
 
 import asyncio
-import dataclasses as dc
-import datetime as dt
 import json
-import signal
 import sys
 import typing as typ
-import uuid  # ruff: ignore[typing-only-standard-library-import] - dataclass annotations are evaluated at runtime.
+import uuid  # ruff: ignore[typing-only-standard-library-import] - command annotations are evaluated at runtime.
 
 import cyclopts
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from episodic.canonical.storage import SqlAlchemyUnitOfWork, UnitOfWorkRuntime
 from episodic.canonical.storage.database_url import normalize_database_urls
-from episodic.canonical.storage.generation_run_liveness import (
-    SqlAlchemyGenerationRunLivenessReader,
-)
-from episodic.cost.engine import PricingEngine
 from episodic.cost.pricing_catalogue import (
     FilePricingCatalogue,
     PricingCatalogueError,
 )
-from episodic.cost.recorder import CostRecorder
 from episodic.generation.run_recovery import (
     DEFAULT_BATCH_SIZE,
     DEFAULT_MAX_RECLAIM,
-    RunRecoveryService,
 )
-from episodic.generation.run_recovery_alerts import LoggingRecoveryAlertAdapter
-from episodic.generation.run_recovery_report import (
-    RecoveryMode,
-    RecoveryOutcome,
-    RecoveryReport,
+from episodic.maintenance.run_recovery_execution import (
+    RunContext,
+    SessionFactory,
+    execute_request,
+)
+from episodic.maintenance.run_recovery_requests import (
+    DEFAULT_MINIMUM_AGE_SECONDS,
+    AlertTestRequest,
+    FailPendingRequest,
+    RecoveryRequest,
+    SweepRequest,
+    UsageError,
+    validate_request,
 )
 from episodic.maintenance.run_recovery_settings import (
-    RecoverySettings,
     RecoverySettingsError,
+    load_alert_settings,
     load_recovery_settings,
 )
-from episodic.observability import (
-    PerfCounterClock,
-    TracerPort,
-    ValueMetricsPort,
-    configure_structured_observability,
-)
-from episodic.runtime_providers import utc_now
+from episodic.observability import configure_structured_observability
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-
-    from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
 APP_NAME = "episodic-run-recovery"
-DEFAULT_MINIMUM_AGE_SECONDS = 14_400
-
-type SessionFactory = cabc.Callable[[], AsyncSession]
-
-
-class _UsageError(ValueError):
-    """Raised when parsed recovery options violate their numeric limits."""
-
-
-@dc.dataclass(frozen=True, slots=True)
-class SweepRequest:
-    """Parsed ``sweep`` options."""
-
-    observe_only: bool = False
-    batch_size: int = DEFAULT_BATCH_SIZE
-    max_reclaim: int = DEFAULT_MAX_RECLAIM
-
-
-@dc.dataclass(frozen=True, slots=True)
-class FailPendingRequest:
-    """Parsed ``fail-pending`` options."""
-
-    run_id: uuid.UUID
-    minimum_age_seconds: int = DEFAULT_MINIMUM_AGE_SECONDS
 
 
 def build_app() -> cyclopts.App:
@@ -129,166 +96,12 @@ def build_app() -> cyclopts.App:
             minimum_age_seconds=minimum_age_seconds,
         )
 
+    @app.command(name="alert-test")
+    def alert_test_command() -> AlertTestRequest:
+        """Send one test heartbeat and finding to the configured provider."""
+        return AlertTestRequest()
+
     return app
-
-
-def _validate_request(request: SweepRequest | FailPendingRequest) -> None:
-    """Validate parsed options before opening a database connection."""
-    if isinstance(request, SweepRequest):
-        if request.batch_size < 1:
-            msg = "batch_size must be a positive integer."
-            raise _UsageError(msg)
-        if request.max_reclaim < 1:
-            msg = "max_reclaim must be a positive integer."
-            raise _UsageError(msg)
-        return
-    if request.minimum_age_seconds < 0:
-        msg = "minimum_age_seconds must not be negative."
-        raise _UsageError(msg)
-
-
-def _build_uow_factory(
-    session_factory: SessionFactory,
-    metrics: ValueMetricsPort,
-    tracer: TracerPort,
-) -> cabc.Callable[[], CanonicalUnitOfWork]:
-    """Build a unit-of-work factory bound to the given session factory."""
-    runtime = UnitOfWorkRuntime(
-        metrics=metrics,
-        monotonic_clock=PerfCounterClock(),
-        tracer=tracer,
-        value_metrics=metrics,
-    )
-
-    def uow_factory() -> CanonicalUnitOfWork:
-        """Open a detached canonical unit of work."""
-        return SqlAlchemyUnitOfWork(session_factory, runtime=runtime)
-
-    return uow_factory
-
-
-def _build_cost_recorder_factory(
-    catalogue: FilePricingCatalogue,
-) -> cabc.Callable[[CanonicalUnitOfWork], CostRecorder]:
-    """Build a factory that binds a cost recorder to a unit of work."""
-    pricing_engine = PricingEngine()
-
-    def build(uow: CanonicalUnitOfWork) -> CostRecorder:
-        """Construct a recorder over the unit of work's cost stores."""
-        return CostRecorder(
-            ledger=uow.cost_ledger,
-            snapshots=uow.pricing_snapshots,
-            pricing_catalogue=catalogue,
-            pricing_engine=pricing_engine,
-        )
-
-    return build
-
-
-# pylint: disable-next=too-many-arguments  # Composition parameters are independent inputs.
-def _build_service(  # ruff: ignore[too-many-arguments] - composition parameters are independent inputs.
-    *,
-    settings: RecoverySettings,
-    session_factory: SessionFactory,
-    metrics: ValueMetricsPort,
-    tracer: TracerPort,
-    catalogue: FilePricingCatalogue,
-    request: SweepRequest | FailPendingRequest,
-) -> RunRecoveryService:
-    """Assemble the recovery service from command inputs."""
-    uow_factory = _build_uow_factory(session_factory, metrics, tracer)
-    batch_size = (
-        request.batch_size if isinstance(request, SweepRequest) else DEFAULT_BATCH_SIZE
-    )
-    max_reclaim = (
-        request.max_reclaim
-        if isinstance(request, SweepRequest)
-        else DEFAULT_MAX_RECLAIM
-    )
-    mode = (
-        RecoveryMode.OBSERVE_ONLY
-        if isinstance(request, SweepRequest) and request.observe_only
-        else RecoveryMode.RECLAIM
-    )
-    return RunRecoveryService(
-        liveness=SqlAlchemyGenerationRunLivenessReader(session_factory),
-        uow_factory=uow_factory,
-        clock=utc_now,
-        metrics=metrics,
-        cost_recorder_factory=_build_cost_recorder_factory(catalogue),
-        alert_port=LoggingRecoveryAlertAdapter(),
-        owner=settings.owner,
-        mode=mode,
-        batch_size=batch_size,
-        max_reclaim=max_reclaim,
-    )
-
-
-async def _sweep_with_signals(service: RunRecoveryService) -> RecoveryReport:
-    """Run the sweep, cancelling it cleanly on ``SIGTERM`` or ``SIGINT``."""
-    task = asyncio.create_task(service.sweep(), name="episodic-run-recovery-sweep")
-    loop = asyncio.get_running_loop()
-    installed: list[signal.Signals] = []
-
-    def request_stop() -> None:
-        """Ask the sweep task to stop and still report."""
-        task.cancel()
-
-    for handled in (signal.SIGTERM, signal.SIGINT):
-        try:
-            loop.add_signal_handler(handled, request_stop)
-        except NotImplementedError, RuntimeError, ValueError:
-            continue
-        installed.append(handled)
-    try:
-        report = await task
-    finally:
-        for handled in installed:
-            loop.remove_signal_handler(handled)
-    return report
-
-
-# pylint: disable-next=too-many-arguments  # Composition parameters are independent inputs.
-async def _execute(  # ruff: ignore[too-many-arguments] - composition parameters are independent inputs.
-    request: SweepRequest | FailPendingRequest,
-    *,
-    settings: RecoverySettings,
-    session_factory: SessionFactory,
-    metrics: ValueMetricsPort,
-    tracer: TracerPort,
-    catalogue: FilePricingCatalogue,
-) -> tuple[dict[str, object], int]:
-    """Execute one parsed request and return its JSON output and exit code."""
-    service = _build_service(
-        settings=settings,
-        session_factory=session_factory,
-        metrics=metrics,
-        tracer=tracer,
-        catalogue=catalogue,
-        request=request,
-    )
-    if isinstance(request, SweepRequest):
-        report = await _sweep_with_signals(service)
-        exit_code = (
-            0
-            if report.outcome in {RecoveryOutcome.COMPLETED, RecoveryOutcome.REFUSED}
-            else 1
-        )
-        return report.as_json(), exit_code
-    run = await service.fail_pending_run(
-        request.run_id,
-        minimum_age=dt.timedelta(seconds=request.minimum_age_seconds),
-    )
-    return (
-        {
-            "schema": 1,
-            "outcome": "completed",
-            "run_id": str(run.id),
-            "status": run.status.value,
-            "error_category": run.error_category,
-        },
-        0,
-    )
 
 
 def _print_json(payload: dict[str, object]) -> None:
@@ -301,7 +114,44 @@ def _error_payload(error: BaseException) -> dict[str, object]:
     return {"schema": 1, "outcome": "error", "error_type": type(error).__name__}
 
 
-def main(  # ruff: ignore[complex-structure, too-many-locals] - CLI boundary owns parsing, settings, and error mapping.
+def _settings_error_exit(error: BaseException) -> int:
+    """Report a settings or usage error and return status 2."""
+    print(f"{APP_NAME}: {error}", file=sys.stderr)
+    _print_json(_error_payload(error))
+    return 2
+
+
+def _run_to_exit(
+    request: RecoveryRequest,
+    context: RunContext,
+    *,
+    engine: AsyncEngine | None,
+) -> int:
+    """Run one request asynchronously, print its JSON line, and return status."""
+
+    async def run() -> tuple[dict[str, object], int]:
+        """Execute the request and dispose any owned database engine."""
+        try:
+            return await execute_request(request, context=context)
+        finally:
+            if engine is not None:
+                await engine.dispose()
+
+    output: dict[str, object] | None = None
+    exit_code = 1
+    try:
+        output, exit_code = asyncio.run(run())
+    except Exception as error:  # ruff: ignore[blind-except] - CLI boundary must print a message-free error object.
+        output = _error_payload(error)
+        exit_code = 1
+        print(f"{APP_NAME}: {type(error).__name__}", file=sys.stderr)
+    finally:
+        if output is not None:
+            _print_json(output)
+    return exit_code
+
+
+def main(  # ruff: ignore[too-many-locals] - CLI boundary owns parsing, settings, and error mapping.
     argv: cabc.Sequence[str] | None = None,
     *,
     environ: cabc.Mapping[str, str] | None = None,
@@ -323,8 +173,9 @@ def main(  # ruff: ignore[complex-structure, too-many-locals] - CLI boundary own
     -------
     int
         ``0`` when the requested action completed, ``1`` when a sweep did not
-        complete or a remedy was refused, and ``2`` for invalid arguments or
-        settings.
+        complete or a remedy was refused, ``2`` for invalid arguments or
+        settings, and ``3`` when a completed sweep's alerts or heartbeat were
+        not delivered.
     """
     tokens = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -338,58 +189,49 @@ def main(  # ruff: ignore[complex-structure, too-many-locals] - CLI boundary own
     if request is None:
         return 0
     try:
-        _validate_request(request)
+        validate_request(request)
+        if isinstance(request, AlertTestRequest):
+            alert_settings = load_alert_settings(environ)
+            metrics, tracer = configure_structured_observability(
+                alert_settings.log_level
+            )
+            context = RunContext(
+                settings=alert_settings,
+                session_factory=None,
+                metrics=metrics,
+                tracer=tracer,
+                catalogue=None,
+            )
+            return _run_to_exit(request, context, engine=None)
         settings = load_recovery_settings(environ)
         catalogue = FilePricingCatalogue(settings.pricing_snapshot_directory)
     except (
         RecoverySettingsError,
-        _UsageError,
+        UsageError,
         PricingCatalogueError,
         OSError,
     ) as error:
-        print(f"{APP_NAME}: {error}", file=sys.stderr)
-        _print_json(_error_payload(error))
-        return 2
+        return _settings_error_exit(error)
     metrics, tracer = configure_structured_observability(settings.log_level)
     engine: AsyncEngine | None = None
+    factory: SessionFactory
     if session_factory is None:
         async_url, _ = normalize_database_urls(settings.database_url)
         engine = create_async_engine(async_url, pool_pre_ping=True)
-        factory: SessionFactory = typ.cast(
+        factory = typ.cast(
             "SessionFactory",
             async_sessionmaker(engine, expire_on_commit=False),
         )
     else:
-        engine = None
         factory = session_factory
-
-    async def run() -> tuple[dict[str, object], int]:
-        """Execute the request and dispose the owned database engine."""
-        try:
-            return await _execute(
-                request,
-                settings=settings,
-                session_factory=factory,
-                metrics=metrics,
-                tracer=tracer,
-                catalogue=catalogue,
-            )
-        finally:
-            if engine is not None:
-                await engine.dispose()
-
-    output: dict[str, object] | None = None
-    exit_code = 1
-    try:
-        output, exit_code = asyncio.run(run())
-    except Exception as error:  # ruff: ignore[blind-except] - CLI boundary must print a message-free error object.
-        output = _error_payload(error)
-        exit_code = 1
-        print(f"{APP_NAME}: {type(error).__name__}", file=sys.stderr)
-    finally:
-        if output is not None:
-            _print_json(output)
-    return exit_code
+    context = RunContext(
+        settings=settings,
+        session_factory=factory,
+        metrics=metrics,
+        tracer=tracer,
+        catalogue=catalogue,
+    )
+    return _run_to_exit(request, context, engine=engine)
 
 
 if __name__ == "__main__":  # pragma: no cover - console entry point

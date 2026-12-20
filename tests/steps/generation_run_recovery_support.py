@@ -7,6 +7,10 @@ import typing as typ
 import httpx
 import sqlalchemy as sa
 
+from episodic.alerting.structured_log import (
+    StructuredLogAlertAdapter,
+    StructuredLogHeartbeatAdapter,
+)
 from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.generation_run_liveness import (
@@ -195,6 +199,8 @@ class RecoveryScenarioContext:
             uow_factory=lambda: SqlAlchemyUnitOfWork(self.session_factory),
             clock=utc_now,
             cost_recorder_factory=_cost_recorder_factory(),
+            alert_port=StructuredLogAlertAdapter(),
+            heartbeat_port=StructuredLogHeartbeatAdapter(),
             mode=mode,
             max_reclaim=max_reclaim,
         )

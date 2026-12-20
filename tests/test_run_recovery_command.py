@@ -4,7 +4,6 @@ import asyncio  # ruff: ignore[typing-only-standard-library-import] - annotation
 import datetime as dt
 import json
 import typing as typ
-import uuid  # ruff: ignore[typing-only-standard-library-import] - annotations are evaluated at runtime.
 
 import pytest
 
@@ -17,11 +16,7 @@ from tests.canonical_storage._generation_run_lease_support import (
     claimed_expired_run,
     create_runs,
 )
-from tests.canonical_storage._generation_run_support import (
-    NOW,
-    GenerationRunFixture,
-    make_generation_run,
-)
+from tests.canonical_storage._generation_run_support import NOW, make_generation_run
 from tests.canonical_storage._postgres_claim_race_support import (
     isolated_database,
     require_dsn,
@@ -38,7 +33,13 @@ from tests.generation_run_recovery_service_support import (
     generation_run,
     observation,
 )
-from tests.test_run_recovery_command_support import terminate_during_held_batch
+from tests.log_record_support import preserve_logging_levels
+from tests.test_run_recovery_command_support import (
+    load_run_state,
+    seed_abandoned_run,
+    seed_pending_run,
+    terminate_during_held_batch,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -58,6 +59,13 @@ _BASE_ENV: dict[str, str] = {
     "DATABASE_URL": "postgresql://unused:unused@127.0.0.1:1/unused",
     "EPISODIC_LOG_LEVEL": "ERROR",
 }
+
+
+@pytest.fixture(autouse=True)
+def _restore_logging_levels() -> cabc.Iterator[None]:
+    """Restore process-wide logging levels after each in-process command."""
+    with preserve_logging_levels():
+        yield
 
 
 def _parse_stdout(capsys: pytest.CaptureFixture[str]) -> dict[str, object]:
@@ -84,50 +92,13 @@ def _run(
     return exit_code, _parse_stdout(capsys)
 
 
-async def _seed_pending(
-    session_factory: async_sessionmaker[AsyncSession],
-    *,
-    created_at: dt.datetime,
-) -> uuid.UUID:
-    """Commit one pending run and return its id."""
-    run = make_generation_run(GenerationRunFixture(created_at=created_at))
-    await create_runs(session_factory, [run])
-    return run.id
-
-
-async def _seed_abandoned(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> uuid.UUID:
-    """Commit one claimed run whose lease already lapsed."""
-    run = make_generation_run()
-    await create_runs(session_factory, [run])
-    await claim_run(
-        session_factory,
-        run.id,
-        lease_expires_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1),
-    )
-    return run.id
-
-
-async def _load_state(
-    session_factory: async_sessionmaker[AsyncSession],
-    run_id: uuid.UUID,
-) -> tuple[GenerationRunStatus, str | None, list[str]]:
-    """Read the run status, category, and event kinds."""
-    async with SqlAlchemyUnitOfWork(session_factory) as uow:
-        run = await uow.generation_runs.get_run(run_id)
-        events = await uow.generation_runs.list_events(run_id)
-    assert run is not None, run
-    return run.status, run.error_category, [event.kind for event in events]
-
-
 def test_sweep_reclaims_abandoned_run_once(
     session_factory: async_sessionmaker[AsyncSession],
     _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-param-without-value] - pytest fixture runner.
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The sweep command fails an orphan once and a second sweep is empty."""
-    run_id = _function_scoped_runner.run(_seed_abandoned(session_factory))
+    run_id = _function_scoped_runner.run(seed_abandoned_run(session_factory))
     exit_code, report = _run(
         ["sweep", "--batch-size", "5"],
         capsys,
@@ -137,7 +108,7 @@ def test_sweep_reclaims_abandoned_run_once(
     assert report["outcome"] == "completed", report["outcome"]
     assert report["reclaimed"] == 1, report["reclaimed"]
     status, category, kinds = _function_scoped_runner.run(
-        _load_state(session_factory, run_id)
+        load_run_state(session_factory, run_id)
     )
     assert status is GenerationRunStatus.FAILED, status
     assert category == "launcher.lease_expired", category
@@ -150,7 +121,7 @@ def test_sweep_reclaims_abandoned_run_once(
     assert exit_code == 0, exit_code
     assert second["reclaimed"] == 0, second["reclaimed"]
     _, _, kinds_after = _function_scoped_runner.run(
-        _load_state(session_factory, run_id)
+        load_run_state(session_factory, run_id)
     )
     assert kinds_after.count("run.failed") == 1, kinds_after.count("run.failed")
 
@@ -161,7 +132,7 @@ def test_observe_only_command_changes_nothing(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Observe-only reports the run as reclaimable without failing it."""
-    run_id = _function_scoped_runner.run(_seed_abandoned(session_factory))
+    run_id = _function_scoped_runner.run(seed_abandoned_run(session_factory))
     exit_code, report = _run(
         ["sweep", "--observe-only"],
         capsys,
@@ -171,7 +142,7 @@ def test_observe_only_command_changes_nothing(
     assert report["mode"] == "observe_only", report["mode"]
     assert report["reclaimable"] == 1, report["reclaimable"]
     assert report["reclaimed"] == 0, report["reclaimed"]
-    status, _, _ = _function_scoped_runner.run(_load_state(session_factory, run_id))
+    status, _, _ = _function_scoped_runner.run(load_run_state(session_factory, run_id))
     assert status is GenerationRunStatus.RUNNING, status
 
 
@@ -181,8 +152,8 @@ def test_refused_sweep_exits_zero_and_changes_nothing(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A refusal is reported with exit 0 and leaves every run untouched."""
-    first = _function_scoped_runner.run(_seed_abandoned(session_factory))
-    second = _function_scoped_runner.run(_seed_abandoned(session_factory))
+    first = _function_scoped_runner.run(seed_abandoned_run(session_factory))
+    second = _function_scoped_runner.run(seed_abandoned_run(session_factory))
     exit_code, report = _run(
         ["sweep", "--max-reclaim", "1"],
         capsys,
@@ -192,7 +163,9 @@ def test_refused_sweep_exits_zero_and_changes_nothing(
     assert report["outcome"] == "refused", report["outcome"]
     assert report["reclaimed"] == 0, report["reclaimed"]
     for run_id in (first, second):
-        status, _, _ = _function_scoped_runner.run(_load_state(session_factory, run_id))
+        status, _, _ = _function_scoped_runner.run(
+            load_run_state(session_factory, run_id)
+        )
         assert status is GenerationRunStatus.RUNNING, status
 
 
@@ -239,7 +212,7 @@ def test_reclamation_error_exits_one_with_report(
     exit_code, report = _run(["sweep"], capsys, session_factory=session_factory)
     assert exit_code == 1, exit_code
     assert report["outcome"] == "error", report["outcome"]
-    status, _, _ = _function_scoped_runner.run(_load_state(session_factory, run.id))
+    status, _, _ = _function_scoped_runner.run(load_run_state(session_factory, run.id))
     assert status is GenerationRunStatus.RUNNING, status
 
 
@@ -251,7 +224,7 @@ def test_fail_pending_command_fails_old_pending_run(
     """The remedy claims and fails an old pending run with its category."""
     created = dt.datetime.now(dt.UTC) - dt.timedelta(hours=5)
     run_id = _function_scoped_runner.run(
-        _seed_pending(session_factory, created_at=created)
+        seed_pending_run(session_factory, created_at=created)
     )
     exit_code, result = _run(
         ["fail-pending", str(run_id)],
@@ -263,7 +236,7 @@ def test_fail_pending_command_fails_old_pending_run(
     assert result["status"] == "failed", result["status"]
     assert result["error_category"] == "operator.abandoned", result["error_category"]
     status, category, kinds = _function_scoped_runner.run(
-        _load_state(session_factory, run_id)
+        load_run_state(session_factory, run_id)
     )
     assert status is GenerationRunStatus.FAILED, status
     assert category == "operator.abandoned", category
@@ -277,7 +250,7 @@ def test_fail_pending_refuses_young_and_running_runs(
 ) -> None:
     """Refusals exit 1 with a message-free error object."""
     young = _function_scoped_runner.run(
-        _seed_pending(
+        seed_pending_run(
             session_factory,
             created_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1),
         )
@@ -293,7 +266,7 @@ def test_fail_pending_refuses_young_and_running_runs(
         "outcome": "error",
         "error_type": "PendingRunRefusalError",
     }, result
-    running = _function_scoped_runner.run(_seed_abandoned(session_factory))
+    running = _function_scoped_runner.run(seed_abandoned_run(session_factory))
     exit_code, result = _run(
         ["fail-pending", str(running), "--minimum-age-seconds", "0"],
         capsys,

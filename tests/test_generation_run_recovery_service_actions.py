@@ -23,6 +23,7 @@ from tests.generation_run_recovery_service_harness import (
     RUN_B,
     RUN_C,
     RecordingAlertPort,
+    RecordingHeartbeatPort,
     ScriptedLiveness,
     ServiceHarness,
     draft_event,
@@ -69,6 +70,8 @@ def _service_with_limits(
         page_ceiling=page_ceiling,
         batch_size=batch_size,
         max_reclaim=max_reclaim,
+        alert_port=RecordingAlertPort(),
+        heartbeat_port=RecordingHeartbeatPort(),
     )
 
 
@@ -163,6 +166,7 @@ async def test_missing_cost_recorder_counts_unledgered() -> None:
         metrics=NoopValueMetrics(),
         cost_recorder_factory=None,
         alert_port=RecordingAlertPort(),
+        heartbeat_port=RecordingHeartbeatPort(),
     )
     report = await service.sweep()
     assert report.unledgered_drafts == 1, report.unledgered_drafts
@@ -195,6 +199,8 @@ async def test_fail_pending_run_claims_and_fails_in_one_transaction() -> None:
         liveness=ScriptedLiveness(pages=[page()]),
         uow_factory=_cast_uow_factory(store),
         clock=lambda: NOW,
+        alert_port=RecordingAlertPort(),
+        heartbeat_port=RecordingHeartbeatPort(),
     )
     result = await service.fail_pending_run(
         RUN_A,
@@ -229,6 +235,8 @@ async def test_fail_pending_run_refuses_non_pending_and_young_runs() -> None:
         liveness=ScriptedLiveness(pages=[page()]),
         uow_factory=_cast_uow_factory(store),
         clock=lambda: NOW,
+        alert_port=RecordingAlertPort(),
+        heartbeat_port=RecordingHeartbeatPort(),
     )
     with pytest.raises(PendingRunRefusalError, match="not pending"):
         await service.fail_pending_run(RUN_A, minimum_age=dt.timedelta(0))
@@ -268,6 +276,7 @@ async def test_timeout_during_observe_reports_interrupted() -> None:
         uow_factory=_cast_uow_factory(FakeGenerationRunStore()),
         clock=lambda: NOW,
         alert_port=RecordingAlertPort(),
+        heartbeat_port=RecordingHeartbeatPort(),
         operation_timeout_seconds=0.01,
     )
     report = await service.sweep()

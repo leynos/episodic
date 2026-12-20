@@ -10,12 +10,13 @@ pending run that was never claimed.
 
 import asyncio
 import dataclasses as dc
-import datetime as dt
-import types
+import datetime as dt  # ruff: ignore[typing-only-standard-library-import] - dataclass annotations are evaluated at runtime.
 import typing as typ
 
-from episodic.canonical.domain import GenerationRun, GenerationRunStatus
-from episodic.canonical.generation_run_errors import RunNotFound
+from episodic.alerting.ports import (  # ruff: ignore[typing-only-first-party-import] - dataclass annotations are evaluated at runtime.
+    HeartbeatPort,
+    OperationalAlertPort,
+)
 from episodic.canonical.generation_run_liveness import (
     StuckRunPolicy,
     classify_run_liveness,
@@ -23,22 +24,29 @@ from episodic.canonical.generation_run_liveness import (
 from episodic.canonical.generation_run_liveness_ports import (  # ruff: ignore[typing-only-first-party-import] - dataclass annotation is evaluated at runtime.
     GenerationRunLivenessPort,
 )
-from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
 from episodic.generation.draft_cost_recording import (
     draft_cost_from_event,
     record_draft_cost,
 )
-from episodic.generation.launcher_claim import GenerationRunClaimer
-from episodic.generation.launcher_support import RunClaim
-from episodic.generation.run_recovery_alerts import (
-    LoggingRecoveryAlertAdapter,
-    RecoveryAlertPort,
+from episodic.generation.run_recovery_alert_delivery import (
+    ALERT_PHASE_TIMEOUT_SECONDS,
+    HEARTBEAT_START_TIMEOUT_SECONDS,
+)
+from episodic.generation.run_recovery_alerting import (
+    DEFAULT_ALERT_SCOPE,
+    DEFAULT_RECOVERY_SCHEDULE,
+    RecoveryAlerting,
 )
 from episodic.generation.run_recovery_events import (
     close_async_iterator,
     draft_generated_events,
 )
+from episodic.generation.run_recovery_pending import (
+    PendingRunFailer,
+    PendingRunRefusalError,
+)
 from episodic.generation.run_recovery_report import (
+    AlertingReport,
     RecoveryMode,
     RecoveryOutcome,
     RecoveryReport,
@@ -52,9 +60,9 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
+    from episodic.canonical.domain import GenerationRun
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.cost.recorder import CostRecorderPort
-    from episodic.generation.launcher_claim_context import ClaimerRuntime
 
 OBSERVATION_PAGE_SIZE = 500
 MAX_OBSERVATION_PAGES = 200
@@ -65,12 +73,6 @@ SWEEP_TIMEOUT_SECONDS = 120.0
 _METRIC_SWEEPS = "generation_run_recovery_sweeps_total"
 _METRIC_RECLAIMED = "generation_run_recovery_reclaimed_total"
 _METRIC_STUCK = "generation_run_stuck"
-_PENDING_ABANDONED_CATEGORY = "operator.abandoned"
-_PENDING_ABANDONED_MESSAGE = "Pending generation run abandoned by operator."
-
-
-class PendingRunRefusalError(ValueError):
-    """Raised when ``fail_pending_run`` declines to fail a run."""
 
 
 type _CostRecorderFactory = cabc.Callable[
@@ -84,12 +86,11 @@ class RunRecoveryService:
 
     liveness: GenerationRunLivenessPort
     uow_factory: cabc.Callable[[], CanonicalUnitOfWork]
+    alert_port: OperationalAlertPort
+    heartbeat_port: HeartbeatPort
     clock: Clock = utc_now
     metrics: ValueMetricsPort = dc.field(default_factory=NoopValueMetrics)
     cost_recorder_factory: _CostRecorderFactory | None = None
-    alert_port: RecoveryAlertPort = dc.field(
-        default_factory=LoggingRecoveryAlertAdapter
-    )
     owner: str | None = None
     policy: StuckRunPolicy = dc.field(default_factory=StuckRunPolicy)
     mode: RecoveryMode = RecoveryMode.RECLAIM
@@ -98,7 +99,12 @@ class RunRecoveryService:
     batch_size: int = DEFAULT_BATCH_SIZE
     max_reclaim: int = DEFAULT_MAX_RECLAIM
     operation_timeout_seconds: float = SWEEP_TIMEOUT_SECONDS
-    _claimer: GenerationRunClaimer = dc.field(init=False, repr=False)
+    alert_provider: str = "log"
+    alert_scope: str = DEFAULT_ALERT_SCOPE
+    heartbeat_schedule: str = DEFAULT_RECOVERY_SCHEDULE
+    heartbeat_start_timeout_seconds: float = HEARTBEAT_START_TIMEOUT_SECONDS
+    alert_phase_timeout_seconds: float = ALERT_PHASE_TIMEOUT_SECONDS
+    _pending_failer: PendingRunFailer = dc.field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         """Validate sweep limits before any query."""
@@ -114,9 +120,18 @@ class RunRecoveryService:
         if self.operation_timeout_seconds <= 0:
             msg = "operation_timeout_seconds must be positive."
             raise ValueError(msg)
-        runtime = types.SimpleNamespace(clock=self.clock)
-        self._claimer = GenerationRunClaimer(
-            runtime=typ.cast("ClaimerRuntime", runtime)
+        if (
+            self.heartbeat_start_timeout_seconds <= 0
+            or self.alert_phase_timeout_seconds <= 0
+        ):
+            msg = "alert delivery timeouts must be positive."
+            raise ValueError(msg)
+        if "" in {self.alert_provider, self.alert_scope, self.heartbeat_schedule}:
+            msg = "alert provider, scope, and schedule must not be empty."
+            raise ValueError(msg)
+        self._pending_failer = PendingRunFailer(
+            uow_factory=self.uow_factory,
+            clock=self.clock,
         )
 
     async def sweep(self) -> RecoveryReport:
@@ -128,26 +143,24 @@ class RunRecoveryService:
             Stable report of the sweep, including interrupted and incomplete
             outcomes.
 
-        Raises
-        ------
-        TimeoutError
-            If a timeout raised outside the configured operation scope
-            propagates to the caller.
+        The sweep's own operation timeout produces an ``interrupted`` report;
+        any timeout raised outside that scope propagates to the caller.
         """
         mode = self.mode
         state = SweepState(mode=mode, clock=self.clock)
-        timeout_scope = asyncio.timeout(self.operation_timeout_seconds)
-        try:
-            async with timeout_scope:
-                await self._observe(state)
-                if state.observation_complete and mode is RecoveryMode.RECLAIM:
-                    await self._reclaim(state)
-        except TimeoutError:
-            if not timeout_scope.expired():
-                raise
-            state.outcome = RecoveryOutcome.INTERRUPTED
-        except asyncio.CancelledError:
-            state.outcome = RecoveryOutcome.INTERRUPTED
+        alerting = RecoveryAlerting(
+            alert_port=self.alert_port,
+            heartbeat_port=self.heartbeat_port,
+            metrics=self.metrics,
+            provider=self.alert_provider,
+            scope=self.alert_scope,
+            schedule=self.heartbeat_schedule,
+            heartbeat_start_timeout_seconds=self.heartbeat_start_timeout_seconds,
+            alert_phase_timeout_seconds=self.alert_phase_timeout_seconds,
+        )
+        interrupted = await self._start_heartbeat(alerting, state)
+        if not interrupted:
+            await self._observe_and_reclaim(state)
         if state.outcome is None:
             if not state.observation_complete:
                 state.outcome = RecoveryOutcome.INCOMPLETE
@@ -155,8 +168,51 @@ class RunRecoveryService:
                 state.outcome = RecoveryOutcome.COMPLETED
         report = state.build_report(self.owner)
         self._record_sweep_metrics(report)
-        await self._publish_alert(report)
-        return report
+        alerting_report = await self._finish_alerting(alerting, report)
+        return dc.replace(report, alerting=alerting_report)
+
+    @staticmethod
+    async def _start_heartbeat(
+        alerting: RecoveryAlerting,
+        state: SweepState,
+    ) -> bool:
+        """Send the heartbeat start; return whether cancellation interrupted it."""
+        try:
+            await alerting.start()
+        except asyncio.CancelledError:
+            state.outcome = RecoveryOutcome.INTERRUPTED
+            return True
+        return False
+
+    async def _observe_and_reclaim(self, state: SweepState) -> None:
+        """Run observation and reclamation inside the sweep operation budget."""
+        timeout_scope = asyncio.timeout(self.operation_timeout_seconds)
+        try:
+            async with timeout_scope:
+                await self._observe(state)
+                if state.observation_complete and self.mode is RecoveryMode.RECLAIM:
+                    await self._reclaim(state)
+        except TimeoutError:
+            if not timeout_scope.expired():
+                raise
+            state.outcome = RecoveryOutcome.INTERRUPTED
+        except asyncio.CancelledError:
+            state.outcome = RecoveryOutcome.INTERRUPTED
+
+    async def _finish_alerting(
+        self,
+        alerting: RecoveryAlerting,
+        report: RecoveryReport,
+    ) -> AlertingReport:
+        """Publish findings and finish the heartbeat without hiding the report."""
+        try:
+            return await alerting.finish(report)
+        except asyncio.CancelledError:
+            return AlertingReport(
+                provider=self.alert_provider,
+                delivered=False,
+                heartbeat=False,
+            )
 
     async def fail_pending_run(
         self,
@@ -178,57 +234,12 @@ class RunRecoveryService:
         GenerationRun
             The failed run after commit.
 
-        Raises
-        ------
-        RunNotFound
-            If no run has ``run_id``.
-        PendingRunRefusalError
-            If the run is not pending, is younger than ``minimum_age``, or
-            cannot be claimed.
-        ValueError
-            If ``minimum_age`` is negative.
+        Exceptions are raised as documented by :class:`PendingRunFailer`.
         """
-        if minimum_age < dt.timedelta(0):
-            msg = "minimum_age must not be negative."
-            raise ValueError(msg)
-        async with self.uow_factory() as uow:
-            run = await uow.generation_runs.get_run(run_id)
-            if run is None:
-                raise RunNotFound(run_id)
-            if run.status is not GenerationRunStatus.PENDING:
-                msg = f"generation run {run_id} is not pending."
-                raise PendingRunRefusalError(msg)
-            now = self.clock()
-            if now - run.created_at < minimum_age:
-                msg = f"generation run {run_id} is younger than the minimum age."
-                raise PendingRunRefusalError(msg)
-            claim = RunClaim()
-            token = await self._claimer.claim_for_failure(uow, run_id, claim)
-            if token is None:
-                msg = f"generation run {run_id} could not be claimed."
-                raise PendingRunRefusalError(msg)
-            await uow.generation_runs.append_event(
-                run_id,
-                kind="run.failed",
-                payload={
-                    "error_message": _PENDING_ABANDONED_MESSAGE,
-                    "error_category": _PENDING_ABANDONED_CATEGORY,
-                },
-                occurred_at=now,
-            )
-            updated = await uow.generation_runs.update_run_status(
-                run_id,
-                update=GenerationRunStatusUpdate(
-                    status=GenerationRunStatus.FAILED,
-                    current_node=None,
-                    ended_at=now,
-                    error_message=_PENDING_ABANDONED_MESSAGE,
-                    error_category=_PENDING_ABANDONED_CATEGORY,
-                    claim_token=token.proof,
-                ),
-            )
-            await uow.commit()
-            return updated
+        return await self._pending_failer.fail(
+            run_id,
+            minimum_age=minimum_age,
+        )
 
     async def _observe(self, state: SweepState) -> None:
         """Consume the liveness snapshot up to the configured page ceiling."""
@@ -353,17 +364,6 @@ class RunRecoveryService:
                 "mode": report.mode.value,
             },
         )
-
-    async def _publish_alert(self, report: RecoveryReport) -> None:
-        """Publish the report, treating alert failures as isolated."""
-        try:
-            await self.alert_port.publish(report)
-        except Exception as error:  # ruff: ignore[blind-except] - alert failures are isolated from the sweep.
-            log_event(
-                "error",
-                "generation_run_recovery.alert_failed",
-                error_type=type(error).__name__,
-            )
 
 
 __all__ = [
