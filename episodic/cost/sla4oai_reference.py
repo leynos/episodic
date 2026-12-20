@@ -36,9 +36,8 @@ def _openapi_version(document: cabc.Mapping[str, object]) -> str:
     openapi = document.get("openapi")
     if type(openapi) is str and openapi.startswith("3."):
         return openapi
-    swagger = document.get("swagger")
-    if type(swagger) is str and swagger == "2.0":
-        return swagger
+    if document.get("swagger") == "2.0":
+        return "2.0"
     msg = (
         "unsupported OpenAPI version; expected an OpenAPI 3.x or Swagger 2.0 document."
     )
@@ -47,10 +46,11 @@ def _openapi_version(document: cabc.Mapping[str, object]) -> str:
 
 def _x_sla_reference(info: cabc.Mapping[str, object]) -> object:
     """Return the raw ``info.x-sla`` value or raise when it is absent."""
-    if "x-sla" not in info or info["x-sla"] is None:
-        msg = "OpenAPI info.x-sla is required to locate the SLA4OAI plans."
-        raise Sla4OaiReferenceError(msg)
-    return info["x-sla"]
+    value = info.get("x-sla")
+    if value is not None:
+        return value
+    msg = "OpenAPI info.x-sla is required to locate the SLA4OAI plans."
+    raise Sla4OaiReferenceError(msg)
 
 
 def sla_reference_of(openapi: cabc.Mapping[str, object]) -> str:
@@ -124,12 +124,20 @@ def _reference_from_value(value: object) -> str:
     raise Sla4OaiReferenceError(msg)
 
 
+def _split_url(uri: str, *, malformed_message: str) -> urllib.parse.SplitResult:
+    """Parse *uri* or raise a typed refusal with *malformed_message*."""
+    try:
+        return urllib.parse.urlsplit(uri)
+    except ValueError as exc:
+        raise Sla4OaiReferenceError(malformed_message) from exc
+
+
 def _validate_retrieval_uri(retrieval_uri: str) -> None:
     """Require an absolute OpenAPI retrieval URI with an authority."""
     if not isinstance(retrieval_uri, str) or not retrieval_uri:
         msg = "retrieval URI must be a non-empty string."
         raise Sla4OaiReferenceError(msg)
-    parts = urllib.parse.urlsplit(retrieval_uri)
+    parts = _split_url(retrieval_uri, malformed_message="retrieval URI is malformed.")
     if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
         msg = "retrieval URI must be an absolute HTTP(S) URI."
         raise Sla4OaiReferenceError(msg)
@@ -181,8 +189,15 @@ def resolve_sla_uri(retrieval_uri: str, reference: str) -> str:
     """
     _validate_retrieval_uri(retrieval_uri)
     _validate_reference(reference)
-    resolved = urllib.parse.urljoin(retrieval_uri, reference)
-    parts = urllib.parse.urlsplit(resolved)
+    try:
+        resolved = urllib.parse.urljoin(retrieval_uri, reference)
+    except ValueError as exc:
+        msg = "SLA reference resolved to a malformed URI."
+        raise Sla4OaiReferenceError(msg) from exc
+    parts = _split_url(
+        resolved,
+        malformed_message="SLA reference resolved to a malformed URI.",
+    )
     if not parts.scheme or not parts.netloc:
         msg = "SLA reference resolved to a URI without an authority."
         raise Sla4OaiReferenceError(msg)

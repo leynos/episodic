@@ -81,7 +81,7 @@ def _idna_host(host: str) -> str:
         try:
             return host.encode("idna").decode("ascii")
         except UnicodeError as exc:
-            msg = f"host {host!r} cannot be IDNA-encoded: {exc}"
+            msg = "host cannot be IDNA-encoded."
             raise OriginError(msg) from exc
     return host
 
@@ -122,7 +122,7 @@ def _parsed_port(parts: urllib.parse.SplitResult) -> int | None:
     try:
         return parts.port
     except ValueError as exc:
-        msg = f"URI port is invalid: {exc}"
+        msg = "URI port is invalid."
         raise OriginError(msg) from exc
 
 
