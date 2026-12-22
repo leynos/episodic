@@ -1,2 +1,7 @@
 ---
 extends: .yamllint-estate.yml
+# The SLA4OAI discovery fixture deliberately stores CRLF line endings, non-ASCII
+# text, and no trailing newline (OB-5), so line-ending rules do not apply.
+ignore: |
+  **/charts/**/templates/
+  tests/fixtures/sla4oai/metered-plans.yaml

@@ -1009,7 +1009,9 @@ require a live RabbitMQ broker.
 - Managing pricing snapshot files. Provider rate cards live as immutable YAML
   snapshots under `config/pricing-snapshots/`; each run pins the provider,
   model, operation, and billing period through `run_pricing_pins` so later rate
-  changes do not rewrite historical costs.
+  changes do not rewrite historical costs. Evaluator services can also publish
+  SLA4OAI plans that the API discovers through OpenAPI `info.x-sla` references;
+  see [Discover evaluator prices](#discover-evaluator-prices).
 - Interpreting usage sources. Ledger rows marked as provider-sourced use usage
   reported by the LLM adapter. Rows marked as estimated should be treated as
   conservative accounting data rather than provider-confirmed billing data.
@@ -1055,7 +1057,9 @@ A schema-version-1 card has these fields:
 - `schema_version`: must be `1`.
 - `service_kind`: `llm`, `tts`, or `helper_service`.
 - `provider_name`, `model`, and `operation`: the priced subject.
-- `source_kind`: `provider_rate_card` or `sla4oai_plan`.
+- `source_kind`: `provider_rate_card` in card files. A snapshot created by
+  evaluator discovery has `source_kind: sla4oai_plan`; a handwritten card file
+  using that form is refused with an error pointing at evaluator bindings.
 - `currency`: a three-letter ISO 4217 code.
 - `rates`: a mapping from metric name to a rate.
 - `retrieved_at`: a timezone-aware instant.
@@ -1186,6 +1190,214 @@ earlier release stored a plan's rates and metadata but not the plan text. Its
 offline (`--sql`) form refuses to run unless `pricing_snapshots` is empty,
 because hash recomputation needs Python. Downgrade refuses unless the table is
 empty.
+
+#### Discover evaluator prices
+
+The API can discover prices that helper-service evaluators publish through
+OpenAPI and SLA4OAI. Discovery is optional and configured by a YAML bindings
+file named by `PRICING_EVALUATOR_BINDINGS`. With no bindings file, the runtime
+is wired but makes no discovery requests. Setting the bindings file in a
+deployment without an LLM configured fails start-up, because the catalogue is
+built only for the LLM-configured runtime.
+
+A schema-version-1 bindings file lists one or more evaluators:
+
+```yaml
+schema_version: 1
+evaluators:
+  - name: pedante
+    openapi_uri: https://pedante.internal.example/openapi.json
+    allowed_origins:
+      - https://pedante.internal.example
+    plan: metered
+    subject:
+      service_kind: helper_service
+      provider_name: pedante-service
+      model: default
+      operation: evaluate
+    sla_operation:
+      path: /evaluations
+      method: post
+```
+
+Each binding has a unique `name` and unique priced `subject`. `openapi_uri` is
+the OpenAPI document to fetch; `info.x-sla` in that document names the plans
+document, either as a string or as an object with a single `$ref` string.
+`allowed_origins` is the complete allow-list of canonical origins, and it must
+include the OpenAPI document's origin. Requests use no credentials or proxy
+environment settings, follow at most three redirects within the allow-list,
+require identity encoding, and cap the OpenAPI document at 1 MiB and the plans
+document at 262,144 bytes. Plain `http` is accepted only for an allowed
+loopback origin. TLS verifies against the system bundle unless
+`PRICING_DISCOVERY_CA_BUNDLE` names a private certificate authority bundle.
+`plan`, `sla_operation.path`, and `sla_operation.method` select the exact plan
+and operation to ingest. Bindings files use the same strict YAML 1.2 rules as
+cards and fail start-up with an error naming the file when invalid.
+
+The runtime reads six pricing-discovery settings:
+
+- `PRICING_EVALUATOR_BINDINGS`: path to the optional bindings file; unset by
+  default.
+- `PRICING_DISCOVERY_REFRESH_SECONDS`: nominal interval between successful
+  refreshes; default `3600`.
+- `PRICING_DISCOVERY_TIMEOUT_SECONDS`: deadline for one binding's fetch chain;
+  default `30`, and it must be less than the refresh interval.
+- `PRICING_DISCOVERY_MAX_STALENESS_SECONDS`: age at which a stale binding logs
+  an error; default `86400`, and it must be at least the refresh interval.
+- `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY`: churn-breaker limit for revisions
+  effective in a rolling 24 hours; default `6`.
+- `PRICING_DISCOVERY_CA_BUNDLE`: optional private certificate authority bundle
+  path; unset by default.
+
+Numeric settings must be positive integers, and a contradictory timeout or
+staleness setting stops start-up with an explanatory error. The refresh
+interval may be shorter than 15 seconds; in that case the transient retry
+backoff starts at the refresh interval rather than 15 seconds.
+
+What is priced, and what is refused, is intentionally narrow because every
+accepted price must be reproducible exactly per call by the current engine:
+
+- Only the SLA4OAI research dialect (0.10.0) is read. Draft 1.0.0 documents,
+  including documents with a root `sla` or `sla4oas` key, are refused.
+- Only the `requests` metric is priced. Its single applicable quota limit must
+  have `max: 0` and a `cost.overage` price that reduces to a whole number of
+  minor units per request. An included quota (`max` other than `0`), another
+  metric, a custom limit, missing overage, an invalid amount, or a price that
+  does not reduce to whole minor units per request refuses the plan.
+- A plan's pricing must not be custom (`pricing.custom: true` or
+  `pricing.cost: "custom"`) and its fixed `pricing.cost` must be absent or
+  zero. A costed throughput limit under `rates` is refused; a costless one is
+  ignored.
+- Global and plan pricing merge field by field. If the global pricing object
+  sets a field that a plan's own pricing object omits, the plan is refused as
+  ambiguous. Paths match exactly, and a globbed path or conflicting `all`
+  method that would apply to the bound operation refuses the plan.
+- Rates for tokens, characters, or milliseconds are not accepted yet. They
+  wait for the rounding policy in roadmap item `2.5.3`, so small per-call
+  prices cannot be truncated silently.
+
+An accepted plans document is stored verbatim in a content-addressed
+`PricingSnapshot` with provenance metadata naming the configured OpenAPI URI,
+the resolved plans URI before redirects, plan, path, and method. Redirect URLs
+may contain signed tokens and are therefore never stored in the snapshot. The
+first revision has no `effective_from`, so it applies to earlier captured calls
+too; a changed plan creates a new revision dated at its fetch instant.
+Unchanged rediscovery stores nothing. An unpinned call prices from the revision
+effective at its captured instant, while a pinned run keeps the snapshot it
+pinned. A call captured before a refusal instant keeps pricing from the stored
+revision. Each pass reloads every stored revision for a binding, so a
+late-committing revision is not hidden by an older database timestamp.
+Discovery refuses to publish prices its contract cannot reproduce exactly;
+refusal errors name the binding and bounded category, and origin allow-list
+refusals also name the refused origin, but never include document URIs, paths,
+queries, references, untrusted header values, document-supplied keys or values
+(including currency, metric, schema-colliding, and parser pointer keys), or
+decoding details such as document keys, invalid port text, or malformed
+redirect locations.
+
+Each API process runs one background refresher. A successful discovery
+schedules the next attempt after the refresh interval with up to 20 percent
+jitter. A transient failure—timeout, connection error, HTTP 5xx or 429, or an
+unavailable revision ledger—keeps serving stored revisions, marks the binding
+stale, and retries from 15 seconds with exponential backoff up to the refresh
+interval; when the refresh interval is shorter than 15 seconds, the first retry
+waits the refresh interval instead. A permanent failure on a binding with no
+stored revision refuses it immediately. A binding with a valid stored revision
+is refused only after three consecutive permanent failures, retried every 60
+seconds, so a brief redeploy 404 does not cut billing off; only attempts that
+reach the binding's retry instant count toward the streak, and refused and
+warming bindings back off to 15 minutes. A refusal applies only to calls
+captured at or after the refusal instant. Each API process checks the ledger's
+count of that binding's revisions inside the same subject-locked transaction
+that records them and stops when at least the configured number of revisions
+for the subject became effective in 24 hours; it keeps serving its last
+revision and logs an error until the window clears. Because the count and
+record share the subject advisory lock, concurrent API processes recording the
+same subject serialize and cannot exceed the limit.
+
+A published price change reaches each API process only on its next successful
+refresh. That can take up to about 1.2 times the refresh interval after the
+evaluator publishes the change, plus any retry delay during an outage.
+Evaluator owners should announce price changes at least that far ahead and
+prefer publishing a new revision before withdrawing the old one. A binding
+whose last success is older than `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` logs
+an error once per stale period. That staleness clock resets when the API
+restarts, so do not rely on a single process log to detect a prolonged outage.
+
+At start-up and on each refresher pass, every rate card loaded from
+`config/pricing-snapshots/` is archived into `pricing_snapshots`, including
+cards that no run has priced. Content addressing makes archival idempotent: an
+unused card is stored once, and restarting the API adds no new row. Rate cards
+remain the only way to price LLM and TTS calls; the handwritten `sla4oai_plan`
+rate-card form is retired, and a card using it is refused with an error
+directing the operator to evaluator bindings. No production client records
+helper-service requests yet; the recorder seam is ready for the evaluator
+client that will record them.
+
+To be alerted before stale or refused prices become silent billing failures,
+watch the metrics and logs that discovery emits:
+
+- `pricing_discovery_pass_total{outcome}` as a heartbeat, alerting when it is
+  missing or its `crashed` count rises.
+- `pricing_discovery_refresh_total{binding,outcome,category}` for success,
+  transient, permanent, and churn outcomes per binding.
+- `pricing_discovery_last_success_age_seconds{binding}` for the age of the
+  last successful discovery; remember it resets on restart.
+- `pricing_discovery_revisions_created_total{binding}`,
+  `pricing_revision_reverted_total{binding}`, and
+  `pricing_revision_duplicates_total{binding}` for churn, reverted content, and
+  tolerated duplicate rows (which should normally stay at zero).
+- `pricing_snapshot_archive_failures_total` for rate cards that could not be
+  archived.
+- Error logs for `stale` beyond the configured staleness limit, `refused`
+  transitions, `churn breaker` blocks, and crashed passes, in addition to the
+  warning emitted when a binding becomes stale. Transition logs for fresh,
+  stale, and refused outcomes include the elapsed seconds and bounded category
+  for that binding attempt; stale logs also include the consecutive transient
+  retry attempt count.
+
+Discovery also emits operation traces and latency observations through the
+configured observability ports. Each serialized pass opens a
+`pricing_discovery.refresh_pass` span; each binding attempt opens a
+`pricing_discovery.discover` span; and each outbound OpenAPI or plans request
+opens a `pricing_discovery.fetch` span. Span attributes and latency labels use
+only the fixed operation name, the configured binding name where applicable,
+and the bounded `outcome` or `failure_category`. They never include URIs,
+headers, credentials, or document bodies. The matching latency observations are
+`pricing_discovery.refresh_pass.latency_ms`,
+`pricing_discovery.discover.latency_ms`, and
+`pricing_discovery.fetch.latency_ms`, each labelled with `outcome` and, where
+applicable, `binding` and `failure_category`.
+
+The revision ledger also emits `pricing_revision.revisions`,
+`pricing_revision.subject_lock`, `pricing_revision.latest`,
+`pricing_revision.count_recent`, and `pricing_revision.record` spans, with
+matching `.latency_ms` latency observations labelled by `outcome` and optional
+`failure_category`. They carry no subject or document content. When rate-card
+archival is deferred because the ledger is unavailable, the pass stops before
+trying later snapshots, logs the number of deferred snapshots, and retries them
+on the next pass.
+
+Most deployments mount a bindings file as read-only configuration. The Helm
+chart runs the container with `readOnlyRootFilesystem: true`, so declare a
+volume and mount it at the path named by `PRICING_EVALUATOR_BINDINGS`. The
+chart's `volumes` and `volumeMounts` values are passed through verbatim, and
+the chart's `config` mapping renders environment variables into the ConfigMap.
+For example, attach a ConfigMap holding `bindings.yaml` read-only:
+
+```yaml
+config:
+  PRICING_EVALUATOR_BINDINGS: /etc/episodic/pricing-bindings.yaml
+volumes:
+  - name: pricing-bindings
+    configMap:
+      name: episodic-pricing-bindings
+volumeMounts:
+  - name: pricing-bindings
+    mountPath: /etc/episodic/pricing-bindings.yaml
+    subPath: bindings.yaml
+    readOnly: true
+```
 
 ### Advanced Topics
 

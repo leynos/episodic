@@ -241,3 +241,46 @@ def test_load_runtime_config_rejects_invalid_timeout(
         {"OPENAI_TIMEOUT_SECONDS": value},
         "OPENAI_TIMEOUT_SECONDS must be a positive number",
     )
+
+
+def test_load_runtime_config_loads_pricing_discovery_settings(
+    tmp_path: "Path",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+) -> None:
+    """Pricing-discovery settings arrive validated on the runtime config."""
+    config = _load_runtime_config({
+        **_base_environment(tmp_path),
+        "PRICING_DISCOVERY_REFRESH_SECONDS": "600",
+        "PRICING_DISCOVERY_TIMEOUT_SECONDS": "20",
+        "PRICING_DISCOVERY_MAX_STALENESS_SECONDS": "1200",
+        "PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY": "3",
+    })
+
+    settings = config.pricing_discovery
+    assert settings.bindings_file is None, "bindings must remain unset"
+    assert settings.refresh_interval_seconds == 600, "refresh must be loaded"
+    assert settings.timeout_seconds == 20, "timeout must be loaded"
+    assert settings.max_staleness_seconds == 1200, "staleness must be loaded"
+    assert settings.max_revisions_per_day == 3, "revision cap must be loaded"
+    assert settings.ca_bundle is None, "CA bundle must remain unset"
+
+
+def test_load_runtime_config_rejects_pricing_bindings_without_llm(
+    tmp_path: "Path",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+) -> None:
+    """Binding configurations require an OpenAI-compatible LLM."""
+    _assert_runtime_config_rejected(
+        tmp_path,
+        {"PRICING_EVALUATOR_BINDINGS": str(tmp_path / "bindings.yaml")},
+        "PRICING_EVALUATOR_BINDINGS cannot take effect without an LLM",
+    )
+
+
+def test_load_runtime_config_rejects_invalid_pricing_refresh(
+    tmp_path: "Path",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+) -> None:
+    """Invalid pricing-discovery intervals fail runtime configuration."""
+    _assert_runtime_config_rejected(
+        tmp_path,
+        {"PRICING_DISCOVERY_REFRESH_SECONDS": "0"},
+        "PRICING_DISCOVERY_REFRESH_SECONDS must be a positive integer",
+    )

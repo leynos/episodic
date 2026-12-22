@@ -1,0 +1,110 @@
+# Corrected from the SLA4OAI 0.10 research specification's
+# samples/petstore/petstore-plans.yml:
+# 1. context.sla: 1.0 became context.version: "0.10" (the research field whose
+#    value this project normalizes to a dialect version string).
+# 2. String period shorthands (minutely, hourly, secondly) became the research
+#    specification's {amount, unit} objects.
+# 3. Markdown list escapes in the published sample were removed.
+# The global pricing fields and plan pro's partial pricing object are kept as
+# published so D5 refuses that plan as ambiguous.
+context:
+  id: petstore-sample
+  version: "0.10"
+  type: plans
+  api: ./petstore-service.yml
+  provider: ISAGroup
+infrastructure:
+  supervisor: http://supervisor.sla4oai.governify.io/v1/
+  monitor: http://monitor.sla4oai.governify.io/v1/
+metrics:
+  animalTypes:
+    type: integer
+    format: int64
+    description: Number of different animal types.
+    resolution: check
+  resourceInstances:
+    type: integer
+    format: int64
+    description: Number of pet resources
+    resolution: consumption
+  requests:
+    $ref: ./metrics.yml#requests
+  responseTimeMs:
+    $ref: ./metrics.yml#responseTimeMs
+pricing:
+  cost: 0
+  currency: EUR
+  billing: monthly
+availability: R/00:00:00Z/15:00:00Z
+configuration:
+  filteringType: none
+  xmlFormat: 'false'
+quotas:
+  /pets:
+    get:
+      requests:
+        - max: 10
+          period: {amount: 1, unit: minute}
+          scope: account
+        - max: 40
+          period: {amount: 1, unit: hour}
+          scope: tenant
+    post:
+      requests:
+        - max: 3
+          period: {amount: 1, unit: minute}
+      resourceInstances:
+        - max: 5
+      animalTypes:
+        - max: 2
+rates:
+  /pets/{id}:
+    get:
+      requests:
+        - max: 1
+          period: {amount: 1, unit: second}
+guarantees:
+  global:
+    global:
+      - objective: responseTimeMs <= 800
+        period: daily
+        window: dynamic
+plans:
+  free:
+    rates:
+      /pets/{id}:
+        get:
+          requests:
+            - max: 1
+              period: {amount: 1, unit: second}
+  pro:
+    availability: R/00:00:00Z/23:59:59Z
+    pricing:
+      cost: 50
+    configuration:
+      filteringType: multipleTags
+      xmlFormat: 'true'
+    quotas:
+      /pets:
+        get:
+          requests:
+            - max: 20
+              period: {amount: 1, unit: minute}
+              scope: account
+            - max: 100
+              period: {amount: 1, unit: hour}
+              scope: tenant
+        post:
+          requests:
+            - max: 100
+              period: {amount: 1, unit: minute}
+          resourceInstances:
+            - max: 500
+          animalTypes:
+            - max: 5
+    guarantees:
+      global:
+        global:
+          - objective: responseTimeMs <= 250
+            period: daily
+            window: dynamic

@@ -12,44 +12,147 @@ if typ.TYPE_CHECKING:
     from pathlib import Path
 
     import httpx
+    from falcon import asgi
     from httpx._transports.asgi import _ASGIApp
 
 
-@pytest.mark.asyncio
-async def test_create_app_runs_shutdown_hooks_during_asgi_shutdown() -> None:
-    """Run lifecycle cleanup hooks sequentially in their supplied order."""
+class _ShutdownTimeline:
+    """Record runtime shutdown steps in execution order."""
+
+    def __init__(self) -> None:
+        """Start with no recorded shutdown events."""
+        self.events: list[str] = []
+
+    async def shutdown_database(self) -> None:
+        """Record the database disposal during shutdown."""
+        await asyncio.sleep(0)
+        self.events.append("database.dispose")
+
+    async def check_database(self) -> bool:
+        """Report the database as ready after one event-loop tick."""
+        await asyncio.sleep(0)
+        return True
+
+    async def shutdown_launcher(self) -> None:
+        """Record the generation launcher shutdown."""
+        await asyncio.sleep(0)
+        self.events.append("launcher.shutdown")
+
+    async def shutdown_pricing(self) -> None:
+        """Record the pricing refresher shutdown before generation stops."""
+        await asyncio.sleep(0)
+        self.events.append("pricing_refresher.shutdown")
+
+    async def close_llm(self) -> None:
+        """Record the LLM port close during shutdown."""
+        await asyncio.sleep(0)
+        self.events.append("llm_port.aclose")
+
+    def unit_of_work_factory(self) -> object:
+        """Return a placeholder unit-of-work object."""
+        return object()
+
+
+def _app_with_shutdown_timeline(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    timeline: _ShutdownTimeline,
+) -> asgi.App:
+    """Create the app with runtime hooks wired to the recorded timeline."""
+    from unittest import mock
+
+    from episodic.api import runtime as runtime_module
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://example.test/episodic")
+    monkeypatch.setenv("SOURCE_INTAKE_OBJECT_STORE_ROOT", str(tmp_path))
+    monkeypatch.setenv("API_AUTHORIZATION_BEARER_TOKEN", "test-token")
+    monkeypatch.setenv("API_AUTHORIZATION_PRINCIPAL_ID", "test-principal")
+    probe = runtime_module.ReadinessProbe(
+        name="database",
+        check=timeline.check_database,
+    )
+    launcher = mock.Mock()
+    launcher.shutdown.side_effect = timeline.shutdown_launcher
+    llm_port = mock.Mock()
+    llm_port.aclose.side_effect = timeline.close_llm
+    pricing_runtime = mock.Mock()
+    pricing_runtime.catalogue = mock.Mock()
+    pricing_runtime.startup_hooks = ()
+    pricing_runtime.shutdown_hooks = (timeline.shutdown_pricing,)
+    with (
+        mock.patch.object(
+            runtime_module,
+            "_build_database_probe",
+            return_value=(
+                probe,
+                timeline.unit_of_work_factory,
+                object,
+                timeline.shutdown_database,
+            ),
+        ),
+        mock.patch.object(runtime_module, "_build_llm_port", return_value=llm_port),
+        mock.patch.object(
+            runtime_module,
+            "_build_pricing_runtime",
+            return_value=pricing_runtime,
+        ),
+        mock.patch.object(
+            runtime_module,
+            "_build_generation_launcher",
+            return_value=launcher,
+        ),
+    ):
+        return runtime_module.create_app_from_env()
+
+
+async def _run_lifespan_with_ordered_hooks(
+    hook_field: typ.Literal["startup_hooks", "shutdown_hooks"],
+) -> tuple[list[str], list[scaffold_support.LifespanEvent]]:
+    """Run one startup or shutdown hook pair and return calls and events."""
     from episodic.api import ApiDependencies, create_app
 
-    hook_calls: list[str] = []
-    first_hook_completed = False
+    calls: list[str] = []
+    first_completed = False
 
-    async def first_shutdown_hook() -> None:
-        """Record the first shutdown hook and mark it as completed."""
-        nonlocal first_hook_completed
+    async def first_hook() -> None:
+        """Record the first hook and mark it completed."""
+        nonlocal first_completed
         await asyncio.sleep(0)
-        hook_calls.append("first")
-        first_hook_completed = True
+        calls.append("first")
+        first_completed = True
 
-    async def second_shutdown_hook() -> None:
-        """Record the second shutdown hook after checking the first finished."""
+    async def second_hook() -> None:
+        """Record the second hook after checking the first finished."""
         await asyncio.sleep(0)
-        assert first_hook_completed, "shutdown hooks must not run concurrently"
-        hook_calls.append("second")
+        assert first_completed, "hooks must not run concurrently"
+        calls.append("second")
 
-    app = create_app(
-        ApiDependencies(
+    if hook_field == "startup_hooks":
+        dependencies = ApiDependencies(
             offers=RunOfferRegistry(),
             uow_factory=scaffold_support.unexpected_uow_factory,
-            shutdown_hooks=(first_shutdown_hook, second_shutdown_hook),
+            startup_hooks=(first_hook, second_hook),
         )
-    )
+    else:
+        dependencies = ApiDependencies(
+            offers=RunOfferRegistry(),
+            uow_factory=scaffold_support.unexpected_uow_factory,
+            shutdown_hooks=(first_hook, second_hook),
+        )
     sent_events = await scaffold_support.run_asgi_lifespan(
-        typ.cast("_ASGIApp", app),
+        typ.cast("_ASGIApp", create_app(dependencies)),
         (
             {"type": "lifespan.startup"},
             {"type": "lifespan.shutdown"},
         ),
     )
+    return calls, sent_events
+
+
+@pytest.mark.asyncio
+async def test_create_app_runs_shutdown_hooks_during_asgi_shutdown() -> None:
+    """Run lifecycle cleanup hooks sequentially in their supplied order."""
+    hook_calls, sent_events = await _run_lifespan_with_ordered_hooks("shutdown_hooks")
 
     assert hook_calls == ["first", "second"], (
         "shutdown hooks must run in supplied order"
@@ -99,71 +202,8 @@ async def test_runtime_lifespan_shuts_down_generation_before_database(
     tmp_path: Path,
 ) -> None:
     """Ensure runtime teardown cancels generation before disposing its database."""
-    from unittest import mock
-
-    from episodic.api import runtime as runtime_module
-
-    monkeypatch.setenv("DATABASE_URL", "postgresql://example.test/episodic")
-    monkeypatch.setenv("SOURCE_INTAKE_OBJECT_STORE_ROOT", str(tmp_path))
-    monkeypatch.setenv("API_AUTHORIZATION_BEARER_TOKEN", "test-token")
-    monkeypatch.setenv("API_AUTHORIZATION_PRINCIPAL_ID", "test-principal")
-    events: list[str] = []
-
-    async def shutdown_database() -> None:
-        """Record the database disposal during shutdown."""
-        await asyncio.sleep(0)
-        events.append("database.dispose")
-
-    async def check_database() -> bool:
-        """Yield to the event loop, then report a healthy result.
-
-        Returns
-        -------
-        bool
-            Always ``True``.
-        """
-        await asyncio.sleep(0)
-        return True
-
-    async def shutdown_launcher() -> None:
-        """Record the generation launcher shutdown."""
-        await asyncio.sleep(0)
-        events.append("launcher.shutdown")
-
-    async def close_llm() -> None:
-        """Record the LLM port close during shutdown."""
-        await asyncio.sleep(0)
-        events.append("llm_port.aclose")
-
-    def unit_of_work_factory() -> object:
-        """Build a placeholder unit-of-work object.
-
-        Returns
-        -------
-        object
-            A new bare ``object`` instance.
-        """
-        return object()
-
-    probe = runtime_module.ReadinessProbe(name="database", check=check_database)
-    launcher = mock.Mock()
-    launcher.shutdown.side_effect = shutdown_launcher
-    llm_port = mock.Mock()
-    llm_port.aclose.side_effect = close_llm
-    with (
-        mock.patch.object(
-            runtime_module,
-            "_build_database_probe",
-            return_value=(probe, unit_of_work_factory, shutdown_database),
-        ),
-        mock.patch.object(runtime_module, "_build_llm_port", return_value=llm_port),
-        mock.patch.object(
-            runtime_module,
-            "_build_generation_launcher",
-            return_value=launcher,
-        ),
-    ):
-        app = runtime_module.create_app_from_env()
+    timeline = _ShutdownTimeline()
+    app = _app_with_shutdown_timeline(monkeypatch, tmp_path, timeline)
 
     sent_events = await scaffold_support.run_asgi_lifespan(
         typ.cast("_ASGIApp", app),
@@ -173,15 +213,54 @@ async def test_runtime_lifespan_shuts_down_generation_before_database(
         ),
     )
 
-    assert events == [
+    assert timeline.events == [
+        "pricing_refresher.shutdown",
         "launcher.shutdown",
         "llm_port.aclose",
         "database.dispose",
-    ], f"unexpected runtime shutdown order: {events!r}"
+    ], f"unexpected runtime shutdown order: {timeline.events!r}"
     assert sent_events == [
         {"type": "lifespan.startup.complete"},
         {"type": "lifespan.shutdown.complete"},
     ], f"unexpected lifespan events: {sent_events!r}"
+
+
+@pytest.mark.asyncio
+async def test_create_app_runs_startup_hooks_in_order() -> None:
+    """Run startup hooks sequentially during ASGI startup."""
+    calls, sent_events = await _run_lifespan_with_ordered_hooks("startup_hooks")
+
+    assert calls == ["first", "second"], calls
+    assert sent_events == [
+        {"type": "lifespan.startup.complete"},
+        {"type": "lifespan.shutdown.complete"},
+    ], "run_asgi_lifespan must send both completion events"
+
+
+@pytest.mark.asyncio
+async def test_startup_hook_failure_fails_lifespan_startup() -> None:
+    """A failing startup hook aborts the ASGI lifespan startup."""
+    from episodic.api import ApiDependencies, create_app
+
+    async def failing_startup() -> None:
+        """Raise a startup failure."""
+        await asyncio.sleep(0)
+        msg = "startup hook failed"
+        raise RuntimeError(msg)
+
+    app = create_app(
+        ApiDependencies(
+            offers=RunOfferRegistry(),
+            uow_factory=scaffold_support.unexpected_uow_factory,
+            startup_hooks=(failing_startup,),
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="startup hook failed"):
+        await scaffold_support.run_asgi_lifespan(
+            typ.cast("_ASGIApp", app),
+            ({"type": "lifespan.startup"},),
+        )
 
 
 @pytest.mark.asyncio

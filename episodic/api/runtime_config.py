@@ -16,6 +16,9 @@ import typing as typ
 from episodic.generation import GenerationSourceLimits
 from episodic.logging import get_logger, log_info, log_warning
 
+from .pricing_settings import PricingDiscoverySettings, _load_pricing_settings
+from .runtime_config_values import RuntimeConfigurationError, _optional_positive_int
+
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
@@ -73,6 +76,9 @@ class RuntimeConfig:
     llm_timeout_seconds : float
         Positive HTTP timeout, in seconds, applied to provider requests,
         read from ``OPENAI_TIMEOUT_SECONDS``. Defaults to 30.0.
+    pricing_discovery : PricingDiscoverySettings
+        Validated settings for pricing-source discovery, read from the injected
+        environment mapping.
 
     Examples
     --------
@@ -94,16 +100,9 @@ class RuntimeConfig:
     llm_service_tier: str | None = None
     llm_token_limit_param: str = "max_tokens"  # ruff: ignore[hardcoded-password-string] - parameter name, not a secret.
     llm_timeout_seconds: float = _DEFAULT_LLM_TIMEOUT_SECONDS
-
-
-class RuntimeConfigurationError(RuntimeError):
-    """Raised when HTTP-runtime configuration cannot be validated.
-
-    Examples
-    --------
-    Missing required settings cause ``_load_runtime_config`` to raise this
-    error before application construction.
-    """
+    pricing_discovery: PricingDiscoverySettings = dc.field(
+        default_factory=PricingDiscoverySettings
+    )
 
 
 def _required_setting(
@@ -215,26 +214,6 @@ def _authorization_settings(environment: cabc.Mapping[str, str]) -> tuple[str, s
     )
 
 
-def _optional_positive_int(
-    environment: cabc.Mapping[str, str],
-    name: str,
-    default: int,
-) -> int:
-    """Return an optional positive integer setting or its configured default."""
-    raw = environment.get(name)
-    if raw is None:
-        return default
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        msg = f"{name} must be a positive integer."
-        raise RuntimeConfigurationError(msg) from exc
-    if value < 1:
-        msg = f"{name} must be a positive integer."
-        raise RuntimeConfigurationError(msg)
-    return value
-
-
 def _llm_settings(
     environment: cabc.Mapping[str, str],
 ) -> tuple[str | None, str | None]:
@@ -300,6 +279,14 @@ def _load_runtime_config(
     llm_settings = _llm_settings(environment)
     llm_request_options = _llm_request_options(environment)
     pricing_snapshot_directory = _pricing_snapshot_directory(environment)
+    pricing_discovery = _load_pricing_settings(environment)
+    if pricing_discovery.bindings_file is not None and llm_settings[0] is None:
+        msg = (
+            "PRICING_EVALUATOR_BINDINGS cannot take effect without an LLM; "
+            "configure OPENAI_BASE_URL and OPENAI_API_KEY or leave "
+            "PRICING_EVALUATOR_BINDINGS unset."
+        )
+        raise RuntimeConfigurationError(msg)
     authorization = _authorization_settings(environment)
     output_limits = _generation_output_limits(environment)
     config = RuntimeConfig(
@@ -322,6 +309,7 @@ def _load_runtime_config(
         generation_source_limits=_generation_source_limits(environment),
         generation_max_output_tokens=output_limits[0],
         generation_max_response_bytes=output_limits[1],
+        pricing_discovery=pricing_discovery,
     )
     log_info(
         logger,

@@ -76,6 +76,9 @@ async def run_asgi_lifespan(
             f"ASGI message type must be a string, got {type(message_type).__name__}."
         )
         sent_events.append(LifespanEvent(type=message_type))
+        if message_type in {"lifespan.startup.failed", "lifespan.shutdown.failed"}:
+            detail = str(message.get("message", message_type))
+            raise RuntimeError(detail)
         await asyncio.sleep(0)
 
     try:

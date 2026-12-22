@@ -7,10 +7,10 @@ clean usage error instead of two different failure paths, and it keeps the
 client module focused on the request and its error translation.
 """
 
-import ipaddress
 import urllib.parse
 
 from episodic.cli.errors import InvalidConfigError
+from episodic.cost.uri_policy import is_loopback_host, split_uri_text
 
 
 def validated_base_url(base_url: str, *, token: str | None) -> str:
@@ -48,14 +48,14 @@ def validated_base_url(base_url: str, *, token: str | None) -> str:
 
 def _parse_base_url(base_url: str) -> urllib.parse.SplitResult:
     """Split ``base_url``, reporting a malformed URL as a configuration error."""
-    try:
-        return urllib.parse.urlsplit(base_url)
-    except ValueError as error:
-        # ``urlsplit`` quotes the offending netloc in its message, and the
-        # netloc may still hold the userinfo this module exists to reject.
-        # The diagnostic is therefore fixed: the URL itself never appears.
-        invalid = "Invalid Episodic API URL: malformed URL"
-        raise InvalidConfigError(invalid) from error
+    # ``urlsplit`` quotes the offending netloc in its message, and the
+    # netloc may still hold the userinfo this module exists to reject.
+    # The diagnostic is therefore fixed: the URL itself never appears.
+    return split_uri_text(
+        base_url,
+        malformed_message="Invalid Episodic API URL: malformed URL",
+        error=InvalidConfigError,
+    )
 
 
 def _shown_url(parsed: urllib.parse.SplitResult) -> str:
@@ -128,14 +128,4 @@ def _sends_credential_in_clear(
     """Return whether ``token`` would travel over unencrypted off-host HTTP."""
     if token is None or scheme != "http":
         return False
-    return not _is_loopback(host)
-
-
-def _is_loopback(host: str) -> bool:
-    """Return whether ``host`` names this machine."""
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    return not is_loopback_host(host)

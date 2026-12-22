@@ -244,7 +244,8 @@ async def test_create_app_from_env_shares_production_observability(
         "the unit of work must receive the composition root's tracer"
     )
 
-    await dependencies.shutdown_hooks[0]()
+    for shutdown_hook in dependencies.shutdown_hooks:
+        await shutdown_hook()
 
 
 @pytest.mark.asyncio
@@ -267,7 +268,8 @@ async def test_runtime_disables_info_telemetry_above_info_level(
     assert isinstance(dependencies.tracer, NoopTracer), (
         "INFO structured spans must be disabled above INFO"
     )
-    await dependencies.shutdown_hooks[0]()
+    for shutdown_hook in dependencies.shutdown_hooks:
+        await shutdown_hook()
 
 
 @pytest.mark.asyncio

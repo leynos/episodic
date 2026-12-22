@@ -73,7 +73,7 @@ def _compose_runtime_dependencies(
         mock.patch.object(
             runtime_module,
             "_build_database_probe",
-            return_value=(probe, object, shutdown_database),
+            return_value=(probe, object, object, shutdown_database),
         ),
         mock.patch.object(
             runtime_module,
@@ -208,7 +208,8 @@ async def test_runtime_composed_adapter_sends_configured_provider_request(
             )
         )
     finally:
-        await dependencies.shutdown_hooks[0]()
+        for shutdown_hook in dependencies.shutdown_hooks:
+            await shutdown_hook()
 
     assert len(captured_requests) == 1, (
         f"expected one provider request, got {len(captured_requests)}"

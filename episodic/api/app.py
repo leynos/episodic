@@ -34,7 +34,7 @@ from .generation_metrics import _GenerationRouteMetricsMiddleware
 from .routes import _register_api_routes
 
 if typ.TYPE_CHECKING:
-    from .dependencies import ApiDependencies, ShutdownHook
+    from .dependencies import ApiDependencies, ShutdownHook, StartupHook
 
 
 logger = get_logger(__name__)
@@ -64,6 +64,28 @@ class _ShutdownHooksMiddleware:
                     first_failure = exc
         if first_failure is not None:
             raise first_failure
+
+
+class _StartupHooksMiddleware:
+    """Run injected async startup hooks during the ASGI startup phase."""
+
+    def __init__(self, startup_hooks: tuple[StartupHook, ...]) -> None:
+        """Store the startup hooks to run in order."""
+        self._startup_hooks = startup_hooks
+
+    async def process_startup(
+        self,
+        scope: dict[str, typ.Any],
+        event: dict[str, typ.Any],
+    ) -> None:
+        """Run every startup hook in order, letting a failure abort startup."""
+        del scope, event
+        for startup_hook in self._startup_hooks:
+            try:
+                await startup_hook()
+            except Exception:
+                log_error(logger, "ASGI startup hook failed.", exc_info=True)
+                raise
 
 
 def create_app(
@@ -102,6 +124,12 @@ def create_app(
             dependencies.monotonic_clock,
         )
     )
+    if dependencies.startup_hooks:
+        # Falcon supports lifespan middleware at runtime, but its exported
+        # middleware type union does not model process_startup-only hooks.
+        app.add_middleware(
+            typ.cast("typ.Any", _StartupHooksMiddleware(dependencies.startup_hooks))
+        )
     if dependencies.shutdown_hooks:
         # Falcon supports lifespan middleware at runtime, but its exported
         # middleware type union does not model process_shutdown-only hooks.
