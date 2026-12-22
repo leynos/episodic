@@ -73,7 +73,7 @@ def _make_handler(status: int, payload: object, api: _StubApi) -> type:
 def _stub_api(
     status: int = 200,
     payload: object = PAGE,
-) -> cabc.Iterator[_StubApi]:
+) -> cabc.Generator[_StubApi]:
     """Serve one canned response and yield the API's base URL."""
     api = _StubApi(base_url="")
     server = http.server.ThreadingHTTPServer(

@@ -193,7 +193,7 @@ class CheckpointSubmissionService:
             If the checkpoint is already resolved.
         RunAlreadyTerminal
             If the parent run has already ended.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Raised by the pre-write validation helper.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Raised by the pre-write validation helper.
         responded_at = self._clock()
         async with self._uow_factory() as uow:
             await self._require_submittable(uow, submission)

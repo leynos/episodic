@@ -173,7 +173,7 @@ class SqlAlchemyPricingSnapshotStore:
             If the insert conflicts without a matching stored content hash.
         sqlalchemy.exc.IntegrityError
             If any constraint other than content-hash uniqueness fails.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Documents exceptions propagated by the insert helper.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Documents exceptions propagated by the insert helper.
         statement = _snapshot_insert_statement(
             snapshot,
             PricingSnapshotId(str(self._uuid_factory())),
@@ -233,7 +233,7 @@ class SqlAlchemyPricingSnapshotStore:
             If no row is stored for ``pricing_snapshot_id``.
         PricingSnapshotIntegrityError
             If the stored row no longer hashes to its recorded content hash.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Documents exceptions propagated by the read helper.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Documents exceptions propagated by the read helper.
         return await self._load_snapshot(pricing_snapshot_id)
 
     async def _load_snapshot(

@@ -219,7 +219,7 @@ def reviewer_attempts_second_response(
                 response=build_response("edit", offset_minutes=2),
             )
         )
-    except Exception as exc:  # ruff: ignore[blind-except] - BDD step captures the outcome.
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - BDD step captures the outcome.
         ctx.error = exc
 
 

@@ -82,7 +82,7 @@ async def _reset_public_schema(engine: AsyncEngine) -> None:
 async def _pglite_sqlalchemy_manager(
     work_dir: Path,
     node_modules: Path,
-) -> cabc.AsyncIterator[SQLAlchemyAsyncPGliteManager]:
+) -> cabc.AsyncGenerator[SQLAlchemyAsyncPGliteManager]:
     """Start a helper-backed py-pglite manager for SQLAlchemy tests."""
     if not PGLITE_AVAILABLE:  # pragma: no cover - defensive guard
         msg = "py-pglite is not available for test fixtures."
@@ -127,7 +127,7 @@ async def _pglite_sqlalchemy_manager(
 
 
 @contextlib.contextmanager
-def temporary_drift_table() -> cabc.Iterator[sa.Table]:
+def temporary_drift_table() -> cabc.Generator[sa.Table]:
     """Add a temporary table to Base.metadata and remove it on exit.
 
     This helper is shared between the unit tests and BDD steps that

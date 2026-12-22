@@ -122,7 +122,7 @@ async def run_idempotent(
     falcon.HTTPBadRequest
         If the idempotency key is missing, or ``precondition`` rejects the
         request.
-    """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # validation_error builds the Falcon error.
+    """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # validation_error builds the Falcon error.
     key = context.req.get_header("Idempotency-Key")
     if key is None or not key.strip():
         raise validation_error(

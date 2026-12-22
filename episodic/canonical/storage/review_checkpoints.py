@@ -209,7 +209,7 @@ class SqlAlchemyReviewCheckpointStore:
             If ``run_id`` does not identify a stored generation run.
         ValueError
             If ``limit`` or ``offset`` is negative.
-        """  # ruff: ignore[docstring-extraneous-exception]  # The bounds helper raises it.
+        """  # ruff: ignore[extraneous-docstring-exception]  # The bounds helper raises it.
         limit, offset = validate_page_bounds(limit, offset)
         statement = (
             sa

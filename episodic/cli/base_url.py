@@ -35,7 +35,7 @@ def validated_base_url(base_url: str, *, token: str | None) -> str:
         carries embedded credentials, contains a ``?`` or ``#`` marker even
         with nothing after it, or would send ``token`` over plain HTTP to a
         non-loopback host.
-    """  # ruff: ignore[docstring-extraneous-exception]  # The guard helpers raise it.
+    """  # ruff: ignore[extraneous-docstring-exception]  # The guard helpers raise it.
     parsed = _parse_base_url(base_url)
     host = parsed.hostname
     _reject_embedded_credentials(parsed, host)

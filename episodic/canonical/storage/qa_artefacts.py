@@ -126,7 +126,7 @@ class SqlAlchemyQaArtefactStore:
             episode or idempotency key; the caller's transaction is intact.
         sqlalchemy.exc.SQLAlchemyError
             The database rejected the statement for another reason.
-        """  # ruff: ignore[docstring-extraneous-exception]  # The flush's integrity error is re-raised, not constructed here.
+        """  # ruff: ignore[extraneous-docstring-exception]  # The flush's integrity error is re-raised, not constructed here.
         summary = evaluation.summary_record
         operation = self._observe("record", {"evaluator": summary.evaluator.value})
         with operation:

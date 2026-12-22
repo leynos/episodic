@@ -53,7 +53,7 @@ class AuthorizationPort(typ.Protocol):
 class PermitAll:
     """Default authorization adapter that permits every request."""
 
-    async def decide(  # ruff: ignore[no-self-use] - must match AuthorizationPort instance method.
+    async def decide(  # ruff: ignore[unused-self] - must match AuthorizationPort instance method.
         self,
         context: AuthorizationContext,
     ) -> AuthorizationResult:
@@ -126,7 +126,7 @@ class AuthorizationMiddleware:
         )
         try:
             result = _authorization_result(await self._authorization.decide(context))
-        except Exception as error:  # ruff: ignore[blind-except]  # Adapter errors may contain credentials.
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # Adapter errors may contain credentials.
             self._record_authorization_outcome(error, context)
             _set_authorization_response(
                 resp,

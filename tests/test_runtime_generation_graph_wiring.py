@@ -93,7 +93,7 @@ def _config(tmp_path: pathlib.Path) -> object:
         llm_api_key="test-key",
         draft_model="draft-model",
         pricing_snapshot_directory=pathlib.Path("config/pricing-snapshots"),
-        authorization_bearer_token="test-token",  # ruff: ignore[hardcoded-password-func-arg] - local-only test token.
+        authorization_bearer_token="test-token",  # ruff: ignore[hardcoded-password-argument] - local-only test token.
         authorization_principal_id="runtime-test-principal",
         generation_source_limits=GenerationSourceLimits(),
     )

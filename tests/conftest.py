@@ -119,7 +119,7 @@ class BlockingMapExecutor(cf.Executor):
     def shutdown(
         self,
         # Suppression matches concurrent.futures.Executor.shutdown.
-        wait: bool = True,  # ruff: ignore[boolean-type-hint-positional-argument, boolean-default-value-positional-argument]
+        wait: bool = True,  # ruff: ignore[boolean-annotated-positional-parameter, boolean-positional-parameter-default]
         *,
         cancel_futures: bool = False,
     ) -> None:

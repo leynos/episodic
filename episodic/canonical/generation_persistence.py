@@ -92,7 +92,7 @@ async def materialise_episode_from_ingestion(
     Propagates :class:`IngestionJobNotFoundError` if no ingestion job exists,
     and :class:`IngestionJobNotReadyError` if the job is not ready for
     generation.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Typed projection failures propagate through helpers.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Typed projection failures propagate through helpers.
     sources = await _list_all_sources(
         uow,
         request.ingestion_job_id,

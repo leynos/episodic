@@ -52,7 +52,7 @@ def present_field[PresentT](
     ------
     falcon.HTTPBadRequest
         If the key is present and its value does not match the rule's type.
-    """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # validation_error returns this concrete Falcon exception.
+    """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # validation_error returns this concrete Falcon exception.
     if field_name not in payload:
         return None
     value = payload[field_name]

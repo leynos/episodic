@@ -273,7 +273,7 @@ class EpisodeQaEvaluationsResource:
         falcon.HTTPUnprocessableEntity
             If a stored row records a payload shape newer than this release
             reads.
-        """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # The errors come from parse_uuid(), parse_pagination(), parse_enum_param(), _evaluation_not_found(), and _unsupported_schema(), which the docstring describes as one contract.
+        """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # The errors come from parse_uuid(), parse_pagination(), parse_enum_param(), _evaluation_not_found(), and _unsupported_schema(), which the docstring describes as one contract.
         with self._tracer.start_span(
             "qa_evaluations.list",
             attributes={"operation": "qa_evaluations.list"},
@@ -346,7 +346,7 @@ class QaEvaluationResource:
         falcon.HTTPUnprocessableEntity
             If the stored row records a payload shape newer than this release
             reads, and the caller owns its episode.
-        """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # parse_uuid(), _evaluation_not_found(), and _unsupported_schema() raise the documented errors.
+        """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # parse_uuid(), _evaluation_not_found(), and _unsupported_schema() raise the documented errors.
         with self._tracer.start_span(
             "qa_evaluation.read",
             attributes={"operation": "qa_evaluation.read"},

@@ -79,7 +79,7 @@ async def _ensure_in_its_own_transaction(
 
 
 @contextlib.contextmanager
-def _record_statements(engine: AsyncEngine) -> cabc.Iterator[list[str]]:
+def _record_statements(engine: AsyncEngine) -> cabc.Generator[list[str]]:
     """Collect the SQL the engine executes inside the block."""
     statements: list[str] = []
 

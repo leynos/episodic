@@ -39,7 +39,7 @@ async def _source_intake_client(
     *,
     upload_max_bytes: int | None = None,
     principal: str = "principal-a",
-) -> cabc.AsyncIterator[httpx.AsyncClient]:
+) -> cabc.AsyncGenerator[httpx.AsyncClient]:
     """Yield an async client with source-intake object storage configured."""
     dependencies = build_api_dependencies(
         session_factory,

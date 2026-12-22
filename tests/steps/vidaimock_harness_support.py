@@ -107,7 +107,7 @@ def _child_server_source() -> str:
 
 
 @contextlib.contextmanager
-def _stalled_server(tmp_path: Path) -> cabc.Iterator[VidaiMockServer]:
+def _stalled_server(tmp_path: Path) -> cabc.Generator[VidaiMockServer]:
     """Yield a server whose child stays alive without ever listening.
 
     A `with` block cannot own this child: `Popen.__exit__` waits for the

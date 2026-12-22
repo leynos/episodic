@@ -56,7 +56,7 @@ def _new_label_usage_sql() -> str:
         SQL returning a single boolean.
     """
     clauses = " OR ".join(
-        f"EXISTS (SELECT 1 FROM {table} WHERE {column}::text IN "  # ruff: ignore[hardcoded-sql-expression]  # Constant names only.
+        f"EXISTS (SELECT 1 FROM {table} WHERE {column}::text IN "  # ruff: ignore[suspicious-sql-string-construction]  # Constant names only.
         f"({', '.join(_quoted(values))}))"
         for table, column, values in _LABEL_USAGE_COLUMNS
     )

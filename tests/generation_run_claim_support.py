@@ -301,7 +301,7 @@ class RecordingMetrics:
         """Capture one latency observation."""
         self.latencies.append((name, value, dict(labels)))
 
-    def observe_value(  # ruff: ignore[no-self-use]  # The metrics protocol fixes this instance method.
+    def observe_value(  # ruff: ignore[unused-self]  # The metrics protocol fixes this instance method.
         self,
         name: str,
         value: float,

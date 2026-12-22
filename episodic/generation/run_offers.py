@@ -245,7 +245,7 @@ class LaunchOutcomeObserver:
         self.metrics.increment_counter(metric, labels={"category": category})
         log_warning(logger, template, run_id, category)
 
-    def cancelled(  # ruff: ignore[no-self-use]  # Keeps the observer surface uniform.
+    def cancelled(  # ruff: ignore[unused-self]  # Keeps the observer surface uniform.
         self,
         run_id: uuid.UUID,
     ) -> None:

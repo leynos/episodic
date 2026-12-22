@@ -228,7 +228,7 @@ class EpisodeRunCreationService:
             If the durable key resolves to a semantically different run.
         LauncherUnavailableError
             If fresh work would be created without a configured launcher.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Raised by the eligibility and matching helpers.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Raised by the eligibility and matching helpers.
         durable_key = durable_idempotency_key(
             command.episode_id, command.idempotency_key
         )

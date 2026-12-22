@@ -218,7 +218,7 @@ def _record_authorization_outcome_best_effort(
             method=method,
             path=path,
         )
-    except Exception:  # ruff: ignore[blind-except]  # Observation cannot replace the canonical HTTP response.
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # Observation cannot replace the canonical HTTP response.
         _write_authorization_warning_fallback()
 
 
@@ -230,7 +230,7 @@ def _write_authorization_warning_fallback() -> None:
     try:
         stream.write(_AUTHORIZATION_WARNING_FALLBACK_MESSAGE)
         stream.flush()
-    except Exception:  # ruff: ignore[blind-except]  # The fallback must not replace the canonical HTTP response.
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # The fallback must not replace the canonical HTTP response.
         return
 
 

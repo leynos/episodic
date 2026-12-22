@@ -167,7 +167,7 @@ class CostRecorder:
             If the catalogue cannot resolve a pricing snapshot.
         CostAccountingError
             If pricing or ledger validation fails.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Collaborating ports propagate these domain exceptions.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Collaborating ports propagate these domain exceptions.
         pinned_at = dt.datetime.now(dt.UTC).isoformat()
         for provider in providers:
             key = RunPricingKey(
@@ -313,7 +313,7 @@ class CostRecorder:
             If ``record.recorded_at`` is not timezone-aware.
         CostAccountingError
             If pricing or ledger validation fails.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Collaborating ports propagate these domain exceptions.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Collaborating ports propagate these domain exceptions.
         pinned = await self._read_pinned_snapshot(record)
         if pinned is None:
             # Resolve at the instant the call was captured, not at wall-clock

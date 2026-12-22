@@ -136,7 +136,7 @@ def _admin_engine(dsn: str) -> AsyncEngine:
 
 
 @contextlib.asynccontextmanager
-async def _admin_connection(dsn: str) -> cabc.AsyncIterator[AsyncConnection]:
+async def _admin_connection(dsn: str) -> cabc.AsyncGenerator[AsyncConnection]:
     """Yield an autocommit admin connection and dispose its engine."""
     engine = _admin_engine(dsn)
     try:
@@ -184,7 +184,7 @@ async def database_exists(dsn: str, name: str) -> bool:
 @contextlib.asynccontextmanager
 async def isolated_database(
     dsn: str | None = None,
-) -> cabc.AsyncIterator[tuple[str, async_sessionmaker[AsyncSession]]]:
+) -> cabc.AsyncGenerator[tuple[str, async_sessionmaker[AsyncSession]]]:
     """Create, migrate, yield and drop one invocation's own database."""
     from sqlalchemy.ext.asyncio import (
         AsyncSession,

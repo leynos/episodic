@@ -249,7 +249,7 @@ async def test_create_app_from_env_wires_database_readiness_probe(
     migrated_database_url: str,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    strip_driver: bool,  # ruff: ignore[boolean-type-hint-positional-argument]  # pytest.mark.parametrize injects a bool fixture value directly
+    strip_driver: bool,  # ruff: ignore[boolean-annotated-positional-parameter]  # pytest.mark.parametrize injects a bool fixture value directly
 ) -> None:
     """Use DATABASE_URL to build a live readiness probe in the runtime factory."""
     from urllib.parse import urlsplit, urlunsplit

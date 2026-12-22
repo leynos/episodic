@@ -30,7 +30,7 @@ if typ.TYPE_CHECKING:
 class InMemoryGenerationRunLeaseReclamationMixin:
     """Lease reclamation for an adapter that cannot store a lease."""
 
-    async def fail_expired_leases(  # ruff: ignore[no-self-use] - must match the composite port's instance method.
+    async def fail_expired_leases(  # ruff: ignore[unused-self] - must match the composite port's instance method.
         self,
         *,
         now: dt.datetime,

@@ -147,7 +147,7 @@ class _NoopSpan:
         del exc_type, exc_value, traceback
         return False
 
-    def set_attribute(  # ruff: ignore[no-self-use]  # No-op spans intentionally retain no state.
+    def set_attribute(  # ruff: ignore[unused-self]  # No-op spans intentionally retain no state.
         self,
         name: str,
         value: str,
@@ -163,7 +163,7 @@ _NOOP_SPAN = _NoopSpan()
 class NoopTracer:
     """Default tracer that adds no tracing overhead or side effects."""
 
-    def start_span(  # ruff: ignore[no-self-use]  # No-op tracer intentionally retains no state.
+    def start_span(  # ruff: ignore[unused-self]  # No-op tracer intentionally retains no state.
         self,
         name: str,
         *,

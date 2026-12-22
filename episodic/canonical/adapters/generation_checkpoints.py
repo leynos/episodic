@@ -216,7 +216,7 @@ class InMemoryGenerationCheckpointMixin:
         >>> # await store.list_checkpoints(run_id, status=CheckpointStatus.CREATED)
         >>> # returns the run's unresolved checkpoints
         True
-        """  # ruff: ignore[docstring-extraneous-exception]  # The bounds helper raises it.
+        """  # ruff: ignore[extraneous-docstring-exception]  # The bounds helper raises it.
         limit, offset = validate_page_bounds(limit, offset)
         async with self._lock:
             if run_id not in self._runs:

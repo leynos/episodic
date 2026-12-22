@@ -197,7 +197,7 @@ class EpisodeRunCommandService:
             If the launcher rejects or fails to schedule the run.
         asyncio.CancelledError
             If the caller is cancelled while the run is being offered.
-        """  # ruff: ignore[docstring-extraneous-exception]  # The failure mapper returns the scheduling error.
+        """  # ruff: ignore[extraneous-docstring-exception]  # The failure mapper returns the scheduling error.
         admitted = False
         try:
             await launch_pending_run(

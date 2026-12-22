@@ -149,7 +149,7 @@ async def insert_with_conflict_translation(
     IntegrityError
         If ``translate`` returns ``None`` for an unrecognised integrity
         failure.
-    """  # ruff: ignore[docstring-extraneous-exception]  # The translation callback selects the domain exception.
+    """  # ruff: ignore[extraneous-docstring-exception]  # The translation callback selects the domain exception.
     try:
         async with session.begin_nested():
             session.add(record)

@@ -237,7 +237,7 @@ class RecordingMetrics:
         """Capture one counter increment."""
         self.counters.append((name, dict(labels)))
 
-    def observe_latency_ms(  # ruff: ignore[no-self-use]  # The metrics protocol fixes this instance method.
+    def observe_latency_ms(  # ruff: ignore[unused-self]  # The metrics protocol fixes this instance method.
         self,
         name: str,
         value: float,

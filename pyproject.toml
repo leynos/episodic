@@ -44,7 +44,7 @@ dev = [
     "pytest-asyncio",
     "pytest-xdist",
     "py-pglite[async]>=0.5.3,<0.6.0",
-    "ruff",
+    "ruff>=0.17.7",
     "pyright",
     "syrupy>=5.5.3,<6",
     "ty",
@@ -53,6 +53,7 @@ dev = [
 ]
 
 [tool.ruff]
+required-version = ">=0.17.7"
 line-length = 88
 preview = true
 target-version = "py314"
@@ -98,14 +99,14 @@ select = [
     "C90",
     "PLR",
     "modified-iterating-set",
-    "no-classmethod-decorator",
-    "no-staticmethod-decorator",
+    "non-decorator-classmethod",
+    "non-decorator-staticmethod",
     "too-many-locals",
     "too-many-boolean-expressions",
     "too-many-nested-blocks",
     "non-augmented-assignment",
     "literal-membership",
-    "no-self-use",
+    "unused-self",
     "unnecessary-lambda",
     "none-not-at-end-of-union",
     "class-with-mixed-type-vars",
@@ -114,16 +115,16 @@ select = [
     "property-without-return",
 ]
 extend-ignore = [
-    "incorrect-blank-line-before-class",  # Conflicts with D211; prefer enforcing no blank line before class docstring.
-    "multi-line-summary-second-line",  # Conflicts with D212; keep summary on the first line.
+    "incorrect-blank-line-before-class-docstring",  # Conflicts with D211; prefer enforcing no blank line before class docstring.
+    "multiline-docstring-summary-on-first-line",  # Conflicts with D212; keep summary on the first line.
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"**/test_*.py" = ["assert", "too-many-arguments", "too-many-positional-arguments", "magic-value-comparison", "no-self-use"]
-"tests/steps/*.py" = ["assert", "too-many-arguments", "too-many-positional-arguments", "magic-value-comparison", "no-self-use"]
-"tests/fixtures/*.py" = ["assert", "too-many-arguments", "too-many-positional-arguments", "magic-value-comparison", "no-self-use"]
+"**/test_*.py" = ["assert", "too-many-parameters", "too-many-positional-parameters", "magic-value-comparison", "unused-self"]
+"tests/steps/*.py" = ["assert", "too-many-parameters", "too-many-positional-parameters", "magic-value-comparison", "unused-self"]
+"tests/fixtures/*.py" = ["assert", "too-many-parameters", "too-many-positional-parameters", "magic-value-comparison", "unused-self"]
 "tests/test_generation_orchestration_snapshots.py" = ["undocumented-public-function", "typing-only-third-party-import"]
-"scripts/local_k8s.py" = ["boolean-type-hint-positional-argument", "boolean-default-value-positional-argument", "too-many-arguments", "too-many-positional-arguments"]
+"scripts/local_k8s.py" = ["boolean-annotated-positional-parameter", "boolean-positional-parameter-default", "too-many-parameters", "too-many-positional-parameters"]
 "scripts/local_k8s/*.py" = ["suspicious-subprocess-import"]
 "tests/test_local_k8s_kind_tooling.py" = ["suspicious-subprocess-import"]
 "tests/test_local_k8s_tooling.py" = ["suspicious-subprocess-import"]

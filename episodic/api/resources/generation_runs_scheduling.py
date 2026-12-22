@@ -61,7 +61,7 @@ async def create_and_schedule_run(
         If bounded launcher admission rejects the persisted run.
     Exception
         Any other scheduling failure, after the run is marked terminal.
-    """  # ruff: ignore[docstring-extraneous-exception]  # The overloaded error is built by a helper.
+    """  # ruff: ignore[extraneous-docstring-exception]  # The overloaded error is built by a helper.
     run = await create_run
     span.set_attribute("run_id", str(run.id))
     try:

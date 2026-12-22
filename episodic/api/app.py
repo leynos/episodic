@@ -58,7 +58,7 @@ class _ShutdownHooksMiddleware:
         for shutdown_hook in self._shutdown_hooks:
             try:
                 await shutdown_hook()
-            except Exception as exc:  # ruff: ignore[blind-except] - cleanup must attempt every hook.
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - cleanup must attempt every hook.
                 log_error(logger, "ASGI shutdown hook failed.", exc_info=True)
                 if first_failure is None:
                     first_failure = exc

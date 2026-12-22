@@ -305,7 +305,7 @@ def _launch_server(launch: VidaiMockLaunch) -> VidaiMockServer:
     port = find_free_port()
     # A fresh file per attempt keeps one attempt's diagnostics from bleeding
     # into the next.
-    stderr_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8")  # ruff: ignore[open-file-with-context-handler] - closed by terminate_process_gracefully.
+    stderr_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8")  # ruff: ignore[open-file-without-context-manager] - closed by terminate_process_gracefully.
     try:
         process = _start_once(launch, port, stderr_file)
     except BaseException:

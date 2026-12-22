@@ -40,7 +40,7 @@ def decode_page(
         that is not a page envelope.
     RateLimitedError
         If the API throttled the request.
-    """  # ruff: ignore[docstring-extraneous-exception]  # _successful_page() and _raise_api_error() raise them.
+    """  # ruff: ignore[extraneous-docstring-exception]  # _successful_page() and _raise_api_error() raise them.
     payload = _decode(response)
     status = response.status_code
     if response.is_success:

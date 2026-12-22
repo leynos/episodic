@@ -341,7 +341,7 @@ class SqlAlchemyUnitOfWork(CanonicalUnitOfWork):
         ------
         RuntimeError
             If no unit-of-work session is active.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Documents an exception propagated by the helper.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Documents an exception propagated by the helper.
         await self._apply_session_action("commit")
         self._mark_settled()
         log_info(logger, "Committed canonical unit of work.")

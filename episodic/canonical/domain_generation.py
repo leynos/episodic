@@ -146,7 +146,7 @@ def apply_status_update(
     --------
     >>> apply_status_update(run, update).status is update.status
     True
-    """  # ruff: ignore[docstring-extraneous-exception]  # dc.replace re-runs GenerationRun.__post_init__.
+    """  # ruff: ignore[extraneous-docstring-exception]  # dc.replace re-runs GenerationRun.__post_init__.
     qa_status = run.qa_status if update.qa_status is UNCHANGED else update.qa_status
     return dc.replace(
         run,

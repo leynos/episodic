@@ -38,7 +38,7 @@ class _ChunkStore:
     async def open(
         self,
         key: str,
-    ) -> cabc.AsyncIterator[cabc.AsyncIterator[bytes]]:
+    ) -> cabc.AsyncGenerator[cabc.AsyncIterator[bytes]]:
         """Yield the configured source bytes without retaining additional data."""
         del key
 

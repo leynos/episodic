@@ -33,7 +33,7 @@ def _construct_unique_mapping(
             # cannot be a mapping key; report it as a YAML error so the caller
             # still gets a catalogue error naming the file.
             msg = f"found unhashable key {key!r}"
-            raise yaml.constructor.ConstructorError(  # ruff: ignore[raise-vanilla-args]  # PyYAML needs the context and problem marks.
+            raise yaml.constructor.ConstructorError(  # ruff: ignore[raise-exception-with-message]  # PyYAML needs the context and problem marks.
                 "while constructing a mapping",
                 node.start_mark,
                 msg,
@@ -41,7 +41,7 @@ def _construct_unique_mapping(
             )
         if key in mapping:
             msg = f"found duplicate key {key!r}"
-            raise yaml.constructor.ConstructorError(  # ruff: ignore[raise-vanilla-args]  # PyYAML needs the context and problem marks.
+            raise yaml.constructor.ConstructorError(  # ruff: ignore[raise-exception-with-message]  # PyYAML needs the context and problem marks.
                 "while constructing a mapping",
                 node.start_mark,
                 msg,

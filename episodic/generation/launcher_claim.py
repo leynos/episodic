@@ -239,7 +239,7 @@ class GenerationRunClaimer:
             misses its deadline is counted and logged, and the claim remains
             unverified, so a later failure write must confirm the stored proof
             itself.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Re-raised from _commit_claim.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Re-raised from _commit_claim.
         async with self.runtime.uow_factory() as uow:
             started_at = self.runtime.clock()
             run = await uow.generation_runs.claim_run_for_execution(

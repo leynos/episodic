@@ -105,7 +105,7 @@ def _render_metric_labels(context: _TaskValidationContext) -> dict[str, str]:
 
 
 @contextlib.contextmanager
-def _best_effort_telemetry() -> cabc.Iterator[None]:
+def _best_effort_telemetry() -> cabc.Generator[None]:
     """Suppress ordinary sink failures while emitting telemetry."""
     with contextlib.suppress(*_TELEMETRY_SINK_FAILURES):
         yield
