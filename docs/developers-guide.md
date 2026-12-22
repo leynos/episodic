@@ -1495,6 +1495,10 @@ make check-architecture
 `[tool.hecate]` from `pyproject.toml` and reports diagnostics as `ARCH001` with
 the importer, imported module, and dependency direction.
 
+The linting and formatting gates need Ruff 0.17.7 or later, which
+`pyproject.toml` states as `required-version`. Select and suppress rules by
+their current names; this Ruff reports the old names as errors.
+
 The `logging_port` and `logging_backend` groups precede `external_libraries`,
 so first-match prefix selection keeps `femtologging` restricted to the port.
 The production policy tracks third-party imports with
