@@ -1,0 +1,61 @@
+# serializer version: 1
+# name: test_check_in_payload_matches_snapshot
+  dict({
+    'json': dict({
+      'monitor_config': dict({
+        'checkin_margin': 2,
+        'failure_issue_threshold': 2,
+        'max_runtime': 5,
+        'recovery_threshold': 1,
+        'schedule': dict({
+          'type': 'crontab',
+          'value': '*/5 * * * *',
+        }),
+        'timezone': 'UTC',
+      }),
+      'status': 'in_progress',
+    }),
+    'method': 'POST',
+    'monitor': 'generation-run-recovery',
+    'params': dict({
+      'environment': 'production',
+      'has_check_in_id': True,
+      'status': 'in_progress',
+    }),
+    'path': '/api/42/cron/generation-run-recovery/public-key/',
+  })
+# ---
+# name: test_envelope_payload_matches_snapshot
+  dict({
+    'envelope_header': dict({
+      'event_id': 'uuid',
+      'sent_at': '2026-12-18T10:00:00+00:00',
+    }),
+    'events': list([
+      dict({
+        'event_id': 'uuid',
+        'fingerprint': list([
+          'generation-run-recovery',
+          'reclaim.refused_mass_expiry',
+          'production',
+        ]),
+        'level': 'fatal',
+        'message': 'Recovery sweep refused to reclaim 1 expired leases.',
+        'tags': dict({
+          'condition': 'reclaim.refused_mass_expiry',
+          'count': '1',
+          'is_active': 'true',
+          'kind': 'state',
+          'reclaimable': '1',
+          'runbook': '#runbook-reclaim-refused-mass-expiry',
+          'scope': 'production',
+          'severity': 'critical',
+          'source': 'generation-run-recovery',
+        }),
+        'timestamp': '2026-12-18T10:00:00+00:00',
+      }),
+    ]),
+    'method': 'POST',
+    'path': '/api/42/envelope/',
+  })
+# ---

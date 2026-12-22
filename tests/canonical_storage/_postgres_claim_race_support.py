@@ -28,6 +28,7 @@ from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.alembic_helpers import apply_migrations
 from episodic.generation.launcher_claim import GenerationRunClaimer
+from episodic.generation.launcher_deadline import LeaseSettings
 from episodic.generation.launcher_failure import GenerationRunFailurePersistence
 from episodic.generation.launcher_persistence import PersistenceContext
 from episodic.generation.launcher_support import Failure, RunClaim
@@ -339,7 +340,7 @@ def _claimer(
     runtime = types.SimpleNamespace(
         uow_factory=uow_factory,
         clock=lambda: dt.datetime.now(dt.UTC),
-        lease_seconds=60,
+        lease=LeaseSettings(lease_seconds=60, margin_seconds=5),
     )
     return GenerationRunClaimer(typ.cast("typ.Any", runtime))
 

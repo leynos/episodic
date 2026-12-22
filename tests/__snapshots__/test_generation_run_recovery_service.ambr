@@ -1,0 +1,356 @@
+# serializer version: 1
+# name: test_backlogged_sweep_reports_unreclaimed_runs
+  dict({
+    'alerting': dict({
+      'delivered': True,
+      'heartbeat': True,
+      'provider': 'log',
+    }),
+    'backlog': dict({
+      'count': 1,
+      'overdue': 1,
+    }),
+    'clock_offset_seconds': 0.0,
+    'mode': 'reclaim',
+    'non_terminal': 2,
+    'observation_complete': True,
+    'outcome': 'completed',
+    'owner': None,
+    'reclaimable': 2,
+    'reclaimed': 1,
+    'schema': 1,
+    'stuck': dict({
+      'pending_unclaimed': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'review_overdue': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'unleased': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+    }),
+    'swept_at': '2026-06-24T08:30:00+00:00',
+    'unledgered_drafts': 0,
+  })
+# ---
+# name: test_empty_sweep_reports_zeroes
+  dict({
+    'alerting': dict({
+      'delivered': True,
+      'heartbeat': True,
+      'provider': 'log',
+    }),
+    'backlog': dict({
+      'count': 0,
+      'overdue': 0,
+    }),
+    'clock_offset_seconds': 0.0,
+    'mode': 'reclaim',
+    'non_terminal': 0,
+    'observation_complete': True,
+    'outcome': 'completed',
+    'owner': None,
+    'reclaimable': 0,
+    'reclaimed': 0,
+    'schema': 1,
+    'stuck': dict({
+      'pending_unclaimed': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'review_overdue': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'unleased': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+    }),
+    'swept_at': '2026-06-24T08:30:00+00:00',
+    'unledgered_drafts': 0,
+  })
+# ---
+# name: test_fully_stuck_sweep_counts_each_reason
+  dict({
+    'alerting': dict({
+      'delivered': True,
+      'heartbeat': True,
+      'provider': 'log',
+    }),
+    'backlog': dict({
+      'count': 0,
+      'overdue': 0,
+    }),
+    'clock_offset_seconds': 0.0,
+    'mode': 'reclaim',
+    'non_terminal': 3,
+    'observation_complete': True,
+    'outcome': 'completed',
+    'owner': None,
+    'reclaimable': 0,
+    'reclaimed': 0,
+    'schema': 1,
+    'stuck': dict({
+      'pending_unclaimed': dict({
+        'count': 1,
+        'oldest_since': '2026-06-24T03:30:00+00:00',
+        'sample_run_ids': list([
+          '<uuid>',
+        ]),
+      }),
+      'review_overdue': dict({
+        'count': 1,
+        'oldest_since': '2026-06-21T00:30:00+00:00',
+        'sample_run_ids': list([
+          '<uuid>',
+        ]),
+      }),
+      'unleased': dict({
+        'count': 1,
+        'oldest_since': '2026-06-24T08:00:00+00:00',
+        'sample_run_ids': list([
+          '<uuid>',
+        ]),
+      }),
+    }),
+    'swept_at': '2026-06-24T08:30:00+00:00',
+    'unledgered_drafts': 0,
+  })
+# ---
+# name: test_incomplete_sweep_stops_at_page_ceiling
+  dict({
+    'alerting': dict({
+      'delivered': True,
+      'heartbeat': True,
+      'provider': 'log',
+    }),
+    'backlog': dict({
+      'count': 1,
+      'overdue': 0,
+    }),
+    'clock_offset_seconds': 0.0,
+    'mode': 'reclaim',
+    'non_terminal': 1,
+    'observation_complete': False,
+    'outcome': 'incomplete',
+    'owner': None,
+    'reclaimable': 1,
+    'reclaimed': 0,
+    'schema': 1,
+    'stuck': dict({
+      'pending_unclaimed': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'review_overdue': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'unleased': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+    }),
+    'swept_at': '2026-06-24T08:30:00+00:00',
+    'unledgered_drafts': 0,
+  })
+# ---
+# name: test_interrupted_sweep_rolls_back_open_batch
+  dict({
+    'alerting': dict({
+      'delivered': True,
+      'heartbeat': True,
+      'provider': 'log',
+    }),
+    'backlog': dict({
+      'count': 1,
+      'overdue': 0,
+    }),
+    'clock_offset_seconds': 0.0,
+    'mode': 'reclaim',
+    'non_terminal': 1,
+    'observation_complete': True,
+    'outcome': 'interrupted',
+    'owner': None,
+    'reclaimable': 1,
+    'reclaimed': 0,
+    'schema': 1,
+    'stuck': dict({
+      'pending_unclaimed': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'review_overdue': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'unleased': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+    }),
+    'swept_at': '2026-06-24T08:30:00+00:00',
+    'unledgered_drafts': 0,
+  })
+# ---
+# name: test_observe_only_reports_without_reclaiming
+  dict({
+    'alerting': dict({
+      'delivered': True,
+      'heartbeat': True,
+      'provider': 'log',
+    }),
+    'backlog': dict({
+      'count': 1,
+      'overdue': 1,
+    }),
+    'clock_offset_seconds': 0.0,
+    'mode': 'observe_only',
+    'non_terminal': 1,
+    'observation_complete': True,
+    'outcome': 'completed',
+    'owner': None,
+    'reclaimable': 1,
+    'reclaimed': 0,
+    'schema': 1,
+    'stuck': dict({
+      'pending_unclaimed': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'review_overdue': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'unleased': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+    }),
+    'swept_at': '2026-06-24T08:30:00+00:00',
+    'unledgered_drafts': 0,
+  })
+# ---
+# name: test_reclaiming_sweep_fails_and_costs_draft
+  dict({
+    'alerting': dict({
+      'delivered': True,
+      'heartbeat': True,
+      'provider': 'log',
+    }),
+    'backlog': dict({
+      'count': 0,
+      'overdue': 0,
+    }),
+    'clock_offset_seconds': 0.0,
+    'mode': 'reclaim',
+    'non_terminal': 1,
+    'observation_complete': True,
+    'outcome': 'completed',
+    'owner': 'Platform rota',
+    'reclaimable': 1,
+    'reclaimed': 1,
+    'schema': 1,
+    'stuck': dict({
+      'pending_unclaimed': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'review_overdue': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'unleased': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+    }),
+    'swept_at': '2026-06-24T08:30:00+00:00',
+    'unledgered_drafts': 0,
+  })
+# ---
+# name: test_refused_mass_expiry_reclaims_none
+  dict({
+    'alerting': dict({
+      'delivered': True,
+      'heartbeat': True,
+      'provider': 'log',
+    }),
+    'backlog': dict({
+      'count': 2,
+      'overdue': 0,
+    }),
+    'clock_offset_seconds': 0.0,
+    'mode': 'reclaim',
+    'non_terminal': 2,
+    'observation_complete': True,
+    'outcome': 'refused',
+    'owner': None,
+    'reclaimable': 2,
+    'reclaimed': 0,
+    'schema': 1,
+    'stuck': dict({
+      'pending_unclaimed': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'review_overdue': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+      'unleased': dict({
+        'count': 0,
+        'oldest_since': None,
+        'sample_run_ids': list([
+        ]),
+      }),
+    }),
+    'swept_at': '2026-06-24T08:30:00+00:00',
+    'unledgered_drafts': 0,
+  })
+# ---

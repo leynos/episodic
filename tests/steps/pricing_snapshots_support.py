@@ -42,10 +42,8 @@ from episodic.cost.storage import (
     SqlAlchemyPricingSnapshotStore,
 )
 from episodic.llm import LLMRequest
-from episodic.llm.openai_api.adapter import (
-    OpenAICompatibleLLMAdapter,
-    OpenAICompatibleLLMConfig,
-)
+from episodic.llm.openai_api.adapter import OpenAICompatibleLLMAdapter
+from episodic.llm.openai_api.config import OpenAICompatibleLLMConfig
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

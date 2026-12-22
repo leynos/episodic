@@ -189,9 +189,64 @@ Observability is OpenTelemetry-first with the following defaults:
   an optional long-term metrics store.
 - **Logs:** Loki is the default log store; alternative backends must conform to
   OpenTelemetry log exports.
+- **Alerts:** Operational findings and heartbeats use the provider-neutral
+  alerting port in ADR-0036; the structured log adapter is always active, and
+  `sentry` is the provisional external provider. Provider rules and routing to
+  a person stay outside this repository; the deployment names an operational
+  owner and records when it verified the route.
 
 Phase 0 must define which backends are enabled per environment and publish
 baseline dashboards and alert routes.
+
+## Generation-run recovery workload
+
+The `charts/episodic` Helm chart can schedule a recovery `CronJob` that runs
+`episodic-run-recovery sweep`. It is disabled by default and observe-only when
+enabled; automatic reclamation requires `runRecovery.observeOnly=false` and an
+ISO `runRecovery.alertRouteVerifiedOn` date recording owner acknowledgement of
+a test alert. `runRecovery.operationalOwner` is mandatory for any enabled
+CronJob and is rendered as an annotation and passed as
+`GENERATION_RUN_RECOVERY_OWNER`.
+
+The CronJob runs in `Etc/UTC` with `concurrencyPolicy: Forbid`, a 120-second
+starting deadline, a 240-second active deadline, no retries, and bounded Job
+history. It mounts `DATABASE_URL` from the resolved Secret and, only when
+`runRecovery.alerting.provider=sentry`, `SENTRY_DSN`. It also mounts only the
+chart `volumeMounts` whose `mountPath` equals or is a parent of
+`config.PRICING_SNAPSHOT_DIRECTORY` (default `/app/config/pricing-snapshots`),
+together with the `volumes` they reference, so a volume-supplied pricing
+catalogue is readable without exposing unrelated volumes to the sweep. In the
+`log` provider mode, findings remain in Loki/structured logs and no provider
+egress is needed. In `sentry` mode, the cluster network policy must allow HTTPS
+egress from the CronJob Pod to the Sentry ingest host named by the DSN; a
+blocked host turns every delivery into a failed receipt, so egress drift is
+alerted on as configuration drift rather than discovered through missed
+check-ins. An observation or reclamation error still produces an `error`
+report, publishes `sweep.failed`, and finishes the heartbeat with an error
+status.
+
+The alert provider and its route to a person are deployment concerns outside
+this repository: the owner configures alert rules, integrations, quotas, and
+rotas, runs `episodic-run-recovery alert-test`, and records the date on which
+the owner acknowledged it. Re-run the test whenever the provider, route, or
+owner changes; see [ADR-0036][adr-0036] and `charts/episodic/README.md` for the
+rollout order and stop procedure.
+
+Some alerts cannot depend on the sweep or its provider and remain owed work for
+roadmap items 6.3.2 and 6.3.4:
+
+- independent cluster signals for the sweep CronJob's last-successful time,
+  failed Jobs, and suspended state;
+- log-based alerts on failed `alert_finding` and `alert_heartbeat` receipts;
+- provider-side quota, monitor deactivation or muting, and alert-rule changes,
+  plus the periodic delivery-test drill;
+- route acknowledgement and escalation;
+- API container restarts and out-of-memory kills, execution-timeout counters,
+  and provider adapter timeout outcomes;
+- PostgreSQL availability; and
+- provider-ingest egress configuration drift.
+
+[adr-0036]: adrs/adr-0036-operational-alerting-port-and-provisional-sentry-adapter.md
 
 ## Testing and validation
 

@@ -13,6 +13,75 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 
+class _LeveledLogger(typ.Protocol):
+    """Minimal femtologging logger interface for level snapshot and restore."""
+
+    @property
+    def level(self) -> str:
+        """Current minimum level name of the logger."""
+
+    def set_level(self, level: str) -> None:
+        """Set the logger's minimum level name."""
+
+
+def _unique_loggers(
+    loggers: cabc.Iterable[object],
+) -> tuple[list[object], set[int]]:
+    """Return loggers unique by identity and the set of their ids."""
+    seen: set[int] = set()
+    unique: list[object] = []
+    for logger in loggers:
+        if id(logger) not in seen:
+            seen.add(id(logger))
+            unique.append(logger)
+    return unique, seen
+
+
+def _capture_levels(
+    loggers: cabc.Iterable[object],
+) -> tuple[list[tuple[object, str]], set[int]]:
+    """Snapshot levels of the unique loggers and record their ids."""
+    unique, seen = _unique_loggers(loggers)
+    saved = [(logger, typ.cast("_LeveledLogger", logger).level) for logger in unique]
+    return saved, seen
+
+
+def _restore_new_loggers(
+    loggers: cabc.Iterable[object],
+    seen: set[int],
+    fallback_level: str,
+) -> None:
+    """Set the fallback level on loggers not present in the snapshot."""
+    for logger in loggers:
+        if id(logger) not in seen:
+            typ.cast("_LeveledLogger", logger).set_level(fallback_level)
+
+
+@contextlib.contextmanager
+def preserve_logging_levels() -> cabc.Generator[None]:
+    """Restore femtologging levels changed by an in-process command call.
+
+    The maintenance composition root configures process-wide logging. Tests
+    that invoke it in-process must restore the prior levels so later capture
+    and warning assertions are not filtered by an earlier test's setting.
+    """
+    import femtologging
+
+    from episodic._logging_types import _named_loggers
+
+    root_logger = femtologging.get_logger("root")
+    saved, seen = _capture_levels([*_named_loggers.loggers, root_logger])
+    previous_registry_level = _named_loggers.level
+    try:
+        yield
+    finally:
+        _named_loggers.level = previous_registry_level
+        for logger, level in saved:
+            typ.cast("_LeveledLogger", logger).set_level(level)
+        fallback_level = previous_registry_level or "INFO"
+        _restore_new_loggers(_named_loggers.loggers, seen, fallback_level)
+
+
 class RecordCollector:
     """Collect formatted messages from one femtologging logger."""
 
@@ -42,7 +111,7 @@ class RecordCollector:
 
 
 @contextlib.contextmanager
-def collect_log_records(logger_name: str) -> cabc.Iterator[RecordCollector]:
+def collect_log_records(logger_name: str) -> cabc.Generator[RecordCollector]:
     """Attach a collector to *logger_name* for the duration of the block.
 
     The logger handle is resolved at import time by the module under test, so
@@ -91,4 +160,9 @@ def wait_for_message(
     return []
 
 
-__all__ = ["RecordCollector", "collect_log_records", "wait_for_message"]
+__all__ = [
+    "RecordCollector",
+    "collect_log_records",
+    "preserve_logging_levels",
+    "wait_for_message",
+]

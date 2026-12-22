@@ -40,14 +40,13 @@ from episodic.llm.openai_api.telemetry import _provider_failure_outcome
 from episodic.llm.openai_api.utils import (
     _log_error_event,
     _require_concrete_usage_counts,
-    _validate_llm_config,
     _validate_preflight_budget,
     _validate_usage_budget,
 )
 from episodic.llm.openai_validation import OpenAIUsageDetailError
 from episodic.llm.ports import (
+    LLMDeadlineExceededError,
     LLMPort,
-    LLMProviderOperation,
     LLMProviderResponseError,
     LLMRequest,
     LLMResponse,
@@ -65,56 +64,8 @@ from episodic.observability import (
 if typ.TYPE_CHECKING:
     from types import TracebackType
 
-
-@dc.dataclass(frozen=True, slots=True)
-class OpenAICompatibleLLMConfig:
-    """Configuration for the OpenAI-compatible HTTP adapter.
-
-    Parameters
-    ----------
-    base_url
-        Base provider URL, without an operation path. The adapter strips a
-        trailing slash before appending OpenAI-compatible endpoint paths.
-    api_key
-        Bearer token used for provider HTTP requests.
-    provider_operation
-        Default operation shape to use when a request does not set
-        ``provider_operation``. Accepts ``LLMProviderOperation`` values or their
-        string values.
-    max_attempts
-        Maximum number of attempts for transient HTTP and transport failures.
-    retry_delay_seconds
-        Exponential backoff multiplier, in seconds, used between retry
-        attempts.
-    timeout_seconds
-        Per-request HTTP timeout, in seconds.
-    chars_per_token
-        Positive finite character-per-token divisor used for preflight prompt
-        budget estimation. For example, ``4.0`` estimates one token per four
-        prompt characters.
-
-    Raises
-    ------
-    ValueError
-        Raised by ``_validate_llm_config`` when any configuration value is
-        missing, has the wrong type, or violates the supported numeric bounds.
-    """
-
-    base_url: str
-    api_key: str
-    provider_operation: LLMProviderOperation | str = (
-        LLMProviderOperation.CHAT_COMPLETIONS
-    )
-    max_attempts: int = 3
-    retry_delay_seconds: float = 0.5
-    timeout_seconds: float = 30.0
-    chars_per_token: float = 4.0
-    # Optional provider-specific request options; see OpenAIPayloadOptions.
-    reasoning_effort: str | None = None
-    service_tier: str | None = None
-    token_limit_param: str = "max_tokens"  # ruff: ignore[hardcoded-password-string] - parameter name, not a secret.
-
-    __post_init__ = _validate_llm_config
+    from episodic.canonical.execution_deadline import ExecutionDeadline
+    from episodic.llm.openai_api.config import OpenAICompatibleLLMConfig
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -251,6 +202,7 @@ class OpenAICompatibleLLMAdapter(LLMPort):
             path=_path_for_operation(operation),
             payload=_build_payload(request, operation, options=self._payload_options),
             operation_value=operation.value,
+            deadline=request.deadline,
         )
         with self._tracer.start_span(
             "llm.provider_response_validation",
@@ -283,14 +235,27 @@ class OpenAICompatibleLLMAdapter(LLMPort):
             _validate_usage_budget(response, token_budget, operation)
         return response
 
+    def _require_attempt_fits(
+        self,
+        deadline: ExecutionDeadline | None,
+        last_error: BaseException | None,
+    ) -> None:
+        """Refuse a provider attempt that cannot finish within the deadline."""
+        if deadline is None or deadline.admits(self._timeout_seconds):
+            return
+        msg = "Provider attempt cannot finish before the run's execution deadline."
+        raise LLMDeadlineExceededError(msg) from last_error
+
     async def _send_with_retries(
         self,
         *,
         path: str,
         payload: dict[str, object],
         operation_value: str,
+        deadline: ExecutionDeadline | None = None,
     ) -> dict[str, object]:
         """Send a provider request with retry handling for transient failures."""
+        last_error: BaseException | None = None
         try:
             async for attempt in AsyncRetrying(
                 stop=stop_after_attempt(self._max_attempts),
@@ -305,11 +270,16 @@ class OpenAICompatibleLLMAdapter(LLMPort):
                 reraise=False,
             ):
                 with attempt:
-                    return await self._send_once(
-                        path=path,
-                        payload=payload,
-                        operation_value=operation_value,
-                    )
+                    self._require_attempt_fits(deadline, last_error)
+                    try:
+                        return await self._send_once(
+                            path=path,
+                            payload=payload,
+                            operation_value=operation_value,
+                        )
+                    except (httpx.TransportError, LLMTransientProviderError) as exc:
+                        last_error = exc
+                        raise
         except RetryError as exc:
             last = exc.last_attempt.exception()
             _log_error_event(
@@ -357,14 +327,9 @@ class OpenAICompatibleLLMAdapter(LLMPort):
             attributes={"operation": operation_value},
         ) as span:
             try:
-                response = await self._client.post(
-                    f"{self._base_url}{path}",
-                    json=payload,
-                    headers={
-                        "authorization": f"Bearer {self._api_key}",
-                        "content-type": "application/json",
-                    },
-                    timeout=self._timeout_seconds,
+                response = await self._post_with_total_timeout(
+                    path=path,
+                    payload=payload,
                 )
                 _check_http_status(response)
                 decoded_response = _decode_json_response(response)
@@ -394,3 +359,28 @@ class OpenAICompatibleLLMAdapter(LLMPort):
                     (self._clock.monotonic_seconds() - started) * 1000.0,
                     labels={"operation": operation_value, "outcome": outcome},
                 )
+
+    async def _post_with_total_timeout(
+        self,
+        *,
+        path: str,
+        payload: dict[str, object],
+    ) -> httpx.Response:
+        """POST one attempt under a total deadline, not only per-phase timeouts."""
+        timeout_scope = asyncio.timeout(self._timeout_seconds)
+        try:
+            async with timeout_scope:
+                return await self._client.post(
+                    f"{self._base_url}{path}",
+                    json=payload,
+                    headers={
+                        "authorization": f"Bearer {self._api_key}",
+                        "content-type": "application/json",
+                    },
+                    timeout=self._timeout_seconds,
+                )
+        except TimeoutError as error:
+            if not timeout_scope.expired():
+                raise
+            msg = "Provider request exceeded its total attempt timeout."
+            raise httpx.ReadTimeout(msg) from error

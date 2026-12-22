@@ -14,13 +14,14 @@ episode TEI.
 
 ## Impact at a glance
 
-| Priority           | Area               | What to do                                                                                                                 |
-| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                                                      |
-| Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                   |
-| Review if called   | Source-intake API  | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.               |
-| Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. |
-| Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                            |
+| Priority            | Area                    | What to do                                                                                                                                                                        |
+| ------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Required            | Database                | Apply the 0.2.0 migrations through `20261123_000019`.                                                                                                                             |
+| Required if called  | Generation-run API      | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                                          |
+| Review if called    | Source-intake API       | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.                                                                      |
+| Review if enabled   | Observability           | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics.                                                        |
+| Optional            | Clients                 | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                   |
+| Required if enabled | Generation-run recovery | Handle the new terminal error categories, keep `OPENAI_TIMEOUT_SECONDS` within the execution window, and configure the CronJob owner and alert route before enabling reclamation. |
 
 *Table 1: Obligations when moving to 0.2.0.*
 
@@ -265,6 +266,65 @@ workflow or change the episode TEI. See
 [Generation runs and review checkpoints](users-guide.md#generation-runs-and-review-checkpoints)
 for the full behaviour.
 
+## Generation-run leases, deadlines, and recovery
+
+The 0.2.0 release bounds every claimed generation run with an execution
+deadline inside its lease and adds a maintenance command and optional CronJob
+to recover abandoned runs.
+
+The HTTP runtime derives each run's execution deadline from
+`GENERATION_RUN_LEASE_SECONDS` (default `900`) and
+`GENERATION_RUN_LEASE_MARGIN_SECONDS` (default `60`). The margin must be
+positive and smaller than the lease. Startup refuses when
+`OPENAI_TIMEOUT_SECONDS` exceeds the execution window (`lease - margin`), so a
+provider timeout cannot outlive the lease. `OPENAI_TIMEOUT_SECONDS` bounds the
+total elapsed time of each provider attempt as well as HTTPX's per-operation
+timeouts, so a slowly progressing stream cannot exceed its attempt budget.
+Drafts persisted to the event log keep the provider call's detailed
+`provider_call_usage`, allowing the recovery sweep to price reclaimed drafts
+with the same cached and audio metrics as in-process paths; legacy events fall
+back to aggregate usage, and malformed usage is reported as unledgered.
+
+Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
+`operator.abandoned` as terminal failure categories on a failed run. A failed
+run is final and keeps its idempotency key; start a new attempt with a new
+`Idempotency-Key`. `launcher.execution_timeout` records a run that reached its
+deadline or whose provider or evaluator attempt could not finish before it.
+`launcher.lease_expired` records a run failed by the recovery sweep after its
+worker disappeared and its lease expired. `operator.abandoned` records a
+pending run failed by an operator through `fail-pending`.
+
+The new `episodic-run-recovery` command has three subcommands:
+
+- `episodic-run-recovery sweep` with optional `--observe-only`,
+  `--batch-size 20`, and `--max-reclaim 20` observes every non-terminal run,
+  reclaims expired leases unless observe-only, and prints one JSON report line.
+- `episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]`
+  claims and fails one abandoned pending run that is at least the minimum age.
+- `episodic-run-recovery alert-test` sends one test finding and complete
+  heartbeat without using the database.
+
+A sweep exits `0` when it completes or refuses, `1` when it does not complete,
+`2` for invalid arguments or settings, and `3` when alert or heartbeat delivery
+fails. See
+[Recover abandoned generation runs](users-guide.md#recover-abandoned-generation-runs)
+for the command, report, and exit-code contract.
+
+The Helm chart renders the recovery `CronJob` only when
+`runRecovery.enabled=true`; it is disabled by default and, when enabled,
+observe-only until `runRecovery.observeOnly=false` is set. Any enabled CronJob
+requires a non-empty `runRecovery.operationalOwner`, which the chart renders as
+the `episodic.dev/operational-owner` annotation and passes as
+`GENERATION_RUN_RECOVERY_OWNER`. Turning off observe-only mode also requires an
+ISO `runRecovery.alertRouteVerifiedOn` date recording the owner's
+acknowledgement of a test alert; the chart renders it as the
+`episodic.dev/alert-route-verified-on` annotation. The CronJob copies only the
+chart `volumeMounts` covering `config.PRICING_SNAPSHOT_DIRECTORY` and the
+`volumes` they reference, so a volume-supplied pricing catalogue is readable by
+the sweep without mounting unrelated volumes. Configure the alert route, run
+`episodic-run-recovery alert-test`, and record the acknowledgement date
+following the rollout order in `charts/episodic/README.md`.
+
 ## Authorization logging and adapter failures
 
 Authorization denials now emit a `WARNING` record for each `401` and `403`
@@ -383,15 +443,24 @@ unchanged.
 
 ## Configuration summary
 
-| Setting              | Purpose                  | Default                 |
-| -------------------- | ------------------------ | ----------------------- |
-| `EPISODIC_API_URL`   | Base URL the CLI calls   | `http://127.0.0.1:8000` |
-| `EPISODIC_API_TOKEN` | Bearer token for the API | none                    |
+| Setting                               | Purpose                                                                | Default                 |
+| ------------------------------------- | ---------------------------------------------------------------------- | ----------------------- |
+| `EPISODIC_API_URL`                    | Base URL the CLI calls                                                 | `http://127.0.0.1:8000` |
+| `EPISODIC_API_TOKEN`                  | Bearer token for the API                                               | none                    |
+| `GENERATION_RUN_LEASE_SECONDS`        | Execution lease length for claimed generation runs                     | `900`                   |
+| `GENERATION_RUN_LEASE_MARGIN_SECONDS` | Margin between the execution deadline and lease expiry                 | `60`                    |
+| `GENERATION_RUN_RECOVERY_OWNER`       | Operational owner in recovery reports; required for an enabled CronJob | none                    |
+| `GENERATION_RUN_RECOVERY_SCHEDULE`    | Recovery CronJob and heartbeat schedule                                | `*/5 * * * *`           |
+| `EPISODIC_ALERT_PROVIDER`             | Recovery alert provider (`log` or `sentry`)                            | `log`                   |
+| `EPISODIC_ALERT_ENVIRONMENT`          | Recovery alert and heartbeat scope                                     | `production`            |
+| `SENTRY_DSN`                          | Sentry DSN, required when the provider is `sentry`                     | none                    |
 
-*Table 3: CLI configuration.*
+*Table 3: CLI, server, and recovery configuration.*
 
 The API continues to read its existing database and authentication
-configuration. This release adds no new required server setting.
+configuration. The lease settings have defaults, so this release adds no new
+required server setting; enabling automatic reclamation requires the CronJob
+owner and alert-route acknowledgement described above.
 
 ## References
 

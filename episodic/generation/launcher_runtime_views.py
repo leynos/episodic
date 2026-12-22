@@ -21,6 +21,7 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import DraftScriptGenerator
+    from episodic.generation.launcher_deadline import LeaseSettings
     from episodic.generation.launcher_support import (
         Clock,
         CostRecorderFactory,
@@ -100,8 +101,8 @@ class _ClaimerHost(typ.Protocol):
         """Factory for the per-request TEI identifier generator."""
 
     @property
-    def lease_seconds(self) -> int:
-        """Claim lease duration recorded with the started run."""
+    def lease(self) -> LeaseSettings:
+        """Lease settings used for the started run's claim and deadline."""
 
     @property
     def reconcile_timeout_seconds(self) -> float:
@@ -305,6 +306,6 @@ class _LauncherClaimerRuntime:
         return self.launcher.reconcile_timeout_seconds
 
     @property
-    def lease_seconds(self) -> int:
-        """The launcher's current lease duration."""
-        return self.launcher.lease_seconds
+    def lease(self) -> LeaseSettings:
+        """The launcher's current lease settings."""
+        return self.launcher.lease

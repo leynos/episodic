@@ -748,6 +748,12 @@ an accepted design change.
 - Defines SLIs for ingestion latency, generation success, audio throughput, and
   approval turnaround.
 - Tracks LLM token usage, per-task spend, and budget breach events with alerts.
+- Publishes operational findings and scheduled-sweep heartbeats through a
+  provider-neutral alerting port, distinct from metrics, logs, and traces; the
+  default logs findings and the provisional Sentry adapter delivers check-ins
+  and active findings. Deployment requires a named operational owner and a
+  recorded alert-route acknowledgement before reclamation is enabled. See
+  [ADR-0036](adrs/adr-0036-operational-alerting-port-and-provisional-sentry-adapter.md).
 - Automates rollbacks, blue/green deployments, and incident response runbooks.
 
 ### Security and Compliance Controls
@@ -907,8 +913,8 @@ it maps the flag to `response_format={"type": "json_object"}` for chat
 completions and `text.format={"type": "json_object"}` for the Responses API.
 `episodic.api.runtime_config` reads the `OPENAI_*` settings and
 `episodic.api.runtime` builds the adapter configuration; the adapter applies
-reasoning effort, service tier, token-limit parameter, and HTTP timeout to
-provider requests.
+reasoning effort, service tier, token-limit parameter, and the total attempt
+timeout to provider requests.
 
 In the current worker scaffold, representative Celery tasks use injected
 callable seams instead of importing concrete adapters directly. Future task
@@ -1136,12 +1142,14 @@ ADR 017 records the implemented second task. A process-local launcher claims a
 pending run, resolves series-level host and guest profiles, invokes the
 single-pass draft generator, and writes validated TEI through an optimistic
 episode revision update. Run status and append-only events are durable even
-though scheduling is currently in-process. Lease timestamps, conditional
-claims, and stuck-run metrics support manual recovery until Celery assumes the
-launcher port. Launch offers are deduplicated by a process-local
-`RunOfferRegistry`; the supported topology is one API process at a time, and
-the chart uses a `Recreate` rollout so a deploy never overlaps two scheduling
-processes. See [ADR-033](adrs/adr-0033-generation-run-rest-completion.md).
+though scheduling is currently in-process. Each run executes under a
+lease-derived deadline, and a scheduled recovery sweep reclaims expired leases
+once while reporting other stuck states without changing them; see
+[ADR-0035](adrs/adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+Launch offers are deduplicated by a process-local `RunOfferRegistry`; the
+supported topology is one API process at a time, and the chart uses a
+`Recreate` rollout so a deploy never overlaps two scheduling processes. See
+[ADR-033](adrs/adr-0033-generation-run-rest-completion.md).
 
 TEI retrieval remains attached to the episode resource rather than to export
 jobs. `GET /v1/episodes/{episode_id}/tei` returns a JSON envelope by default,

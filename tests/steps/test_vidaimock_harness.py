@@ -66,7 +66,7 @@ def test_a_missing_executable_fails_in_ci_and_skips_locally(
     monkeypatch.setattr("shutil.which", lambda _name: None)
 
     with pytest.raises(outcome, match="vidaimock executable not found"):
-        start_vidaimock_process(_FakeContext(), config_dir=Path(), port=0)
+        start_vidaimock_process(_FakeContext(), config_dir=Path())
 
 
 def test_a_ready_child_records_its_url_and_is_reaped(
@@ -112,6 +112,32 @@ def test_a_ready_child_records_its_url_and_is_reaped(
         terminate_process_gracefully(context.process, context.stderr_file)
 
     assert context.process.poll() is not None, "the child must be reaped"
+
+
+def test_a_latency_setting_reaches_the_child(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Forward an artificial response delay to the child's latency flag."""
+    child = _write_child(tmp_path, _child_server_source())
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    context = _FakeContext()
+    monkeypatch.setattr("shutil.which", lambda _name: child)
+
+    try:
+        start_vidaimock_process(
+            context,
+            config_dir,
+            label="the latency-forwarding regression test",
+            latency_ms=1500,
+        )
+        assert context.process is not None, "the harness must record the child"
+        assert _argv_value(context.process, "--latency") == "1500", (
+            f"argv: {context.process.args!r}"
+        )
+    finally:
+        terminate_process_gracefully(context.process, context.stderr_file)
 
 
 def test_an_immediate_exit_reports_the_exit_code_and_stderr(tmp_path: Path) -> None:

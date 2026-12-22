@@ -200,7 +200,49 @@
       "type": "array",
       "items": { "$ref": "#/definitions/kubernetesObject" }
     },
-    "affinity": { "$ref": "#/definitions/kubernetesObject" }
+    "affinity": { "$ref": "#/definitions/kubernetesObject" },
+    "runRecovery": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "observeOnly": { "type": "boolean" },
+        "schedule": { "type": "string", "minLength": 1 },
+        "operationalOwner": { "type": "string" },
+        "alertRouteVerifiedOn": {
+          "type": "string",
+          "pattern": "^(?:(?:(?:19|20)[0-9]{2})-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-9])))?$"
+        },
+        "maxReclaim": { "type": "integer", "minimum": 1 },
+        "alerting": {
+          "type": "object",
+          "properties": {
+            "provider": { "type": "string", "enum": ["log", "sentry"] },
+            "environment": { "type": "string" }
+          },
+          "required": ["provider", "environment"],
+          "additionalProperties": false
+        },
+        "resources": {
+          "type": "object",
+          "properties": {
+            "requests": { "$ref": "#/definitions/resourceList" },
+            "limits": { "$ref": "#/definitions/resourceList" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "enabled",
+        "observeOnly",
+        "schedule",
+        "operationalOwner",
+        "alertRouteVerifiedOn",
+        "maxReclaim",
+        "alerting",
+        "resources"
+      ],
+      "additionalProperties": false
+    }
   },
   "definitions": {
     "kubernetesObject": {

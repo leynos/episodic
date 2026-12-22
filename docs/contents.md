@@ -161,6 +161,14 @@ or delivery planning.
   graph](adrs/adr-0029-qa-gated-mode-branching-and-content-generation-graph.md)
   - quality-branch routing, the QA-status lifecycle, fail-closed evaluation,
     and the capability-gated REST rule.
+- [ADR 035: Generation-run execution deadline and recovery sweep](
+  adrs/adr-0035-generation-run-execution-deadline-and-recovery-sweep.md)
+  - lease-derived deadline, at-most-once recovery sweep, liveness detection, and
+    terminal-path cost retention.
+- [ADR 036: Operational alerting port and provisional Sentry adapter](
+  adrs/adr-0036-operational-alerting-port-and-provisional-sentry-adapter.md)
+  - provider-neutral findings and heartbeat ports, owner and route attestation,
+    and Sentry qualification.
 
 [adr-017]: adrs/adr-0017-no-qa-generation-run-execution-and-tei-persistence.md
 
@@ -169,6 +177,9 @@ or delivery planning.
 - [REST endpoints for generation runs](
   execplans/2-6-3-rest-endpoints-for-generation-runs.md)
   - implementation plan for roadmap task 2.6.3.
+- [Lease reclamation and stuck-run detection](
+  execplans/2-6-5-lease-reclamation-and-stuck-run-detection.md)
+  - implementation plan for roadmap task 2.6.5.
 - [Benchmark pyscn and Skylos dead-code detection](execplans/benchmark-pyscn-skylos-dead-code.md)
   - comparative evaluation plan for the two Python dead-code scanners.
 - [No-QA generation runs and TEI-P5 retrieval](

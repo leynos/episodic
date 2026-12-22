@@ -17,6 +17,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
+    from episodic.generation.draft_script import DraftScriptResult
     from episodic.generation.launcher_support import ClaimToken, RunClaim
     from episodic.observability import ValueMetricsPort
 
@@ -25,7 +26,7 @@ _METRIC_CANCELLATION_TIMEOUT = "generation_run_cancellation_write_timeouts_total
 logger = get_logger(__name__)
 
 type CancellationRecorder = cabc.Callable[
-    [uuid.UUID, RunClaim],
+    [uuid.UUID, RunClaim, DraftScriptResult | None],
     cabc.Awaitable[ClaimToken | None],
 ]
 
@@ -72,8 +73,20 @@ class CancellationWrites:
         self,
         run_id: uuid.UUID,
         claim: RunClaim,
+        *,
+        draft: DraftScriptResult | None = None,
     ) -> ClaimToken | None:
         """Record a cancellation from a task named for the run (INV-9).
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            The cancelled run.
+        claim : RunClaim
+            The invoking attempt's claim record.
+        draft : DraftScriptResult | None
+            A draft whose provider call must still be costed in the
+            cancellation transaction, when one was generated.
 
         Returns
         -------
@@ -91,7 +104,7 @@ class CancellationWrites:
 
         async def perform() -> ClaimToken | None:
             """Await the configured recorder and report the token it used."""
-            return await self.record_cancellation(run_id, claim)
+            return await self.record_cancellation(run_id, claim, draft)
 
         write = asyncio.create_task(
             perform(),

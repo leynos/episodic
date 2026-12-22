@@ -60,6 +60,12 @@ collide. py-pglite runs `npm install` in every work directory it is handed
 under a fixed 60-second timeout it does not catch, so priming the module tree
 once per session limits that install, and its timeout risk, to one attempt.
 
+Child processes started with `migrated_database_url` must receive
+`PSYCOPG_IMPL=python` in their environment. The suite sets that variable at
+import time in `tests/conftest.py` because psycopg-binary segfaults against
+py-pglite, and a clean child environment does not inherit it;
+`tests/test_generation_run_recovery_e2e.py` is the worked example.
+
 Because `migrated_engine` drops and recreates the `public` schema before
 applying migrations, each database-backed test gets isolated schema state while
 the `pglite_sqlalchemy_manager` process is session-scoped for SQLAlchemy tests.
@@ -190,6 +196,10 @@ through `tests/conftest.py`.
 
 - Node.js 18 or newer is required because py-pglite runs a WebAssembly-based
   PostgreSQL runtime.
+- Step modules split out to keep files under the 400-line ceiling are registered
+  in `pytest_plugins` in `tests/conftest.py`, because pytest-bdd installs step
+  fixtures in the defining module. The recovery sweep steps live in
+  `tests.steps.generation_run_recovery_sweep_steps` and are registered that way.
 - `make test` defaults `PYTEST_XDIST_WORKERS=1` and runs plain pytest in that
   mode. Keep that default unless deliberately investigating worker-count
   behaviour; setting a value above one adds `pytest -n <n>`, and higher worker

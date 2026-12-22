@@ -22,17 +22,16 @@ from episodic.canonical.generation_run_ports import (
     UNCHANGED,
     GenerationRunStatusUpdate,
 )
-from episodic.cost.ports import BillingPeriodKey
-from episodic.cost.pricing_snapshot import PricedService
-from episodic.cost.recorder import CostProviderOperation
+from episodic.generation.draft_cost_recording import (
+    DraftCostRecord,
+    record_draft_cost,
+)
 from episodic.generation.launcher_quality import QaOutcome, qa_result_payload
 from episodic.generation.launcher_support import (
     Clock,
     CostRecorderFactory,
     PersistedTei,
-    ProviderCallRecordRequest,
     draft_generated_payload,
-    provider_call_record,
 )
 from episodic.logging import get_logger, log_info
 from episodic.observability import NoopValueMetrics, ValueMetricsPort
@@ -156,7 +155,11 @@ class GenerationRunPersistence:
             await uow.generation_runs.append_event(
                 run_id,
                 kind="draft.generated",
-                payload=draft_generated_payload(result),
+                payload=draft_generated_payload(
+                    result,
+                    provider_name=self.runtime.provider_name,
+                    provider_operation=self.runtime.provider_operation,
+                ),
                 occurred_at=self.runtime.clock(),
             )
             await uow.commit()
@@ -319,32 +322,19 @@ class GenerationRunPersistence:
         recorder = self.runtime.cost_recorder_factory(uow)
         if recorder is None:
             return
-        billing_period_key = BillingPeriodKey(self.runtime.clock().strftime("%Y-%m"))
-        await recorder.pin_run_pricing(
-            str(run_id),
-            (
-                CostProviderOperation(
-                    service_kind=PricedService.LLM,
-                    provider_name=self.runtime.provider_name,
-                    model=result.model,
-                    operation=self.runtime.provider_operation,
-                ),
+        await record_draft_cost(
+            recorder,
+            DraftCostRecord(
+                run_id=run_id,
+                model=result.model,
+                usage=result.usage,
+                provider_name=self.runtime.provider_name,
+                provider_operation=self.runtime.provider_operation,
+                provider_response_id=result.provider_response_id,
+                recorded_at=self.runtime.clock(),
+                provider_call_usage=result.provider_call_usage,
             ),
-            billing_period_key,
         )
-        await recorder.record_provider_call(
-            provider_call_record(
-                ProviderCallRecordRequest(
-                    run_id=run_id,
-                    provider_name=self.runtime.provider_name,
-                    provider_operation=self.runtime.provider_operation,
-                    billing_period_key=billing_period_key,
-                    result=result,
-                    recorded_at=self.runtime.clock(),
-                )
-            )
-        )
-        await recorder.finalize_run(str(run_id), "draft")
 
     def _record_terminal_metric(
         self,

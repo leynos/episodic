@@ -109,7 +109,9 @@ podDisruptionBudget:
   minAvailable: 1
   # maxUnavailable: 1  # Use this OR minAvailable, not both.
 
-# Extra pod volumes and container volume mounts, passed through verbatim.
+# Extra pod volumes and container volume mounts. The Deployment applies them
+# verbatim; the recovery CronJob copies only the mounts covering
+# config.PRICING_SNAPSHOT_DIRECTORY and the volumes they reference.
 # The container runs with readOnlyRootFilesystem, so any writable path
 # (for example, the source-intake object store root) needs a volume here.
 volumes: []
@@ -118,3 +120,15 @@ volumeMounts: []
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+runRecovery:
+  enabled: false
+  observeOnly: true
+  schedule: "*/5 * * * *"
+  operationalOwner: ""
+  alertRouteVerifiedOn: ""
+  maxReclaim: 20
+  alerting:
+    provider: log
+    environment: ""
+  resources: {}

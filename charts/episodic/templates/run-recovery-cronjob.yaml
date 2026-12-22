@@ -1,0 +1,125 @@
+{{- if .Values.runRecovery.enabled }}
+{{- $owner := required "runRecovery.operationalOwner is required when runRecovery.enabled is true" .Values.runRecovery.operationalOwner -}}
+{{- $alertRouteVerifiedOn := "" -}}
+{{- if not .Values.runRecovery.observeOnly -}}
+{{- $alertRouteVerifiedOn = required "runRecovery.alertRouteVerifiedOn is required when runRecovery.observeOnly is false" .Values.runRecovery.alertRouteVerifiedOn -}}
+{{- end -}}
+{{- $secretKeys := .Values.secretEnvFromKeys | default dict -}}
+{{- $databaseSecret := index $secretKeys "DATABASE_URL" | default dict -}}
+{{- $sentrySecret := index $secretKeys "SENTRY_DSN" | default dict -}}
+{{- $pricingDirectory := .Values.config.PRICING_SNAPSHOT_DIRECTORY | default "/app/config/pricing-snapshots" -}}
+{{- $normalizedPricingDirectory := trimSuffix "/" $pricingDirectory -}}
+{{- $requiredMounts := list -}}
+{{- range $mount := (.Values.volumeMounts | default list) -}}
+{{- $mountPath := trimSuffix "/" (index $mount "mountPath" | default "") -}}
+{{- if and $mountPath (or (eq $mountPath $normalizedPricingDirectory) (hasPrefix (printf "%s/" $mountPath) $normalizedPricingDirectory)) -}}
+{{- $requiredMounts = append $requiredMounts $mount -}}
+{{- end -}}
+{{- end -}}
+{{- $requiredVolumeNames := list -}}
+{{- range $mount := $requiredMounts -}}
+{{- $requiredVolumeNames = append $requiredVolumeNames (index $mount "name") -}}
+{{- end -}}
+{{- $requiredVolumes := list -}}
+{{- range $volume := (.Values.volumes | default list) -}}
+{{- if has (index $volume "name") $requiredVolumeNames -}}
+{{- $requiredVolumes = append $requiredVolumes $volume -}}
+{{- end -}}
+{{- end -}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "episodic.runRecoveryName" . }}
+  labels:
+    {{- include "episodic.labels" . | nindent 4 }}
+    app.kubernetes.io/component: run-recovery
+  annotations:
+    episodic.dev/operational-owner: {{ $owner | quote }}
+    {{- if not .Values.runRecovery.observeOnly }}
+    episodic.dev/alert-route-verified-on: {{ $alertRouteVerifiedOn | quote }}
+    {{- end }}
+spec:
+  schedule: {{ .Values.runRecovery.schedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "episodic.runRecoveryName" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      activeDeadlineSeconds: 240
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ include "episodic.runRecoveryName" . }}
+            app.kubernetes.io/instance: {{ .Release.Name }}
+            app.kubernetes.io/version: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
+        spec:
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 30
+          serviceAccountName: {{ include "episodic.serviceAccountName" . }}
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: run-recovery
+              securityContext:
+                {{- toYaml .Values.securityContext | nindent 16 }}
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command:
+                - episodic-run-recovery
+                - sweep
+              args:
+                {{- if .Values.runRecovery.observeOnly }}
+                - --observe-only
+                {{- end }}
+                - --max-reclaim
+                - {{ .Values.runRecovery.maxReclaim | quote }}
+              env:
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "episodic.secretName" . }}
+                      key: {{ required "secretEnvFromKeys.DATABASE_URL.key is required when runRecovery.enabled is true" $databaseSecret.key }}
+                      optional: {{ if hasKey $databaseSecret "optional" }}{{ $databaseSecret.optional }}{{ else }}{{ .Values.allowMissingSecret }}{{ end }}
+                {{- if eq .Values.runRecovery.alerting.provider "sentry" }}
+                - name: SENTRY_DSN
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "episodic.secretName" . }}
+                      key: {{ required "secretEnvFromKeys.SENTRY_DSN.key is required when runRecovery.alerting.provider is sentry" $sentrySecret.key }}
+                      optional: {{ if hasKey $sentrySecret "optional" }}{{ $sentrySecret.optional }}{{ else }}{{ .Values.allowMissingSecret }}{{ end }}
+                {{- end }}
+                - name: GENERATION_RUN_RECOVERY_OWNER
+                  value: {{ $owner | quote }}
+                - name: GENERATION_RUN_RECOVERY_SCHEDULE
+                  value: {{ .Values.runRecovery.schedule | quote }}
+                - name: EPISODIC_ALERT_PROVIDER
+                  value: {{ .Values.runRecovery.alerting.provider | quote }}
+                - name: EPISODIC_ALERT_ENVIRONMENT
+                  value: {{ .Values.runRecovery.alerting.environment | quote }}
+                - name: PRICING_SNAPSHOT_DIRECTORY
+                  value: {{ $pricingDirectory | quote }}
+              {{- with .Values.runRecovery.resources }}
+              resources:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              {{- with $requiredMounts }}
+              volumeMounts:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+          {{- with $requiredVolumes }}
+          volumes:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

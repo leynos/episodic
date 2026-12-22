@@ -19,6 +19,7 @@ import typing as typ
 
 if typ.TYPE_CHECKING:
     import datetime as dt
+    import uuid
 
     from .domain import GenerationRun
 
@@ -58,6 +59,7 @@ class GenerationRunLeaseReclamationPort(typ.Protocol):
         *,
         now: dt.datetime,
         limit: int = 100,
+        run_ids: tuple[uuid.UUID, ...] | None = None,
     ) -> tuple[GenerationRun, ...]:
         """Fail runs whose execution lease expired at or before ``now``.
 
@@ -72,9 +74,16 @@ class GenerationRunLeaseReclamationPort(typ.Protocol):
         limit : int
             Maximum number of runs to reclaim in this call. Must be positive.
             A full batch means more eligible runs may remain; a short or empty
-            batch does not establish that the backlog is exhausted, because the
-            post-lock checkpoint recheck can remove selected candidates. Do not
-            use the returned count alone as a completion signal.
+            batch does not establish that the backlog is exhausted, because a
+            locked candidate is skipped and the post-lock checkpoint recheck
+            can remove selected candidates. Do not use the returned count alone
+            as a completion signal.
+        run_ids : tuple[uuid.UUID, ...] | None
+            Optional allow-list of run identifiers to consider. ``None``
+            considers every eligible run. The recovery service passes the
+            identifiers it observed as reclaimable, so its mass-expiry guard
+            and report describe the same candidate set it acts on even if a
+            checkpoint resolves between observation and reclamation.
 
         Returns
         -------

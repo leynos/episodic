@@ -198,7 +198,10 @@ def test_worker_entrypoint_delivers_startup_events_in_fresh_process(
     )
     program = (
         "from episodic.worker import create_celery_app_from_env\n"
+        "from femtologging import get_logger as backend_logger\n"
         "create_celery_app_from_env()\n"
+        "backend_logger('root').flush_handlers()\n"
+        "backend_logger('episodic.logging').flush_handlers()\n"
     )
 
     completed = _run_fresh_process(program, environment)
@@ -223,8 +226,11 @@ def test_port_logger_created_after_configuration_delivers_debug() -> None:
     program = (
         "import sys\n"
         "from episodic.logging import configure_logging, get_logger, log_debug\n"
+        "from femtologging import get_logger as backend_logger\n"
         "configure_logging('DEBUG')\n"
         "log_debug(get_logger('episodic.late'), 'late-debug-record')\n"
+        "backend_logger('episodic.late').flush_handlers()\n"
+        "backend_logger('root').flush_handlers()\n"
         "sys.stderr.flush()\n"
     )
 

@@ -7,6 +7,9 @@ values = [
   '^http://episodic\.localhost(?::[0-9]+)?$',
   '^http://episodic\.localhost(?::[0-9]+)?/health/live$',
   '^/(?:var/lib/apt/lists|app/\.venv/bin|usr/sbin/nologin)$',
+  # Sentry adapter snapshots pin the synthetic test project's fixed protocol
+  # paths; the DSN host is example.invalid and the public key is a test value.
+  '^/api/42/(?:cron/generation-run-recovery/public-key|envelope)$',
   '^018fdcf0-0000-7000-8000-00000000000[1-4]$',
   # ADR-028 pins these content-addressed pricing vectors. The digests are
   # deterministic hashes of public test documents, and the URL is the public

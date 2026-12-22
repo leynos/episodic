@@ -136,6 +136,7 @@ class LLMDraftScriptGenerator(DraftScriptGenerator):
             provider_operation=self.config.provider_operation,
             token_budget=self.config.token_budget,
             json_response=True,
+            deadline=request.deadline,
         )
         try:
             response = await self.llm.generate(llm_request)

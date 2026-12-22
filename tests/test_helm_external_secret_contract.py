@@ -10,6 +10,7 @@ from tests.test_helm_chart_contract import (
     _container,
     _run_helm,
     _string_key_mapping,
+    rendered_resources,
 )
 
 if typ.TYPE_CHECKING:
@@ -40,31 +41,12 @@ def external_secret_manifest() -> str:
     ])
 
 
-def _rendered_resources(manifest: str) -> dict[str, dict[str, object]]:
-    """Index the unique rendered Helm resources by kind."""
-    resources: dict[str, dict[str, object]] = {}
-    for document in yaml.safe_load_all(manifest):
-        if document is None:
-            continue
-        resource = _string_key_mapping(
-            typ.cast("object", document),
-            "rendered Helm document",
-        )
-        kind = resource.get("kind")
-        assert isinstance(kind, str), f"rendered Helm document lacks a kind: {resource}"
-        assert kind not in resources, f"Helm rendering must not duplicate {kind}"
-        resources[kind] = resource
-    return resources
-
-
 def test_helm_external_secret_manifest_renders(
     external_secret_manifest: str,
     snapshot: SnapshotAssertion,
 ) -> None:
     """Snapshot only the configured ExternalSecret contract."""
-    external_secret = _rendered_resources(external_secret_manifest).get(
-        "ExternalSecret"
-    )
+    external_secret = rendered_resources(external_secret_manifest).get("ExternalSecret")
     assert external_secret is not None, "Helm rendering must contain an ExternalSecret"
     metadata = _string_key_mapping(external_secret.get("metadata"), "metadata")
     spec = _string_key_mapping(external_secret.get("spec"), "ExternalSecret spec")
@@ -85,7 +67,7 @@ def test_helm_external_secret_wires_database_url(
     external_secret_manifest: str,
 ) -> None:
     """Wire DATABASE_URL to the ExternalSecret target secret."""
-    deployment = _rendered_resources(external_secret_manifest).get("Deployment")
+    deployment = rendered_resources(external_secret_manifest).get("Deployment")
     assert deployment is not None, "Helm rendering must contain a Deployment"
     container = _container(typ.cast("Deployment", deployment))
     database_url_entries = [

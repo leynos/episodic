@@ -16,7 +16,7 @@ import typing as typ
 
 from episodic.canonical.generation_claim import ExecutionClaim
 from episodic.canonical.reference_documents import resolve_bindings
-from episodic.generation.launcher_claim_context import ClaimerContext
+from episodic.generation.launcher_claim_context import ClaimerContext, ClaimerRuntime
 from episodic.generation.launcher_claim_defaults import (
     DEFAULT_LEASE_SECONDS as DEFAULT_LEASE_SECONDS,
 )
@@ -33,7 +33,6 @@ from episodic.generation.launcher_support import (
     ClaimToken,
     Clock,
     GenerationSourceLimitError,
-    GenerationSourceLimits,
     RunClaim,
     draft_request,
     project_presenter_profiles,
@@ -42,19 +41,13 @@ from episodic.generation.launcher_support import (
 from episodic.logging import get_logger, log_info
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
     import uuid
 
+    from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import (
-        DraftScriptGenerator,
         DraftScriptResult,
     )
-    from episodic.observability import MonotonicClockPort, ValueMetricsPort
-from episodic.generation.launcher_support import (
-    DraftIdFactoryFactory,
-    GenerationSourceLoader,
-)
 
 _METRIC_DRAFT_LATENCY = "generation_run_draft_latency_ms"
 _METRIC_RECONCILE_TIMEOUT = "generation_run_claim_reconcile_timeouts_total"
@@ -62,52 +55,50 @@ _METRIC_RECONCILE_TIMEOUT = "generation_run_claim_reconcile_timeouts_total"
 logger = get_logger(__name__)
 
 
-class ClaimerRuntime(typ.Protocol):
-    """Live claim-stage collaborators consulted at their use sites.
+async def claim_run_for_failure(
+    uow: CanonicalUnitOfWork,
+    run_id: uuid.UUID,
+    claim: RunClaim,
+    *,
+    clock: Clock,
+) -> ClaimToken | None:
+    """Claim a still-pending run so only its owner can fail it.
 
-    Properties rather than values keep the component's reads aligned with the
-    pre-split launcher, which read each field when it reached that stage.
+    The compare-and-set runs inside the caller's transaction, so a won claim
+    commits or rolls back with the failure write it authorizes. This helper
+    depends only on the unit of work, run, claim proof, and clock, so callers
+    that fail runs do not need the claim-and-hydrate runtime view.
+
+    Parameters
+    ----------
+    uow : CanonicalUnitOfWork
+        Open unit of work in which the claim and failure commit together.
+    run_id : uuid.UUID
+        Identifier of the pending run to claim.
+    claim : RunClaim
+        Per-invocation claim record whose proof authorizes the failure write.
+    clock : Clock
+        Clock supplying the claim start instant.
+
+    Returns
+    -------
+    ClaimToken | None
+        This invocation's token, or ``None`` when another owns the run.
     """
-
-    @property
-    def uow_factory(self) -> cabc.Callable[[], CanonicalUnitOfWork]:
-        """Factory for the detached units of work used by claim and hydration."""
-
-    @property
-    def draft_generator(self) -> DraftScriptGenerator:
-        """Generator invoked with the hydrated draft request."""
-
-    @property
-    def source_loader(self) -> GenerationSourceLoader:
-        """Loader that bounds and hydrates canonical source documents."""
-
-    @property
-    def clock(self) -> Clock:
-        """Clock for claim timestamps, events, and draft requests."""
-
-    @property
-    def source_limits(self) -> GenerationSourceLimits:
-        """Count and byte bounds applied to the source bundle."""
-
-    @property
-    def metrics(self) -> ValueMetricsPort:
-        """Sink for QA-bypass and draft-latency metrics."""
-
-    @property
-    def monotonic_clock(self) -> MonotonicClockPort:
-        """Clock used to measure draft-generation latency."""
-
-    @property
-    def draft_id_factory_factory(self) -> DraftIdFactoryFactory:
-        """Factory for the per-request TEI identifier generator."""
-
-    @property
-    def lease_seconds(self) -> int:
-        """Claim lease duration recorded with the started run."""
-
-    @property
-    def reconcile_timeout_seconds(self) -> float:
-        """Maximum time a cancelled claim waits for reconciliation."""
+    started_at = clock()
+    run = await uow.generation_runs.claim_run_for_execution(
+        run_id,
+        ExecutionClaim(
+            current_node=None,
+            started_at=started_at,
+            # No lease: this claim and the terminal write that authorizes it
+            # commit in one transaction, so a lease would never become durable
+            # without the failure that already ends the run.
+            lease_expires_at=None,
+            claim_token=claim.proof,
+        ),
+    )
+    return None if run is None else ClaimToken(run_id, proof=claim.proof)
 
 
 @dc.dataclass(slots=True)
@@ -180,7 +171,12 @@ class GenerationRunClaimer:
             token=result.token,
         )
 
-    async def generate(self, claimed: ClaimedRun) -> DraftScriptResult:
+    async def generate(
+        self,
+        claimed: ClaimedRun,
+        *,
+        deadline: ExecutionDeadline | None = None,
+    ) -> DraftScriptResult:
         """Generate one draft and record latency metrics.
 
         Draft latency is observed from the injected monotonic clock on both
@@ -193,6 +189,9 @@ class GenerationRunClaimer:
         claimed : ClaimedRun
             Claimed run, episode, sources, and presenter profiles to generate
             from.
+        deadline : ExecutionDeadline | None
+            Execution deadline the draft request carries when present, so the
+            provider adapter can decline an attempt that cannot finish in time.
 
         Returns
         -------
@@ -206,6 +205,7 @@ class GenerationRunClaimer:
                     claimed=claimed,
                     clock=self.runtime.clock,
                     id_factory_factory=self.runtime.draft_id_factory_factory,
+                    deadline=deadline,
                 )
             )
         finally:
@@ -248,7 +248,7 @@ class GenerationRunClaimer:
                     current_node="draft",
                     started_at=started_at,
                     lease_expires_at=started_at
-                    + dt.timedelta(seconds=self.runtime.lease_seconds),
+                    + dt.timedelta(seconds=self.runtime.lease.lease_seconds),
                     claim_token=claim.proof,
                 ),
             )
@@ -352,20 +352,12 @@ class GenerationRunClaimer:
         ClaimToken | None
             This invocation's token, or ``None`` when another owns the run.
         """
-        started_at = self.runtime.clock()
-        run = await uow.generation_runs.claim_run_for_execution(
+        return await claim_run_for_failure(
+            uow,
             run_id,
-            ExecutionClaim(
-                current_node=None,
-                started_at=started_at,
-                # No lease: this claim and the terminal write that authorizes
-                # it commit in one transaction, so a lease would never become
-                # durable without the failure that already ends the run.
-                lease_expires_at=None,
-                claim_token=claim.proof,
-            ),
+            claim,
+            clock=self.runtime.clock,
         )
-        return None if run is None else ClaimToken(run_id, proof=claim.proof)
 
     async def reconcile(
         self,
@@ -393,4 +385,9 @@ class GenerationRunClaimer:
         return ClaimToken(run_id, proof=claim.proof)
 
 
-__all__ = ["ClaimerContext", "ClaimerRuntime", "GenerationRunClaimer"]
+__all__ = [
+    "ClaimerContext",
+    "ClaimerRuntime",
+    "GenerationRunClaimer",
+    "claim_run_for_failure",
+]

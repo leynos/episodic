@@ -39,6 +39,7 @@ import dataclasses as dc
 import datetime as dt
 import typing as typ
 
+from episodic.canonical.execution_deadline import ExecutionDeadline
 from episodic.canonical.generation_graph_ports import (
     ContentGenerationGraphPort,
     ContentGenerationRequest,
@@ -49,12 +50,18 @@ from episodic.canonical.generation_routing import (
     terminal_outcome,
 )
 from episodic.generation.launcher_claim import (
-    DEFAULT_LEASE_SECONDS,
     DEFAULT_RECONCILE_TIMEOUT_SECONDS,
     GenerationRunClaimer,
 )
+from episodic.generation.launcher_deadline import (
+    LeaseSettings,
+    run_within_lease,
+)
 from episodic.generation.launcher_failure import GenerationRunFailurePersistence
-from episodic.generation.launcher_observations import record_run_observations
+from episodic.generation.launcher_observations import (
+    record_run_observations,
+    record_timeout_cause,
+)
 from episodic.generation.launcher_persistence import GenerationRunPersistence
 from episodic.generation.launcher_runtime_views import (
     _LauncherClaimerRuntime,
@@ -107,6 +114,7 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import (
         DraftScriptGenerator,
+        DraftScriptResult,
         DraftScriptSource,
     )
 
@@ -184,8 +192,9 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     reconcile_timeout_seconds : float
         Maximum time a cancelled claim waits for its shielded reconciliation.
         A missed wait leaves the claim unverified and therefore unadopted.
-    lease_seconds : int
-        Claim lease duration recorded with each started run.
+    lease : LeaseSettings
+        Lease length and margin used for each started run's claim and
+        execution deadline.
     source_limits : GenerationSourceLimits
         Count and byte bounds applied to each run's source bundle.
     metrics : ValueMetricsPort
@@ -219,7 +228,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         DEFAULT_CANCELLATION_WRITE_TIMEOUT_SECONDS
     )
     reconcile_timeout_seconds: float = DEFAULT_RECONCILE_TIMEOUT_SECONDS
-    lease_seconds: int = DEFAULT_LEASE_SECONDS
+    lease: LeaseSettings = dc.field(default_factory=LeaseSettings)
     source_limits: GenerationSourceLimits = dc.field(
         default_factory=GenerationSourceLimits
     )
@@ -275,6 +284,12 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         """Cancel and drain all scheduled generation tasks."""
         await self._scheduler.shutdown()
 
+    def _execution_deadline(self) -> ExecutionDeadline:
+        """Derive this run's execution deadline from the configured lease."""
+        clock = self.monotonic_clock
+        expires_at = clock.monotonic_seconds() + self.lease.execution_seconds
+        return ExecutionDeadline(expires_at=expires_at, clock=clock)
+
     async def _execute_run(
         self,
         run_id: uuid.UUID,
@@ -282,6 +297,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     ) -> ExecutionOutcome:
         """Execute one generation run through the content-generation graph."""
         claimer, persistence, failures = self._components
+        deadline = self._execution_deadline()
         session = _LauncherRunSession(
             claimer=claimer,
             persistence=persistence,
@@ -290,14 +306,17 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             clock=self.clock,
             run_id=run_id,
             claim=claim,
+            deadline=deadline,
         )
         try:
             quality_mode = await self._read_quality_mode(run_id)
             if quality_mode is None:
                 return ExecutionOutcome(outcome="not_claimed")
-            terminal = await self.content_graph.run(
-                ContentGenerationRequest(run_id=run_id, quality_mode=quality_mode),
-                steps=session,
+            request = ContentGenerationRequest(
+                run_id=run_id, quality_mode=quality_mode, deadline=deadline
+            )
+            terminal = await run_within_lease(
+                self.content_graph.run(request, steps=session), self.lease
             )
         except RunNotClaimedError:
             return ExecutionOutcome(outcome="not_claimed")
@@ -308,11 +327,21 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             # write rather than a tokenless duplicate.
             if session.token is not None:
                 claim.adopt(session.token)
-            await self._scheduler.record_cancellation_owned(run_id, claim)
+            await self._scheduler.record_cancellation_owned(
+                run_id,
+                claim,
+                draft=session.billable_draft,
+            )
             raise
         except Exception as exc:  # ruff: ignore[blind-except]  # Task boundary must persist unexpected failures.
+            record_timeout_cause(self.metrics, exc)
             failure = classify_failure(exc)
-            result = await failures.record_failure(run_id, failure, claim=claim)
+            result = await failures.record_failure(
+                run_id,
+                failure,
+                claim=claim,
+                draft=session.billable_draft,
+            )
             if not result.written:
                 return ExecutionOutcome(outcome="not_claimed")
             return ExecutionOutcome(
@@ -320,10 +349,9 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 failure_category=failure.category,
             )
         else:
-            branch = route_quality_mode(quality_mode)
             return ExecutionOutcome(
                 outcome=_terminal_outcome_name(terminal),
-                quality_branch=branch.value,
+                quality_branch=route_quality_mode(quality_mode).value,
                 terminal=terminal.value,
             )
         finally:
@@ -343,6 +371,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         self,
         run_id: uuid.UUID,
         claim: RunClaim,
+        draft: DraftScriptResult | None = None,
     ) -> ClaimToken | None:
         """Record cancellation and report the authority the write used."""
         _claimer, _persistence, failures = self._components
@@ -353,6 +382,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 category="launcher.shutdown",
             ),
             claim=claim,
+            draft=draft,
         )
         return result.token if result.written else None
 

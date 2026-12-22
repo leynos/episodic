@@ -43,6 +43,7 @@ extend-ignore-re = [
     "\\b(?:background|theme)_color\\b",
     "\\b(?:carousel|dropdown|footer|indicator|items|navbar|toast)-center\\b",
     "\\bAppFactory<Ser\\b",
+    "\\bPendingRunFailer\\b",
     "\\bact-artifacts\\b",
     "\\bartifact-(?:name|server-path)\\b",
     "\\bcolor-(?:mix|contrast)\\b",

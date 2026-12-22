@@ -33,6 +33,7 @@ _EXPECTED_LOCAL_CONFIGMAP_DATA = {
     "OPENAI_TOKEN_LIMIT_PARAM": "max_completion_tokens",
     "OPENAI_TIMEOUT_SECONDS": "600",
     "GENERATION_MAX_OUTPUT_TOKENS": "32768",
+    "GENERATION_RUN_LEASE_SECONDS": "2100",
 }
 
 
@@ -57,20 +58,42 @@ def _helm_path() -> str:
     return helm_path
 
 
-def _run_helm(args: list[str]) -> str:
-    """Run Helm and return stdout, failing with useful stderr on errors."""
-    result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - trusted Helm CLI args from tests.
+def run_helm(args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Run Helm and return the completed process without asserting success."""
+    return subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - trusted Helm CLI args from tests.
         [_helm_path(), *args],
         check=False,
         cwd=REPOSITORY_ROOT,
         capture_output=True,
         text=True,
     )
+
+
+def _run_helm(args: list[str]) -> str:
+    """Run Helm and return stdout, failing with useful stderr on errors."""
+    result = run_helm(args)
     assert result.returncode == 0, (
         f"helm {' '.join(args)} failed\n"
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
     return result.stdout
+
+
+def rendered_resources(manifest: str) -> dict[str, dict[str, object]]:
+    """Index unique rendered Helm resources by kind."""
+    resources: dict[str, dict[str, object]] = {}
+    for document in yaml.safe_load_all(manifest):
+        if document is None:
+            continue
+        resource = _string_key_mapping(
+            typ.cast("object", document),
+            "rendered Helm document",
+        )
+        kind = resource.get("kind")
+        assert isinstance(kind, str), f"rendered Helm document lacks a kind: {resource}"
+        assert kind not in resources, f"Helm rendering must not duplicate {kind}"
+        resources[kind] = resource
+    return resources
 
 
 def _render_local_chart() -> str:

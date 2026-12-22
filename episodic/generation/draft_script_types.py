@@ -22,6 +22,8 @@ if typ.TYPE_CHECKING:
     import datetime as dt
     import uuid
 
+    from episodic.canonical.execution_deadline import ExecutionDeadline
+
 type DraftClock = cabc.Callable[[], dt.datetime]
 type DraftIdFactory = cabc.Callable[[str], str]
 
@@ -91,6 +93,8 @@ class DraftScriptRequest:
         Required sources and optional presenter context.
     clock, id_factory
         Deterministic timestamp and TEI-ID seams.
+    deadline
+        Execution deadline forwarded to the provider request when present.
     """
 
     episode_id: uuid.UUID
@@ -100,6 +104,7 @@ class DraftScriptRequest:
     presenter_profiles: tuple[DraftPresenterProfile, ...]
     clock: DraftClock
     id_factory: DraftIdFactory
+    deadline: ExecutionDeadline | None = None
 
     def __post_init__(self) -> None:
         """Validate draft request fields."""
