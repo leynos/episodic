@@ -47,7 +47,7 @@ class StageMetrics:
 
 
 @contextlib.contextmanager
-def _observe_stage(stage_metrics: StageMetrics, stage: _Stage) -> cabc.Iterator[None]:
+def _observe_stage(stage_metrics: StageMetrics, stage: _Stage) -> cabc.Generator[None]:
     """Time each stage attempt and count exceptions that escape it."""
     started_at = stage_metrics.clock.monotonic_seconds()
     labels = {"stage": stage.value}
@@ -65,7 +65,7 @@ def _observe_stage(stage_metrics: StageMetrics, stage: _Stage) -> cabc.Iterator[
 
 
 @contextlib.contextmanager
-def _observe_tool(metrics: MetricsPort, action_kind: str) -> cabc.Iterator[None]:
+def _observe_tool(metrics: MetricsPort, action_kind: str) -> cabc.Generator[None]:
     """Count the outcome of an attempted tool-port call."""
     try:
         yield

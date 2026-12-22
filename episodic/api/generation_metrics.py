@@ -91,7 +91,7 @@ class _GenerationRouteMetricsMiddleware:
         req: asgi.Request,
         resp: asgi.Response,
         resource: object,
-        req_succeeded: bool,  # ruff: ignore[boolean-type-hint-positional-argument]  # Falcon ASGI middleware contract.
+        req_succeeded: bool,  # ruff: ignore[boolean-annotated-positional-parameter]  # Falcon ASGI middleware contract.
     ) -> None:
         """Record the completed response without retaining request data."""
         del resource, req_succeeded

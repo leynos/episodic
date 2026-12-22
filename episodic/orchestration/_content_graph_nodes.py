@@ -221,7 +221,7 @@ async def _invoke_evaluator(
             verdict=QualityVerdict.INCONCLUSIVE,
             error_type=_CANCELLED_ERROR,
         )
-    except Exception as exc:  # ruff: ignore[blind-except]  # An adapter fault must not fail the generator path.
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]  # An adapter fault must not fail the generator path.
         log_error(
             logger,
             ("content_generation.evaluator_error run_id=%s evaluator=%s error_type=%s"),

@@ -106,7 +106,7 @@ def _require_accepted_mode(
     falcon.HTTPUnprocessableEntity
         If the mode is not accepted. The envelope is unchanged from the
         pre-capability 422.
-    """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # http_error returns the concrete Falcon exception.
+    """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # http_error returns the concrete Falcon exception.
     if quality_mode in accepted_quality_modes:
         return
     raise typ.cast(
@@ -145,7 +145,7 @@ def _validate_quality_request(
     falcon.HTTPBadRequest
         If the budget hint is not an object, or the body breaks its mode's
         rationale rule.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Delegated helpers raise the concrete Falcon exceptions.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Delegated helpers raise the concrete Falcon exceptions.
     _require_accepted_mode(request.quality_mode, accepted_quality_modes)
     budget_snapshot = _optional_mapping(payload, "budget_hints")
     if request.quality_mode is QualityMode.DRAFT_WITHOUT_QA:
@@ -169,7 +169,7 @@ def _require_no_gated_rationale(
     ------
     falcon.HTTPBadRequest
         If a QA-gated body carries ``skip_qa_rationale``.
-    """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # http_error returns the concrete Falcon exception.
+    """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # http_error returns the concrete Falcon exception.
     if quality_mode is not QualityMode.QA_GATED or "skip_qa_rationale" not in payload:
         return
     raise typ.cast(
@@ -211,7 +211,7 @@ def require_bounded_create_body(payload: JsonPayload) -> None:
     falcon.HTTPContentTooLarge
         If the canonical JSON encoding exceeds 16 KiB; no idempotency record or
         run may be written for such a request.
-    """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # This helper raises the concrete Falcon exceptions.
+    """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # This helper raises the concrete Falcon exceptions.
     try:
         encoded_size = len(canonical_json_bytes(payload))
     except (ValueError, UnicodeEncodeError) as exc:
@@ -377,7 +377,7 @@ def prepare_request(
         If the budget hint or rationale rule is broken.
     falcon.HTTPServiceUnavailable
         If this path resolves the launcher and none is configured.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Delegated helpers raise the concrete Falcon exceptions.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Delegated helpers raise the concrete Falcon exceptions.
     prepared = _validate_quality_request(
         submission.request,
         submission.payload,

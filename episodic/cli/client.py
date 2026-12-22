@@ -309,7 +309,7 @@ class QaApiClient:
             If the API could not be reached before the timeout elapsed.
         RateLimitedError
             If the API throttled the request.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Documents the exceptions the fetch helper raises.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Documents the exceptions the fetch helper raises.
         observation = OperationObservation(
             tracer=self._runtime.tracer,
             metrics=self._runtime.metrics,

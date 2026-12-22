@@ -100,7 +100,7 @@ class GenerationRunCheckpointResource:
             If the parent run or the checkpoint is absent or inaccessible.
         falcon.HTTPConflict
             If the checkpoint or its parent run is already terminal.
-        """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # Raised through the query helpers and error builders named above.
+        """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # Raised through the query helpers and error builders named above.
         with self._tracer.start_span(
             "generation_run.checkpoint.submit",
             attributes={"operation": _OPERATION},

@@ -114,6 +114,6 @@ class ProbeHealthObserver:
         """Treat unexpected check exceptions as a failed observation."""
         try:
             result = await callback()
-        except Exception:  # ruff: ignore[blind-except] - health probes degrade to not-ready
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception] - health probes degrade to not-ready
             return HealthStatus.ERROR
         return HealthStatus.OK if result else HealthStatus.ERROR

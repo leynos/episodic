@@ -114,7 +114,7 @@ async def release_claim(
     """Fail the acquired record and report whether the write succeeded."""
     try:
         await _fail_record(uow_factory, record_id)
-    except Exception as exc:  # ruff: ignore[blind-except] - report any release failure.
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - report any release failure.
         return ClaimRelease(
             ClaimReleaseOutcome.RELEASE_FAILED,
             error_type=type(exc).__name__,

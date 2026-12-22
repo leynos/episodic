@@ -237,7 +237,7 @@ class GuestBiosToolExecutor:  # pylint: disable=too-many-arguments  # The parame
                 generator=self._get_generator(),
                 **generation_kwargs,
             )
-        except Exception as exc:  # ruff: ignore[blind-except]  # This adapter boundary must translate arbitrary third-party failures.
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]  # This adapter boundary must translate arbitrary third-party failures.
             _handle_generator_error(exc, context, action)
 
         entry_count = len(result.generation_result.entries)

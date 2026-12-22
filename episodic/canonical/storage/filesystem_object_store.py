@@ -113,7 +113,7 @@ class FilesystemObjectStore(ObjectStorePort):
         return StoredObject(key=safe_key, size=size, sha256=sha256_result)
 
     @contextlib.asynccontextmanager
-    async def open(self, key: str) -> cabc.AsyncIterator[cabc.AsyncIterator[bytes]]:
+    async def open(self, key: str) -> cabc.AsyncGenerator[cabc.AsyncIterator[bytes]]:
         """Yield an async iterator over stored bytes."""
         path = self._resolve_under_root(validate_object_key(key))
 

@@ -108,7 +108,7 @@ def _patched_runtime_composition(
     log_level: str,
     capture_dependencies: cabc.Callable[[ApiDependencies], object],
     sinks: tuple[MetricsPort, TracerPort] | None = None,
-) -> cabc.Iterator[_CompositionMocks]:
+) -> cabc.Generator[_CompositionMocks]:
     """Patch the runtime composition seams and yield their tracking mocks."""
     from episodic.api import runtime as runtime_module
     from episodic.llm.openai_adapter import OpenAICompatibleLLMAdapter

@@ -114,7 +114,7 @@ async def handle_get_entity[EntityT](
         If the requested entity does not exist.
     falcon.HTTPInternalServerError
         If the service raises an unmapped profile/template error.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Indirect exceptions form part of this public contract.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Indirect exceptions form part of this public contract.
     parsed_entity_id = parse_uuid(request.entity_id, request.id_field_name)
     try:
         async with request.context.uow_factory() as uow:
@@ -170,7 +170,7 @@ async def handle_get_history[EntityT](
         If the requested parent entity does not exist.
     falcon.HTTPInternalServerError
         If the service raises an unmapped profile/template error.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Indirect exceptions form part of this public contract.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Indirect exceptions form part of this public contract.
     parsed_entity_id = parse_uuid(request.entity_id, request.id_field_name)
     try:
         async with request.context.uow_factory() as uow:
@@ -227,7 +227,7 @@ def _raise_mapped_update_error(
         If the expected revision does not match the persisted revision.
     falcon.HTTPInternalServerError
         If the service raises an unmapped profile/template error.
-    """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # The mapper returns these concrete Falcon exceptions.
+    """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # The mapper returns these concrete Falcon exceptions.
     raise map_profile_template_error(
         exc,
         entity_id=entity_id,
@@ -299,7 +299,7 @@ async def handle_update_entity[EntityT](
         If the expected revision does not match the persisted revision.
     falcon.HTTPInternalServerError
         If the service raises an unmapped profile/template error.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Indirect exceptions form part of this public contract.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Indirect exceptions form part of this public contract.
     parsed_entity_id = parse_uuid(request.entity_id, request.id_field_name)
     _require_payload_fields(request.payload, request.required_fields)
     update_request = request.request_builder(parsed_entity_id, request.payload)
@@ -369,7 +369,7 @@ async def handle_create_entity[EntityT](
         If a referenced entity required for creation does not exist.
     falcon.HTTPInternalServerError
         If the service raises an unmapped profile/template error.
-    """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # Indirect exceptions form part of this public contract.
+    """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # Indirect exceptions form part of this public contract.
     _require_payload_fields(request.payload, request.required_fields)
 
     service_kwargs = request.kwargs_builder(request.payload)

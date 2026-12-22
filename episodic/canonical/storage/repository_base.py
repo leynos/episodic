@@ -90,7 +90,7 @@ class _RepositoryBase:
     # Pylint reports the finding the Ruff noqa below already accepts; the
     # refactor to parameter objects is tracked in leynos/episodic#345.
     # pylint: disable-next=too-many-arguments
-    async def _list_paginated[RecordT, DomainT](  # ruff: ignore[too-many-arguments]  # filters and pagination bounds are independent inputs
+    async def _list_paginated[RecordT, DomainT](  # ruff: ignore[too-many-parameters]  # filters and pagination bounds are independent inputs
         self,
         record_type: type[RecordT],
         where_clause: typ.Any,  # ruff: ignore[any-type]  # TODO(@codex): https://github.com/leynos/episodic/pull/14 - SQLAlchemy clause typing.

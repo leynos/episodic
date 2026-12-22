@@ -87,7 +87,7 @@ class FilePricingCatalogue:
             subject and effective instant.
         OSError
             If the directory or one of its cards cannot be read.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Loading delegates to the parser.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Loading delegates to the parser.
         self._now = now
         self._cards = _load_cards(pathlib.Path(directory))
 

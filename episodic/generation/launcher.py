@@ -310,7 +310,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 claim.adopt(session.token)
             await self._scheduler.record_cancellation_owned(run_id, claim)
             raise
-        except Exception as exc:  # ruff: ignore[blind-except]  # Task boundary must persist unexpected failures.
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]  # Task boundary must persist unexpected failures.
             failure = classify_failure(exc)
             result = await failures.record_failure(run_id, failure, claim=claim)
             if not result.written:

@@ -36,13 +36,13 @@ class RecordCollector:
         if level is not None:
             self.levels.append(str(level))
 
-    def flush(self) -> bool:  # ruff: ignore[no-self-use]  # Handler protocol method.
+    def flush(self) -> bool:  # ruff: ignore[unused-self]  # Handler protocol method.
         """Report that nothing is buffered."""
         return True
 
 
 @contextlib.contextmanager
-def collect_log_records(logger_name: str) -> cabc.Iterator[RecordCollector]:
+def collect_log_records(logger_name: str) -> cabc.Generator[RecordCollector]:
     """Attach a collector to *logger_name* for the duration of the block.
 
     The logger handle is resolved at import time by the module under test, so

@@ -114,7 +114,7 @@ def evaluation_from_pedante(
     >>> evaluation = evaluation_from_pedante(result, target=target)
     >>> evaluation.summary_record.compliance_status.value
     'compliant'
-    """  # ruff: ignore[docstring-extraneous-exception]  # QaEvaluation validates the mapped fields here.
+    """  # ruff: ignore[extraneous-docstring-exception]  # QaEvaluation validates the mapped fields here.
     evaluation_id = target.uuid_factory()
     return QaEvaluation(
         summary_record=_pedante_draft(result).stamp(

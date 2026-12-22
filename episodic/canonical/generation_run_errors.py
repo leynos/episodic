@@ -7,7 +7,7 @@ class GenerationRunError(Exception):
     """Base class for generation-run domain failures."""
 
 
-class RunNotFound(GenerationRunError):  # ruff: ignore[error-suffix-on-exception-name] - stable ExecPlan contract.
+class RunNotFound(GenerationRunError):  # ruff: ignore[exception-class-without-error-suffix] - stable ExecPlan contract.
     """Raised when a generation run cannot be found."""
 
     def __init__(self, run_id: uuid.UUID) -> None:
@@ -16,7 +16,7 @@ class RunNotFound(GenerationRunError):  # ruff: ignore[error-suffix-on-exception
         super().__init__(msg)
 
 
-class RunAlreadyTerminal(GenerationRunError):  # ruff: ignore[error-suffix-on-exception-name] - stable ExecPlan contract.
+class RunAlreadyTerminal(GenerationRunError):  # ruff: ignore[exception-class-without-error-suffix] - stable ExecPlan contract.
     """Raised when a terminal generation run is mutated."""
 
     def __init__(self, run_id: uuid.UUID) -> None:
@@ -25,7 +25,7 @@ class RunAlreadyTerminal(GenerationRunError):  # ruff: ignore[error-suffix-on-ex
         super().__init__(msg)
 
 
-class RunClaimMismatch(GenerationRunError):  # ruff: ignore[error-suffix-on-exception-name] - stable ExecPlan contract.
+class RunClaimMismatch(GenerationRunError):  # ruff: ignore[exception-class-without-error-suffix] - stable ExecPlan contract.
     """Raised when a terminal write names a claim the run does not hold."""
 
     def __init__(self, run_id: uuid.UUID) -> None:
@@ -34,7 +34,7 @@ class RunClaimMismatch(GenerationRunError):  # ruff: ignore[error-suffix-on-exce
         super().__init__(msg)
 
 
-class RunStatusConflict(GenerationRunError):  # ruff: ignore[error-suffix-on-exception-name] - stable ExecPlan contract.
+class RunStatusConflict(GenerationRunError):  # ruff: ignore[exception-class-without-error-suffix] - stable ExecPlan contract.
     """Raised when a conditional status update finds a different status."""
 
     def __init__(
@@ -49,11 +49,11 @@ class RunStatusConflict(GenerationRunError):  # ruff: ignore[error-suffix-on-exc
         super().__init__(msg)
 
 
-class StaleEventSequence(GenerationRunError):  # ruff: ignore[error-suffix-on-exception-name] - stable ExecPlan contract.
+class StaleEventSequence(GenerationRunError):  # ruff: ignore[exception-class-without-error-suffix] - stable ExecPlan contract.
     """Raised when an event sequence conflicts with the current stream."""
 
 
-class CheckpointNotFound(GenerationRunError):  # ruff: ignore[error-suffix-on-exception-name] - stable ExecPlan contract.
+class CheckpointNotFound(GenerationRunError):  # ruff: ignore[exception-class-without-error-suffix] - stable ExecPlan contract.
     """Raised when a generation-run checkpoint cannot be found."""
 
     def __init__(self, checkpoint_id: uuid.UUID) -> None:
@@ -62,7 +62,7 @@ class CheckpointNotFound(GenerationRunError):  # ruff: ignore[error-suffix-on-ex
         super().__init__(msg)
 
 
-class CheckpointAlreadyTerminal(  # ruff: ignore[error-suffix-on-exception-name] - stable ExecPlan contract.
+class CheckpointAlreadyTerminal(  # ruff: ignore[exception-class-without-error-suffix] - stable ExecPlan contract.
     GenerationRunError
 ):
     """Raised when a terminal checkpoint receives another transition."""
@@ -73,7 +73,7 @@ class CheckpointAlreadyTerminal(  # ruff: ignore[error-suffix-on-exception-name]
         super().__init__(msg)
 
 
-class CheckpointAlreadyExists(  # ruff: ignore[error-suffix-on-exception-name] - stable ExecPlan contract.
+class CheckpointAlreadyExists(  # ruff: ignore[exception-class-without-error-suffix] - stable ExecPlan contract.
     GenerationRunError
 ):
     """Raised when a checkpoint identifier is already in use."""

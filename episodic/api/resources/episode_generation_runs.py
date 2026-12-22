@@ -162,7 +162,7 @@ class EpisodeGenerationRunsResource:
             If the identifier, pagination, or status is invalid.
         falcon.HTTPNotFound
             If the episode is absent or the principal owns none of its runs.
-        """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # Raised through the query helpers and error builders named above.
+        """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # Raised through the query helpers and error builders named above.
         with self._tracer.start_span(
             "generation_run.episode_collection",
             attributes={"operation": _COLLECTION_OPERATION},
@@ -233,7 +233,7 @@ class EpisodeGenerationRunsResource:
             If the canonical request body exceeds 16 KiB.
         falcon.HTTPServiceUnavailable
             If no launcher is configured or bounded admission rejects the run.
-        """  # ruff: ignore[docstring-missing-exception, docstring-extraneous-exception]  # Raised through the query helpers and error builders named above.
+        """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # Raised through the query helpers and error builders named above.
         with self._tracer.start_span(
             "generation_run.episode_command",
             attributes={"operation": EPISODE_CREATE_OPERATION},

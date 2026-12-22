@@ -224,7 +224,7 @@ class StructuredPlanningOrchestrator:
         if self.cost_recorder is not None:
             await self.cost_recorder.finalize_run(request.correlation_id, None)
 
-    def _log_orchestrate_error(  # ruff: ignore[no-self-use] - keep orchestration log helper on the instance.
+    def _log_orchestrate_error(  # ruff: ignore[unused-self] - keep orchestration log helper on the instance.
         self,
         exc: Exception,
         *,

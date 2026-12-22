@@ -101,7 +101,7 @@ def _invoke_finish_callback(
             "generation_graph.finish_node.callback.finish",
             correlation_id=correlation_id,
         )
-    except Exception as exc:  # ruff: ignore[blind-except]  # Callback failures must not replace a completed graph result.
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]  # Callback failures must not replace a completed graph result.
         _log_event(
             "error",
             "generation_graph.finish_node.callback.error",

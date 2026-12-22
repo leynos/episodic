@@ -72,7 +72,7 @@ def register(parent: cyclopts.App, runtime: CliRuntime) -> None:
 
     @evaluations_app.command(name="list")
     # pylint: disable-next=too-many-arguments  # Every parameter is a documented CLI option.
-    def list_evaluations(  # ruff: ignore[too-many-arguments]  # Every parameter is a documented CLI option.
+    def list_evaluations(  # ruff: ignore[too-many-parameters]  # Every parameter is a documented CLI option.
         episode: _EpisodeArgument,
         *,
         evaluator: _EvaluatorOption = None,
@@ -107,7 +107,7 @@ def register(parent: cyclopts.App, runtime: CliRuntime) -> None:
         ------
         CliError
             If the API could not be reached or answered with an error.
-        """  # ruff: ignore[docstring-extraneous-exception]  # QaApiClient raises it from this call.
+        """  # ruff: ignore[extraneous-docstring-exception]  # QaApiClient raises it from this call.
         query = QaEvaluationQuery(
             episode_id=episode,
             evaluator=evaluator,

@@ -220,7 +220,7 @@ def openai_adapter_factory() -> _OpenAIAdapterFactory:
         tracer: TracerPort | None = None,
         metrics: MetricsPort | None = None,
         clock: MonotonicClockPort | None = None,
-    ) -> cabc.AsyncIterator[OpenAICompatibleLLMAdapter]:
+    ) -> cabc.AsyncGenerator[OpenAICompatibleLLMAdapter]:
         """Yield an OpenAI adapter bound to an HTTPX client on the transport.
 
         Yields

@@ -84,7 +84,7 @@ def build_api_dependencies(
 @contextlib.asynccontextmanager
 async def api_async_client(
     dependencies: ApiDependencies,
-) -> cabc.AsyncIterator[httpx.AsyncClient]:
+) -> cabc.AsyncGenerator[httpx.AsyncClient]:
     """Yield an async HTTP client bound to the Falcon ASGI application.
 
     Parameters

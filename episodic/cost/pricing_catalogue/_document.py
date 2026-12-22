@@ -380,7 +380,7 @@ def load_snapshot(path: pathlib.Path) -> PricingSnapshot:
     ------
     PricingCatalogueError
         If the file cannot be read or is not a valid schema-version-1 card.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Raised in private helpers.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Raised in private helpers.
     raw_text = _read_card(path)
     data = _require_mapping(_load_yaml(raw_text, path), path=path, field="document")
     _reject_legacy_document(data, path)

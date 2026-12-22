@@ -45,7 +45,7 @@ async def source_intake_client(
     *,
     headers: dict[str, str] | None = None,
     metrics: MetricsPort | None = None,
-) -> cabc.AsyncIterator[httpx.AsyncClient]:
+) -> cabc.AsyncGenerator[httpx.AsyncClient]:
     """Yield an authenticated source-intake API client."""
     dependencies = build_api_dependencies(
         session_factory,

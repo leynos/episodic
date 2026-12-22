@@ -217,7 +217,7 @@ class ShowNotesToolExecutor:
                 context.script_tei_xml,
                 template_structure=context.template_structure,
             )
-        except Exception as exc:  # ruff: ignore[blind-except]  # This adapter boundary must translate arbitrary third-party failures.
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]  # This adapter boundary must translate arbitrary third-party failures.
             _handle_generator_error(exc, context, action)
 
     async def execute(
@@ -250,7 +250,7 @@ class ShowNotesToolExecutor:
         ToolExecutionError
             If a tool-domain failure propagates or another generator failure
             is translated at the tool boundary.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Generator failures are translated by a helper.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Generator failures are translated by a helper.
         action_kind = str(action.action_kind)
         _log_event(
             "debug",
