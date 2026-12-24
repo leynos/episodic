@@ -265,6 +265,34 @@ publisher job carries no condition, which reads as always running, so only a
 main run with a token uploads, and the skip notice runs exactly when the job
 runs and the upload does not.
 
+### Mutation testing
+
+`.github/workflows/mutation-testing.yml` calls the shared mutmut workflow every
+day, and on request for any branch. mutmut copies the project into `mutants/`,
+instruments `episodic/`, and must see the whole suite pass there before it
+tests a mutant. A passing pull request does not prove that this baseline works,
+so after changing the settings below, dispatch the workflow on the branch and
+read its conclusion.
+
+- **Version:** the caller pins `mutmut` 3.8.1. The shared default, 3.6.0, reads
+  a private attribute that pytest 9.2 removed. Drop the pin once the shared
+  default is 3.8.1 or later.
+- **Files:** a test that reads a new file from the repository root needs that
+  path in `also_copy` under `[tool.mutmut]` in `pyproject.toml`.
+- **Runtime-checkable ports:** mutmut adds members to every class that it
+  mutates, so adapters would stop satisfying `isinstance`. Mark a port that has
+  default arguments with `# pragma: no mutate block` on its `class` line. Its
+  bodies never run, so no useful mutant is lost.
+  `tests/test_mutation_workflow_contract.py` fails when the pragma is missing.
+- **Source-checking tests:** tests that run a type checker or CrossHair over
+  `episodic/` would judge the instrumented code. `pytest_add_cli_args`
+  deselects them.
+- **Vidai Mock:** the shared workflow cannot install the binary, so the live
+  scenarios skip under mutmut. In every other CI run a missing binary fails.
+
+When a scheduled run fails, the `report-failure` job raises an issue, or
+comments on the one that is already open. A failed manual run raises nothing.
+
 ### Maintain composite action pins
 
 An immutable full SHA prevents a tag from moving, but does not freeze the

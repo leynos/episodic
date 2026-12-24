@@ -128,6 +128,54 @@ def test_with_block_carries_the_flat_layout_configuration() -> None:
     )
 
 
+def _report_failure_job() -> dict[str, typ.Any]:
+    """Return the job that raises an issue for a failed scheduled run."""
+    jobs = _load()["jobs"]
+    assert "report-failure" in jobs, f"expected 'report-failure', found {sorted(jobs)}"
+    return jobs["report-failure"]
+
+
+def test_failure_report_runs_only_for_failed_scheduled_runs() -> None:
+    """Report a failed schedule even though the job it needs did not succeed."""
+    job = _report_failure_job()
+    condition = " ".join(job["if"].split())
+
+    assert job["needs"] == ["mutation"], f"unexpected needs: {job['needs']!r}"
+    assert condition == (
+        "${{ always() && github.event_name == 'schedule' "
+        "&& contains(needs.*.result, 'failure') }}"
+    ), f"unexpected condition: {condition!r}"
+
+
+def test_failure_report_can_only_write_issues() -> None:
+    """The reporter needs no access to the repository's contents."""
+    permissions = _report_failure_job()["permissions"]
+    assert permissions == {"issues": "write"}, f"got {permissions!r}"
+
+
+def test_failure_reports_queue_instead_of_cancelling() -> None:
+    """A second failure must not displace the report of the first."""
+    concurrency = _report_failure_job()["concurrency"]
+    assert concurrency == {
+        "group": "report-failure-mutation-testing",
+        "cancel-in-progress": False,
+    }, f"got {concurrency!r}"
+
+
+def test_failure_report_passes_every_job_result_to_a_pinned_action() -> None:
+    """The action finds the failed job in ``needs`` and is pinned to a commit."""
+    (step,) = _report_failure_job()["steps"]
+
+    assert re.fullmatch(
+        r"leynos/shared-actions/\.github/actions/report-scheduled-failure@[0-9a-f]{40}",
+        step["uses"],
+    ), f"unexpected action reference: {step['uses']!r}"
+    assert step["with"] == {
+        "lane": "mutation-testing",
+        "needs": "${{ toJSON(needs) }}",
+    }, f"unexpected inputs: {step['with']!r}"
+
+
 def _is_runtime_checkable(node: ast.ClassDef) -> bool:
     """Return whether a class is decorated with ``runtime_checkable``."""
     return any("runtime_checkable" in ast.unparse(item) for item in node.decorator_list)

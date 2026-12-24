@@ -40,15 +40,22 @@ if typ.TYPE_CHECKING:
 
 
 @pytest.mark.parametrize(
-    ("ci", "outcome"),
+    ("environment", "outcome"),
     [
-        pytest.param("1", pytest.fail.Exception, id="in-ci-a-missing-binary-fails"),
-        pytest.param(None, pytest.skip.Exception, id="locally-a-missing-binary-skips"),
+        pytest.param(
+            {"CI": "1"}, pytest.fail.Exception, id="in-ci-a-missing-binary-fails"
+        ),
+        pytest.param({}, pytest.skip.Exception, id="locally-a-missing-binary-skips"),
+        pytest.param(
+            {"CI": "1", "MUTANT_UNDER_TEST": ""},
+            pytest.skip.Exception,
+            id="under-mutmut-a-missing-binary-skips",
+        ),
     ],
 )
 def test_a_missing_executable_fails_in_ci_and_skips_locally(
     monkeypatch: pytest.MonkeyPatch,
-    ci: str | None,
+    environment: dict[str, str],
     outcome: type[BaseException],
 ) -> None:
     """Signal a missing binary as the environment asks, and no other way.
@@ -56,13 +63,14 @@ def test_a_missing_executable_fails_in_ci_and_skips_locally(
     The two outcomes differ deliberately. In CI a skipped live-server scenario
     reduces coverage without saying so, so a missing binary has to stop the run
     there; a developer without the binary has chosen not to run the live
-    scenarios, which is not a fault in the code under test. Each case asserts
+    scenarios, which is not a fault in the code under test. The mutation runner
+    also sets ``CI`` but cannot install the binary, so it skips too. Each case asserts
     exactly one of the two, so neither can absorb the other's signal.
     """
-    if ci is None:
-        monkeypatch.delenv("CI", raising=False)
-    else:
-        monkeypatch.setenv("CI", ci)
+    for name in ("CI", "MUTANT_UNDER_TEST"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setattr("shutil.which", lambda _name: None)
 
     with pytest.raises(outcome, match="vidaimock executable not found"):
