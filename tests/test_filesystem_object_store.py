@@ -114,3 +114,34 @@ async def test_filesystem_object_store_rejects_oversized_payload(
     assert not (tmp_path / "uploads" / "too-large.bin").exists(), (
         "Expected condition to be false"
     )
+
+
+@pytest.mark.asyncio
+async def test_filesystem_object_store_delete_removes_only_the_named_object(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Deletion is idempotent and leaves other stored objects alone."""
+    store = FilesystemObjectStore(tmp_path)
+    await store.put("uploads/kept.bin", _byte_stream(b"kept"), max_bytes=10)
+    await store.put("uploads/deleted.bin", _byte_stream(b"gone"), max_bytes=10)
+
+    await store.delete("uploads/deleted.bin")
+    await store.delete("uploads/deleted.bin")
+
+    stored = sorted(path.name for path in (tmp_path / "uploads").iterdir())
+    assert stored == ["kept.bin"], stored
+
+
+@pytest.mark.asyncio
+async def test_filesystem_object_store_delete_rejects_path_traversal(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Deletion cannot reach a file outside the configured root."""
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"keep")
+    store = FilesystemObjectStore(tmp_path / "objects")
+
+    with pytest.raises(InvalidObjectKeyError):
+        await store.delete("../outside.bin")
+
+    assert outside.exists(), "a rejected key must not delete anything"
