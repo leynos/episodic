@@ -1,4 +1,9 @@
-"""Shared OpenAI payload validation helpers."""
+"""Shared OpenAI payload validation helpers.
+
+Used by ``episodic.llm.openai_chat``, ``episodic.llm.openai_client`` and
+``episodic.llm.openai_responses`` to validate payloads and normalize usage.
+Cached and audio tokens are subtracted from parent totals, so each is priced once.
+"""
 
 import collections.abc as cabc
 import dataclasses as dc
@@ -333,7 +338,7 @@ def _normalize_chat_provider_call_usage(
         usage_complete=True,
         provider_response_id=typ.cast("str", payload_mapping["id"]),
         finish_reason=finish_reason,
-        started_at="",
+        started_at=None,
         latency_ms=_ZERO_LATENCY_PLACEHOLDER_MS,
     )
 
@@ -390,6 +395,6 @@ def _normalize_responses_provider_call_usage(
         usage_complete=True,
         provider_response_id=typ.cast("str", payload_mapping["id"]),
         finish_reason=finish_reason,
-        started_at="",
+        started_at=None,
         latency_ms=_ZERO_LATENCY_PLACEHOLDER_MS,
     )

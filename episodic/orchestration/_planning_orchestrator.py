@@ -1,4 +1,15 @@
-"""Structured planning orchestrator implementation."""
+"""Structured planning orchestrator implementation.
+
+`StructuredPlanningOrchestrator` plans a run through a planner port, then
+executes each planned action in order through a tool-executor port. When a cost
+recorder is configured, the run's pricing is pinned once the plan is known and
+before any action runs, so the run's planned operations keep the snapshot pinned
+for them, even if the catalogue changes mid-run.
+
+``episodic.orchestration`` and ``episodic.orchestration.generation`` re-export
+the class. ``episodic.orchestration.langgraph_costs`` reuses this module's
+cost-recording helpers rather than duplicating them.
+"""
 
 import dataclasses as dc
 import datetime as dt
@@ -371,7 +382,7 @@ def _provider_call_record(
     return ProviderCallRecord(
         idempotency_key=idempotency_key,
         parent_cost_entry_id=None,
-        provider_type="llm",
+        provider_type=PricedService.LLM,
         provider_name=_DEFAULT_PROVIDER_NAME,
         model=context.model,
         workflow_node=context.workflow_node,
@@ -383,6 +394,5 @@ def _provider_call_record(
         retry_attempt=0,
         billing_period_key=billing_period_key,
         workflow_run_id=context.workflow_run_id,
-        recorded_at=provider_call_usage.started_at
-        or dt.datetime.now(dt.UTC).isoformat(),
+        recorded_at=provider_call_usage.started_at or dt.datetime.now(dt.UTC),
     )

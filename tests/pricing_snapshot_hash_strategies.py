@@ -1,8 +1,10 @@
-"""Shared Hypothesis strategies for pricing snapshot hash properties.
+"""Shared Hypothesis strategies for pricing snapshot properties.
 
 Both `test_cost_pricing_snapshot_hash_properties` (INV-HASH-DET) and
 `test_cost_pricing_snapshot_sensitivity_properties` (INV-HASH-SENS) draw from
 one snapshot domain, so the strategies live here rather than being duplicated.
+The persistence and cost timestamp properties share `NAIVE_INSTANTS`, and the
+snapshot model and timestamp tests share `OffsetlessZone`.
 """
 
 import dataclasses as dc
@@ -40,6 +42,26 @@ AWARE_INSTANTS = st.datetimes(
     min_value=dt.datetime(2020, 1, 1, tzinfo=dt.UTC),
     max_value=dt.datetime(2030, 1, 1, tzinfo=dt.UTC),
     timezones=st.just(dt.UTC),
+)
+
+
+class OffsetlessZone(dt.tzinfo):
+    """A zone that reports no UTC offset, leaving its instants naive."""
+
+    @typ.override
+    # pylint: disable-next=useless-return  # The override must report no offset.
+    def utcoffset(self, instant: dt.datetime | None) -> dt.timedelta | None:
+        """Report no offset so the datetime behaves as naive."""
+        del instant
+        return None
+
+
+# Hypothesis requires naive bounds when a timezone is attached afterwards.
+# They stay well inside the datetime range, so applying any UTC offset and
+# converting the result to UTC can never overflow.
+NAIVE_INSTANTS = st.datetimes(
+    min_value=dt.datetime(2001, 1, 1),  # ruff: ignore[call-datetime-without-tzinfo]
+    max_value=dt.datetime(2098, 12, 31),  # ruff: ignore[call-datetime-without-tzinfo]
 )
 METADATA = st.dictionaries(
     keys=st.from_regex(r"[a-z][a-z0-9_]{0,12}", fullmatch=True),

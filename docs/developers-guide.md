@@ -3716,6 +3716,31 @@ recommended vocabulary is:
 exclusive with their parent metric before pricing, so a card never needs a rate
 for a modality the provider did not report.
 
+### Cost timestamps and provider types
+
+Cost types carry instants as timezone-aware `datetime` values, never as strings:
+
+- `ProviderCallUsage.started_at` (`None` when the adapter does not capture a
+  call start)
+- `ProviderCallRecord.recorded_at`
+- `ProviderCallLedgerEntry.recorded_at`
+- `TaskRollupLedgerEntry.recorded_at`
+- `PricingSnapshot.retrieved_at` and `PricingSnapshot.effective_from` (the
+  latter may be `None`)
+
+Each type checks its instants at construction with `require_aware` from
+`episodic.cost._time`, which raises `ValueError` for a value without a UTC
+offset and `TypeError` for a value that is not a `datetime`.
+`SqlAlchemyCostLedgerStore.pin_run_pricing` applies the same check to
+`pinned_at`. ISO-8601 strings are parsed only at the pricing-catalogue file
+boundary, where `parse_instant` reads rate cards and the loader names the
+offending file.
+
+`ProviderCallRecord.provider_type` and `ProviderCallLedgerEntry.provider_type`
+are `PricedService` members. Construction raises `ValueError` for a plain
+string, even one that spells a member's value, so a caller holding a wire
+string converts it with `PricedService(value)` before constructing the record.
+
 ### Test fixtures
 
 `tests/fixtures/cost.py` provides `v1_pricing_snapshot()` for store and

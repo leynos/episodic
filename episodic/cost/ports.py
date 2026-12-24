@@ -18,6 +18,8 @@ import dataclasses as dc
 import enum
 import typing as typ
 
+from episodic.cost._time import require_aware
+from episodic.cost.pricing_snapshot_values import PricedService
 from episodic.cost.primitives import (
     BillingPeriodKey,
     CostAccountingError,
@@ -82,6 +84,28 @@ def _validate_usage_metrics(usage: cabc.Mapping[str, int]) -> None:
         raise ValueError(msg)
 
 
+def require_priced_service(provider_type: PricedService) -> None:
+    """Reject a provider type that has not been parsed to a priced service.
+
+    Parameters
+    ----------
+    provider_type : PricedService
+        Value supplied to a cost-domain record.
+
+    Raises
+    ------
+    ValueError
+        If the value is not a ``PricedService`` member.
+
+    Examples
+    --------
+    >>> require_priced_service(PricedService.LLM)
+    """
+    if not isinstance(provider_type, PricedService):
+        msg = f"provider_type {provider_type!r} does not name a priced service kind."
+        raise ValueError(msg)  # ruff: ignore[type-check-without-type-error]  # Callers already depend on ValueError.
+
+
 @dc.dataclass(frozen=True, slots=True)
 class PricedCall:
     """Computed cost for one provider call."""
@@ -105,7 +129,7 @@ class ProviderCallLedgerEntry:
     idempotency_key: IdempotencyKey
     parent_cost_entry_id: CostLedgerEntryId | None
     scope: LedgerScope
-    provider_type: str
+    provider_type: PricedService
     provider_name: str
     workflow_node: str
     operation: str
@@ -119,10 +143,12 @@ class ProviderCallLedgerEntry:
     retry_attempt: int
     billing_period_key: BillingPeriodKey
     workflow_run_id: str
-    recorded_at: str
+    recorded_at: dt.datetime
 
     def __post_init__(self) -> None:
         """Validate ledger entry invariants."""
+        require_priced_service(self.provider_type)
+        require_aware(self.recorded_at, field="recorded_at")
         validate_currency_code(self.currency)
         _validate_usage_metrics(self.usage)
         if self.computed_cost_minor < 0:
@@ -143,10 +169,11 @@ class TaskRollupLedgerEntry:
     computed_cost_minor: int
     currency: CurrencyCode
     billing_period_key: BillingPeriodKey
-    recorded_at: str
+    recorded_at: dt.datetime
 
     def __post_init__(self) -> None:
         """Validate roll-up entry invariants."""
+        require_aware(self.recorded_at, field="recorded_at")
         validate_currency_code(self.currency)
         if self.computed_cost_minor < 0:
             msg = "computed_cost_minor must be non-negative."
@@ -172,9 +199,19 @@ class CostLedgerPort(typ.Protocol):
         self,
         key: RunPricingKey,
         pricing_snapshot_id: PricingSnapshotId,
-        pinned_at: str,
+        pinned_at: dt.datetime,
     ) -> None:
-        """Record a run-level pricing pin; silently reuse an existing pin."""
+        """Record a run-level pricing pin or silently reuse an existing pin.
+
+        Parameters
+        ----------
+        key : RunPricingKey
+            Provider operation and billing period within the run.
+        pricing_snapshot_id : PricingSnapshotId
+            Identifier of the persisted pricing snapshot to pin.
+        pinned_at : dt.datetime
+            Timezone-aware instant when the pin was created.
+        """
         raise NotImplementedError
 
     async def get_run_pricing_pin(self, key: RunPricingKey) -> PricingSnapshotId | None:

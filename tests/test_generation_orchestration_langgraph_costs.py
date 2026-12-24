@@ -1,6 +1,14 @@
-"""Cost-recording tests for the structured generation LangGraph seam."""
+"""Cost-recording tests for the structured generation LangGraph seam.
+
+These tests drive `build_generation_orchestration_graph` from
+``episodic.orchestration`` with fake planner, tool-executor, and cost-recorder
+collaborators. They check that planner and action provider calls are recorded
+against their workflow nodes, that the run is finalized once, and that all cost
+writes finish before the finish callback runs. No database is involved.
+"""
 
 import dataclasses as dc
+import datetime as dt
 import typing as typ
 
 import pytest
@@ -106,7 +114,7 @@ def _provider_call_usage(provider_response_id: str) -> ProviderCallUsage:
         usage_complete=True,
         provider_response_id=provider_response_id,
         finish_reason="stop",
-        started_at="2026-06-04T12:00:00+00:00",
+        started_at=dt.datetime(2026, 6, 4, 12, tzinfo=dt.UTC),
         latency_ms=10,
     )
 

@@ -17,7 +17,7 @@ import dataclasses as dc
 import datetime as dt
 import typing as typ
 
-from episodic.cost._time import parse_instant
+from episodic.cost._time import require_aware
 from episodic.cost.engine import PricingRequest
 from episodic.cost.ports import (
     BillingPeriodKey,
@@ -33,6 +33,7 @@ from episodic.cost.ports import (
     RunPricingKey,
     TaskRollupLedgerEntry,
     UsageSource,
+    require_priced_service,
 )
 from episodic.cost.pricing_snapshot import (
     PricedService,
@@ -62,7 +63,7 @@ class ProviderCallRecord:
 
     idempotency_key: IdempotencyKey
     parent_cost_entry_id: CostLedgerEntryId | None
-    provider_type: str
+    provider_type: PricedService
     provider_name: str
     model: str
     workflow_node: str
@@ -74,7 +75,16 @@ class ProviderCallRecord:
     retry_attempt: int
     billing_period_key: BillingPeriodKey
     workflow_run_id: str
-    recorded_at: str
+    recorded_at: dt.datetime
+
+    def __post_init__(self) -> None:
+        """Require a priced service and an unambiguous instant before pricing."""
+        require_priced_service(self.provider_type)
+        require_aware(
+            self.recorded_at,
+            field="recorded_at",
+            error_message=_RECORDED_AT_TIMEZONE_ERROR,
+        )
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -168,7 +178,7 @@ class CostRecorder:
         CostAccountingError
             If pricing or ledger validation fails.
         """  # ruff: ignore[extraneous-docstring-exception]  # Collaborating ports propagate these domain exceptions.
-        pinned_at = dt.datetime.now(dt.UTC).isoformat()
+        pinned_at = dt.datetime.now(dt.UTC)
         for provider in providers:
             key = RunPricingKey(
                 workflow_run_id=workflow_run_id,
@@ -219,16 +229,8 @@ class CostRecorder:
     @staticmethod
     def _record_subject(record: ProviderCallRecord) -> PricingSubject:
         """Return the priced subject a provider-call record describes."""
-        try:
-            service_kind = PricedService(record.provider_type)
-        except ValueError:
-            msg = (
-                f"provider_type {record.provider_type!r} does not name a "
-                "priced service kind."
-            )
-            raise ValueError(msg) from None
         return PricingSubject(
-            service_kind=service_kind,
+            service_kind=record.provider_type,
             provider_name=record.provider_name,
             model=record.model,
             operation=record.operation,
@@ -309,8 +311,6 @@ class CostRecorder:
         ------
         LookupError
             If the catalogue cannot resolve a pricing snapshot.
-        ValueError
-            If ``record.recorded_at`` is not timezone-aware.
         CostAccountingError
             If pricing or ledger validation fails.
         """  # ruff: ignore[extraneous-docstring-exception]  # Collaborating ports propagate these domain exceptions.
@@ -320,10 +320,7 @@ class CostRecorder:
             # now: a card that became effective in between must not reprice it.
             snapshot = await self._resolve_pricing_snapshot(
                 self._record_subject(record),
-                at=parse_instant(
-                    record.recorded_at,
-                    error_message=_RECORDED_AT_TIMEZONE_ERROR,
-                ),
+                at=record.recorded_at,
             )
             # An unpinned call must persist the snapshot before the ledger row
             # references it; a pin's foreign key already guarantees its row.
@@ -352,16 +349,15 @@ class CostRecorder:
     ) -> CostLedgerEntryId:
         """Record the final run roll-up from persisted provider-call costs."""
         total_cost_minor = await self.ledger.sum_provider_call_costs(workflow_run_id)
+        recorded_at = dt.datetime.now(dt.UTC)
         rollup = TaskRollupLedgerEntry(
             idempotency_key=IdempotencyKey(f"run:{workflow_run_id}:rollup"),
             workflow_run_id=workflow_run_id,
             workflow_node=workflow_node,
             computed_cost_minor=total_cost_minor,
             currency=CurrencyCode("USD"),
-            billing_period_key=BillingPeriodKey(
-                dt.datetime.now(dt.UTC).strftime("%Y-%m")
-            ),
-            recorded_at=dt.datetime.now(dt.UTC).isoformat(),
+            billing_period_key=BillingPeriodKey(recorded_at.strftime("%Y-%m")),
+            recorded_at=recorded_at,
         )
         return await self.record_task_rollup(rollup)
 

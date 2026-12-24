@@ -1,4 +1,13 @@
-"""Tests for the cost recorder coordinator."""
+"""Tests for the cost recorder coordinator.
+
+These tests drive `CostRecorder` from ``episodic.cost.recorder`` with the
+recording fakes from ``tests.fixtures.cost``, so no database is involved. They
+protect historical cost: a run pinned to a snapshot keeps its rates after the
+catalogue drifts, and a pin for another service kind or operation is refused
+with `PricingSnapshotIntegrityError` and one ``pin_refused`` warning. Unpinned
+calls persist their snapshot before the ledger row that references it, and they
+resolve prices at the instant the call was recorded.
+"""
 
 import dataclasses as dc
 import datetime as dt
@@ -94,7 +103,7 @@ def _provider_call_record() -> ProviderCallRecord:
     return ProviderCallRecord(
         idempotency_key=IdempotencyKey("run:abc:node:planner:call:1:attempt:0"),
         parent_cost_entry_id=None,
-        provider_type="llm",
+        provider_type=PricedService.LLM,
         provider_name="openai",
         model="gpt-4o-mini",
         workflow_node="planner",
@@ -106,8 +115,18 @@ def _provider_call_record() -> ProviderCallRecord:
         retry_attempt=0,
         billing_period_key=BillingPeriodKey("2026-06"),
         workflow_run_id="run-abc",
-        recorded_at="2026-06-04T00:00:00Z",
+        recorded_at=dt.datetime(2026, 6, 4, tzinfo=dt.UTC),
     )
+
+
+def test_provider_call_rejects_naive_timestamp_at_construction() -> None:
+    """Reject an ambiguous pricing instant before resolving a snapshot."""
+    record = _provider_call_record()
+    with pytest.raises(
+        ValueError,
+        match="provider call recorded_at must include timezone information",
+    ):
+        dc.replace(record, recorded_at=record.recorded_at.replace(tzinfo=None))
 
 
 @pytest.mark.asyncio

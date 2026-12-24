@@ -1,4 +1,14 @@
-"""Shared cost-accounting domain fixtures, builders, and port fakes."""
+"""Shared cost-accounting domain fixtures, builders, and port fakes.
+
+Imported by the ``tests/test_cost_*.py`` modules and by the pricing snapshot
+step definitions. `v1_pricing_snapshot` builds one fixed schema version 1
+snapshot. `surrogate_snapshot_id` derives an identifier from the content hash,
+because the real repository assigns identifiers.
+
+`RecordingSnapshots` and `RecordingLedger` record their calls in order, so a
+test can assert that a snapshot is ensured before it is pinned or referenced by
+a ledger row.
+"""
 
 import dataclasses as dc
 import datetime as dt
@@ -147,7 +157,7 @@ class RecordingLedger:
         self,
         key: RunPricingKey,
         pricing_snapshot_id: PricingSnapshotId,
-        pinned_at: str,
+        pinned_at: dt.datetime,
     ) -> None:
         """Accept a run-pricing pin, recording the call order."""
         _ = (key, pinned_at)

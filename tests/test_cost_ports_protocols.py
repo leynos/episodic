@@ -1,4 +1,13 @@
-"""Port contract tests for cost accounting protocols."""
+"""Port contract tests for cost accounting protocols.
+
+These tests use `isinstance` and `inspect` to check that the in-memory fakes and
+the generation-run recorder fake expose the async surfaces of the cost ports,
+such as `CostLedgerPort` and `PricingSnapshotRepository`. They also check the
+deterministic price of a simple `PricingEngine` request, and that
+`ProviderCallUsage` and `PricingSnapshot` reject naive timestamps. The recorder
+fake is imported from ``tests.generation_run_launcher_support``. No database is
+involved.
+"""
 
 import dataclasses as dc
 import datetime as dt
@@ -73,7 +82,7 @@ class _InMemoryCostLedger:
         self,
         key: RunPricingKey,
         pricing_snapshot_id: PricingSnapshotId,
-        pinned_at: str,
+        pinned_at: dt.datetime,
     ) -> None:
         """Accept a fake run-pricing pin."""
         _ = (key, pricing_snapshot_id, pinned_at)
@@ -246,7 +255,7 @@ def test_llm_response_accepts_optional_provider_call_usage() -> None:
         usage_complete=True,
         provider_response_id="resp-123",
         finish_reason="stop",
-        started_at="2026-06-04T00:00:00Z",
+        started_at=dt.datetime(2026, 6, 4, tzinfo=dt.UTC),
         latency_ms=42,
     )
 
@@ -268,6 +277,20 @@ def test_llm_response_accepts_optional_provider_call_usage() -> None:
 
     assert response.provider_call_usage == provider_usage, "Expected values to match"
     assert legacy_response.provider_call_usage is None, "Expected value to be absent"
+
+
+def test_provider_call_usage_rejects_naive_started_at() -> None:
+    """A captured call start must identify an instant."""
+    with pytest.raises(ValueError, match="started_at must be timezone-aware"):
+        ProviderCallUsage(
+            usage_metrics={"input_tokens": 1},
+            usage_source=UsageSource.PROVIDER,
+            usage_complete=True,
+            provider_response_id="resp-naive",
+            finish_reason="stop",
+            started_at=dt.datetime(2026, 6, 4),  # ruff: ignore[call-datetime-without-tzinfo] - naive on purpose.
+            latency_ms=1,
+        )
 
 
 def test_pricing_snapshot_rejects_naive_effective_from() -> None:

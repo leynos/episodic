@@ -26,6 +26,7 @@ from episodic.cost.storage import (
     PricingSnapshotRecord,
     SqlAlchemyPricingSnapshotStore,
 )
+from tests.pricing_snapshot_hash_strategies import NAIVE_INSTANTS
 
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -42,18 +43,11 @@ _OPERATIONS = st.lists(
     max_size=6,
 ).filter(lambda operations: set(operations) == {0, 1})
 
-# Hypothesis requires naive bounds when a timezone is attached afterwards.
-# They stay well inside years 2000-2099 once a +/-14h offset is applied, so
-# converting the generated instant to UTC can never overflow a datetime.
-_NAIVE_INSTANTS = st.datetimes(
-    min_value=dt.datetime(2001, 1, 1),  # ruff: ignore[call-datetime-without-tzinfo]
-    max_value=dt.datetime(2098, 12, 31),  # ruff: ignore[call-datetime-without-tzinfo]
-)
 _NON_UTC_OFFSETS = st.one_of(
     st.integers(min_value=-720, max_value=-1),
     st.integers(min_value=1, max_value=840),
 ).map(lambda minutes: dt.timezone(dt.timedelta(minutes=minutes)))
-_AWARE_INSTANTS = st.tuples(_NAIVE_INSTANTS, _NON_UTC_OFFSETS).map(
+_AWARE_INSTANTS = st.tuples(NAIVE_INSTANTS, _NON_UTC_OFFSETS).map(
     lambda pair: _with_offset(*pair)
 )
 _SERVICE_KINDS = st.sampled_from(tuple(PricedService))

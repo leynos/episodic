@@ -1,4 +1,12 @@
-"""Integration tests for the cost recorder against SQL persistence."""
+"""Integration tests for the cost recorder against SQL persistence.
+
+These tests wire `CostRecorder` to the SQLAlchemy ledger and snapshot stores over
+the py-pglite ``session_factory`` fixture. `FilePricingCatalogue` reads YAML rate
+cards written to ``tmp_path``. They check that a fresh pin persists its snapshot
+before the pin references it, and that a pinned run keeps its rates after its
+rate card is deleted or edited. The rates are fixed at pin time, not read again
+from the file.
+"""
 
 import dataclasses as dc
 import datetime as dt
@@ -198,7 +206,7 @@ async def _record_pinned_provider_call(
                     "run:pinned:node:draft:call:1:attempt:0"
                 ),
                 parent_cost_entry_id=None,
-                provider_type="llm",
+                provider_type=PricedService.LLM,
                 provider_name="openai",
                 model="gpt-4o-mini",
                 workflow_node="draft",
@@ -210,7 +218,7 @@ async def _record_pinned_provider_call(
                 retry_attempt=0,
                 billing_period_key=BillingPeriodKey("2026-06"),
                 workflow_run_id=_PINNED_RUN_ID,
-                recorded_at=_NOW.isoformat(),
+                recorded_at=_NOW,
             ),
         )
         await session.commit()

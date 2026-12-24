@@ -1,4 +1,13 @@
-"""Unit tests for the generation-run persistence component."""
+"""Unit tests for the generation-run persistence component.
+
+These tests cover `GenerationRunPersistence` for success and
+`GenerationRunFailurePersistence` for failure, against the recording unit-of-work
+fake from ``tests.generation_run_persistence_support``. They check that a success
+writes TEI and its events before the terminal status, that cost recording runs
+only when the recorder factory yields a recorder, and that a failure writes its
+events and a failed status. A run that is already terminal or missing rolls back
+without recording metrics.
+"""
 
 import dataclasses as dc
 import typing as typ
@@ -130,7 +139,7 @@ async def test_persist_success_records_costs_and_terminal_metric() -> None:
     assert provider_call.billing_period_key == BillingPeriodKey("2026-09"), (
         provider_call
     )
-    assert provider_call.recorded_at == NOW.isoformat(), provider_call
+    assert provider_call.recorded_at == NOW, provider_call
     assert recorder.finalized == [(str(RUN_ID), "draft")], recorder.finalized
     assert metrics.counters == [
         (
