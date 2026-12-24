@@ -84,7 +84,9 @@ class TestParseBindingIds:
         ("revision_id", "target_kind_str", "expected_match"),
         [
             ("not-a-uuid", "series_profile", "Invalid UUID"),
-            (str(uuid.uuid4()), "not-a-kind", "Unsupported"),
+            # Fixed, because pytest builds the test id from it and every xdist
+            # worker must collect the same ids.
+            ("00000000-0000-4000-8000-000000000001", "not-a-kind", "Unsupported"),
         ],
     )
     def test_it_rejects_invalid_input(
