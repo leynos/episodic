@@ -1,4 +1,9 @@
-"""Tests for the Celery worker scaffold."""
+"""Tests for the Celery worker scaffold.
+
+Covers the queue topology, launch profiles, and runtime configuration in
+``episodic.worker``, plus the Celery app. The retired ``eventlet`` pool must
+be rejected. Fakes come from ``tests.conftest``.
+"""
 
 import typing as typ
 
