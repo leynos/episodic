@@ -1099,7 +1099,8 @@ development environment. This avoids rewriting the already imported Slipcover
 package, which instruments the run and writes the Cobertura report. Update the
 plug-in list in both coverage steps when adding or removing a pytest plug-in;
 `tests/test_ci_coverage_plugins_contract.py` fails when either list drifts from
-the installed plug-ins.
+the installed plug-ins. The contract ignores Slipcover's own plug-in, which the
+coverage action installs and only xdist workers need.
 
 ### Python dependencies
 

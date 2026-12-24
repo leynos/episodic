@@ -13,6 +13,10 @@ import yaml
 
 WORKFLOW_DIRECTORY = pl.Path(__file__).resolve().parents[1] / ".github" / "workflows"
 GENERATE_COVERAGE_ACTION = "leynos/shared-actions/.github/actions/generate-coverage"
+# The coverage action installs Slipcover beside the development environment.
+# Its plug-in only serves xdist workers, and loading it before the serial run
+# would rewrite the package that is already instrumenting it.
+ACTION_PROVIDED_PLUGINS = frozenset({"slipcover.pytest_plugin"})
 
 
 def _coverage_step_env(workflow_name: str) -> dict[str, str]:
@@ -40,12 +44,12 @@ def test_coverage_step_loads_every_installed_pytest_plugin(
     installed = {
         entry_point.value
         for entry_point in importlib_metadata.entry_points(group="pytest11")
-    }
+    } - ACTION_PROVIDED_PLUGINS
 
     assert env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1", (
         "Slipcover must not be rewritten through plug-in discovery"
     )
     assert set(options[::2]) == {"-p"}, "the step should only load plug-ins"
     assert sorted(loaded) == sorted(installed), (
-        f"{workflow_name} must name every installed pytest plug-in exactly once"
+        f"{workflow_name} must name every development pytest plug-in exactly once"
     )
