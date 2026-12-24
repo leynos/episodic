@@ -50,7 +50,7 @@ def lease_reclamation_limit(limit: int) -> int:
 
 
 @typ.runtime_checkable
-class GenerationRunLeaseReclamationPort(typ.Protocol):
+class GenerationRunLeaseReclamationPort(typ.Protocol):  # pragma: no mutate block
     """Reclaim generation runs abandoned by a worker holding an expired lease."""
 
     async def fail_expired_leases(

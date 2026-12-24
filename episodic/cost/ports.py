@@ -222,7 +222,7 @@ class CostLedgerPort(typ.Protocol):
 
 
 @typ.runtime_checkable
-class PricingCataloguePort(typ.Protocol):
+class PricingCataloguePort(typ.Protocol):  # pragma: no mutate block
     """Port for resolving immutable pricing snapshots."""
 
     async def resolve(

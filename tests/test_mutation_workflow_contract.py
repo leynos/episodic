@@ -11,6 +11,7 @@ correct reusable workflow at a commit SHA; Dependabot owns the SHA
 value, so these tests assert its shape rather than its exact value.
 """
 
+import ast
 import pathlib as pl
 import re
 import typing as typ
@@ -125,3 +126,33 @@ def test_with_block_carries_the_flat_layout_configuration() -> None:
     assert with_block == EXPECTED_WITH, (
         f"jobs.mutation.with must be exactly {EXPECTED_WITH!r}, got {with_block!r}"
     )
+
+
+def _is_runtime_checkable(node: ast.ClassDef) -> bool:
+    """Return whether a class is decorated with ``runtime_checkable``."""
+    return any("runtime_checkable" in ast.unparse(item) for item in node.decorator_list)
+
+
+def _declares_default_argument(node: ast.ClassDef) -> bool:
+    """Return whether any method signature gives mutmut a default to mutate."""
+    return any(
+        method.args.defaults or any(method.args.kw_defaults)
+        for method in node.body
+        if isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef)
+    )
+
+
+def test_mutable_runtime_checkable_ports_are_excluded() -> None:
+    """Keep mutmut from adding members that adapters would then lack."""
+    unprotected = [
+        f"{path.relative_to(REPOSITORY_ROOT)}:{node.lineno} {node.name}"
+        for path in sorted((REPOSITORY_ROOT / "episodic").rglob("*.py"))
+        for source in [path.read_text(encoding="utf-8")]
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.ClassDef)
+        and _is_runtime_checkable(node)
+        and _declares_default_argument(node)
+        and "# pragma: no mutate block" not in source.splitlines()[node.lineno - 1]
+    ]
+
+    assert not unprotected, f"add '# pragma: no mutate block' to {unprotected}"

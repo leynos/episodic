@@ -23,7 +23,7 @@ __all__ = ["GenerationCheckpointPort"]
 
 
 @typ.runtime_checkable
-class GenerationCheckpointPort(typ.Protocol):
+class GenerationCheckpointPort(typ.Protocol):  # pragma: no mutate block
     """Port for user-facing generation-run checkpoints.
 
     Notes
