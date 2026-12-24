@@ -1,4 +1,10 @@
-"""Validate, construct, and persist reference-document bindings."""
+"""Validate, construct, and persist reference-document bindings.
+
+``bindings``, the public facade, is the only importer, and it re-exports
+``create_reference_binding``. The steps run in order: parse the payload, check
+the target and effective-from episode against the document owner, build the
+binding, then add and commit it. Validation completes before anything is added.
+"""
 
 import typing as typ
 

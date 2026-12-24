@@ -1,4 +1,11 @@
-"""Validate that binding targets exist and belong to the document owner."""
+"""Validate that binding targets exist and belong to the document owner.
+
+Imported by ``_binding_creation`` and ``tests/test_binding_validation.py``.
+Before any repository lookup, a binding must populate exactly one target
+identifier, and that identifier must match its ``target_kind``. Each kind then
+checks existence and owner-series alignment. The series-profile case uses
+``helpers`` for its lookup.
+"""
 
 import dataclasses as dc
 import typing as typ

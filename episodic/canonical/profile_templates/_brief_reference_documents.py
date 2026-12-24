@@ -1,4 +1,10 @@
-"""Resolve episode-aware and unfiltered reference documents for briefs."""
+"""Resolve episode-aware and unfiltered reference documents for briefs.
+
+``brief`` imports ``_load_reference_documents_for_brief``, which picks the
+strategy. With an ``episode_id``, series bindings are resolved for that episode
+by ``reference_documents.resolution``; without one, every series and template
+binding is serialized. Template bindings always follow series bindings.
+"""
 
 import typing as typ
 

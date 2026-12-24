@@ -1,4 +1,10 @@
-"""Validate the effective-from boundary of a series binding."""
+"""Validate the effective-from boundary of a series binding.
+
+Imported by ``_binding_creation`` and by ``tests/test_binding_validation.py``.
+The effective-from episode only applies to series-profile targets, so it is
+rejected for other target kinds before any lookup. A valid episode must belong
+to the same series as the document owner.
+"""
 
 import typing as typ
 

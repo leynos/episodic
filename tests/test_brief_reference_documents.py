@@ -1,4 +1,10 @@
-"""Integration tests for brief reference-document resolution strategies."""
+"""Tests for brief reference-document loading and episode validation.
+
+Covers ``_validate_episode_for_brief`` in ``_brief_loaders`` and
+``_load_legacy_reference_documents`` in ``_brief_reference_documents``. The
+batching test uses a counting fake repository. The episode-aware strategy in
+``_brief_reference_documents`` is not exercised by this module.
+"""
 
 import datetime as dt
 import types as pytypes

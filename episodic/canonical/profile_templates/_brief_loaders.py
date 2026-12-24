@@ -1,4 +1,11 @@
-"""Load the templates, bindings, and linked entities needed by briefs."""
+"""Load the templates, bindings, and linked entities needed by briefs.
+
+Serves ``brief`` and ``_brief_reference_documents``. Template lookups use
+``services``. Revisions, documents, and template bindings are each fetched in one
+batched repository call, not one query per row. Missing revisions or documents
+raise ``ValueError``; an episode or template outside the series profile raises
+``EntityNotFoundError``.
+"""
 
 import typing as typ
 

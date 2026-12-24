@@ -1,4 +1,10 @@
-"""Construct a new binding and translate domain validation errors."""
+"""Construct a new binding and translate domain validation errors.
+
+Imported only by ``_binding_creation``, which passes no ``clock`` and so gets the
+UTC default. The optional ``clock`` argument lets a caller supply ``created_at``.
+Domain ``ValueError`` is translated to ``ReferenceValidationError``, so callers
+handle one error type for rejected bindings.
+"""
 
 import datetime as dt
 import typing as typ

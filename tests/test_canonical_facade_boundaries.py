@@ -1,4 +1,11 @@
-"""Protect the binding and brief decomposition boundaries."""
+"""Protect the binding and brief decomposition boundaries.
+
+The first test walks ``episodic`` and ``tests`` with ``ast`` and fails when a
+module outside the owning package imports a private ``_binding_`` or ``_brief_``
+module, except the direct unit tests listed in ``PRIVATE_UNIT_TESTS``. The second
+caps each private module at 150 lines, so the decomposition does not grow back
+into large files.
+"""
 
 import ast
 import importlib.util

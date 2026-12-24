@@ -1,4 +1,11 @@
-"""Shape entities into brief payloads and verify reference ownership."""
+"""Shape entities into brief payloads and verify reference ownership.
+
+``brief`` uses the profile and template serializers, and
+``_brief_reference_documents`` uses the binding serializers. Profile and template
+payloads reuse field builders from ``helpers``. Ownership is checked for each
+binding before serialization, so a document owned by another series cannot
+reach a brief.
+"""
 
 import typing as typ
 

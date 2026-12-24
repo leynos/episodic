@@ -1,4 +1,9 @@
-"""Parse binding payload identifiers and target kinds."""
+"""Parse binding payload identifiers and target kinds.
+
+Imported by ``_binding_creation`` and ``tests/test_binding_validation.py``.
+Optional identifiers stay ``None`` when absent, so the target-shape rules in
+``_binding_validation`` decide whether the combination is valid.
+"""
 
 from .helpers import _parse_target_kind, _parse_uuid
 from .types import ReferenceBindingData, _ParsedBindingIds
