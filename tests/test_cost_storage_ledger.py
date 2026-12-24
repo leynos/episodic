@@ -1,4 +1,12 @@
-"""Integration tests for the SQLAlchemy cost ledger adapter."""
+"""Integration tests for the SQLAlchemy cost ledger adapter.
+
+These tests run `SqlAlchemyCostLedgerStore` from ``episodic.cost.storage`` over
+the py-pglite ``session_factory`` fixture. Repeated provider-call and roll-up
+inserts with one idempotency key must converge on one row, a run's first pricing
+pin must be kept, and provider-call costs must sum per workflow run. Provider-call
+rows reference a fixed pricing snapshot row, which each fixture seeds first. Naive
+pin timestamps are rejected before any row is written.
+"""
 
 import dataclasses as dc
 import datetime as dt

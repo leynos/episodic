@@ -1,4 +1,12 @@
-"""Service-kind handling in the cost recorder's subject resolution."""
+"""Service-kind handling in the cost recorder's subject resolution.
+
+These tests check three points where a service kind enters the recorder. A
+provider-call record's ``provider_type`` selects the kind used to resolve its
+subject. A raw string such as ``"llm"`` is rejected with a `ValueError` at
+construction. `CostRecorder.pin_run_pricing` prices each operation under its
+declared kind. The fakes come from ``tests.fixtures.cost``, and no database is
+involved.
+"""
 
 import dataclasses as dc
 import datetime as dt

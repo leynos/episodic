@@ -1,4 +1,15 @@
-"""Instant validation and boundary parsing for cost accounting."""
+"""Instant validation and boundary parsing for cost accounting.
+
+Naive datetimes must fail at the boundary, so a naive value cannot be priced
+against an ambiguous instant. `require_aware` and `parse_instant` reject any
+instant without a UTC offset. Callers include ``episodic.cost.ports``,
+``episodic.cost.pricing_snapshot``, ``episodic.cost.recorder``,
+``episodic.cost.storage.adapters``, ``episodic.cost.pricing_catalogue._document``
+and ``episodic.llm.ports``.
+
+The module imports only the standard library. An optional `error_message`
+lets each boundary keep its established error text.
+"""
 
 import datetime as dt
 

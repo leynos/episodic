@@ -1,4 +1,14 @@
-"""Content addressing, round-trip, and tamper detection for snapshot storage."""
+"""Content addressing, round-trip, and tamper detection for snapshot storage.
+
+These tests run `SqlAlchemyPricingSnapshotStore` over the py-pglite
+``session_factory`` fixture. Equal content must reuse one row, and a stored
+snapshot must read back unchanged. A row whose rates no longer match its content
+hash must be refused by both `get` and `ensure`, including when the row was cached
+in the session before tampering. Such rows are retained on purpose, because the
+session identity map would otherwise answer reads from memory. A primary-key
+conflict must surface as a driver `IntegrityError`, not as a pricing integrity
+error.
+"""
 
 import dataclasses as dc
 import datetime as dt

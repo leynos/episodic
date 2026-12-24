@@ -1,4 +1,13 @@
-"""Tests for the cost recorder coordinator."""
+"""Tests for the cost recorder coordinator.
+
+These tests drive `CostRecorder` from ``episodic.cost.recorder`` with the
+recording fakes from ``tests.fixtures.cost``, so no database is involved. They
+protect historical cost: a run pinned to a snapshot keeps its rates after the
+catalogue drifts, and a pin for another service kind or operation is refused
+with `PricingSnapshotIntegrityError` and one ``pin_refused`` warning. Unpinned
+calls persist their snapshot before the ledger row that references it, and they
+resolve prices at the instant the call was recorded.
+"""
 
 import dataclasses as dc
 import datetime as dt

@@ -1,4 +1,9 @@
-"""Shared OpenAI payload validation helpers."""
+"""Shared OpenAI payload validation helpers.
+
+Used by ``episodic.llm.openai_chat``, ``episodic.llm.openai_client`` and
+``episodic.llm.openai_responses`` to validate payloads and normalize usage.
+Cached and audio tokens are subtracted from parent totals, so each is priced once.
+"""
 
 import collections.abc as cabc
 import dataclasses as dc

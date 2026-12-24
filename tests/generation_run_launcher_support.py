@@ -1,4 +1,15 @@
-"""Support fixtures for generation-run launcher tests."""
+"""Support fixtures for generation-run launcher tests.
+
+Imported by the generation-run launcher, persistence, and quality test modules,
+their support modules, and ``tests/test_cost_ports_protocols.py``. `launcher`
+wires an `InProcessGenerationRunLauncher` to a `SqlAlchemyUnitOfWork` over the
+supplied session factory, so tests exercise the real persistence path. The
+generator fakes return, raise, or block as configured, and the recording variants
+keep each request.
+
+Without explicit options, `LauncherOptions` uses an empty evaluator set, so only
+no-QA runs are accepted.
+"""
 
 import asyncio
 import dataclasses as dc

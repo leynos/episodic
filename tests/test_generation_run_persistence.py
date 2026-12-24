@@ -1,4 +1,13 @@
-"""Unit tests for the generation-run persistence component."""
+"""Unit tests for the generation-run persistence component.
+
+These tests cover `GenerationRunPersistence` for success and
+`GenerationRunFailurePersistence` for failure, against the recording unit-of-work
+fake from ``tests.generation_run_persistence_support``. They check that a success
+writes TEI and its events before the terminal status, that cost recording runs
+only when the recorder factory yields a recorder, and that a failure writes its
+events and a failed status. A run that is already terminal or missing rolls back
+without recording metrics.
+"""
 
 import dataclasses as dc
 import typing as typ

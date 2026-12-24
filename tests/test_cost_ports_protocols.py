@@ -1,4 +1,13 @@
-"""Port contract tests for cost accounting protocols."""
+"""Port contract tests for cost accounting protocols.
+
+These tests use `isinstance` and `inspect` to check that the in-memory fakes and
+the generation-run recorder fake expose the async surfaces of the cost ports,
+such as `CostLedgerPort` and `PricingSnapshotRepository`. They also check the
+deterministic price of a simple `PricingEngine` request, and that
+`ProviderCallUsage` and `PricingSnapshot` reject naive timestamps. The recorder
+fake is imported from ``tests.generation_run_launcher_support``. No database is
+involved.
+"""
 
 import dataclasses as dc
 import datetime as dt

@@ -1,4 +1,12 @@
-"""Integration tests for the cost recorder against SQL persistence."""
+"""Integration tests for the cost recorder against SQL persistence.
+
+These tests wire `CostRecorder` to the SQLAlchemy ledger and snapshot stores over
+the py-pglite ``session_factory`` fixture. `FilePricingCatalogue` reads YAML rate
+cards written to ``tmp_path``. They check that a fresh pin persists its snapshot
+before the pin references it, and that a pinned run keeps its rates after its
+rate card is deleted or edited. The rates are fixed at pin time, not read again
+from the file.
+"""
 
 import dataclasses as dc
 import datetime as dt
