@@ -11,6 +11,8 @@ Configure logging and emit a message:
 >>> log_info(logger, "Started ingestion")
 """
 
+import atexit
+import contextlib
 import datetime as dt
 import enum
 import json
@@ -18,22 +20,48 @@ import logging
 import typing as typ
 import warnings
 
-from femtologging import basicConfig
+from femtologging import StreamHandlerBuilder, basicConfig
 from femtologging import get_logger as _get_femtologger
 
+from episodic import _logging_format
 from episodic._logging_types import (
     LogLevel,
+    _append_extra_fields,
+    _BackendLogKwargs,
+    _call_exception_with_extra,
+    _context_fields,
+    _ConvenienceDispatch,
+    _dispatch_convenience,
+    _emit_structured_exception,
+    _EventFields,
+    _format_message,
     _LogCall,
     _LogWrapperConfig,
-    _method_rejects_logging_call,
     _named_loggers,
+    _split_event_fields,
     _SupportsConvenienceLog,
     _SupportsLogMethod,
 )
 
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+
+def _flush_handlers_at_exit() -> None:
+    """Drain femtologging's background handler threads at interpreter exit."""
+    # Flush failures during shutdown must not mask the process exit path.
+    with contextlib.suppress(Exception):
+        _get_femtologger("root").flush_handlers()
+
+
+atexit.register(_flush_handlers_at_exit)
+
 
 def configure_logging(
-    level: str | None, *, force: bool = False
+    level: str | None,
+    *,
+    force: bool = False,
+    context_fields: cabc.Callable[[], cabc.Mapping[str, str]] | None = None,
 ) -> tuple[LogLevel, bool]:
     """Configure femtologging and return the normalized level.
 
@@ -43,6 +71,9 @@ def configure_logging(
         Requested log level, or None to use the default.
     force : bool, optional
         Whether to force reconfiguration of logging handlers.
+    context_fields : Callable[[], Mapping[str, str]] | None, optional
+        Provider of ambient structured fields captured on the producer thread
+        for each emitted record. ``None`` disables ambient fields.
 
     Returns
     -------
@@ -65,7 +96,14 @@ def configure_logging(
             )
             normalized = LogLevel.WARNING
 
-    basicConfig(level=normalized, force=force)
+    _context_fields.configure(context_fields)
+    builder = StreamHandlerBuilder.stderr()
+    handler = builder.with_formatter(_logging_format.format_record).build()
+    if not force:
+        # femtologging appends explicit handlers even when ``force`` is false,
+        # so clear the root logger first to preserve replacement semantics.
+        _get_femtologger("root").clear_handlers()
+    basicConfig(level=normalized, force=force, handlers=[handler])
     _named_loggers.configure(normalized)
     return (normalized, used_default)
 
@@ -121,50 +159,33 @@ def get_logger(name: str) -> LoggerHandle:
 getLogger = get_logger  # ruff: ignore[mixed-case-variable-in-global-scope]  # Preserve the stdlib-compatible constructor alias.
 
 
-def _format_message(template: str, args: tuple[object, ...]) -> str:
-    """Format a log message template."""
-    return template % args if args else template
-
-
 def _emit(
     logger: LoggerHandle,
     log_call: _LogCall,
 ) -> None:
     """Dispatch logs; retry only signature-mismatch DEBUG ``TypeError`` failures."""
-    level = log_call.level
     convenience_method = log_call.convenience_method
     message = _format_message(log_call.template, log_call.args)
-    exc_info = log_call.exc_info
+    extra = _context_fields.current()
+    kwargs: _BackendLogKwargs = {"exc_info": log_call.exc_info, "stack_info": False}
+    if extra is not None:
+        kwargs["extra"] = extra
     backend = logger._logger
-    try:
-        method = getattr(
-            typ.cast("_SupportsConvenienceLog", backend), convenience_method
-        )
-    except AttributeError:
-        typ.cast("_SupportsLogMethod", backend).log(
-            level,
+    if extra is not None and convenience_method == "exception":
+        if _call_exception_with_extra(backend, message, kwargs, extra):
+            return
+        message = _append_extra_fields(message, extra)
+        kwargs.pop("extra")
+    _dispatch_convenience(
+        _ConvenienceDispatch(
+            backend,
+            log_call,
+            str(logging.getLevelName(log_call.level)),
             message,
-            exc_info=exc_info,
-            stack_info=False,
+            extra,
+            kwargs,
         )
-        return
-    try:
-        method(message, exc_info=exc_info, stack_info=False)
-    except TypeError:
-        # Limit the DEBUG compatibility retry to signature mismatches so an
-        # internal TypeError after emission cannot duplicate a record.
-        if level != logging.DEBUG or not _method_rejects_logging_call(
-            method,
-            message,
-            exc_info=exc_info,
-        ):
-            raise
-        log_method = getattr(backend, "log", None)
-        if not callable(log_method):
-            raise
-    else:
-        return
-    log_method(level, message, exc_info=exc_info, stack_info=False)
+    )
 
 
 def _make_log_wrapper(
@@ -327,20 +348,36 @@ def log_event(level: str, message: str, **fields: object) -> None:
     # Logger message: {"event": "generation.started", "workflow_id": "workflow-42"}
     """
     log_method = getattr(_event_log, level)
-    allowed_kwargs = {
-        key: value for key, value in fields.items() if key in {"exc_info", "stack_info"}
-    }
-    extra_fields = {
-        key: value for key, value in fields.items() if key not in allowed_kwargs
-    }
+    event_fields = _split_event_fields(fields)
+    _emit_structured_event(log_method, level, message, event_fields)
+
+
+def _emit_structured_event(
+    log_method: cabc.Callable[..., None],
+    level: str,
+    message: str,
+    event_fields: _EventFields,
+) -> None:
+    """Dispatch one structured event with ambient fields where available."""
+    allowed_kwargs = event_fields.allowed_kwargs
+    extra_fields = event_fields.extra_fields
+    rendered = format_log_event(message, **extra_fields) if extra_fields else message
+    extra = _context_fields.current()
+    if extra is not None:
+        if level == "exception":
+            fallback = _emit_structured_exception(
+                _event_log, rendered, allowed_kwargs, extra
+            )
+            if fallback is None:
+                return
+            rendered = fallback
+        else:
+            allowed_kwargs["extra"] = extra
     if extra_fields:
-        log_method(
-            format_log_event(message, **extra_fields),
-            **allowed_kwargs,
-        )
+        log_method(rendered, **allowed_kwargs)
         return
     try:
-        log_method(message, **allowed_kwargs)
+        log_method(rendered, **allowed_kwargs)
     except TypeError:
         log_method(format_log_event(message), **allowed_kwargs)
 

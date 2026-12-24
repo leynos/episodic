@@ -18,10 +18,7 @@ configures the logging port, then chains :func:`load_runtime_config` and
 
 import collections.abc as cabc  # ruff: ignore[typing-only-standard-library-import]  # This type remains available at runtime for annotation introspection.
 import dataclasses as dc
-import enum
-import importlib
 import os
-from urllib.parse import urlparse
 
 from celery import Celery
 
@@ -31,68 +28,27 @@ from episodic.logging import (
     log_event,
     log_exception,
     log_info,
+    log_warning,
 )
 from episodic.observability import MonotonicClockPort, PerfCounterClock
+from episodic.request_correlation import (
+    configure_celery_correlation,
+    request_correlation_log_fields,
+)
 
+from .config import (
+    WorkerPool,
+    WorkerRuntimeConfig,
+    _parse_bool,
+    _parse_pool,
+    _parse_positive_int,
+)
 from .startup_logging import log_worker_startup
 from .tasks import SCAFFOLD_TASK_WORKLOADS, WorkerDependencies, register_scaffold_tasks
 from .topology import DEFAULT_WORKER_TOPOLOGY, WorkerTopology
 from .workloads import WorkloadClass
 
 logger = get_logger(__name__)
-
-
-class WorkerPool(enum.StrEnum):
-    """Supported Celery worker pools for the scaffold."""
-
-    PREFORK = "prefork"
-    GEVENT = "gevent"
-    EVENTLET = "eventlet"
-
-
-@dc.dataclass(frozen=True, slots=True)
-class WorkerRuntimeConfig:
-    """Runtime configuration required to boot the Celery worker scaffold.
-
-    Notes
-    -----
-    This configuration governs Celery-level dispatch concerns: broker
-    connection settings, result backend configuration, worker pool selection,
-    and per-pool concurrency.
-
-    `EPISODIC_USE_INTERPRETER_POOL`,
-    `EPISODIC_INTERPRETER_POOL_MIN_ITEMS`, and
-    `EPISODIC_INTERPRETER_POOL_MAX_WORKERS` are task-level companion variables
-    consumed by CPU-bound task implementations and related fan-out policy.
-    Task code should pass its environment mapping to
-    `build_cpu_task_executor_from_environment()` for the executor adapter.
-    These variables are intentionally not surfaced here because they control
-    intra-task parallelism inside a prefork worker process, not inter-task
-    dispatch across Celery worker pools.
-    """
-
-    broker_url: str
-    result_backend: str | None = None
-    task_always_eager: bool = False
-    io_pool: WorkerPool = WorkerPool.GEVENT
-    io_concurrency: int = 128
-    cpu_pool: WorkerPool = WorkerPool.PREFORK
-    cpu_concurrency: int = 4
-
-    def __post_init__(self) -> None:
-        """Validate runtime configuration values."""
-        if not isinstance(self.io_pool, WorkerPool):
-            msg = "WorkerRuntimeConfig.io_pool must be a WorkerPool value."
-            raise TypeError(msg)
-        if not isinstance(self.cpu_pool, WorkerPool):
-            msg = "WorkerRuntimeConfig.cpu_pool must be a WorkerPool value."
-            raise TypeError(msg)
-        _validate_pool_backend(self.io_pool, field_name="io_pool")
-        _validate_pool_backend(self.cpu_pool, field_name="cpu_pool")
-        _validate_amqp_scheme(self.broker_url)
-        _validate_result_backend(self.result_backend)
-        _validate_positive_concurrency("io_concurrency", self.io_concurrency)
-        _validate_positive_concurrency("cpu_concurrency", self.cpu_concurrency)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -104,95 +60,6 @@ class WorkerLaunchProfile:
     routing_key: str
     pool: WorkerPool
     concurrency: int
-
-
-def _parse_bool(environ: cabc.Mapping[str, str], *, key: str, default: bool) -> bool:
-    """Parse a boolean environment variable, raising RuntimeError if invalid."""
-    value = environ.get(key)
-    if value is None:
-        return default
-    normalized = value.strip().lower()
-    if normalized in {"1", "true", "yes", "on"}:
-        return True
-    if normalized in {"0", "false", "no", "off"}:
-        return False
-    msg = f"{key} must be a boolean string such as true/false."
-    raise RuntimeError(msg)
-
-
-def _parse_positive_int(
-    environ: cabc.Mapping[str, str],
-    *,
-    key: str,
-    default: int,
-) -> int:
-    """Parse a positive integer, raising RuntimeError if invalid."""
-    value = environ.get(key)
-    if value is None or not value.strip():
-        return default
-    try:
-        parsed = int(value)
-    except ValueError as exc:
-        msg = f"{key} must be a positive integer."
-        raise RuntimeError(msg) from exc
-    if parsed <= 0:
-        msg = f"{key} must be a positive integer."
-        raise RuntimeError(msg)
-    return parsed
-
-
-def _parse_pool(
-    environ: cabc.Mapping[str, str],
-    *,
-    key: str,
-    default: WorkerPool,
-) -> WorkerPool:
-    """Parse a WorkerPool environment variable, raising RuntimeError if invalid."""
-    value = environ.get(key)
-    if value is None or not value.strip():
-        return default
-    try:
-        return WorkerPool(value.strip().lower())
-    except ValueError as exc:
-        msg = f"{key} must be one of prefork, gevent, or eventlet."
-        raise RuntimeError(msg) from exc
-
-
-def _validate_amqp_scheme(url: str) -> None:
-    """Raise ValueError if broker_url does not use an AMQP scheme."""
-    parsed = urlparse(url)
-    if parsed.scheme not in {"amqp", "amqps", "pyamqp"}:
-        msg = "WorkerRuntimeConfig.broker_url must point at RabbitMQ via AMQP."
-        raise ValueError(msg)
-
-
-def _validate_result_backend(backend: str | None) -> None:
-    """Raise ValueError if result_backend is set but blank."""
-    if backend is not None and not backend.strip():
-        msg = "WorkerRuntimeConfig.result_backend cannot be blank."
-        raise ValueError(msg)
-
-
-def _validate_positive_concurrency(name: str, value: int) -> None:
-    """Raise ValueError if a concurrency field is not positive."""
-    if value <= 0:
-        msg = f"WorkerRuntimeConfig.{name} must be positive."
-        raise ValueError(msg)
-
-
-def _validate_pool_backend(pool: WorkerPool, *, field_name: str) -> None:
-    """Raise ValueError when a selected worker pool backend is unavailable."""
-    if pool is WorkerPool.PREFORK:
-        return
-    module_name = pool.value
-    try:
-        importlib.import_module(module_name)
-    except ImportError as exc:
-        msg = (
-            f"WorkerRuntimeConfig.{field_name} requires the optional "
-            f"{module_name!r} backend to be installed."
-        )
-        raise ValueError(msg) from exc
 
 
 def load_runtime_config(
@@ -232,6 +99,11 @@ def load_runtime_config(
                 environment,
                 key="EPISODIC_CELERY_CPU_CONCURRENCY",
                 default=4,
+            ),
+            allow_uncorrelated_rpc_backend=_parse_bool(
+                environment,
+                key="EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND",
+                default=False,
             ),
         )
     except ValueError as exc:
@@ -314,8 +186,28 @@ def create_celery_app(
         task_queues=topology.kombu_queues(),
         task_routes=task_routes,
     )
+    _guard_rpc_result_backend(app, config)
+    configure_celery_correlation(app)
     register_scaffold_tasks(app, worker_dependencies)
     return app
+
+
+def _guard_rpc_result_backend(app: Celery, config: WorkerRuntimeConfig) -> None:
+    """Refuse or acknowledge an rpc:// result backend that disables correlation."""
+    backend_uri = str(app.backend.as_uri())
+    if not backend_uri.startswith("rpc://"):
+        return
+    if not config.allow_uncorrelated_rpc_backend:
+        msg = (
+            "Celery result backend rpc:// disables request correlation propagation; "
+            "set EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true to acknowledge it."
+        )
+        raise RuntimeError(msg)
+    log_warning(
+        logger,
+        "Celery result backend rpc:// disables request correlation propagation; "
+        "continuing because EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND is true.",
+    )
 
 
 def _materialize_task_routes(
@@ -386,5 +278,8 @@ def create_celery_app_from_env(
         Configured worker application built from the supplied environment.
     """
     environment = os.environ if environ is None else environ
-    configure_logging(environment.get("EPISODIC_LOG_LEVEL"))
+    configure_logging(
+        environment.get("EPISODIC_LOG_LEVEL"),
+        context_fields=request_correlation_log_fields,
+    )
     return create_celery_app(load_runtime_config(environment))

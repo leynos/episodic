@@ -15,6 +15,11 @@ import typing as typ
 
 from episodic.generation import GenerationSourceLimits
 from episodic.logging import get_logger, log_info, log_warning
+from episodic.request_correlation import (
+    CorrelationConfigurationError,
+    CorrelationSettings,
+    load_correlation_settings,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -73,6 +78,9 @@ class RuntimeConfig:
     llm_timeout_seconds : float
         Positive HTTP timeout, in seconds, applied to provider requests,
         read from ``OPENAI_TIMEOUT_SECONDS``. Defaults to 30.0.
+    correlation : CorrelationSettings
+        Validated request-correlation header, trust, validation, and response
+        echoing settings. Defaults to trusting no caller.
 
     Examples
     --------
@@ -94,6 +102,7 @@ class RuntimeConfig:
     llm_service_tier: str | None = None
     llm_token_limit_param: str = "max_tokens"  # ruff: ignore[hardcoded-password-string] - parameter name, not a secret.
     llm_timeout_seconds: float = _DEFAULT_LLM_TIMEOUT_SECONDS
+    correlation: CorrelationSettings = dc.field(default_factory=CorrelationSettings)
 
 
 class RuntimeConfigurationError(RuntimeError):
@@ -292,6 +301,17 @@ def _pricing_snapshot_directory(
     return resolved
 
 
+def _correlation_settings(
+    environment: cabc.Mapping[str, str],
+) -> CorrelationSettings:
+    """Resolve validated request-correlation settings from the environment."""
+    try:
+        return load_correlation_settings(environment)
+    except CorrelationConfigurationError as exc:
+        msg = f"request correlation settings are invalid: {exc}"
+        raise RuntimeConfigurationError(msg) from exc
+
+
 def _load_runtime_config(
     environ: cabc.Mapping[str, str] | None = None,
 ) -> RuntimeConfig:
@@ -322,6 +342,7 @@ def _load_runtime_config(
         generation_source_limits=_generation_source_limits(environment),
         generation_max_output_tokens=output_limits[0],
         generation_max_response_bytes=output_limits[1],
+        correlation=_correlation_settings(environment),
     )
     log_info(
         logger,

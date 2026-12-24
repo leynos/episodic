@@ -11,6 +11,10 @@ import math
 import typing as typ
 
 from episodic.llm.openai_api.utils_logging import _log_error_event, _operation_label
+from episodic.request_correlation import (
+    CorrelationConfigurationError,
+    _validate_header_name,
+)
 
 if typ.TYPE_CHECKING:
     from episodic.llm.ports import LLMProviderOperation
@@ -48,6 +52,10 @@ class _OpenAIConfigForValidation(typ.Protocol):
     @property
     def chars_per_token(self) -> float:
         """The preflight token-estimation divisor."""
+
+    @property
+    def correlation_header_name(self) -> str:
+        """The outbound request-correlation header name."""
 
 
 def _is_positive_int(value: object) -> bool:
@@ -128,6 +136,19 @@ def _is_valid_chars_per_token(value: object) -> bool:
     )
 
 
+def _is_valid_correlation_header_name(value: object) -> bool:
+    """Return True when *value* is a non-empty, non-reserved header name."""
+    match value:
+        case str() as header_name:
+            try:
+                _validate_header_name(header_name)
+            except CorrelationConfigurationError:
+                return False
+            return True
+        case _:
+            return False
+
+
 def _llm_config_checks(
     config: _OpenAIConfigForValidation,
     *,
@@ -163,6 +184,14 @@ def _llm_config_checks(
         ),
         (not is_base_url_configured, "base_url", "base_url must be non-empty."),
         (not is_api_key_configured, "api_key", "api_key must be non-empty."),
+        (
+            not _is_valid_correlation_header_name(config.correlation_header_name),
+            "correlation_header_name",
+            (
+                "correlation_header_name must be a valid HTTP header name that "
+                "does not conflict with trace, transport, or provider headers."
+            ),
+        ),
     ]
 
 
@@ -181,6 +210,7 @@ def _validate_llm_config(config: _OpenAIConfigForValidation) -> None:
         "chars_per_token": repr(chars_per_token),
         "base_url_configured": is_base_url_configured,
         "api_key_configured": is_api_key_configured,
+        "correlation_header_name": _json_safe(config.correlation_header_name),
     }
     for violated, field_name, msg in _llm_config_checks(
         config,

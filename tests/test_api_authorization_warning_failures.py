@@ -244,7 +244,12 @@ def test_warning_failures_do_not_interrupt_authorization_response(
     assert len(authorization_warning_backend.warning_calls) == case.warning_calls, (
         "warning attempts must match the authorization failure path"
     )
-    assert metrics.increment_counter.call_count == int(case.status == 503), (
+    adapter_calls = [
+        call
+        for call in metrics.increment_counter.call_args_list
+        if call.args and call.args[0] == "authorization_adapter_failure_total"
+    ]
+    assert len(adapter_calls) == int(case.status == 503), (
         "adapter failures must attempt their metric exactly once"
     )
     assert "Bearer sensitive-token" not in repr(

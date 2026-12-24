@@ -61,6 +61,11 @@ from episodic.observability import (
     PerfCounterClock,
     TracerPort,
 )
+from episodic.request_correlation import DEFAULT_CORRELATION_HEADER_NAME
+from episodic.request_correlation_http import (
+    CorrelatedClientConfig,
+    build_correlated_async_client,
+)
 
 if typ.TYPE_CHECKING:
     from types import TracebackType
@@ -92,6 +97,10 @@ class OpenAICompatibleLLMConfig:
         Positive finite character-per-token divisor used for preflight prompt
         budget estimation. For example, ``4.0`` estimates one token per four
         prompt characters.
+    correlation_header_name
+        Outbound header for request correlation. Defaults to ``X-Correlation-ID``.
+    transport
+        Optional transport for the owned client, such as ``httpx.MockTransport``.
 
     Raises
     ------
@@ -113,6 +122,8 @@ class OpenAICompatibleLLMConfig:
     reasoning_effort: str | None = None
     service_tier: str | None = None
     token_limit_param: str = "max_tokens"  # ruff: ignore[hardcoded-password-string] - parameter name, not a secret.
+    correlation_header_name: str = DEFAULT_CORRELATION_HEADER_NAME
+    transport: httpx.AsyncBaseTransport | None = None
 
     __post_init__ = _validate_llm_config
 
@@ -135,10 +146,8 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         Validated adapter configuration. Its retry, timeout, operation, and
         token-estimation settings are copied into the adapter at construction.
     client
-        Optional ``httpx.AsyncClient`` supplied by the caller. When omitted, the
-        adapter creates its own client and sets ``_owns_client`` to ``True``.
-        When supplied, ``_owns_client`` is ``False`` and caller-owned client
-        lifecycle remains outside the adapter.
+        Optional ``httpx.AsyncClient``; an owned correlated client is created
+        when omitted (use ``correlate_client`` to retrofit a supplied client).
     runtime
         Optional runtime collaborators for tracing, metrics, and monotonic
         timing. Defaults to the canonical no-op sinks and system clock.
@@ -167,7 +176,13 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         self._base_url = config.base_url.rstrip("/")
         self._api_key = config.api_key
         self._provider_operation = _coerce_operation(config.provider_operation)
-        self._client = client if client is not None else httpx.AsyncClient()
+        self._client = (
+            client
+            if client is not None
+            else build_correlated_async_client(
+                CorrelatedClientConfig(config.correlation_header_name, config.transport)
+            )
+        )
         self._owns_client = client is None
         self._max_attempts = config.max_attempts
         self._retry_delay_seconds = config.retry_delay_seconds
@@ -181,14 +196,7 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         )
 
     async def __aenter__(self) -> OpenAICompatibleLLMAdapter:
-        """Return the adapter for use as an async context manager.
-
-        Returns
-        -------
-        OpenAICompatibleLLMAdapter
-            The current adapter instance. The paired ``__aexit__`` call closes
-            only adapter-owned HTTP clients.
-        """
+        """Return the adapter, whose paired exit closes owned HTTP clients."""
         return self
 
     async def __aexit__(
@@ -202,11 +210,7 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         await self.aclose()
 
     async def aclose(self) -> None:
-        """Close the adapter-owned HTTP client when present.
-
-        The method is a no-op for caller-supplied clients because
-        ``_owns_client`` is ``False`` in that case.
-        """
+        """Close the adapter-owned client; caller-supplied clients are untouched."""
         if self._owns_client:
             await self._client.aclose()
 

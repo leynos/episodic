@@ -109,6 +109,9 @@ or delivery planning.
   - source-intake upload storage and idempotency port decisions.
 - [ADR 034: Source-intake cancellation claim release](adrs/adr-0034-source-intake-cancellation-claim-release.md)
   - cancellation-release policy and at-least-once retry trade-off.
+- [ADR 035: Request-correlation propagation](adrs/adr-0035-request-correlation-propagation.md)
+  - request correlation identifier seam, trusted-source model, and propagation
+    across HTTP, Celery, launched runs, and outbound provider calls.
 - [ADR 0031: Generation-run port split](adrs/adr-0031-generation-run-port-split.md)
   - generation-run port split decision.
 - [ADR 0032: Cost accounting ports and pricing engine](adrs/adr-0032-cost-accounting-ports-and-pricing-engine.md)
@@ -230,6 +233,8 @@ or delivery planning.
   - REST API versioning plan.
 - [Finalize REST surfaces](execplans/4-1-2-finalize-rest-surfaces.md) - REST
   surface hardening plan.
+- [Integrate request correlation](execplans/4-1-3-integrate-request-correlation.md)
+  - request correlation propagation plan.
 - [Adopt Hecate](execplans/adopt-hecate.md) - architecture enforcement
   adoption plan.
 - [Femtologging April 2026 migration](execplans/femtologging-april-2026-migration.md)

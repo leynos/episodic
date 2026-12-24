@@ -176,6 +176,59 @@ allowed = [
 ]
 """
 
+_REQUEST_CORRELATION_FIXTURE_CONFIG_TEMPLATE = """\
+[tool.hecate]
+root_packages = ["{package}"]
+default_rule_id = "ARCH001"
+include_external_packages = true
+
+[[tool.hecate.groups]]
+name = "logging_port"
+prefixes = ["{package}.logging"]
+allowed = ["logging_port", "logging_backend"]
+
+[[tool.hecate.groups]]
+name = "logging_backend"
+prefixes = ["femtologging"]
+allowed = ["logging_port"]
+
+[[tool.hecate.groups]]
+name = "request_correlation"
+prefixes = ["{package}.request_correlation"]
+allowed = [
+    "request_correlation",
+    "request_correlation_backend",
+    "external_libraries",
+    "external_workers",
+    "domain_ports",
+]
+
+[[tool.hecate.groups]]
+name = "request_correlation_backend"
+prefixes = ["falcon_correlate"]
+allowed = ["request_correlation"]
+
+[[tool.hecate.groups]]
+name = "external_workers"
+prefixes = ["celery", "kombu"]
+allowed = ["external_workers"]
+
+[[tool.hecate.groups]]
+name = "external_libraries"
+prefixes = ["httpx"]
+allowed = ["external_libraries"]
+
+[[tool.hecate.groups]]
+name = "domain_ports"
+prefixes = ["{package}.domain_ports"]
+allowed = ["domain_ports"]
+
+[[tool.hecate.groups]]
+name = "inbound_adapter"
+prefixes = ["{package}.api"]
+allowed = ["inbound_adapter", "request_correlation"]
+"""
+
 
 def _toml_string_array(values: tuple[str, ...]) -> str:
     """Return a TOML array of quoted strings."""
@@ -235,3 +288,20 @@ def render_external_logging_fixture_config(package: str) -> str:
         logging port.
     """
     return _EXTERNAL_LOGGING_FIXTURE_CONFIG_TEMPLATE.format(package=package)
+
+
+def render_request_correlation_fixture_config(package: str) -> str:
+    """Render a fixture policy that confines falcon-correlate to the seam.
+
+    Parameters
+    ----------
+    package : str
+        Dotted import name for the architecture fixture package.
+
+    Returns
+    -------
+    str
+        TOML configuration that permits the request-correlation seam to import
+        ``falcon_correlate`` while rejecting it everywhere else.
+    """
+    return _REQUEST_CORRELATION_FIXTURE_CONFIG_TEMPLATE.format(package=package)

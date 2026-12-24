@@ -56,6 +56,14 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
+      - name: Install Helm
+        # The Helm contract tests render and lint charts; install the CLI so
+        # those tests never skip in CI.
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: '4.3.3'
+          checksum-policy: 'required'
+
       # py-pglite runs `npm install` to fetch the PGlite WebAssembly runtime
       # the SQLAlchemy fixtures drive. py-pglite caps that install at a fixed
       # 60 seconds and does not catch the resulting timeout, so serving it

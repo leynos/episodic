@@ -66,7 +66,10 @@ def test_configure_structured_observability_selects_sinks_by_level() -> None:
         info_metrics, info_tracer = configure_structured_observability("INFO")
         warning_metrics, warning_tracer = configure_structured_observability("WARNING")
 
-    configure_logging.assert_has_calls([mock.call("INFO"), mock.call("WARNING")])
+    configure_logging.assert_has_calls([
+        mock.call("INFO", context_fields=None),
+        mock.call("WARNING", context_fields=None),
+    ])
     assert isinstance(info_metrics, StructuredLogMetrics), (
         "INFO selects the structured metrics adapter"
     )

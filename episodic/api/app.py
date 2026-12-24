@@ -23,6 +23,7 @@ from functools import partial
 from falcon import asgi
 
 from episodic.logging import get_logger, log_error
+from episodic.request_correlation import build_correlation_middleware
 
 from .authorization import AuthorizationMiddleware
 from .authorization_observability import (
@@ -93,6 +94,13 @@ def create_app(
             get_logger("episodic.api.authorization"),
             dependencies.metrics,
         )
+    # Authorization logs its outcomes, so the identifier must exist first.
+    app.add_middleware(
+        build_correlation_middleware(
+            dependencies.correlation,
+            metrics=dependencies.metrics,
+        )
+    )
     app.add_middleware(
         AuthorizationMiddleware(dependencies.authorization, authorization_observer)
     )
