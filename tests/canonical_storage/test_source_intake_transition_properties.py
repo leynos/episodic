@@ -1,4 +1,4 @@
-"""Property tests for source-intake storage transitions."""
+"""Tests for at-most-once source-intake storage transitions."""
 
 import asyncio
 import datetime as dt
@@ -34,13 +34,7 @@ async def test_ingestion_job_transition_is_concurrently_at_most_once_property(
     contenders: int,
 ) -> None:
     """Exactly one PostgreSQL transaction can advance an awaiting job."""
-    series = _make_series_profile()
-    job = _make_ingestion_job(series.id)
-    async with SqlAlchemyUnitOfWork(postgres_factory) as uow:
-        await uow.series_profiles.add(series)
-        await uow.flush()
-        await uow.ingestion_jobs.add(job)
-        await uow.commit()
+    job = await _seed_awaiting_job(postgres_factory)
 
     barrier = asyncio.Barrier(contenders)
     async with asyncio.timeout(10), asyncio.TaskGroup() as group:
@@ -59,6 +53,49 @@ async def test_ingestion_job_transition_is_concurrently_at_most_once_property(
     assert fetched.intake_state is IntakeState.READY_FOR_GENERATION, (
         fetched.intake_state
     )
+
+
+@pytest.mark.asyncio
+async def test_repeated_ingestion_job_transition_succeeds_only_once(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Later units of work cannot advance an already advanced job."""
+    job = await _seed_awaiting_job(session_factory)
+
+    results: list[bool] = []
+    for _ in range(3):
+        async with SqlAlchemyUnitOfWork(session_factory) as uow:
+            results.append(
+                await uow.ingestion_jobs.transition_intake_state(
+                    job.id,
+                    from_state=IntakeState.AWAITING_SOURCES,
+                    to_state=IntakeState.READY_FOR_GENERATION,
+                )
+            )
+            await uow.commit()
+
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        fetched = await uow.ingestion_jobs.get(job.id)
+
+    assert results == [True, False, False], results
+    assert fetched is not None, "the job must remain visible"
+    assert fetched.intake_state is IntakeState.READY_FOR_GENERATION, (
+        fetched.intake_state
+    )
+
+
+async def _seed_awaiting_job(
+    factory: async_sessionmaker[AsyncSession],
+) -> IngestionJob:
+    """Persist and return one awaiting-sources job with its series profile."""
+    series = _make_series_profile()
+    job = _make_ingestion_job(series.id)
+    async with SqlAlchemyUnitOfWork(factory) as uow:
+        await uow.series_profiles.add(series)
+        await uow.flush()
+        await uow.ingestion_jobs.add(job)
+        await uow.commit()
+    return job
 
 
 async def _transition(

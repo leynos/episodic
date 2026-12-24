@@ -238,6 +238,8 @@ async def test_task_cancellation_releases_claim_for_retry() -> None:
     assert isinstance(retry, Acquired), retry
 
 
+@pytest.mark.asyncio
+@pytest.mark.hypothesis
 @settings(
     deadline=None,
     max_examples=20,
