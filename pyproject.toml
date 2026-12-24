@@ -1011,8 +1011,8 @@ reason = "Protocol classes for different aggregates share only the async abstrac
 members = ["episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/adapters/generation_runs.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/review_checkpoints.py"]
 reason = "The in-memory adapters and the SQLAlchemy stores implement the same generation-run port twice. The matching signatures and validation preludes are the port contract, enforced by the shared contract scenarios; one side filters a list and the other builds a query."
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/resources/qa_artefacts.py", "episodic/canonical/generation_persistence.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_session.py", "episodic/generation/run_creation.py", "episodic/orchestration/_graph_builder.py", "episodic/orchestration/_planning_orchestrator.py"]
-reason = "Annotation-only import blocks of nine modules, each naming its own types; import lists cannot be shared."
+members = ["episodic/api/resources/qa_artefacts.py", "episodic/api/source_idempotency.py", "episodic/api/source_intake_support.py", "episodic/canonical/generation_persistence.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_session.py", "episodic/generation/run_creation.py", "episodic/orchestration/_graph_builder.py", "episodic/orchestration/_planning_orchestrator.py"]
+reason = "Annotation-only import blocks, each naming its own types; import lists cannot be shared."
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/resources/generation_runs_events.py", "episodic/api/resources/qa_artefacts.py"]
 reason = "Constructor and span envelope as for the Falcon resource family; the QA evaluation resource reads one evaluation with its findings while the events resource pages a cursor, with different not-found categories."
@@ -1280,10 +1280,6 @@ members = ["episodic/api/resources/source_intake.py", "episodic/api/resources/ep
 reason = "Falcon resource modules import the same request-parsing helpers before binding their own serializers."
 
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/resources/source_intake.py::__init__", "episodic/generation/checkpoint_submission.py::__init__"]
-reason = "Two dependency-injection constructors storing independent collaborators; the repetition is the seam."
-
-[[tool.duplication_gate.allow]]
 members = ["episodic/canonical/uploads.py", "episodic/canonical/idempotency.py"]
 reason = "Both domain modules import the shared non-empty text validator; the shared block is an import list."
 
@@ -1321,9 +1317,6 @@ reason = "The graph node and checkpoint files import shared orchestration types.
 [[tool.duplication_gate.allow]]
 members = ["episodic/orchestration/prometheus.py::__init__", "episodic/orchestration/prometheus.py::_observe", "episodic/orchestration/prometheus.py::_render_lines"]
 reason = "Registration, measurement and exposition each traverse the bounded metric family and sample maps for a distinct operation."
-[[tool.duplication_gate.allow]]
-members = ["episodic/api/source_intake_support.py", "episodic/api/source_idempotency.py"]
-reason = "The shared span is a standard adapter import preamble (errors, canonicalization and observability) in two unrelated units; import lists cannot be factored into a helper."
 [[tool.duplication_gate.allow]]
 members = ["episodic/cost/ports.py", "episodic/cost/recorder.py"]
 reason = "The pricing request and persisted ledger entry have separate lifecycles. Both carry call identity and usage, and share the timestamp validator."

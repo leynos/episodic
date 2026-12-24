@@ -11,6 +11,7 @@ from episodic.canonical.source_intake_types import UploadBytesRequest
 from episodic.canonical.source_intake_uploads import register_upload
 from episodic.canonical.storage import FilesystemObjectStore, SqlAlchemyUnitOfWork
 from episodic.canonical.storage.uow import UnitOfWorkRuntime
+from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.observability import RecordingTracer
 from tests.fixtures.api import api_async_client
 from tests.fixtures.source_intake_api import HeaderPrincipalAuthorization
@@ -33,6 +34,7 @@ async def test_upload_and_replay_trace_decisions(
         ),
         authorization=HeaderPrincipalAuthorization(),
         object_store=FilesystemObjectStore(tmp_path),
+        offers=RunOfferRegistry(),
         tracer=tracer,
     )
     async with api_async_client(dependencies) as client:
