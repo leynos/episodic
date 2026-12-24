@@ -3,6 +3,7 @@
 import asyncio
 import datetime as dt
 import uuid
+from unittest import mock
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -15,6 +16,13 @@ from episodic.canonical.domain import (
     IntakeState,
     SeriesProfile,
 )
+from episodic.canonical.ingestion_sources import AttachmentKind
+from episodic.canonical.pagination import Pagination
+from episodic.canonical.source_intake_service import (
+    attach_source_to_ingestion_job,
+    list_ingestion_job_sources,
+)
+from episodic.canonical.source_intake_types import AttachSourceRequest
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
 
@@ -50,6 +58,43 @@ async def test_ingestion_job_transition_is_concurrently_at_most_once_property(
         fetched = await uow.ingestion_jobs.get(job.id)
 
     assert fetched is not None, "the job must remain visible after the race"
+    assert fetched.intake_state is IntakeState.READY_FOR_GENERATION, (
+        fetched.intake_state
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.hypothesis
+@given(attachments=st.integers(min_value=2, max_value=5))
+@settings(
+    deadline=None,
+    max_examples=10,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+async def test_concurrent_attachments_transition_the_job_once_property(
+    postgres_factory: async_sessionmaker[AsyncSession],
+    attachments: int,
+) -> None:
+    """Every racing attachment persists, but only one advances the job."""
+    job = await _seed_awaiting_job(postgres_factory)
+    barrier = asyncio.Barrier(attachments)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        tasks = [
+            group.create_task(_attach(postgres_factory, job.id, barrier))
+            for _ in range(attachments)
+        ]
+
+    async with SqlAlchemyUnitOfWork(postgres_factory) as uow:
+        page = await list_ingestion_job_sources(uow, job.id, Pagination(20, 0))
+        fetched = await uow.ingestion_jobs.get(job.id)
+
+    assert sum(changed for _, changed in (task.result() for task in tasks)) == 1, (
+        "exactly one attachment should advance the job"
+    )
+    assert {item.id for item in page.items} == {task.result()[0] for task in tasks}, (
+        "every attachment must persist"
+    )
+    assert fetched is not None, "the job must remain visible"
     assert fetched.intake_state is IntakeState.READY_FOR_GENERATION, (
         fetched.intake_state
     )
@@ -118,6 +163,41 @@ async def _transition(
         )
         await uow.commit()
         return transitioned
+
+
+async def _attach(
+    factory: async_sessionmaker[AsyncSession],
+    job_id: uuid.UUID,
+    barrier: asyncio.Barrier,
+) -> tuple[uuid.UUID, bool]:
+    """Attach a source, returning its id and whether it advanced the job."""
+    changes: list[bool] = []
+    async with SqlAlchemyUnitOfWork(factory) as uow:
+        transition = uow.ingestion_jobs.transition_intake_state
+
+        async def race(
+            job_id: uuid.UUID, *, from_state: IntakeState, to_state: IntakeState
+        ) -> bool:
+            """Update only once every contender has read the job and added a source."""
+            await barrier.wait()
+            changed = await transition(job_id, from_state=from_state, to_state=to_state)
+            changes.append(changed)
+            return changed
+
+        with mock.patch.object(uow.ingestion_jobs, "transition_intake_state", race):
+            source = await attach_source_to_ingestion_job(
+                uow,
+                AttachSourceRequest(
+                    ingestion_job_id=job_id,
+                    attachment_kind=AttachmentKind.SOURCE_URI,
+                    upload_id=None,
+                    source_uri="https://example.test/source.txt",
+                    source_type="research_paper",
+                    weight=1.0,
+                    metadata={},
+                ),
+            )
+    return source.id, changes == [True]
 
 
 def _make_series_profile() -> SeriesProfile:

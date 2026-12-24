@@ -1557,9 +1557,12 @@ Key expectations:
   default-run guard is
   `test_repeated_ingestion_job_transition_succeeds_only_once`, in the same
   module, which repeats the transition in separate units of work on py-pglite;
-  it does not exercise concurrency. The HTTP idempotency property also uses the
-  standard py-pglite fixtures to check replay, conflict and persisted jobs
-  across generated request histories.
+  it does not exercise concurrency. The same module races complete source
+  attachments, also opt-in, and expects every attachment to persist while one
+  advances the job. The HTTP idempotency properties in
+  `tests/test_source_intake_history_properties.py` use the standard py-pglite
+  fixtures to check replay, conflict and persisted resources across generated
+  request histories for uploads, ingestion jobs and source attachments.
 - If a non-SQLite backend is requested while py-pglite is unavailable, the
   fixtures raise a clear error instead of silently skipping tests.
 - `make check-migrations` uses the same database technology, but a separate
