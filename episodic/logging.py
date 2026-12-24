@@ -70,6 +70,23 @@ def configure_logging(
     return (normalized, used_default)
 
 
+def flush_logging() -> None:
+    """Wait for queued log records to reach their handlers.
+
+    femtologging writes from worker threads. Call this before writing directly
+    to a stream that a log handler shares, or the text can land inside a
+    record. Each logger bounds its own wait, so a stalled handler delays the
+    caller without blocking it for good.
+
+    Examples
+    --------
+    >>> flush_logging()
+    """
+    _named_loggers.flush()
+    # Named loggers propagate to the root logger, which owns the handlers.
+    _get_femtologger("root").flush_handlers()
+
+
 type _CompatibleLogger = _SupportsConvenienceLog | _SupportsLogMethod
 
 
@@ -349,6 +366,7 @@ __all__ = (
     "LogLevel",
     "LoggerHandle",
     "configure_logging",
+    "flush_logging",
     "format_log_event",
     "getLogger",
     "get_logger",

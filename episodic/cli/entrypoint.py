@@ -18,6 +18,7 @@ from episodic.cli.errors import CliError
 from episodic.observability import (
     PerfCounterClock,
     configure_structured_observability,
+    print_after_log_records,
 )
 
 if typ.TYPE_CHECKING:
@@ -109,10 +110,10 @@ def main(
     try:
         rendered = application.run(tokens)
     except CliError as error:
-        _report(error)
+        _write_failure(str(error), error.hint)
         return error.exit_code
     except cyclopts.CycloptsError as error:
-        print(f"episodic: {error}", file=sys.stderr)
+        _write_failure(str(error))
         return USAGE_EXIT_CODE
     except SystemExit as error:
         return typ.cast("int", error.code or 0)
@@ -123,11 +124,10 @@ def main(
     return 0
 
 
-def _report(error: CliError) -> None:
+def _write_failure(message: str, hint: str | None = None) -> None:
     """Write a failure and its optional hint to standard error."""
-    print(f"episodic: {error}", file=sys.stderr)
-    if error.hint is not None:
-        print(f"episodic: {error.hint}", file=sys.stderr)
+    lines = [message] if hint is None else [message, hint]
+    print_after_log_records(*(f"episodic: {line}" for line in lines))
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised via the entry point

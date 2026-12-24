@@ -1,4 +1,10 @@
-"""Private protocols and dispatch support used by the logging port."""
+"""Private protocols and dispatch support used by the logging port.
+
+``episodic.logging`` is the public port; this module holds the parts it does not
+expose. They describe the few backend methods the port relies on, choose how to
+dispatch a record, and track named loggers so that a level change or a flush
+reaches all of them.
+"""
 
 import annotationlib
 import dataclasses as dc
@@ -165,6 +171,13 @@ class _SettableLevelLogger(typ.Protocol):
         """Set the logger's minimum level."""
 
 
+class _FlushableLogger(typ.Protocol):
+    """Protocol for backend loggers that can drain their record queue."""
+
+    def flush_handlers(self) -> bool:
+        """Drain queued records and report whether that finished in time."""
+
+
 @dc.dataclass(slots=True)
 class _NamedLoggerRegistry:
     """Track port-owned loggers so configuration reaches every named logger.
@@ -191,6 +204,11 @@ class _NamedLoggerRegistry:
         self.level = level
         for logger in self.loggers:
             typ.cast("_SettableLevelLogger", logger).set_level(level)
+
+    def flush(self) -> None:
+        """Drain the record queue of every tracked backend logger."""
+        for logger in self.loggers:
+            typ.cast("_FlushableLogger", logger).flush_handlers()
 
 
 _named_loggers = _NamedLoggerRegistry()

@@ -8,12 +8,14 @@ adapters emit at.
 """
 
 import dataclasses as dc
+import sys
 import typing as typ
 
 from episodic.logging import (
     LoggerHandle,
     LogLevel,
     configure_logging,
+    flush_logging,
     format_log_event,
     get_logger,
     log_info,
@@ -54,6 +56,27 @@ def configure_structured_logging(level: str | None) -> LogLevel:
     """
     effective, _ = configure_logging(level)
     return effective
+
+
+def print_after_log_records(*lines: str) -> None:
+    """Print ``lines`` to standard error once every queued record is written.
+
+    The logging backend writes to the same stream from worker threads. Printing
+    without waiting can put text between a JSON record and its newline, which
+    corrupts the record.
+
+    Parameters
+    ----------
+    *lines : str
+        The lines to print, in order.
+
+    Examples
+    --------
+    >>> print_after_log_records("episodic: the request timed out")
+    """
+    flush_logging()
+    for line in lines:
+        print(line, file=sys.stderr)
 
 
 def admits_telemetry(level: LogLevel) -> bool:

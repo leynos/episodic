@@ -6,6 +6,7 @@ shaping live in ``tests/test_qa_cli.py``.
 """
 
 import dataclasses as dc
+import sys
 
 import httpx
 import pytest
@@ -28,6 +29,29 @@ _UNAUTHORIZED: dict[str, object] = {
 }
 _EMBEDDED_CREDENTIAL = "-".join(("not", "a", "real", "credential"))
 _QUERY_SECRET = "-".join(("not", "a", "real", "key"))
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [["qa", "evaluations", "list"], list_arguments("--base-url", "not-a-url")],
+    ids=["usage-error", "cli-error"],
+)
+def test_failures_are_reported_after_queued_log_records(
+    arguments: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The logging worker shares standard error, so its queue drains first."""
+    monkeypatch.setattr(
+        "episodic.observability._structured.flush_logging",
+        lambda: print("queued record", file=sys.stderr),
+    )
+
+    main(arguments)
+
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == "queued record", lines
+    assert lines[1].startswith("episodic: "), lines
 
 
 def test_missing_episode_is_a_usage_error(

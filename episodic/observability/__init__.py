@@ -46,6 +46,7 @@ from episodic.observability._structured import (
     admits_telemetry,
     configure_structured_logging,
     configure_structured_observability,
+    print_after_log_records,
 )
 
 __all__ = [
@@ -65,4 +66,5 @@ __all__ = [
     "admits_telemetry",
     "configure_structured_logging",
     "configure_structured_observability",
+    "print_after_log_records",
 ]

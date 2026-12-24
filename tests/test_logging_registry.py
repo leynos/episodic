@@ -1,4 +1,9 @@
-"""Unit tests for the logging port's named-logger level registry."""
+"""Unit tests for the logging port's named-logger registry.
+
+``_NamedLoggerRegistry`` in ``episodic._logging_types`` lets ``episodic.logging``
+apply one level to every named logger and flush them all. A recording fake
+stands in for the femtologging backend, so no worker thread runs here.
+"""
 
 import dataclasses as dc
 
@@ -10,10 +15,16 @@ class _RecordingLogger:
     """Record the levels applied to one fake backend logger."""
 
     levels: list[str] = dc.field(default_factory=list)
+    flushes: int = 0
 
     def set_level(self, level: str) -> None:
         """Record one level application."""
         self.levels += [level]
+
+    def flush_handlers(self) -> bool:
+        """Record one flush."""
+        self.flushes += 1
+        return True
 
 
 def test_registered_logger_receives_configured_level() -> None:
@@ -67,3 +78,15 @@ def test_configure_updates_every_tracked_logger() -> None:
     expected = ["INFO", "DEBUG"]
     assert first.levels == expected, "The first logger must follow each configure"
     assert second.levels == expected, "The second logger must follow each configure"
+
+
+def test_flush_reaches_every_tracked_logger() -> None:
+    """Flushing drains each tracked logger once."""
+    registry = _NamedLoggerRegistry()
+    loggers = [_RecordingLogger(), _RecordingLogger()]
+    for logger in loggers:
+        registry.register(logger)
+
+    registry.flush()
+
+    assert [logger.flushes for logger in loggers] == [1, 1], "Every queue must drain"

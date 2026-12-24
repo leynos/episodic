@@ -4016,6 +4016,11 @@ sinks itself rather than relying on level filtering alone. Keep that pair
 together: a new adapter that logs through femtologging needs a configuration
 seam and an end-to-end delivery test, not only a unit test of the adapter.
 
+femtologging writes from worker threads. Code that writes directly to a stream
+a log handler shares must call `flush_logging()` first. The CLI reports
+failures through `print_after_log_records()`, which does both. Otherwise the
+text can land between a record and its newline, which corrupts the JSON line.
+
 The wrappers fall back to the backend's generic `log` method when a level
 method is absent. If a DEBUG call raises `TypeError` and signature inspection
 shows that its method rejects the helper's keyword arguments, `log_debug`
