@@ -1,4 +1,12 @@
-"""Unit tests for source-intake application services."""
+"""Tests for source-upload registration across the database and object store.
+
+These call ``register_upload`` from ``episodic.canonical.source_intake_uploads``
+with ``SqlAlchemyUnitOfWork`` on the py-pglite ``session_factory`` (skipped
+under ``EPISODIC_TEST_DB=sqlite``) and a ``FilesystemObjectStore``. They check
+that a failed ready commit leaves a recoverable pending row, that the stored
+hash comes from the uploaded bytes, and that a declared hash is checked against
+the precomputed digest.
+"""
 
 import hashlib
 import typing as typ

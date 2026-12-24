@@ -1,4 +1,12 @@
-"""The ``run_idempotent`` precondition runs only when a replay is ruled out."""
+"""The ``run_idempotent`` precondition runs only for a conflict or in-flight outcome.
+
+These tests call ``run_idempotent`` in ``episodic.api.source_idempotency`` with
+in-memory store and unit-of-work doubles, so no database is needed. They check
+that the precondition is skipped for acquired and replayed records, runs before
+a conflict or in-flight error, and that its 400 takes precedence over a
+conflict. The span tests check that the request span closes with a bounded
+``outcome`` (``failed`` or ``cancelled``) and no work details.
+"""
 
 import asyncio
 import dataclasses as dc

@@ -1,4 +1,11 @@
-"""Trace coverage for upload creation, replay, and cancellation."""
+"""Trace coverage for upload creation, replay, and cancellation.
+
+These check the ordered ``source_intake.*`` spans for a ``POST /v1/uploads``
+that replays and then conflicts, and for a cancelled object-store write. They
+use ``RecordingTracer`` on the py-pglite ``session_factory`` (skipped under
+``EPISODIC_TEST_DB=sqlite``). Every span must close and carry only ``operation``
+and ``outcome``, so no principal, key or filename reaches a trace.
+"""
 
 import asyncio
 import typing as typ

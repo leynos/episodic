@@ -1,4 +1,12 @@
-"""Runtime provider configuration for source-intake services."""
+"""Runtime provider configuration for source-intake services.
+
+``source_intake_runtime`` returns the runtime it is given. With ``None`` it
+builds one with production defaults (the ``utc_now`` clock, ``uuid4``
+identifiers, no-op metrics and a perf-counter monotonic clock), using ``tracer``
+or a no-op tracer. The ``tracer`` argument is ignored when a runtime is given.
+It is used by ``episodic.canonical.source_intake_service``,
+``episodic.canonical.source_intake_uploads`` and the source-intake API resource.
+"""
 
 import dataclasses as dc
 import typing as typ

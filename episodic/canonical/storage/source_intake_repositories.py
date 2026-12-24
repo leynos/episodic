@@ -1,4 +1,10 @@
-"""SQLAlchemy repositories for source-intake entities."""
+"""SQLAlchemy repositories for source-intake entities.
+
+These cover uploads, source attachments and the idempotency store. The store
+inserts an in-flight row inside a savepoint. If a racing request wins that
+insert, the winning row is read back, so the loser sees its outcome rather than
+an error. A body-hash mismatch is a conflict; a completed record is a replay.
+"""
 
 import typing as typ
 

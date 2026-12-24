@@ -1,4 +1,11 @@
-"""Application services for source-intake REST workflows."""
+"""Application services for source-intake REST workflows.
+
+Write functions take a ``CanonicalUnitOfWork`` and commit it. Attaching a source
+inserts the attachment and then calls ``transition_intake_state``, which updates
+the job only while it is still ``awaiting_sources``. Because the update is
+conditional, a racing attachment cannot advance the job a second time. The REST
+resource in ``episodic.api.resources.source_intake`` calls these functions.
+"""
 
 import typing as typ
 

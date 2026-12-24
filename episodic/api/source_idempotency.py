@@ -1,10 +1,13 @@
 """HTTP-adapter idempotency helpers for source-intake routes.
 
-``run_idempotent`` claims an ``Idempotency-Key`` through the unit of work's
-idempotency store, then runs the route's work, replays the stored response, or
-raises a 409 error. ``episodic.api.resources.source_intake`` calls it from each
-POST route, and ``episodic.api.idempotency_release`` releases a claim when the
-work fails. ``attach_source_body_hash`` binds an attachment key to its job.
+``run_idempotent`` wraps a route's work in the claim protocol from
+``episodic.canonical.idempotency``. It replays a stored response, reports a
+conflict or in-flight request, or runs the work and stores its response. A
+failed run releases its claim, so a retry can repeat the work and create a
+duplicate row, which ``IdempotencyPolicy`` documents. A cancelled run keeps its
+claim unless the route sets ``fail_on_cancellation``. The release itself is
+``release_claim`` in ``episodic.api.idempotency_release``.
+``attach_source_body_hash`` binds an attachment key to its job.
 """
 
 import asyncio

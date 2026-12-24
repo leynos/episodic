@@ -1,4 +1,12 @@
-"""Persist source uploads across the database and object-store boundaries."""
+"""Persist source uploads across the database and object-store boundaries.
+
+``register_upload`` runs three steps, each a transaction or an object-store call:
+it commits a pending upload row, stores the bytes through ``ObjectStorePort``
+(from ``episodic.canonical.object_store``) with the SHA-256 it has already
+computed, then commits the row as ready. If storing or the ready commit fails,
+the pending row remains for recovery, so a ready row always has its object. The
+source-intake API resource in ``episodic.api.resources.source_intake`` calls it.
+"""
 
 import asyncio
 import dataclasses as dc

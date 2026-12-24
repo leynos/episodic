@@ -1,4 +1,11 @@
-"""Span envelope for operations that report a bounded outcome."""
+"""Span envelope for operations that report a bounded outcome.
+
+``operation_span`` opens a span whose ``outcome`` starts as ``failed``, so an
+exception escaping the block needs no handling to record the failure. A
+cancellation is recorded as ``cancelled``, and the caller sets ``outcome`` when
+the operation completes. Callers use it through ``episodic.observability``,
+which re-exports it.
+"""
 
 import asyncio
 import contextlib
