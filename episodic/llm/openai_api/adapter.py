@@ -54,7 +54,6 @@ from episodic.llm.openai_api.utils_config import (
 from episodic.llm.ports import (
     LLMPort,
     LLMProviderOperation,
-    LLMProviderResponseError,
     LLMRequest,
     LLMResponse,
     LLMTransientProviderError,
