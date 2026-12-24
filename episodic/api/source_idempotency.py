@@ -180,7 +180,7 @@ async def run_idempotent(
     falcon.HTTPBadRequest
         If the idempotency key is missing, or ``precondition`` rejects the
         request.
-    """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # validation_error builds the Falcon error.
+    """  # ruff: ignore[extraneous-docstring-exception]  # validation_error builds the Falcon error.
     with operation_span(context.tracer, "source_intake.idempotency.request") as span:
         outcome = await _acquire_claim(uow_factory, context)
         if context.recorder is not None:

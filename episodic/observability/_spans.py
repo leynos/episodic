@@ -11,7 +11,7 @@ if typ.TYPE_CHECKING:
 
 
 @contextlib.contextmanager
-def operation_span(tracer: TracerPort, operation: str) -> cabc.Iterator[SpanHandle]:
+def operation_span(tracer: TracerPort, operation: str) -> cabc.Generator[SpanHandle]:
     """Trace one operation whose outcome is known even when it does not finish.
 
     The span starts with the ``failed`` outcome, so an escaping exception needs
@@ -30,6 +30,11 @@ def operation_span(tracer: TracerPort, operation: str) -> cabc.Iterator[SpanHand
     ------
     SpanHandle
         The open span.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        If the enclosed work is cancelled.
 
     Examples
     --------
