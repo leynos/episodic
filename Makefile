@@ -62,7 +62,7 @@ AMBRLEAKS = $(UV_ENV) $(UV) tool run --python $(DF12_PYTHON) \
 # helper and their lock agree when make is invoked from another working
 # directory. Skylos parses source with its own runtime `ast`, so the tool
 # environment runs Python 3.14.
-DF12_GATES_SHA ?= b83e3eb850de93b3f9ce7fbc9ffdb429925714dc
+DF12_GATES_SHA ?= 53468d808fb322146f084bc282a83d934c62ebc5
 DF12_GATES = git+https://github.com/leynos/df12-python-lints.git@$(DF12_GATES_SHA)
 DF12_REPOSITORY = $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 SKYLOS = $(UV_ENV) $(UV) tool run --python 3.14 --from \
