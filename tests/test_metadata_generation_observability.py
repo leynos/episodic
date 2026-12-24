@@ -24,6 +24,7 @@ from episodic.generation.show_notes import (
     ShowNotesResponseFormatError,
 )
 from episodic.observability import RecordingTracer
+from episodic.operation_observation import ObservationRuntime
 from tests.llm_observability_support import (
     ClockAdvancingLLMPort,
     ManualClock,
@@ -104,9 +105,7 @@ async def test_chapter_marker_metrics(
     generator = ChapterMarkersGenerator(
         llm=ClockAdvancingLLMPort(valid_llm_response(response), clock),
         config=ChapterMarkersGeneratorConfig(model="test-model"),
-        metrics=metrics,
-        clock=clock,
-        tracer=tracer,
+        runtime=ObservationRuntime(metrics=metrics, clock=clock, tracer=tracer),
     )
 
     if error is None:
@@ -162,9 +161,7 @@ async def test_show_notes_metrics(
     generator = ShowNotesGenerator(
         llm=ClockAdvancingLLMPort(valid_llm_response(response), clock),
         config=ShowNotesGeneratorConfig(model="test-model"),
-        metrics=metrics,
-        clock=clock,
-        tracer=tracer,
+        runtime=ObservationRuntime(metrics=metrics, clock=clock, tracer=tracer),
     )
 
     if error is None:

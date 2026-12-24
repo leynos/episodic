@@ -2,8 +2,8 @@
 
 These tests drive ``ShowNotesToolExecutor`` through ``episodic.orchestration`` with
 a fake ``LLMPort``. They cover the execution model it selects, the actions and
-model tiers it rejects, the metrics and tracer it passes to its
-generator, and how it translates generator and provider failures.
+model tiers it rejects, the observation runtime it passes to
+its generator, and how it translates generator and provider failures.
 """
 
 import json
@@ -21,6 +21,7 @@ from episodic.llm import (
     LLMTransientProviderError,
 )
 from episodic.observability import RecordingTracer
+from episodic.operation_observation import ObservationRuntime
 from episodic.orchestration import (
     ActionKind,
     ModelTier,
@@ -74,9 +75,9 @@ async def test_show_notes_tool_executor_uses_execution_model_and_returns_result(
     tool_executor = ShowNotesToolExecutor(
         llm=llm,
         config=_config(),
-        metrics=metrics,
-        clock=SteppingClock(),
-        tracer=tracer,
+        runtime=ObservationRuntime(
+            metrics=metrics, clock=SteppingClock(), tracer=tracer
+        ),
     )
 
     result = await tool_executor.execute(_planned_action(), _request())

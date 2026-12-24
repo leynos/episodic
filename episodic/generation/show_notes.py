@@ -55,7 +55,6 @@ importing from this module.
 
 import dataclasses as dc
 import json
-import typing as typ
 
 from episodic.generation._validation_observation import _record_rejection
 from episodic.generation.show_notes_enrichment import enrich_tei_with_show_notes
@@ -74,11 +73,7 @@ from episodic.generation.show_notes_parsing import (
 )
 from episodic.llm import LLMPort, LLMRequest, LLMResponse
 from episodic.logging import get_logger
-from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
-from episodic.operation_observation import OperationObservation
-
-if typ.TYPE_CHECKING:
-    from episodic.observability import MetricsPort, MonotonicClockPort, TracerPort
+from episodic.operation_observation import ObservationRuntime
 
 __all__ = [
     "ShowNotesEntry",
@@ -102,19 +97,16 @@ class ShowNotesGenerator:
         LLM adapter for generating show-notes content.
     config : ShowNotesGeneratorConfig
         Generator configuration including model, operation, and token budget.
-    metrics : MetricsPort, optional
-        Sink for generation latency and validation rejection counts.
-    clock : MonotonicClockPort, optional
-        Clock used to measure elapsed generation time.
-    tracer : TracerPort, optional
-        Span sink that records one span for each generation attempt.
+    runtime : ObservationRuntime, optional
+        Metrics sink, clock and tracer that record each generation attempt's
+        span, latency and validation rejections.
     """
 
     llm: LLMPort
     config: ShowNotesGeneratorConfig
-    metrics: MetricsPort = dc.field(default_factory=NoopMetrics, kw_only=True)
-    clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock, kw_only=True)
-    tracer: TracerPort = dc.field(default_factory=NoopTracer, kw_only=True)
+    runtime: ObservationRuntime = dc.field(
+        default_factory=ObservationRuntime, kw_only=True
+    )
 
     @staticmethod
     def build_prompt(
@@ -149,7 +141,9 @@ class ShowNotesGenerator:
         # The decoder raises these for oversized integers and deep nesting too.
         except (ValueError, RecursionError) as exc:
             msg = "LLM response is not valid JSON."
-            _record_rejection(logger, self.metrics, "show_notes_response_invalid_json")
+            _record_rejection(
+                logger, self.runtime.metrics, "show_notes_response_invalid_json"
+            )
             raise ShowNotesResponseFormatError(msg) from exc
 
         try:
@@ -160,12 +154,12 @@ class ShowNotesGenerator:
             )
         except _InvalidShowNotesTimingError:
             _record_rejection(
-                logger, self.metrics, "show_notes_response_invalid_timing"
+                logger, self.runtime.metrics, "show_notes_response_invalid_timing"
             )
             raise
         except ShowNotesResponseFormatError:
             _record_rejection(
-                logger, self.metrics, "show_notes_response_invalid_structure"
+                logger, self.runtime.metrics, "show_notes_response_invalid_structure"
             )
             raise
 
@@ -222,9 +216,7 @@ class ShowNotesGenerator:
             token_budget=self.config.token_budget,
         )
 
-        with OperationObservation(
-            self.tracer, self.metrics, self.clock, "show_notes.generate"
-        ) as observation:
+        with self.runtime.observe("show_notes.generate") as observation:
             response = await self.llm.generate(request)
             try:
                 result = self._result_from_response(response)

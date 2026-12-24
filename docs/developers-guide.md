@@ -1312,13 +1312,20 @@ one of those existing feature ports.
 
 ### Chapter-marker and show-notes generation metrics
 
-Both generators accept `metrics=`, `clock=` and `tracer=` for the shared
-`MetricsPort`, `MonotonicClockPort` and `TracerPort`. `ShowNotesToolExecutor`
-passes all three to the generator it constructs. The no-op metrics sink and
-tracer are the defaults. Pass the process's `PrometheusOrchestrationMetrics`
-instance as `metrics=` to export these measurements from the scrape endpoint.
-Each attempt opens one `chapter_markers.generate` or `show_notes.generate` span
-on the injected tracer and closes it when the attempt ends.
+Both generators accept `runtime=`, an `ObservationRuntime` from
+`episodic/operation_observation.py` that holds a `MetricsPort`, a
+`MonotonicClockPort` and a `TracerPort`. `ShowNotesToolExecutor` passes its
+runtime to the generator it constructs. The no-op metrics sink and tracer are
+the defaults. Set the runtime's `metrics` to the process's
+`PrometheusOrchestrationMetrics` instance to export these measurements from the
+scrape endpoint. Each attempt opens one `chapter_markers.generate` or
+`show_notes.generate` span on the injected tracer and closes it when the
+attempt ends.
+
+`ObservationRuntime` is scoped to services that observe operations through
+`OperationObservation`; reuse it in new ones instead of declaring the three
+collaborators separately, and leave feature runtimes that predate it as they
+are.
 
 `chapter_markers.generate.latency_ms` and `show_notes.generate.latency_ms`
 measure each attempt from `LLMPort.generate` dispatch through parsing and

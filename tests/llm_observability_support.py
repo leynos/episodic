@@ -53,16 +53,16 @@ class ManualClock:
     """A monotonic clock that moves only when a test advances it."""
 
     def __init__(self) -> None:
-        """Start at 1.0 seconds."""
-        self._now = 1.0
+        """Start with no time elapsed."""
+        self._elapsed = 0.0
 
     def advance(self, seconds: float) -> None:
         """Move the clock forward by ``seconds``."""
-        self._now += seconds
+        self._elapsed += seconds
 
     def monotonic_seconds(self) -> float:
-        """Return the current timestamp."""
-        return self._now
+        """Return the timestamp, offset so that it never equals a duration."""
+        return 1.0 + self._elapsed
 
 
 class ClockAdvancingLLMPort:

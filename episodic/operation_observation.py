@@ -9,10 +9,15 @@ Attributes that could carry unbounded or sensitive data never reach a span or a
 metric. An operation is named from a fixed vocabulary chosen by its caller, and
 the labels are bounded values such as an evaluator, an outcome, and a stable
 failure category.
+
+``ObservationRuntime`` bundles the three collaborators an observed service needs,
+so that services do not each declare them separately.
 """
 
 import dataclasses as dc
 import typing as typ
+
+from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -122,3 +127,47 @@ class OperationObservation:
             elapsed_ms,
             labels=labels,
         )
+
+
+@dc.dataclass(frozen=True, slots=True)
+class ObservationRuntime:
+    """Observability collaborators that a service injects as one value.
+
+    Parameters
+    ----------
+    metrics : MetricsPort, optional
+        Sink for counters and latency observations.
+    clock : MonotonicClockPort, optional
+        Elapsed-time source for latency observations.
+    tracer : TracerPort, optional
+        Span sink for observed operations.
+
+    Examples
+    --------
+    >>> from episodic.observability import RecordingTracer
+    >>> tracer = RecordingTracer()
+    >>> runtime = ObservationRuntime(tracer=tracer)
+    >>> with runtime.observe("show_notes.generate") as observation:
+    ...     observation.succeeded()
+    >>> [span.name for span in tracer.spans]
+    ['show_notes.generate']
+    """
+
+    metrics: MetricsPort = dc.field(default_factory=NoopMetrics)
+    clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
+    tracer: TracerPort = dc.field(default_factory=NoopTracer)
+
+    def observe(self, span_name: str) -> OperationObservation:
+        """Build the observation for one operation.
+
+        Parameters
+        ----------
+        span_name : str
+            Stable operation name, as for ``OperationObservation``.
+
+        Returns
+        -------
+        OperationObservation
+            An unentered observation bound to these collaborators.
+        """
+        return OperationObservation(self.tracer, self.metrics, self.clock, span_name)

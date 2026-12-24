@@ -17,6 +17,7 @@ from episodic.generation.show_notes import (
     ShowNotesGenerator,
     ShowNotesGeneratorConfig,
 )
+from episodic.operation_observation import ObservationRuntime
 from episodic.orchestration.prometheus import PrometheusOrchestrationMetrics
 from tests.llm_observability_support import ClockAdvancingLLMPort, ManualClock
 
@@ -35,15 +36,13 @@ async def test_generator_observations_reach_the_scrape(artefact: str) -> None:
             ChapterMarkersGenerator(
                 llm=llm,
                 config=ChapterMarkersGeneratorConfig(model="test-model"),
-                metrics=metrics,
-                clock=clock,
+                runtime=ObservationRuntime(metrics=metrics, clock=clock),
             )
             if artefact == "chapter_markers"
             else ShowNotesGenerator(
                 llm=llm,
                 config=ShowNotesGeneratorConfig(model="test-model"),
-                metrics=metrics,
-                clock=clock,
+                runtime=ObservationRuntime(metrics=metrics, clock=clock),
             )
         )
         if response == payload:

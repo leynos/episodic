@@ -25,6 +25,7 @@ from episodic.generation.show_notes import (
     ShowNotesGeneratorConfig,
     ShowNotesResponseFormatError,
 )
+from episodic.operation_observation import ObservationRuntime
 from episodic.orchestration.prometheus import PrometheusOrchestrationMetrics
 from tests.llm_observability_support import RecordingMetrics, SteppingClock
 
@@ -129,8 +130,7 @@ def test_every_chapter_marker_response_is_classified(
     generator = ChapterMarkersGenerator(
         llm=FakeLLMPort(valid_llm_response(response)),
         config=ChapterMarkersGeneratorConfig(model="test-model"),
-        metrics=metrics,
-        clock=SteppingClock(),
+        runtime=ObservationRuntime(metrics=metrics, clock=SteppingClock()),
     )
 
     _check_attempt(
@@ -150,8 +150,7 @@ def test_every_show_notes_response_is_classified(response: str) -> None:
     generator = ShowNotesGenerator(
         llm=FakeLLMPort(valid_llm_response(response)),
         config=ShowNotesGeneratorConfig(model="test-model"),
-        metrics=metrics,
-        clock=SteppingClock(),
+        runtime=ObservationRuntime(metrics=metrics, clock=SteppingClock()),
     )
 
     _check_attempt(
