@@ -135,6 +135,12 @@ def _report_failure_job() -> dict[str, typ.Any]:
     return jobs["report-failure"]
 
 
+def test_workflow_declares_only_the_known_jobs() -> None:
+    """A new job needs its own contract here before it can run."""
+    jobs = set(_load()["jobs"])
+    assert jobs == {"mutation", "report-failure"}, f"unexpected jobs: {sorted(jobs)}"
+
+
 def test_failure_report_runs_only_for_failed_scheduled_runs() -> None:
     """Report a failed schedule even though the job it needs did not succeed."""
     job = _report_failure_job()

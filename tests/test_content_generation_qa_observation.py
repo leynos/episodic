@@ -26,16 +26,16 @@ from episodic.canonical.generation_graph_ports import (
 from episodic.canonical.generation_quality import QualityMode
 from episodic.canonical.generation_routing import GenerationTerminal, QualityVerdict
 from episodic.observability import PerfCounterClock
+from episodic.orchestration import _content_graph_nodes
 from episodic.orchestration.content_generation import (
     LangGraphContentGenerationGraph,
 )
 from tests._content_graph_fakes import RecordingSteps
 from tests.generation_run_launcher_observation_support import RecordingMetrics
-from tests.log_record_support import collect_log_records, wait_for_message
+from tests.log_record_support import collect_module_log_records, wait_for_message
 
 _RUN_ID = uuid.UUID("018fdcf0-0000-7000-8000-000000000001")
 _LATENCY = "generation_run_qa_evaluation_latency_ms"
-_NODE_LOGGER = "episodic.orchestration._content_graph_nodes"
 _SHORT_TIMEOUT_SECONDS = 0.01
 
 
@@ -170,7 +170,7 @@ async def test_every_evaluator_outcome_records_its_latency(
 @pytest.fixture
 def node_log_collector() -> cabc.Generator[RecordCollector]:
     """Attach a collector to the graph-node logger for one test."""
-    with collect_log_records(_NODE_LOGGER) as collector:
+    with collect_module_log_records(_content_graph_nodes) as collector:
         yield collector
 
 
