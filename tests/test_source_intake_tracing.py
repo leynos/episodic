@@ -26,6 +26,9 @@ from episodic.canonical.storage import FilesystemObjectStore, SqlAlchemyUnitOfWo
 from episodic.canonical.storage.source_intake_repositories import (
     SqlAlchemyIdempotencyStore,
 )
+from episodic.canonical.storage.source_intake_repository_runtime import (
+    source_intake_storage_runtime,
+)
 from episodic.canonical.storage.uow import UnitOfWorkRuntime
 from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.observability import RecordingTracer
@@ -180,10 +183,32 @@ async def test_duplicate_of_a_running_upload_traces_in_flight(
     assert all(span.is_completed for span in tracer.spans), "expected closed spans"
 
 
+class _LateWinnerStore(SqlAlchemyIdempotencyStore):
+    """Store whose first lookup misses a row, as if it committed just after."""
+
+    _has_missed = False
+
+    async def _get_record(
+        self,
+        *,
+        principal_id: str | None,
+        operation: str,
+        idempotency_key: str,
+    ) -> IdempotencyRecordModel | None:
+        """Hide the winning row once, then look it up normally."""
+        if not self._has_missed:
+            self._has_missed = True
+            return None
+        return await super()._get_record(
+            principal_id=principal_id,
+            operation=operation,
+            idempotency_key=idempotency_key,
+        )
+
+
 @pytest.mark.asyncio
 async def test_lost_claim_race_traces_the_existing_record(
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An insert that loses to another claim reports the row it found."""
     tracer = RecordingTracer()
@@ -198,31 +223,11 @@ async def test_lost_claim_race_traces_the_existing_record(
         await uow.idempotency.acquire(request=request)
         await uow.commit()
 
-    lookup = SqlAlchemyIdempotencyStore._get_record
-    missed: list[bool] = []
-
-    async def miss_first_lookup(
-        self: SqlAlchemyIdempotencyStore,
-        *,
-        principal_id: str | None,
-        operation: str,
-        idempotency_key: str,
-    ) -> IdempotencyRecordModel | None:
-        """Hide the winning row once, as if it committed after the lookup."""
-        if not missed:
-            missed.append(True)
-            return None
-        return await lookup(
-            self,
-            principal_id=principal_id,
-            operation=operation,
-            idempotency_key=idempotency_key,
+    async with session_factory() as session:
+        store = _LateWinnerStore(
+            session, runtime=source_intake_storage_runtime(None, tracer=tracer)
         )
-
-    monkeypatch.setattr(SqlAlchemyIdempotencyStore, "_get_record", miss_first_lookup)
-    runtime = UnitOfWorkRuntime(tracer=tracer)
-    async with SqlAlchemyUnitOfWork(session_factory, runtime=runtime) as uow:
-        outcome = await uow.idempotency.acquire(request=request)
+        outcome = await store.acquire(request=request)
 
     assert isinstance(outcome, InFlight), "expected the winner's claim"
     recorded_spans = [(span.name, span.attributes["outcome"]) for span in tracer.spans]

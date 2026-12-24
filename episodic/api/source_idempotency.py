@@ -2,12 +2,14 @@
 
 ``run_idempotent`` wraps a route's work in the claim protocol from
 ``episodic.canonical.idempotency``. It replays a stored response, reports a
-conflict or in-flight request, or runs the work and stores its response. A
-failed run releases its claim, so a retry can repeat the work and create a
-duplicate row, which ``IdempotencyPolicy`` documents. A cancelled run keeps its
-claim unless the route sets ``fail_on_cancellation``. The release itself is
-``release_claim`` in ``episodic.api.idempotency_release``.
-``attach_source_body_hash`` binds an attachment key to its job.
+conflict or in-flight request, or runs the work and stores its response. If the
+work itself fails, its claim is released, so a retry can repeat the work and
+create a duplicate row, which ``IdempotencyPolicy`` documents. If the work is
+cancelled, the claim stays unless the route sets ``fail_on_cancellation``. If
+the work succeeds but storing its response fails or is cancelled, the claim is
+not released. The release is ``release_claim`` in
+``episodic.api.idempotency_release``. ``attach_source_body_hash`` binds an
+attachment key to its job.
 """
 
 import asyncio
