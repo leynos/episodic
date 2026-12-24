@@ -67,6 +67,7 @@ from episodic.generation.show_notes_models import (
 from episodic.generation.show_notes_parsing import (
     ShowNotesResponseFormatError,
     _decode_object,
+    _InvalidShowNotesJsonError,
     _InvalidShowNotesTimingError,
     _parse_entry,
     _require_list,
@@ -85,6 +86,17 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
+
+
+def _rejection_event(error: ShowNotesResponseFormatError) -> str:
+    """Name the log event and counter for one rejected response."""
+    match error:
+        case _InvalidShowNotesJsonError():
+            return "show_notes_response_invalid_json"
+        case _InvalidShowNotesTimingError():
+            return "show_notes_response_invalid_timing"
+        case _:
+            return "show_notes_response_invalid_structure"
 
 
 @dc.dataclass(slots=True)
@@ -134,34 +146,21 @@ class ShowNotesGenerator:
 
         return json.dumps(prompt_payload, indent=2)
 
-    def _result_from_response(self, response: LLMResponse) -> ShowNotesResult:
-        """Parse the provider response and record any validation rejection."""
+    @staticmethod
+    def _result_from_response(response: LLMResponse) -> ShowNotesResult:
+        """Parse an LLM response into a ShowNotesResult."""
         try:
             payload = json.loads(response.text)
         # The decoder raises these for oversized integers and deep nesting too.
         except (ValueError, RecursionError) as exc:
             msg = "LLM response is not valid JSON."
-            _record_rejection(
-                logger, self.runtime.metrics, "show_notes_response_invalid_json"
-            )
-            raise ShowNotesResponseFormatError(msg) from exc
+            raise _InvalidShowNotesJsonError(msg) from exc
 
-        try:
-            payload_dict = _decode_object(payload, "response")
-            entries_raw = _require_list(payload_dict.get("entries"), "entries")
-            entries = tuple(
-                _parse_entry(_decode_object(entry, "entry")) for entry in entries_raw
-            )
-        except _InvalidShowNotesTimingError:
-            _record_rejection(
-                logger, self.runtime.metrics, "show_notes_response_invalid_timing"
-            )
-            raise
-        except ShowNotesResponseFormatError:
-            _record_rejection(
-                logger, self.runtime.metrics, "show_notes_response_invalid_structure"
-            )
-            raise
+        payload_dict = _decode_object(payload, "response")
+        entries_raw = _require_list(payload_dict.get("entries"), "entries")
+        entries = tuple(
+            _parse_entry(_decode_object(entry, "entry")) for entry in entries_raw
+        )
 
         return ShowNotesResult(
             entries=entries,
@@ -220,7 +219,8 @@ class ShowNotesGenerator:
             response = await self.llm.generate(request)
             try:
                 result = self._result_from_response(response)
-            except ShowNotesResponseFormatError:
+            except ShowNotesResponseFormatError as exc:
+                _record_rejection(logger, self.runtime.metrics, _rejection_event(exc))
                 observation.failed("invalid_response")
                 raise
             observation.succeeded()

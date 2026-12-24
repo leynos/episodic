@@ -106,6 +106,17 @@ async def test_show_notes_tool_executor_uses_execution_model_and_returns_result(
     )
 
 
+def test_show_notes_executor_rejects_a_runtime_it_would_ignore() -> None:
+    """A supplied generator keeps its own runtime, so passing both is an error."""
+    with pytest.raises(ValueError, match="runtime applies only"):
+        ShowNotesToolExecutor(
+            llm=_FakeLLMPort([]),
+            config=_config(),
+            generator=typ.cast("typ.Any", _RaisingShowNotesGenerator()),
+            runtime=ObservationRuntime(),
+        )
+
+
 @pytest.mark.asyncio
 async def test_show_notes_tool_executor_accepts_execution_tier_string() -> None:
     """Show-notes executor should normalize valid string model tiers."""

@@ -1,9 +1,9 @@
 """DTOs and response parsing validation for chapter markers.
 
 The chapter-marker generator, segment alignment and TEI modules share these types.
-Timing errors have their own subclass of ``ChapterMarkersResponseFormatError``, so
-the generator can count them apart from other malformed responses while callers
-still handle one error type.
+JSON, timing and alignment failures have their own subclasses of
+``ChapterMarkersResponseFormatError``, so the generator can count each cause apart
+while callers still handle one error type.
 """
 
 import dataclasses as dc
@@ -23,6 +23,14 @@ from episodic.llm import LLMProviderOperation, LLMResponse, LLMTokenBudget, LLMU
 
 class ChapterMarkersResponseFormatError(ValueError):
     """Raised when an LLM response cannot be parsed into chapter markers."""
+
+
+class _InvalidChapterJsonError(ChapterMarkersResponseFormatError):
+    """Distinguish undecodable JSON from an invalid response shape."""
+
+
+class _ChapterAlignmentError(ChapterMarkersResponseFormatError):
+    """Distinguish a segment-alignment failure from a malformed response."""
 
 
 class _InvalidChapterTimingError(ChapterMarkersResponseFormatError):

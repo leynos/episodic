@@ -11,7 +11,7 @@ closed span.
 import json
 
 import pytest
-from chapter_marker_generation_helpers import valid_llm_response
+from chapter_marker_generation_helpers import FakeLLMPort, valid_llm_response
 
 from episodic.generation.chapter_markers import (
     ChapterMarkersGenerator,
@@ -187,3 +187,30 @@ async def test_show_notes_metrics(
     assert [(span.name, span.is_completed) for span in tracer.spans] == [
         ("show_notes.generate", True)
     ], "Open and close one span for each show-notes attempt"
+
+
+@pytest.mark.parametrize("artefact", ["chapter_markers", "show_notes"])
+def test_parsing_alone_records_nothing(artefact: str) -> None:
+    """Only a generation attempt counts a rejection; parsing just raises."""
+    metrics = RecordingMetrics()
+    runtime = ObservationRuntime(metrics=metrics)
+    response = valid_llm_response("{")
+    llm = FakeLLMPort(response)
+    generator = (
+        ChapterMarkersGenerator(
+            llm=llm,
+            config=ChapterMarkersGeneratorConfig(model="test-model"),
+            runtime=runtime,
+        )
+        if artefact == "chapter_markers"
+        else ShowNotesGenerator(
+            llm=llm,
+            config=ShowNotesGeneratorConfig(model="test-model"),
+            runtime=runtime,
+        )
+    )
+
+    with pytest.raises(ValueError, match="not valid JSON"):
+        generator._result_from_response(response)
+
+    assert not metrics.counters, "expected parsing to leave the metrics sink unused"

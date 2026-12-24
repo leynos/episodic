@@ -19,6 +19,10 @@ class ShowNotesResponseFormatError(ValueError):
     """Raised when the LLM response cannot be parsed into ShowNotesResult."""
 
 
+class _InvalidShowNotesJsonError(ShowNotesResponseFormatError):
+    """Distinguish undecodable JSON from an invalid response shape."""
+
+
 class _InvalidShowNotesTimingError(ShowNotesResponseFormatError):
     """Distinguish an invalid timestamp duration from an invalid response shape."""
 

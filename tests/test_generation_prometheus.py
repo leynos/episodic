@@ -24,6 +24,7 @@ from episodic.generation.show_notes import (
 )
 from episodic.operation_observation import ObservationRuntime
 from episodic.orchestration.prometheus import PrometheusOrchestrationMetrics
+from tests.documented_examples import load_users_guide_examples
 from tests.llm_observability_support import ClockAdvancingLLMPort, ManualClock
 
 
@@ -78,15 +79,11 @@ async def test_users_guide_example_exports_the_documented_series(
     guide = _USERS_GUIDE.read_text(encoding="utf-8")
     section = guide.partition("#### Chapter-marker and show-notes metrics\n")[2]
     section = section.partition("\n### ")[0]
-    example = re.search(
-        r"<!-- tested-example: users-guide-generation-metrics -->\n\n"
-        r"```python\n(?P<code>.*?)```",
-        section,
-        re.DOTALL,
-    )
-    assert example is not None, "expected the marked example in the users' guide"
     script = tmp_path / "example.py"
-    script.write_text(example["code"], encoding="utf-8")
+    script.write_text(
+        load_users_guide_examples()["users-guide-generation-metrics"],
+        encoding="utf-8",
+    )
     namespace = runpy.run_path(str(script))
 
     llm = ClockAdvancingLLMPort(valid_llm_response('{"entries": []}'), ManualClock())

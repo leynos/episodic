@@ -1315,8 +1315,9 @@ one of those existing feature ports.
 Both generators accept `runtime=`, an `ObservationRuntime` from
 `episodic/operation_observation.py` that holds a `MetricsPort`, a
 `MonotonicClockPort` and a `TracerPort`. `ShowNotesToolExecutor` passes its
-runtime to the generator it constructs. The no-op metrics sink and tracer are
-the defaults. Set the runtime's `metrics` to the process's
+runtime to the generator it constructs, and raises `ValueError` when given both
+a runtime and a ready-made generator. The no-op metrics sink and tracer are the
+defaults. Set the runtime's `metrics` to the process's
 `PrometheusOrchestrationMetrics` instance to export these measurements from the
 scrape endpoint. Each attempt opens one `chapter_markers.generate` or
 `show_notes.generate` span on the injected tracer and closes it when the
@@ -1334,8 +1335,9 @@ validation. The `outcome` label is `success` or `failed`. Failures also carry
 `unexpected_error` for other exceptional exits, including cancellation.
 
 The generation package shares a private helper that emits a warning and
-increments a counter with the same event name. Each rejection increments one
-counter with an empty label mapping.
+increments a counter with the same event name. Parsing only raises: each cause
+has a private error type, and `generate` maps it to an event in one place. Each
+rejection increments one counter with an empty label mapping.
 
 - Malformed JSON increments `chapter_markers_response_invalid_json` or
   `show_notes_response_invalid_json`.
@@ -2606,6 +2608,19 @@ async def enrich_with_chapters(llm_port, script_tei_xml: str) -> str:
   when a revision identifier is unknown, or when the response duplicates a
   source revision. Treat this as malformed model output and surface it without
   silently dropping guests.
+
+### Testing published examples
+
+`tests/documented_examples.py` loads the runnable examples from user-facing
+documents, for integration tests and behavioural scenarios alike.
+`load_users_guide_examples()` returns the users' guide's examples by identifier;
+`load_tested_examples()` accepts any other document's text. Use them instead
+of extracting a fence in the test.
+
+Loading fails on an unmarked or unterminated example, and on a missing,
+duplicate or detached marker. The users' guide has 21 unmarked examples that
+predate the loader, listed by section in the module. To add an example, mark it
+and test it. When marking one of the 21, lower its section's count.
 
 ### Testing content generation services
 

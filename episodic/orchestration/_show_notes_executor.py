@@ -133,26 +133,33 @@ class ShowNotesToolExecutor:
         ``__post_init__`` attaches a freshly built ``ShowNotesGenerator`` backed by
         ``llm`` and ``config`` so callers never observe deferred field mutation
         afterward.
-    runtime : ObservationRuntime, optional
+    runtime : ObservationRuntime or None, optional
         Metrics sink, clock and tracer for the default generator's attempts.
+        Leave it unset with ``generator``, which brings its own.
+
+    Raises
+    ------
+    ValueError
+        If both ``generator`` and ``runtime`` are supplied.
     """
 
     llm: LLMPort
     config: GenerationOrchestrationConfig
     generator: _ShowNotesGeneratorPort | None = None
-    runtime: ObservationRuntime = dc.field(
-        default_factory=ObservationRuntime, kw_only=True
-    )
+    runtime: ObservationRuntime | None = dc.field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         """Build and store the show-notes generator when none is injected."""
+        if self.generator is not None and self.runtime is not None:
+            msg = "runtime applies only to the default generator; set it on yours"
+            raise ValueError(msg)
         if self.generator is None:
             object.__setattr__(
                 self,
                 "generator",
                 ShowNotesGenerator(
                     llm=self.llm,
-                    runtime=self.runtime,
+                    runtime=self.runtime or ObservationRuntime(),
                     config=ShowNotesGeneratorConfig(
                         model=self.config.execution_model,
                         provider_operation=self.config.execution_provider_operation,
