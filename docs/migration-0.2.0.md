@@ -9,9 +9,9 @@ conversion, the removed Eventlet worker pool, and the new quality assurance
 ## Who should read this
 
 Existing `draft_without_qa` clients need no action: their request shape,
-events, metrics, and cancellation behaviour are unchanged. Read this guide if
-you operate the database or the Celery workers, if you call the generation-run
-API, or if you consume episode TEI.
+events, metrics, and cancellation behaviour are unchanged. This guide is for
+operators of the database or the Celery workers, for clients of the
+generation-run API, and for consumers of episode TEI.
 
 ## Impact at a glance
 
