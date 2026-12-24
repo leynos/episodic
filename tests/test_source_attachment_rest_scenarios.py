@@ -4,10 +4,14 @@ import asyncio
 import typing as typ
 
 import pytest
+import sqlalchemy as sa
 
+from episodic.api.source_intake_support import json_body_hash
+from episodic.canonical.idempotency import IdempotencyState
 from episodic.canonical.storage.ingestion_job_repositories import (
     SqlAlchemyIngestionJobRepository,
 )
+from episodic.canonical.storage.source_intake_models import IdempotencyRecordModel
 from tests.test_source_intake_api_contract_support import (
     _create_ingestion_job,
     _create_series_profile,
@@ -62,6 +66,54 @@ async def test_source_attachment_replays_only_for_the_same_job(
     assert other_job.json()["code"] == "idempotency_conflict", other_job.text
     assert first_sources == [created.json()["id"]], first_sources
     assert second_sources == [], second_sources
+
+
+@pytest.mark.parametrize(
+    "state", [IdempotencyState.COMPLETED, IdempotencyState.IN_FLIGHT]
+)
+@pytest.mark.asyncio
+async def test_a_claim_from_before_job_binding_never_replays(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    state: IdempotencyState,
+) -> None:
+    """An old claim cannot prove its job, so every retry conflicts safely."""
+    payload = _source_uri_payload()
+    async with _source_intake_client(session_factory, tmp_path) as client:
+        profile_id = await _create_series_profile(client)
+        jobs = [await _create_ingestion_job(client, profile_id) for _ in range(2)]
+        created = await _post_attach_source(
+            client, jobs[0], idempotency_key="before-upgrade", payload=payload
+        )
+        async with session_factory() as session, session.begin():
+            await session.execute(
+                sa
+                .update(IdempotencyRecordModel)
+                .where(IdempotencyRecordModel.idempotency_key == "before-upgrade")
+                .values(
+                    body_hash=json_body_hash(payload),
+                    state=state,
+                    serialised_outcome=(
+                        IdempotencyRecordModel.serialised_outcome
+                        if state is IdempotencyState.COMPLETED
+                        else None
+                    ),
+                )
+            )
+        retries = [
+            await _post_attach_source(
+                client, job_id, idempotency_key="before-upgrade", payload=payload
+            )
+            for job_id in jobs
+        ]
+        sources = [await _list_source_ids(client, job_id) for job_id in jobs]
+
+    assert created.status_code == 201, created.text
+    assert [retry.status_code for retry in retries] == [409, 409], retries
+    assert {retry.json()["code"] for retry in retries} == {"idempotency_conflict"}, (
+        "an old claim must not replay or report progress"
+    )
+    assert sources == [[created.json()["id"]], []], "a retry must attach nothing"
 
 
 @pytest.mark.asyncio

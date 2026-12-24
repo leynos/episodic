@@ -88,6 +88,13 @@ identifier, so reusing a key for another target conflicts instead of replaying
 the first response. Multipart upload hashes are derived from the streamed body
 hash and the metadata fields that affect the created upload.
 
+Source-attachment claims made before the hash covered the target job cannot
+show which job they belong to. They are not accepted as replays, because that
+would restore the cross-job defect. After an upgrade, a retry that reuses such
+a key returns `409 idempotency_conflict` and attaches nothing until the claim
+expires, at most 24 hours later. A client that lost the original response
+should list the job's sources before it attaches with a new key.
+
 For `POST /v1/uploads`, the metadata allowlist is:
 
 ```plaintext
