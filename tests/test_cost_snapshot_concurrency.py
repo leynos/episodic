@@ -1,4 +1,11 @@
-"""Concurrency and cancellation coverage for snapshot persistence."""
+"""Concurrency and cancellation coverage for snapshot persistence.
+
+Most cases run on the py-pglite ``session_factory`` fixture, which serves one
+backend and so exercises serialized writers. The live PostgreSQL cases use
+``postgres_factory`` from ``tests.canonical_storage._postgres_claim_race_support``
+to hold two real writers open at once. They skip when ``EPISODIC_TEST_POSTGRES_DSN``
+is unset, and the DSN's database must end in ``_test``, or the test fails.
+"""
 
 import asyncio
 import contextlib
