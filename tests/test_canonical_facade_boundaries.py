@@ -3,8 +3,9 @@
 The first test walks ``episodic`` and ``tests`` with ``ast`` and fails when a
 module outside the owning package imports a private ``_binding_`` or ``_brief_``
 module, except the direct unit tests listed in ``PRIVATE_UNIT_TESTS``. The second
-caps each private module at 150 lines, so the decomposition does not grow back
-into large files.
+keeps those exceptions to unit tests by rejecting any that use the database. The
+third caps each private module at 150 lines, so the decomposition does not grow
+back into large files.
 """
 
 import ast
@@ -27,6 +28,12 @@ PRIVATE_UNIT_TESTS = {
     "tests/test_brief_reference_documents.py",
     "tests/test_brief_serializers.py",
 }
+DATABASE_FIXTURE_PREFIXES = (
+    "binding_snapshot_",
+    "binding_test_",
+    "session_factory",
+    "uow_with_",
+)
 
 
 def _imported_names(node: ast.AST, package: str) -> cabc.Iterable[str]:
@@ -66,6 +73,22 @@ def test_binding_and_brief_callers_use_public_modules() -> None:
         )
 
     assert not violations, "Use the binding and brief public modules:\n" + "\n".join(
+        violations
+    )
+
+
+def test_private_unit_tests_do_not_use_the_database() -> None:
+    """Integration tests must go through the public modules, without exceptions."""
+    violations = [
+        f"{relative}::{node.name} uses {argument.arg}"
+        for relative in sorted(PRIVATE_UNIT_TESTS)
+        for node in ast.walk(ast.parse(ROOT.joinpath(relative).read_bytes()))
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        for argument in node.args.args
+        if argument.arg.startswith(DATABASE_FIXTURE_PREFIXES)
+    ]
+
+    assert not violations, "Test these through the public modules:\n" + "\n".join(
         violations
     )
 
