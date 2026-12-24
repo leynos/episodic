@@ -142,7 +142,7 @@ NO_RUN_FILTERS = RunFilters()
 
 
 @typ.runtime_checkable
-class GenerationRunRepository(typ.Protocol):
+class GenerationRunRepository(typ.Protocol):  # pragma: no mutate block
     """Repository port for generation-run aggregate roots."""
 
     async def create_run(
@@ -244,7 +244,7 @@ class GenerationRunRepository(typ.Protocol):
 
 
 @typ.runtime_checkable
-class GenerationEventLog(typ.Protocol):
+class GenerationEventLog(typ.Protocol):  # pragma: no mutate block
     """Append-only event-log port for generation runs.
 
     `list_events` returns records ordered ascending by `seq`. When

@@ -27,7 +27,8 @@ def resolve_vidaimock_executable() -> str:
         In CI, where a missing binary must fail the scenario rather than skip
         it and quietly reduce coverage.
     pytest.skip.Exception
-        Locally, where a missing binary is a developer's choice, not a fault.
+        Locally, where a missing binary is a developer's choice, not a fault. Also
+        under mutmut, whose shared workflow has no step to install the binary.
     AssertionError
         Never, in practice. Both calls above raise; this keeps every path an
         explicit return or raise.
@@ -36,7 +37,7 @@ def resolve_vidaimock_executable() -> str:
     if path is not None:
         return path
     reason = "vidaimock executable not found in PATH"
-    if os.getenv("CI"):
+    if os.getenv("CI") and "MUTANT_UNDER_TEST" not in os.environ:
         pytest.fail(reason)
     pytest.skip(reason)
     # Both calls above raise, so this is unreachable; it keeps every path in

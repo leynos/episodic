@@ -34,10 +34,16 @@ Accepted design decisions relevant to current implementation work:
 - Run `make lint`, `make typecheck`, and `make test` before proposing changes.
 - Use the canonical content modules under `episodic/canonical` for schema and
   repository logic.
-- The Makefile exports `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1` so the
-  `tei-rapporteur` bindings build against Python 3.14.
+- The pinned [`tei-rapporteur` revision][tei-rapporteur-pin] builds its
+  native extension on CPython 3.14 with PyO3 0.28.3 and maturin 1.13.3. The
+  Makefile, CI workflows and Dockerfile leave
+  `PYO3_USE_ABI3_FORWARD_COMPATIBILITY` unset, so an unsupported interpreter
+  fails the build instead of being masked. Verify a pin change with an isolated
+  build and native parse and emit tests.
 - The build backend is `uv_build` (`>=0.11.32,<0.12.0`), declared in the
   `[build-system]` table of `pyproject.toml`.
+
+[tei-rapporteur-pin]: https://github.com/leynos/tei-rapporteur/commit/b9ba8c420a6d087a5c462c596c928aba12ee5757
 
 The transport-free validators in `episodic.canonical.validation` belong to the
 canonical domain layer. They provide dependency-free, side-effect-free
@@ -258,6 +264,50 @@ conditions for a push and a dispatch on `main` and on a feature branch. The
 publisher job carries no condition, which reads as always running, so only a
 main run with a token uploads, and the skip notice runs exactly when the job
 runs and the upload does not.
+
+### Mutation testing
+
+`.github/workflows/mutation-testing.yml` calls the shared mutmut workflow every
+day, and on request for any branch. A daily run tests only modules that changed
+on `main` in the last 25 hours; a requested run tests all of `episodic/`.
+mutmut copies the project into `mutants/`, instruments the source, and must see
+the suite pass there, apart from the exclusions below, before it tests a mutant.
+
+A passing pull request does not prove that this baseline works, so after
+changing the settings below, dispatch the workflow on the branch. The baseline
+takes about 15 minutes, and it has passed once the log starts to count mutants.
+A full run needs five to six hours, so it can reach the time limit and stop
+before it has tested every mutant.
+
+- **Version:** the caller pins `mutmut` 3.8.1. The shared default, 3.6.0, reads
+  a private attribute that pytest 9.2 removed. Drop the pin once the shared
+  default is 3.8.1 or later.
+- **Time limit:** `timeout-minutes` is 345, because the shared default of 90
+  covered only 9,000 of 31,000 mutants. The shared job itself ends at 360
+  minutes and would lose the results.
+- **Files:** a test that reads a new file from the repository root needs that
+  path in `also_copy` under `[tool.mutmut]` in `pyproject.toml`.
+- **Runtime-checkable ports:** mutmut adds members to every class that it
+  mutates, so adapters would stop satisfying `isinstance`. Mark a port that has
+  default arguments with `# pragma: no mutate block` on its `class` line. Its
+  bodies never run, so no useful mutant is lost.
+  `tests/test_mutation_workflow_contract.py` fails when the pragma is missing.
+- **Source-checking tests:** tests that run a type checker or CrossHair over
+  `episodic/` would judge the instrumented code. `pytest_add_cli_args`
+  deselects them. Ordinary CI still runs them.
+- **Property tests:** mutmut runs the suite more than once in one process, and
+  Hypothesis fails a `@given` method that a second class instance calls. Write
+  property tests as module-level functions. The same contract module checks
+  this.
+- **Captured logs:** a femtologging reset in one test leaves modules with stale
+  logger handles. Use `collect_module_log_records` from
+  `tests/log_record_support.py` to read what a module logs through its own
+  `logger`.
+- **Vidai Mock:** the shared workflow cannot install the binary, so the live
+  scenarios skip under mutmut. In every other CI run a missing binary fails.
+
+When a scheduled run fails, the `report-failure` job raises an issue, or
+comments on the one that is already open. A failed manual run raises nothing.
 
 ### Maintain composite action pins
 
@@ -672,7 +722,8 @@ child's exit. Only a bounded prefix reaches a failure message.
 
 A missing executable keeps its existing contract: a skip when running locally,
 and a failure under `CI`, because a silently skipped live-server scenario would
-reduce coverage without saying so.
+reduce coverage without saying so. The exception is a
+[mutation run](#mutation-testing), where the scenarios skip even under `CI`.
 
 Both the success and the failure path terminate the child through
 `terminate_process_gracefully`, escalating to `SIGKILL` if it does not exit
@@ -2875,9 +2926,10 @@ uv run pytest tests/steps/test_generation_run_rest_steps.py \
 The regeneration behavioural scenarios need a local Vidai Mock binary on
 `PATH`; the shared harness described under
 [Behavioural inference harness](#behavioural-inference-harness) owns its
-lifecycle, and a missing binary skips locally and fails under `CI`. The replay
-scenario asserts one inference request across two identical creations, so a
-broken replay fails on the provider count rather than only on run identity.
+lifecycle, and a missing binary skips locally and in mutation runs, and fails
+in any other `CI` run. The replay scenario asserts one inference request across
+two identical creations, so a broken replay fails on the provider count rather
+than only on run identity.
 
 `tests/integration/test_checkpoint_submission_postgres.py` is opt-in and runs
 only when `EPISODIC_TEST_POSTGRES_DSN` names a PostgreSQL database. Its fixture

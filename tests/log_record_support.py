@@ -8,9 +8,13 @@ These helpers attach a collector to one named logger for the duration of a
 import contextlib
 import time
 import typing as typ
+from unittest import mock
+
+from episodic.logging import get_logger
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import types
 
 
 class RecordCollector:
@@ -45,9 +49,10 @@ class RecordCollector:
 def collect_log_records(logger_name: str) -> cabc.Generator[RecordCollector]:
     """Attach a collector to *logger_name* for the duration of the block.
 
-    The logger handle is resolved at import time by the module under test, so
-    this must not reset femtologging's manager: a reset would discard that
-    handle and no record would reach the collector.
+    The caller must log through a handle that it resolved after the last reset of
+    femtologging's manager; a reset strands older handles and no record would
+    reach the collector. Use ``collect_module_log_records`` for a module that
+    resolved its handle at import time.
 
     Yields
     ------
@@ -66,6 +71,29 @@ def collect_log_records(logger_name: str) -> cabc.Generator[RecordCollector]:
     finally:
         backend.clear_handlers()
         backend.set_propagate(True)
+
+
+@contextlib.contextmanager
+def collect_module_log_records(
+    module: types.ModuleType,
+) -> cabc.Generator[RecordCollector]:
+    """Collect what *module* logs through its module-level ``logger``.
+
+    Another test may have reset femtologging's manager since the module was
+    imported, which strands the handle that the module holds. Give it a current
+    handle for the block, so the result does not depend on the test order.
+
+    Yields
+    ------
+    RecordCollector
+        The collector attached to the module's logger.
+    """
+    handle = get_logger(module.__name__)
+    with (
+        mock.patch.object(module, "logger", handle),
+        collect_log_records(module.__name__) as collector,
+    ):
+        yield collector
 
 
 def wait_for_message(
@@ -91,4 +119,9 @@ def wait_for_message(
     return []
 
 
-__all__ = ["RecordCollector", "collect_log_records", "wait_for_message"]
+__all__ = [
+    "RecordCollector",
+    "collect_log_records",
+    "collect_module_log_records",
+    "wait_for_message",
+]

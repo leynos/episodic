@@ -16,6 +16,7 @@ import pytest
 
 from episodic.canonical.domain import GenerationRunStatus
 from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
+from episodic.generation import launcher_claim
 from episodic.generation.launcher_support import (
     ClaimToken,
     RunClaim,
@@ -33,7 +34,7 @@ from tests.generation_run_launcher_support import (
     valid_tei,
 )
 from tests.generation_run_quality_support import prepare_pending_qa_gated_run
-from tests.log_record_support import collect_log_records, wait_for_message
+from tests.log_record_support import collect_module_log_records, wait_for_message
 from tests.test_generation_run_launcher_claim_authority import _launcher, _load
 
 if typ.TYPE_CHECKING:
@@ -286,7 +287,7 @@ async def test_stalled_reconciliation_is_bounded(  # ruff: ignore[too-many-local
     claimer = typ.cast("typ.Any", run_launcher)._components[0]
 
     claim = RunClaim()
-    with collect_log_records("episodic.generation.launcher_claim") as records:
+    with collect_module_log_records(launcher_claim) as records:
         claim_task = asyncio.create_task(claimer.claim(run_id, claim))
         await asyncio.wait_for(entered.wait(), timeout=5)
         with pytest.raises(asyncio.CancelledError):

@@ -3,8 +3,7 @@
 FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim AS builder
 
 ENV UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy \
-    PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1
+    UV_LINK_MODE=copy
 
 WORKDIR /app
 

@@ -11,6 +11,7 @@ correct reusable workflow at a commit SHA; Dependabot owns the SHA
 value, so these tests assert its shape rather than its exact value.
 """
 
+import ast
 import pathlib as pl
 import re
 import typing as typ
@@ -27,11 +28,15 @@ USES_RE = re.compile(
 #: The exact caller configuration: flat package layout, so the mutable
 #: source lives under ``episodic/`` and no ``src/`` prefix is stripped;
 #: Python 3.14 because the project declares ``requires-python >= 3.14``
-#: and the shared workflow's default (3.13) cannot satisfy it.
+#: and the shared workflow's default (3.13) cannot satisfy it;
+#: mutmut 3.8.1 because the shared default cannot run under pytest 9.2;
+#: 345 minutes because a full run outlasts the shared default of 90.
 EXPECTED_WITH = {
     "paths": "episodic/",
     "module-prefix-strip": "",
     "python-version": "3.14",
+    "mutmut-version": "3.8.1",
+    "timeout-minutes": 345,
 }
 
 EXPECTED_CRON = "5 7 * * *"
@@ -123,3 +128,108 @@ def test_with_block_carries_the_flat_layout_configuration() -> None:
     assert with_block == EXPECTED_WITH, (
         f"jobs.mutation.with must be exactly {EXPECTED_WITH!r}, got {with_block!r}"
     )
+
+
+def _report_failure_job() -> dict[str, typ.Any]:
+    """Return the job that raises an issue for a failed scheduled run."""
+    jobs = _load()["jobs"]
+    assert "report-failure" in jobs, f"expected 'report-failure', found {sorted(jobs)}"
+    return jobs["report-failure"]
+
+
+def test_workflow_declares_only_the_known_jobs() -> None:
+    """A new job needs its own contract here before it can run."""
+    jobs = set(_load()["jobs"])
+    assert jobs == {"mutation", "report-failure"}, f"unexpected jobs: {sorted(jobs)}"
+
+
+def test_failure_report_runs_only_for_failed_scheduled_runs() -> None:
+    """Report a failed schedule even though the job it needs did not succeed."""
+    job = _report_failure_job()
+    condition = " ".join(job["if"].split())
+
+    assert job["needs"] == ["mutation"], f"unexpected needs: {job['needs']!r}"
+    assert condition == (
+        "${{ always() && github.event_name == 'schedule' "
+        "&& contains(needs.*.result, 'failure') }}"
+    ), f"unexpected condition: {condition!r}"
+
+
+def test_failure_report_can_only_write_issues() -> None:
+    """The reporter needs no access to the repository's contents."""
+    permissions = _report_failure_job()["permissions"]
+    assert permissions == {"issues": "write"}, f"got {permissions!r}"
+
+
+def test_failure_reports_queue_instead_of_cancelling() -> None:
+    """A second failure must not displace the report of the first."""
+    concurrency = _report_failure_job()["concurrency"]
+    assert concurrency == {
+        "group": "report-failure-mutation-testing",
+        "cancel-in-progress": False,
+    }, f"got {concurrency!r}"
+
+
+def test_failure_report_passes_every_job_result_to_a_pinned_action() -> None:
+    """The action finds the failed job in ``needs`` and is pinned to a commit."""
+    (step,) = _report_failure_job()["steps"]
+
+    assert re.fullmatch(
+        r"leynos/shared-actions/\.github/actions/report-scheduled-failure@[0-9a-f]{40}",
+        step["uses"],
+    ), f"unexpected action reference: {step['uses']!r}"
+    assert step["with"] == {
+        "lane": "mutation-testing",
+        "needs": "${{ toJSON(needs) }}",
+    }, f"unexpected inputs: {step['with']!r}"
+
+
+def _is_runtime_checkable(node: ast.ClassDef) -> bool:
+    """Return whether a class is decorated with ``runtime_checkable``."""
+    return any("runtime_checkable" in ast.unparse(item) for item in node.decorator_list)
+
+
+def _declares_default_argument(node: ast.ClassDef) -> bool:
+    """Return whether any method signature gives mutmut a default to mutate."""
+    return any(
+        method.args.defaults or any(method.args.kw_defaults)
+        for method in node.body
+        if isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef)
+    )
+
+
+def test_mutable_runtime_checkable_ports_are_excluded() -> None:
+    """Keep mutmut from adding members that adapters would then lack."""
+    unprotected = [
+        f"{path.relative_to(REPOSITORY_ROOT)}:{node.lineno} {node.name}"
+        for path in sorted((REPOSITORY_ROOT / "episodic").rglob("*.py"))
+        for source in [path.read_text(encoding="utf-8")]
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.ClassDef)
+        and _is_runtime_checkable(node)
+        and _declares_default_argument(node)
+        and "# pragma: no mutate block" not in source.splitlines()[node.lineno - 1]
+    ]
+
+    assert not unprotected, f"add '# pragma: no mutate block' to {unprotected}"
+
+
+def test_property_tests_are_not_methods() -> None:
+    """Keep property tests runnable twice in one process, as mutmut runs them.
+
+    Hypothesis fails a ``@given`` method when a second class instance calls it.
+    """
+    methods = [
+        f"{path.relative_to(REPOSITORY_ROOT)}:{method.lineno} {method.name}"
+        for path in sorted((REPOSITORY_ROOT / "tests").rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.ClassDef)
+        for method in node.body
+        if isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef)
+        and any(
+            ast.unparse(item).startswith(("given(", "hypothesis.given("))
+            for item in method.decorator_list
+        )
+    ]
+
+    assert not methods, f"move these property tests to module level: {methods}"

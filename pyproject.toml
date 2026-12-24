@@ -20,7 +20,7 @@ dependencies = [
     "psycopg[binary]>=3.3.6,<4.0",
     "sqlalchemy>=2.0.52,<3.0.0",
     "tenacity>=8.0,<10",
-    "tei-rapporteur @ git+https://github.com/leynos/tei-rapporteur@89fc86ef3952ecfde0bb7f653cde217e2651b895",
+    "tei-rapporteur @ git+https://github.com/leynos/tei-rapporteur@b9ba8c420a6d087a5c462c596c928aba12ee5757",
     "eventlet>=0.41.2,<0.42",
     "gevent>=26.8.0,<27.0",
 ]
@@ -458,9 +458,18 @@ filterwarnings = [
 
 [tool.mutmut]
 source_paths = ["episodic/"]
+# These tests run a type checker and CrossHair over the source tree. Against
+# instrumented source they judge mutmut's trampolines, not the project.
+pytest_add_cli_args = [
+    "--deselect=tests/test_chrono_contracts.py::TestChronoContracts::test_chrono_crosshair_contracts_pass",
+    "--deselect=tests/test_logging_port_enforcement.py::test_typechecker_rejects_direct_logger_handle_calls",
+]
 pytest_add_cli_args_test_selection = ["tests/"]
 # episodic/benchmarks/ is an ad-hoc CLI benchmark harness with no test
 # coverage; mutating it would only produce permanent survivors.
+# Runtime-checkable ports with default arguments carry an inline
+# "no mutate block" pragma instead: mutmut adds members to a class it
+# mutates, so adapters would no longer satisfy an isinstance check.
 do_not_mutate = ["episodic/benchmarks/*"]
 # mutmut copies only tests/, pyproject.toml, setup.cfg, and root test*.py
 # into its mutants/ working copy. The suite also needs these repo-root
@@ -469,15 +478,22 @@ do_not_mutate = ["episodic/benchmarks/*"]
 # .dockerignore, and the COPY sources uv.lock and README.md; the Helm
 # contract test reads charts/; several adapter tests import the root
 # openai_test_types module; the local-k8s tests import and execute
-# scripts/; and the workflow contract tests read .github/workflows/.
+# scripts/; the workflow contract tests read .github/workflows/; the
+# runtime and pricing tests load config/pricing-snapshots/; and the
+# repository contract tests read docs/, .markdownlint-cli2.jsonc and the
+# Makefile, whose targets some of them run.
 also_copy = [
     ".dockerignore",
     ".github/",
+    ".markdownlint-cli2.jsonc",
     "Dockerfile",
+    "Makefile",
     "README.md",
     "alembic.ini",
     "alembic/",
     "charts/",
+    "config/",
+    "docs/",
     "openai_test_types.py",
     "scripts/",
     "uv.lock",
