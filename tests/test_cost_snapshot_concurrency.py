@@ -1,4 +1,11 @@
-"""Concurrency and cancellation coverage for snapshot persistence."""
+"""Concurrency and cancellation coverage for snapshot persistence.
+
+Most cases run on the py-pglite ``session_factory`` fixture, which serves one
+backend and so exercises serialized writers. The live PostgreSQL cases use
+``postgres_factory`` from ``tests.canonical_storage._postgres_claim_race_support``
+to hold two real writers open at once. They skip when ``EPISODIC_TEST_POSTGRES_DSN``
+is unset, and the DSN's database must end in ``_test``, or the test fails.
+"""
 
 import asyncio
 import contextlib
@@ -13,6 +20,7 @@ from episodic.cost import (
     CurrencyCode,
     PricingSourceKind,
     RunPricingKey,
+    SnapshotEnsureOutcome,
 )
 from episodic.cost.pricing_snapshot import (
     MeteredRate,
@@ -26,6 +34,7 @@ from episodic.cost.storage import (
     SqlAlchemyCostLedgerStore,
     SqlAlchemyPricingSnapshotStore,
 )
+from tests.canonical_storage._postgres_claim_race_support import postgres_factory
 
 if typ.TYPE_CHECKING:
     import uuid
@@ -35,6 +44,10 @@ if typ.TYPE_CHECKING:
     type SessionFactory = async_sessionmaker[AsyncSession]
 else:  # pragma: no cover - runtime alias for evaluated test annotations.
     type SessionFactory = object
+
+__all__ = ["postgres_factory"]
+
+_POSTGRES_RACE_TIMEOUT = 10
 
 
 def _snapshot(source: str) -> PricingSnapshot:
@@ -105,8 +118,8 @@ async def test_concurrent_ensure_persists_exactly_one_snapshot(
 
     The py-pglite fixture serves one backend and blocks a second session
     rather than racing it, so this exercises the serialized path: the second
-    ensure sees the committed row and reuses it. Genuine writer concurrency
-    needs a real PostgreSQL tier, which this repository does not yet provide.
+    ensure sees the committed row and reuses it. The live PostgreSQL cases
+    below exercise genuine writer concurrency.
     """
     snapshot = _snapshot("concurrency-test")
     start = asyncio.Event()
@@ -125,6 +138,142 @@ async def test_concurrent_ensure_persists_exactly_one_snapshot(
     assert await _snapshot_row_count(session_factory, snapshot.content_hash) == 1, (
         "concurrent ensures must persist exactly one snapshot row"
     )
+
+
+def _pause_after_insert(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Pause ``ensure`` after its insert; return the paused and resume events."""
+    paused, resume = asyncio.Event(), asyncio.Event()
+    execute = session.execute
+
+    async def execute_then_pause(statement: sa.Insert) -> sa.Result[tuple[object]]:
+        """Run the insert, then hold its result until resumed."""
+        result = await execute(statement)
+        paused.set()
+        await resume.wait()
+        return result
+
+    monkeypatch.setattr(session, "execute", execute_then_pause)
+    return paused, resume
+
+
+async def _wait_until_blocked(
+    observer: AsyncSession, holder_pid: int | None, contender_pid: int | None
+) -> None:
+    """Return once the contender's backend waits on a lock the holder has."""
+    blocked = sa.text("SELECT :holder = ANY(pg_blocking_pids(:contender))")
+    pids = {"holder": holder_pid, "contender": contender_pid}
+    # PostgreSQL exposes the lock wait through a query, so poll for it.
+    while not await observer.scalar(blocked, pids):  # ruff: ignore[async-busy-wait]
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("holder_commits", "expected_outcome"),
+    [
+        pytest.param(True, SnapshotEnsureOutcome.REUSED, id="holder-commits"),
+        pytest.param(False, SnapshotEnsureOutcome.PERSISTED, id="holder-rolls-back"),
+    ],
+)
+async def test_live_postgres_identical_snapshot_writers(
+    postgres_factory: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    holder_commits: bool,
+    expected_outcome: SnapshotEnsureOutcome,
+) -> None:
+    """An overlapping call reuses a committed row or replaces a rolled-back one."""
+    snapshot = _snapshot("concurrent-identical")
+    async with postgres_factory() as holder, postgres_factory() as contender:
+        holder_pid = await holder.scalar(sa.select(sa.func.pg_backend_pid()))
+        contender_pid = await contender.scalar(sa.select(sa.func.pg_backend_pid()))
+        paused, resume = _pause_after_insert(holder, monkeypatch)
+
+        async with (
+            asyncio.timeout(_POSTGRES_RACE_TIMEOUT),
+            asyncio.TaskGroup() as tasks,
+        ):
+            holding = tasks.create_task(
+                SqlAlchemyPricingSnapshotStore(holder).ensure(snapshot)
+            )
+            await paused.wait()
+            waiting = tasks.create_task(
+                SqlAlchemyPricingSnapshotStore(contender).ensure(snapshot)
+            )
+            await _wait_until_blocked(holder, holder_pid, contender_pid)
+            resume.set()
+            first = await holding
+            if holder_commits:
+                await holder.commit()
+            else:
+                await holder.rollback()
+
+        second = waiting.result()
+        await contender.commit()
+
+    assert first.outcome == SnapshotEnsureOutcome.PERSISTED, first.outcome
+    assert second.outcome == expected_outcome, second.outcome
+    assert (
+        first.pricing_snapshot_id == second.pricing_snapshot_id
+    ) is holder_commits, "Only a committed snapshot should be reused"
+    assert (
+        await _scalar(
+            postgres_factory, sa.select(sa.func.count(PricingSnapshotRecord.id))
+        )
+        == 1
+    ), "Exactly one contender should persist a row"
+    async with postgres_factory() as reader:
+        stored = await SqlAlchemyPricingSnapshotStore(reader).get(
+            second.pricing_snapshot_id
+        )
+    assert stored.content_hash == snapshot.content_hash, (
+        "The surviving row must be readable"
+    )
+
+
+@pytest.mark.asyncio
+async def test_live_postgres_distinct_snapshot_writers(
+    postgres_factory: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second call completes while the first is still inside ``ensure``."""
+    first_snapshot = _snapshot("concurrent-first")
+    second_snapshot = _snapshot("concurrent-second")
+    async with postgres_factory() as holder, postgres_factory() as contender:
+        paused, resume = _pause_after_insert(holder, monkeypatch)
+        async with (
+            asyncio.timeout(_POSTGRES_RACE_TIMEOUT),
+            asyncio.TaskGroup() as tasks,
+        ):
+            holding = tasks.create_task(
+                SqlAlchemyPricingSnapshotStore(holder).ensure(first_snapshot)
+            )
+            await paused.wait()
+            second = await SqlAlchemyPricingSnapshotStore(contender).ensure(
+                second_snapshot
+            )
+            resume.set()
+        first = holding.result()
+        await holder.commit()
+        await contender.commit()
+
+    assert first.outcome == second.outcome == SnapshotEnsureOutcome.PERSISTED, (
+        first.outcome,
+        second.outcome,
+    )
+    assert first.pricing_snapshot_id != second.pricing_snapshot_id, (
+        "Distinct snapshot content must have distinct identifiers"
+    )
+    async with postgres_factory() as reader:
+        rows = await reader.execute(
+            sa.select(PricingSnapshotRecord.content_hash, PricingSnapshotRecord.id)
+        )
+        assert {content_hash: str(row_id) for content_hash, row_id in rows} == {
+            first_snapshot.content_hash: str(first.pricing_snapshot_id),
+            second_snapshot.content_hash: str(second.pricing_snapshot_id),
+        }, "Both writes must remain readable after commit"
 
 
 @pytest.mark.asyncio
