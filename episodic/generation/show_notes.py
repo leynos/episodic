@@ -56,7 +56,7 @@ importing from this module.
 import dataclasses as dc
 import json
 
-from episodic.generation._validation_observation import _record_rejection
+from episodic.generation._validation_observation import observe_generation
 from episodic.generation.show_notes_enrichment import enrich_tei_with_show_notes
 from episodic.generation.show_notes_models import (
     JsonMapping,
@@ -68,7 +68,6 @@ from episodic.generation.show_notes_parsing import (
     ShowNotesResponseFormatError,
     _decode_object,
     _InvalidShowNotesJsonError,
-    _InvalidShowNotesTimingError,
     _parse_entry,
     _require_list,
 )
@@ -86,17 +85,6 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
-
-
-def _rejection_event(error: ShowNotesResponseFormatError) -> str:
-    """Name the log event and counter for one rejected response."""
-    match error:
-        case _InvalidShowNotesJsonError():
-            return "show_notes_response_invalid_json"
-        case _InvalidShowNotesTimingError():
-            return "show_notes_response_invalid_timing"
-        case _:
-            return "show_notes_response_invalid_structure"
 
 
 @dc.dataclass(slots=True)
@@ -215,13 +203,6 @@ class ShowNotesGenerator:
             token_budget=self.config.token_budget,
         )
 
-        with self.runtime.observe("show_notes.generate") as observation:
+        with observe_generation(self.runtime, logger, "show_notes.generate"):
             response = await self.llm.generate(request)
-            try:
-                result = self._result_from_response(response)
-            except ShowNotesResponseFormatError as exc:
-                _record_rejection(logger, self.runtime.metrics, _rejection_event(exc))
-                observation.failed("invalid_response")
-                raise
-            observation.succeeded()
-        return result
+            return self._result_from_response(response)

@@ -1334,10 +1334,10 @@ validation. The `outcome` label is `success` or `failed`. Failures also carry
 `failure_category`, with `invalid_response` for validation rejections and
 `unexpected_error` for other exceptional exits, including cancellation.
 
-The generation package shares a private helper that emits a warning and
-increments a counter with the same event name. Parsing only raises: each cause
-has a private error type, and `generate` maps it to an event in one place. Each
-rejection increments one counter with an empty label mapping.
+`observe_generation` in `episodic/generation/_validation_observation.py` wraps
+each attempt for both generators. The generators only dispatch, parse and
+raise. Each rejection cause has its own error type, which this module maps to
+one event, logs as a warning, and counts under the same name with no labels.
 
 - Malformed JSON increments `chapter_markers_response_invalid_json` or
   `show_notes_response_invalid_json`.
@@ -2619,8 +2619,9 @@ of extracting a fence in the test.
 
 Loading fails on an unmarked or unterminated example, and on a missing,
 duplicate or detached marker. The users' guide has 21 unmarked examples that
-predate the loader, listed by section in the module. To add an example, mark it
-and test it. When marking one of the 21, lower its section's count.
+predate the loader, listed in the module by content digest, so replacing one
+also fails. To add or change an example, mark it and test it. When marking one
+of the 21, delete its digest.
 
 ### Testing content generation services
 

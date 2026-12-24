@@ -10,7 +10,7 @@ from ``episodic.generation.chapter_markers``.
 import dataclasses as dc
 import json
 
-from episodic.generation._validation_observation import _record_rejection
+from episodic.generation._validation_observation import observe_generation
 from episodic.generation.chapter_marker_common import JsonMapping, logger
 from episodic.generation.chapter_marker_models import (
     ChapterMarkersGeneratorConfig,
@@ -18,7 +18,6 @@ from episodic.generation.chapter_marker_models import (
     ChapterMarkersResult,
     _ChapterAlignmentError,
     _InvalidChapterJsonError,
-    _InvalidChapterTimingError,
     _parse_result,
 )
 from episodic.generation.chapter_marker_segments import (
@@ -27,19 +26,6 @@ from episodic.generation.chapter_marker_segments import (
 from episodic.llm import LLMPort, LLMRequest, LLMResponse
 from episodic.logging import log_info
 from episodic.operation_observation import ObservationRuntime
-
-
-def _rejection_event(error: ChapterMarkersResponseFormatError) -> str:
-    """Name the log event and counter for one rejected response."""
-    match error:
-        case _InvalidChapterJsonError():
-            return "chapter_markers_response_invalid_json"
-        case _InvalidChapterTimingError():
-            return "chapter_markers_response_invalid_timing"
-        case _ChapterAlignmentError():
-            return "chapter_markers_alignment_validation_failed"
-        case _:
-            return "chapter_markers_response_invalid_structure"
 
 
 def _require_alignment(
@@ -122,7 +108,7 @@ class ChapterMarkersGenerator:
         ChapterMarkersResponseFormatError
             If the response is malformed or its markers fail timing or
             segment-alignment validation.
-        """
+        """  # ruff: ignore[extraneous-docstring-exception]  # Documents exceptions propagated by collaborators.
         prompt = self.build_prompt(
             script_tei_xml,
             segment_structure=segment_structure,
@@ -135,19 +121,13 @@ class ChapterMarkersGenerator:
             token_budget=self.config.token_budget,
         )
         log_info(logger, "chapter_markers_generation_requested")
-        with self.runtime.observe("chapter_markers.generate") as observation:
+        with observe_generation(self.runtime, logger, "chapter_markers.generate"):
             response = await self.llm.generate(request)
-            try:
-                result = self._result_from_response(response)
-                log_info(
-                    logger,
-                    "chapter_markers_response_parsed chapter_count=%s",
-                    len(result.chapters),
-                )
-                _require_alignment(result, segment_structure)
-            except ChapterMarkersResponseFormatError as exc:
-                _record_rejection(logger, self.runtime.metrics, _rejection_event(exc))
-                observation.failed("invalid_response")
-                raise
-            observation.succeeded()
+            result = self._result_from_response(response)
+            log_info(
+                logger,
+                "chapter_markers_response_parsed chapter_count=%s",
+                len(result.chapters),
+            )
+            _require_alignment(result, segment_structure)
         return result

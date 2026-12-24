@@ -8,6 +8,7 @@ test applies every rule to the users' guide itself.
 import pytest
 
 from tests.documented_examples import (
+    example_digest,
     load_tested_examples,
     load_users_guide_examples,
 )
@@ -35,7 +36,9 @@ def test_loader_returns_each_example_by_identifier() -> None:
     ("markdown", "message"),
     [
         pytest.param(
-            "## Setup\n\n```sh\nls\n```\n", "unmarked example.*Setup", id="unmarked"
+            "## Setup\n\n```sh\nls\n```\n",
+            r"unmarked example at lines \[3\]",
+            id="unmarked",
         ),
         pytest.param(
             _MARKED.removesuffix("```\n"), "line 3: unterminated", id="unterminated"
@@ -64,16 +67,20 @@ def test_loader_rejects_a_document_that_breaks_a_rule(
         load_tested_examples(markdown)
 
 
-def test_known_unmarked_examples_must_match_exactly() -> None:
-    """The allowance covers existing examples only."""
+def test_known_unmarked_examples_are_identified_by_content() -> None:
+    """An allowance covers one exact example, so a replacement is still rejected."""
     markdown = f"## Setup\n\n```sh\nls\n```\n\n{_MARKED}"
-    allowance = {"## Setup": 1}
+    known = {example_digest("ls\n")}
 
-    assert list(load_tested_examples(markdown, known_unmarked=allowance)) == [
-        "greet"
-    ], "expected the allowed example to be skipped"
-    with pytest.raises(ValueError, match="unmarked example"):
-        load_tested_examples(_MARKED, known_unmarked=allowance)
+    assert list(load_tested_examples(markdown, known_unmarked=known)) == ["greet"], (
+        "expected the known example to be skipped"
+    )
+    with pytest.raises(ValueError, match=r"unmarked example at lines \[3\]"):
+        load_tested_examples(markdown.replace("ls\n", "pwd\n"), known_unmarked=known)
+    with pytest.raises(ValueError, match="unmarked example repeats line 3"):
+        load_tested_examples(f"{markdown}\n```sh\nls\n```\n", known_unmarked=known)
+    with pytest.raises(ValueError, match="no longer exist"):
+        load_tested_examples(_MARKED, known_unmarked=known)
 
 
 def test_users_guide_obeys_the_example_rules() -> None:
