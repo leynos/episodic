@@ -119,6 +119,22 @@ async def test_upload_and_replay_trace_decisions(
     assert recorded_spans == expected_spans, (
         "expected ordered upload and idempotency spans"
     )
+    upload = "source_intake.upload.register"
+    request = "source_intake.idempotency.request"
+    acquire = "source_intake.idempotency.acquire"
+    assert [span.parent and span.parent.name for span in tracer.spans] == [
+        None,
+        request,
+        acquire,
+        request,
+        upload,
+        upload,
+        upload,
+        None,
+        request,
+        None,
+        request,
+    ], "expected each span inside the operation that started it"
     for span in tracer.spans:
         assert span.is_completed, f"{span.name} should be closed"
         assert span.attributes == {

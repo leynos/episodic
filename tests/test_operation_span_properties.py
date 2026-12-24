@@ -61,6 +61,30 @@ def test_escaping_error_closes_the_span_and_propagates(
     }, "expected a bounded outcome for the escaping error"
 
 
+@pytest.mark.asyncio
+async def test_concurrent_spans_keep_their_own_parents() -> None:
+    """A span opened in one task never becomes the parent of another task's."""
+    tracer = RecordingTracer()
+    both_open = asyncio.Barrier(2)
+
+    async def run(name: str) -> None:
+        """Open a child span while the other task's outer span is open."""
+        with operation_span(tracer, name):
+            await both_open.wait()
+            with operation_span(tracer, f"{name}.child"):
+                await both_open.wait()
+
+    await asyncio.gather(run("first"), run("second"))
+
+    parents = {span.name: span.parent and span.parent.name for span in tracer.spans}
+    assert parents == {
+        "first": None,
+        "second": None,
+        "first.child": "first",
+        "second.child": "second",
+    }, "expected each child inside its own task's span"
+
+
 @pytest.mark.hypothesis
 @given(outcome=_OUTCOMES)
 def test_caller_outcome_survives_a_normal_exit(outcome: str) -> None:
