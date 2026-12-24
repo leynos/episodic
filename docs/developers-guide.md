@@ -722,7 +722,8 @@ child's exit. Only a bounded prefix reaches a failure message.
 
 A missing executable keeps its existing contract: a skip when running locally,
 and a failure under `CI`, because a silently skipped live-server scenario would
-reduce coverage without saying so.
+reduce coverage without saying so. The exception is a
+[mutation run](#mutation-testing), where the scenarios skip even under `CI`.
 
 Both the success and the failure path terminate the child through
 `terminate_process_gracefully`, escalating to `SIGKILL` if it does not exit
@@ -2925,9 +2926,10 @@ uv run pytest tests/steps/test_generation_run_rest_steps.py \
 The regeneration behavioural scenarios need a local Vidai Mock binary on
 `PATH`; the shared harness described under
 [Behavioural inference harness](#behavioural-inference-harness) owns its
-lifecycle, and a missing binary skips locally and fails under `CI`. The replay
-scenario asserts one inference request across two identical creations, so a
-broken replay fails on the provider count rather than only on run identity.
+lifecycle, and a missing binary skips locally and in mutation runs, and fails
+in any other `CI` run. The replay scenario asserts one inference request across
+two identical creations, so a broken replay fails on the provider count rather
+than only on run identity.
 
 `tests/integration/test_checkpoint_submission_postgres.py` is opt-in and runs
 only when `EPISODIC_TEST_POSTGRES_DSN` names a PostgreSQL database. Its fixture
