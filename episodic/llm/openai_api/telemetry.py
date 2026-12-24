@@ -38,7 +38,7 @@ def _observe_provider_attempt(
     metrics: MetricsPort,
     clock: MonotonicClockPort,
     operation: str,
-) -> cabc.Iterator[None]:
+) -> cabc.Generator[None]:
     """Record one span, counter and duration for one send and decode attempt."""
     started = clock.monotonic_seconds()
     with tracer.start_span(
@@ -70,7 +70,7 @@ def _observe_response_validation(
     tracer: TracerPort,
     metrics: MetricsPort,
     operation: str,
-) -> cabc.Iterator[None]:
+) -> cabc.Generator[None]:
     """Record one validation span, and count a rejected provider response."""
     with tracer.start_span(
         "llm.provider_response_validation", attributes={"operation": operation}
