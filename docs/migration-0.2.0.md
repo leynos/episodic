@@ -19,7 +19,7 @@ API, or if you consume episode TEI.
 | ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
 | Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                                                      |
 | Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                   |
-| Required if set    | Celery workers     | Replace any `eventlet` pool setting with `gevent`; workers now refuse to start with it.                                    |
+| Required if set    | Celery workers     | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.          |
 | Review if called   | Source-intake API  | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.               |
 | Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. |
 | Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                            |
@@ -45,13 +45,19 @@ Any wrapper, container entry point, or local documentation that invokes
 ## Eventlet worker pool
 
 Version 0.2.0 removes the deprecated Eventlet worker pool and no longer
-installs the `eventlet` package. A worker whose `EPISODIC_CELERY_IO_POOL` or
-`EPISODIC_CELERY_CPU_POOL` is `eventlet` stops at start-up with a configuration
-error. Deployments that leave both variables unset need no change.
+installs the `eventlet` package. It affects a deployment that selects the pool
+in either of two places:
 
-Before upgrading, set the I/O override to `gevent` and any CPU override to
-`prefork`, or unset them to use those defaults. Pass the matching `--pool`
-value when starting workers through the Celery CLI. See
+- **Environment:** a worker whose `EPISODIC_CELERY_IO_POOL` or
+  `EPISODIC_CELERY_CPU_POOL` is `eventlet` stops at start-up with a
+  configuration error.
+- **Command line:** Celery reads `--pool eventlet` itself, so Episodic does not
+  reject it. The command fails when the package is absent, and runs an
+  unsupported pool when something else installed it.
+
+Before upgrading, change both places to `gevent` for I/O workers and `prefork`
+for CPU workers. Unset pool variables already use those defaults. A deployment
+that uses Eventlet in neither place needs no change. See
 [the users' guide](users-guide.md) for the worker commands.
 
 ## Source-intake cancellation and failure retries
