@@ -3,8 +3,13 @@
 The chapter-marker and show-notes generators run with a fake ``LLMPort`` and the real
 ``episodic.orchestration.prometheus`` recorder. This proves that the names and
 labels the generators emit are ones the exporter has registered; a mismatch would
-otherwise be dropped without an error.
+otherwise be dropped without an error. The users' guide example runs too, so the
+published setup keeps working.
 """
+
+import pathlib
+import re
+import runpy
 
 import pytest
 from chapter_marker_generation_helpers import valid_llm_response
@@ -60,3 +65,40 @@ async def test_generator_observations_reach_the_scrape(artefact: str) -> None:
         f"episodic_{artefact}_response_invalid_json_total 1.0",
     ):
         assert expected in lines, f"the scrape should contain {expected}"
+
+
+_USERS_GUIDE = pathlib.Path(__file__).parents[1] / "docs" / "users-guide.md"
+
+
+@pytest.mark.asyncio
+async def test_users_guide_example_exports_the_documented_series(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The published setup records an attempt, and every named series exists."""
+    guide = _USERS_GUIDE.read_text(encoding="utf-8")
+    section = guide.partition("#### Chapter-marker and show-notes metrics\n")[2]
+    section = section.partition("\n### ")[0]
+    example = re.search(
+        r"<!-- tested-example: users-guide-generation-metrics -->\n\n"
+        r"```python\n(?P<code>.*?)```",
+        section,
+        re.DOTALL,
+    )
+    assert example is not None, "expected the marked example in the users' guide"
+    script = tmp_path / "example.py"
+    script.write_text(example["code"], encoding="utf-8")
+    namespace = runpy.run_path(str(script))
+
+    llm = ClockAdvancingLLMPort(valid_llm_response('{"entries": []}'), ManualClock())
+    await namespace["build_show_notes_generator"](llm, "test-model").generate("<TEI/>")
+    page = namespace["metrics_page"]()
+
+    assert (
+        'episodic_show_notes_generation_duration_seconds_count{outcome="success"} 1'
+        in page
+    ), page
+    documented = set(re.findall(r"`(episodic_\w+)`", section))
+    exported = set(re.findall(r"^# TYPE (episodic_\w+) ", page, re.MULTILINE))
+    assert documented == {name for name in exported if "orchestration" not in name}, (
+        "expected the guide to name each generation series"
+    )

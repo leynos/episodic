@@ -862,6 +862,64 @@ method when `debug` is absent or its inspectable signature rejects the helper's
 keyword arguments. The optional `exc_info` value is forwarded to the logger. A
 `TypeError` not identified as a signature mismatch propagates without a retry.
 
+#### Chapter-marker and show-notes metrics
+
+A Python host that generates chapter markers or show notes can export latency
+and rejection metrics in the Prometheus text format. They are off by default:
+the bundled HTTP service and worker do not export them.
+
+To turn them on, create one `PrometheusOrchestrationMetrics` per process, pass
+it to each generator, and serve the text that `render()` returns from the
+host's own metrics endpoint:
+
+<!-- tested-example: users-guide-generation-metrics -->
+
+```python
+from episodic.generation.show_notes import (
+    ShowNotesGenerator,
+    ShowNotesGeneratorConfig,
+)
+from episodic.llm import LLMPort
+from episodic.operation_observation import ObservationRuntime
+from episodic.orchestration.prometheus import PrometheusOrchestrationMetrics
+
+metrics = PrometheusOrchestrationMetrics()
+
+
+def build_show_notes_generator(llm: LLMPort, model: str) -> ShowNotesGenerator:
+    return ShowNotesGenerator(
+        llm=llm,
+        config=ShowNotesGeneratorConfig(model=model),
+        runtime=ObservationRuntime(metrics=metrics),
+    )
+
+
+def metrics_page() -> str:
+    return metrics.render()
+```
+
+`ChapterMarkersGenerator` accepts the same `runtime` argument. The exported
+series are:
+
+- `episodic_chapter_markers_generation_duration_seconds` and
+  `episodic_show_notes_generation_duration_seconds`, which time each attempt,
+  including response validation. `outcome` is `success` or `failed`, and a
+  failure also sets `failure_category` to `invalid_response` or
+  `unexpected_error`.
+- `episodic_chapter_markers_response_invalid_json_total`,
+  `episodic_chapter_markers_response_invalid_structure_total`,
+  `episodic_chapter_markers_response_invalid_timing_total` and
+  `episodic_chapter_markers_alignment_validation_failed_total`, which count
+  rejected chapter-marker responses.
+- `episodic_show_notes_response_invalid_json_total`,
+  `episodic_show_notes_response_invalid_structure_total` and
+  `episodic_show_notes_response_invalid_timing_total`, which count rejected
+  show-notes responses.
+
+A rising rejection count means that the model's responses do not match the
+expected format; check the model and prompt configuration. Labels never contain
+script text, identifiers, model names or exception messages.
+
 ### Worker runtime
 
 The background-worker scaffold now exists for operators who need to stand up
