@@ -1575,7 +1575,6 @@ prefixes = [
     "episodic.canonical.unit_of_work_protocols",
     "episodic.canonical.upload_protocols",
     "episodic.canonical.uploads",
-    "episodic.cost._time",
     "episodic.cost.ports",
     "episodic.cost.pricing_snapshot",
     "episodic.cost.pricing_snapshot_hash",
