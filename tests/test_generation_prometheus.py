@@ -1,4 +1,10 @@
-"""Export generation metrics through the bounded Prometheus recorder."""
+"""Export generation metrics through the bounded Prometheus recorder.
+
+The chapter-marker and show-notes generators run with a fake ``LLMPort`` and the real
+``episodic.orchestration.prometheus`` recorder. This proves that the names and
+labels the generators emit are ones the exporter has registered; a mismatch would
+otherwise be dropped without an error.
+"""
 
 import pytest
 from chapter_marker_generation_helpers import FakeLLMPort, valid_llm_response

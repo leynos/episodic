@@ -1,4 +1,11 @@
-"""Verify metrics at the chapter-marker and show-notes generator boundaries."""
+"""Verify metrics at the chapter-marker and show-notes generator boundaries.
+
+Each case feeds one provider response to a generator from
+``episodic.generation.chapter_markers`` or ``episodic.generation.show_notes`` with
+recording fakes from ``tests.llm_observability_support``. A rejected response must
+increment exactly one counter, named after its cause, and every attempt must
+record one latency with a bounded outcome.
+"""
 
 import json
 

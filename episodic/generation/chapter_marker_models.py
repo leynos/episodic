@@ -1,4 +1,10 @@
-"""DTOs and response parsing validation for chapter markers."""
+"""DTOs and response parsing validation for chapter markers.
+
+The chapter-marker generator, segment alignment and TEI modules share these types.
+Timing errors have their own subclass of ``ChapterMarkersResponseFormatError``, so
+the generator can count them apart from other malformed responses while callers
+still handle one error type.
+"""
 
 import dataclasses as dc
 

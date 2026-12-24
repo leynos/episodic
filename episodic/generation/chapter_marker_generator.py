@@ -1,4 +1,11 @@
-"""LLM orchestration for chapter-marker generation."""
+"""LLM orchestration for chapter-marker generation.
+
+``ChapterMarkersGenerator`` sends a script to an ``LLMPort``, parses the response with
+``chapter_marker_models``, and checks it against any supplied segment structure
+with ``chapter_marker_segments``. Each attempt is timed from dispatch through
+validation, and each rejection is counted by its cause. Callers import the class
+from ``episodic.generation.chapter_markers``.
+"""
 
 import dataclasses as dc
 import json

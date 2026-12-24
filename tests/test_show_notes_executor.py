@@ -1,4 +1,10 @@
-"""Tests for ShowNotesToolExecutor."""
+"""Tests for ShowNotesToolExecutor.
+
+These tests drive ``ShowNotesToolExecutor`` through ``episodic.orchestration`` with
+a fake ``LLMPort``. They cover the execution model it selects, the actions and
+model tiers it rejects, the metrics it passes to its generator, and how it
+translates generator and provider failures.
+"""
 
 import json
 import typing as typ

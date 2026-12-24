@@ -1,4 +1,10 @@
-"""Scrape structured orchestration metrics through the ASGI boundary."""
+"""Scrape structured orchestration metrics through the ASGI boundary.
+
+These tests run structured orchestration with the recorder from
+``episodic.orchestration.prometheus`` and read the result from the scrape app in
+``prometheus_asgi``. They cover completed, failed and resumed runs, zero-valued
+series before the first run, and observations that the recorder must ignore.
+"""
 
 import math
 import typing as typ

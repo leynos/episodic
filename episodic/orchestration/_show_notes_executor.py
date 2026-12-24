@@ -1,4 +1,11 @@
-"""ShowNotesToolExecutor: tool adapter for the show-notes enrichment path."""
+"""ShowNotesToolExecutor: tool adapter for the show-notes enrichment path.
+
+``ShowNotesToolExecutor`` lets structured orchestration run a planned
+``generate_show_notes`` action through ``episodic.generation.show_notes``. It
+rejects unsupported actions, passes the host's metrics and clock to the generator
+that it builds, and translates generator failures into orchestration errors.
+Callers import the class from ``episodic.orchestration.generation``.
+"""
 
 import dataclasses as dc
 import typing  # ruff: ignore[unconventional-import-alias]  # Qualified typing names distinguish the module's dense protocol annotations.

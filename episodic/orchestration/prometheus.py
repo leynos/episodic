@@ -1,4 +1,11 @@
-"""Prometheus scrape adapter for structured planning and generation hosts."""
+"""Prometheus scrape adapter for structured planning and generation hosts.
+
+``PrometheusOrchestrationMetrics`` implements the shared metrics port for
+orchestration stages and for the chapter-marker and show-notes generators. Only
+the metric names and label values registered here are kept, so a caller cannot
+create unbounded series. ``episodic.orchestration.prometheus_asgi`` serves the
+rendered text over HTTP.
+"""
 
 import dataclasses as dc
 import itertools

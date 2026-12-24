@@ -1,4 +1,9 @@
-"""Warning events and counters for generated artefact validation."""
+"""Warning events and counters for generated artefact validation.
+
+Both ``chapter_marker_generator`` and ``show_notes`` report rejections through this
+module, so the log event and the counter for one rejection always share a name.
+``episodic.orchestration.prometheus`` exports the counters it recognizes.
+"""
 
 import typing as typ
 
