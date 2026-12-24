@@ -8,6 +8,7 @@ hash comes from the uploaded bytes, and that a declared hash is checked against
 the precomputed digest.
 """
 
+import dataclasses as dc
 import hashlib
 import typing as typ
 
@@ -83,7 +84,7 @@ async def test_register_upload_keeps_pending_row_when_ready_commit_fails(
                 max_bytes=1024,
                 metadata={"language": "en"},
             ),
-            runtime=source_intake_runtime(None, tracer=tracer),
+            runtime=dc.replace(source_intake_runtime(None), tracer=tracer),
         )
     assert commit_counter[0] == 2, "expected pending and ready commits to run"
     expected_spans = [

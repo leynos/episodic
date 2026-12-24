@@ -5,6 +5,7 @@ errors and results through ``source_intake_support``. POST routes run inside
 ``source_idempotency.run_idempotent``, so a repeated key replays its response.
 """
 
+import dataclasses as dc
 import typing as typ
 
 import falcon
@@ -79,6 +80,9 @@ class UploadsResource:
         self._uow_factory = uow_factory
         self._config = config
         self._telemetry = IntakeRouteTelemetry(config.metrics, config.tracer)
+        self._runtime = dc.replace(
+            source_intake_runtime(None), metrics=config.metrics, tracer=config.tracer
+        )
 
     async def on_post(self, req: falcon.Request, resp: falcon.Response) -> None:
         """Create one ready upload from multipart form data."""
@@ -126,7 +130,7 @@ class UploadsResource:
                         max_bytes=self._config.max_bytes,
                         metadata=parsed.metadata,
                     ),
-                    runtime=source_intake_runtime(None, tracer=self._config.tracer),
+                    runtime=self._runtime,
                 )
             except SourceIntakeError as exc:
                 raise map_source_intake_error(exc) from exc

@@ -2,9 +2,9 @@
 
 ``source_intake_runtime`` returns the runtime it is given. With ``None`` it
 builds one with production defaults (the ``utc_now`` clock, ``uuid4``
-identifiers, no-op metrics and a perf-counter monotonic clock), using ``tracer``
-or a no-op tracer. The ``tracer`` argument is ignored when a runtime is given.
-It is used by ``episodic.canonical.source_intake_service``,
+identifiers, no-op metrics and tracer, and a perf-counter monotonic clock).
+Callers that own an observability sink replace that field on the result. It is
+used by ``episodic.canonical.source_intake_service``,
 ``episodic.canonical.source_intake_uploads`` and the source-intake API resource.
 """
 
@@ -32,14 +32,11 @@ class SourceIntakeRuntime:
 
 def source_intake_runtime(
     runtime: SourceIntakeRuntime | None,
-    *,
-    tracer: TracerPort | None = None,
 ) -> SourceIntakeRuntime:
     """Return source-intake runtime providers with production defaults."""
     if runtime is not None:
         return runtime
     return SourceIntakeRuntime(
-        tracer=NoopTracer() if tracer is None else tracer,
         clock=utc_now,
         uuid_factory=_new_uuid,
         metrics=NoopMetrics(),
