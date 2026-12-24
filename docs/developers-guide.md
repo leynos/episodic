@@ -1831,8 +1831,9 @@ outside the owning package imports through the public façade or package
 exports. Integration and behavioural tests use the same entry points. Focused
 unit tests may import a private helper directly to exercise its own contract,
 without adding test-only public exports. The canonical façade boundary tests
-check production imports, record the unit-test exceptions, reject exceptions
-that use database fixtures, and enforce the module size limit.
+check production imports, record the unit-test exceptions, limit those
+exceptions to fixtures that cannot reach the database, and enforce the module
+size limit.
 
 **`reference_documents/bindings`**
 
