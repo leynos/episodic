@@ -1216,15 +1216,15 @@ scrape_configs:
 
 The orchestration families above expose 25 series per process; the families
 described under
-[generation metrics](#chapter-marker-and-show-notes-generation-metrics) add 13.
+[generation metrics](#chapter-marker-and-show-notes-generation-metrics) add 19.
 Labels come from fixed vocabularies and exclude identifiers, model names,
 exception text, and request content. Stage metrics count attempts, including
-retries. Cancellation contributes elapsed stage time. The failure counter counts
-ordinary exceptions.
-Tool outcomes record returns and ordinary exceptions from the local executor.
-Resume measures receipt of the external result and reports its usage. Token
-counters accumulate reported usage as each result arrives, including results
-from attempts that later fail. Missing usage produces no increment.
+retries. Cancellation contributes elapsed stage time. The failure counter
+counts ordinary exceptions. Tool outcomes record returns and ordinary
+exceptions from the local executor. Resume measures receipt of the external
+result and reports its usage. Token counters accumulate reported usage as each
+result arrives, including results from attempts that later fail. Missing usage
+produces no increment.
 
 Add a Prometheus rule file to `rule_files` and choose a threshold for the
 expected workload. For example, to alert when a stage fails more than three
@@ -1314,8 +1314,8 @@ one of those existing feature ports.
 
 Both generators accept `metrics=` and `clock=` for the shared `MetricsPort` and
 `MonotonicClockPort`. `ShowNotesToolExecutor` passes its `metrics=` sink and
-`clock=` to the generator it constructs. The no-op sink is the default. Pass the
-process's `PrometheusOrchestrationMetrics` instance as `metrics=` to export
+`clock=` to the generator it constructs. The no-op sink is the default. Pass
+the process's `PrometheusOrchestrationMetrics` instance as `metrics=` to export
 these measurements from the scrape endpoint.
 
 `chapter_markers.generate.latency_ms` and `show_notes.generate.latency_ms`

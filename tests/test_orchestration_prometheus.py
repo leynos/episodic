@@ -114,7 +114,7 @@ async def test_metrics_are_registered_with_bounded_labels_before_a_run() -> None
         "the target should advertise the Prometheus text format"
     )
     assert scrape.text.count("# TYPE ") == 13, "every family should be registered"
-    assert len(samples) == 38, "unregistered labels must not create new series"
+    assert len(samples) == 44, "unregistered labels must not create new series"
     assert set(samples.values()) == {0.0}, "registered series should start at zero"
     assert "corr-graph" not in scrape.text, "identifiers must stay out of the scrape"
 

@@ -113,6 +113,9 @@ _FAMILIES = {
     **{event: _rejection_counter(event) for event in _REJECTION_EVENTS},
 }
 _COUNTER_NAMES = frozenset({_STAGE_FAILURES, _TOOL_OUTCOMES, *_REJECTION_EVENTS})
+_LATENCY_NAMES = frozenset(
+    name for name, family in _FAMILIES.items() if family.kind == "summary"
+)
 
 
 @dc.dataclass(slots=True)
@@ -178,7 +181,7 @@ class PrometheusOrchestrationMetrics:
         self, name: str, value: float, *, labels: cabc.Mapping[str, str]
     ) -> None:
         """Record a stage or generation duration, converting ms to seconds."""
-        if name in _FAMILIES and _FAMILIES[name].kind == "summary":
+        if name in _LATENCY_NAMES:
             self._observe(name, value, labels, divisor=1000)
 
     def observe_value(
