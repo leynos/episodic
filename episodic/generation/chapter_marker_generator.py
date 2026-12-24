@@ -62,7 +62,8 @@ class ChapterMarkersGenerator:
         """Parse an LLM response into a ChapterMarkersResult."""
         try:
             payload = json.loads(response.text)
-        except json.JSONDecodeError as exc:
+        # The decoder raises these for oversized integers and deep nesting too.
+        except (ValueError, RecursionError) as exc:
             msg = "LLM response is not valid JSON."
             _record_rejection(
                 logger, self.metrics, "chapter_markers_response_invalid_json"

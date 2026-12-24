@@ -143,7 +143,8 @@ class ShowNotesGenerator:
         """Parse the provider response and record any validation rejection."""
         try:
             payload = json.loads(response.text)
-        except json.JSONDecodeError as exc:
+        # The decoder raises these for oversized integers and deep nesting too.
+        except (ValueError, RecursionError) as exc:
             msg = "LLM response is not valid JSON."
             _record_rejection(logger, self.metrics, "show_notes_response_invalid_json")
             raise ShowNotesResponseFormatError(msg) from exc

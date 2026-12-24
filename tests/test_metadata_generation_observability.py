@@ -17,12 +17,22 @@ from episodic.generation.show_notes import (
 )
 from tests.llm_observability_support import RecordingMetrics, SteppingClock
 
+# Well-formed JSON that the decoder still refuses, without a JSONDecodeError.
+_OVERSIZED_INTEGER = "9" * 5000
+_DEEP_NESTING = "[" * 200_000 + "]" * 200_000
+
 
 @pytest.mark.parametrize(
     ("response", "segments", "event", "error"),
     [
         pytest.param('{"chapters": []}', None, None, None, id="success"),
         pytest.param("{", None, "response_invalid_json", "JSON", id="json"),
+        pytest.param(
+            _OVERSIZED_INTEGER, None, "response_invalid_json", "JSON", id="integer"
+        ),
+        pytest.param(
+            _DEEP_NESTING, None, "response_invalid_json", "JSON", id="nesting"
+        ),
         pytest.param("{}", None, "response_invalid_structure", "chapters", id="shape"),
         pytest.param(
             '{"chapters": [{"title": "Intro", "start": "yesterday"}]}',
@@ -110,6 +120,8 @@ async def test_chapter_marker_metrics(
     [
         pytest.param('{"entries": []}', None, None, id="success"),
         pytest.param("{", "response_invalid_json", "JSON", id="json"),
+        pytest.param(_OVERSIZED_INTEGER, "response_invalid_json", "JSON", id="integer"),
+        pytest.param(_DEEP_NESTING, "response_invalid_json", "JSON", id="nesting"),
         pytest.param("{}", "response_invalid_structure", "entries", id="shape"),
         pytest.param(
             '{"entries": [{"topic": "Intro", "summary": "Opening", '
