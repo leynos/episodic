@@ -9,21 +9,22 @@ conversion, the removed Eventlet worker pool, and the new quality assurance
 ## Who should read this
 
 Existing `draft_without_qa` clients need no action: their request shape,
-events, metrics, and cancellation behaviour are unchanged. This guide is for
-operators of the database or the Celery workers, for clients of the
+events, and cancellation behaviour are unchanged. The OpenAI-compatible adapter
+adds [operator telemetry](#openai-compatible-adapter-telemetry). This guide is
+for operators of the database or the Celery workers, for clients of the
 generation-run API, and for consumers of episode TEI.
 
 ## Impact at a glance
 
-| Priority           | Area               | What to do                                                                                                                 |
-| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                                                      |
-| Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                   |
+| Priority           | Area               | What to do                                                                                                                                                                                                           |
+| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                                                                                                                                                |
+| Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                                                                             |
 | Required if set    | Celery workers     | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.          |
-| Review if called   | Source-intake API  | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.               |
-| Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. |
+| Review if called   | Source-intake API  | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.                                                                                                         |
+| Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
 | Optional           | Generation metrics | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.            |
-| Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                            |
+| Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
 
 *Table 1: Obligations when moving to 0.2.0.*
 
@@ -305,6 +306,19 @@ Custom logging integrations should emit through the `episodic.logging` helpers.
 The new `log_debug` helper falls back to a logger's generic `log` method when a
 legacy adapter lacks a compatible `debug` method. See
 [Logging in the users' guide](users-guide.md#logging).
+
+## OpenAI-compatible adapter telemetry
+
+The adapter now reports budget rejections and retries. No client or
+configuration change is required.
+
+- New counters `openai_adapter.preflight_budget_exceeded` and
+  `openai_adapter.usage_budget_exceeded`, each with a `reason` label. The log
+  events of the same names now include `chars_per_token`.
+- A new `llm.provider_retries` span around the HTTP retry loop, and a new
+  `openai_adapter.retries_exhausted` counter.
+
+See [the users' guide](users-guide.md) for label values and their meaning.
 
 ## Task-validation diagnostics
 

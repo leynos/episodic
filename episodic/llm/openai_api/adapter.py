@@ -37,11 +37,10 @@ from episodic.llm.openai_api.response import (
 )
 from episodic.llm.openai_api.telemetry import (
     _observe_provider_attempt,
+    _observe_provider_retries,
     _observe_response_validation,
-    _provider_failure_outcome,
 )
 from episodic.llm.openai_api.utils import (
-    _log_error_event,
     _require_concrete_usage_counts,
     _validate_llm_config,
     _validate_preflight_budget,
@@ -278,11 +277,13 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         operation_value: str,
     ) -> dict[str, object]:
         """Send a provider request with retry handling for transient failures."""
-        with self._tracer.start_span(
-            "llm.provider_retries",
-            attributes={"operation": operation_value},
-        ) as span:
-            try:
+        try:
+            with _observe_provider_retries(
+                self._tracer,
+                self._metrics,
+                operation=operation_value,
+                max_attempts=self._max_attempts,
+            ):
                 async for attempt in AsyncRetrying(
                     stop=stop_after_attempt(self._max_attempts),
                     wait=wait_random_exponential(
@@ -296,37 +297,14 @@ class OpenAICompatibleLLMAdapter(LLMPort):
                     reraise=False,
                 ):
                     with attempt:
-                        response = await self._send_once(
+                        return await self._send_once(
                             path=path,
                             payload=payload,
                             operation_value=operation_value,
                         )
-                        span.set_attribute("outcome", "success")
-                        return response
-            except RetryError as exc:
-                last = exc.last_attempt.exception()
-                _, category = _provider_failure_outcome(last)
-                span.set_attribute("outcome", "exhausted")
-                span.set_attribute("failure_category", category)
-                event = "openai_adapter.retries_exhausted"
-                _log_error_event(
-                    event,
-                    max_attempts=self._max_attempts,
-                    last_error_type=type(last).__name__
-                    if last is not None
-                    else "unknown",
-                )
-                self._metrics.increment_counter(
-                    event,
-                    labels={"operation": operation_value, "failure_category": category},
-                )
-                msg = "Transient provider failure after exhausting retries."
-                raise LLMTransientProviderError(msg) from exc
-            except BaseException as exc:
-                outcome, category = _provider_failure_outcome(exc)
-                span.set_attribute("outcome", outcome)
-                span.set_attribute("failure_category", category)
-                raise
+        except RetryError as exc:
+            msg = "Transient provider failure after exhausting retries."
+            raise LLMTransientProviderError(msg) from exc
         # AsyncRetrying raises RetryError on exhaustion when reraise=False.
         msg = "unreachable: tenacity retry loop exhausted"
         raise AssertionError(msg)

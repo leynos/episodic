@@ -3934,6 +3934,11 @@ The preflight and post-response checks each log the configured
 `reason` label (`input`, `output`, or `total`). Request payloads, credentials,
 and token counts stay out of metric labels and span attributes.
 
+`telemetry.py` owns the emission of these signals. `_observe_provider_retries`
+wraps the retry loop, so `_send_with_retries` holds only the tenacity policy
+and error translation. `_record_budget_rejection` logs and counts one rejection
+for both budget checks, which keep only the choice of the first exceeded limit.
+
 `_BudgetEnforcement` in `utils_config.py` carries the `chars_per_token` ratio
 and metrics sink. The adapter builds one at construction and passes it to both
 budget checks. It is private to this adapter package; add to it only settings

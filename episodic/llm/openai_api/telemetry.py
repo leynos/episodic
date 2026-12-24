@@ -1,12 +1,14 @@
-"""Observe provider attempts and responses with bounded failure labels.
+"""Observe provider calls and budget rejections with bounded labels.
 
-This module supplies the span, counter, and latency instrumentation that
-``episodic.llm.openai_api.adapter`` uses for each provider attempt and each
-response validation. `_provider_failure_outcome` maps every failure to one of a
-fixed set of outcome and category labels, so metric labels stay bounded. The
-retry loop and its ``llm.provider_retries`` span remain in the adapter. A usage
-detail error is reported as ``provider.usage_details_invalid``, which is why this
-module imports `OpenAIUsageDetailError` from ``episodic.llm.openai_validation``.
+This module supplies the span, counter, latency and error-event instrumentation
+for the OpenAI-compatible adapter: each provider attempt, the retry loop as a
+whole, each response validation, and each token-budget rejection.
+`_provider_failure_outcome` maps every failure to one of a fixed set of outcome
+and category labels, so metric labels stay bounded. The retry policy itself
+remains in ``episodic.llm.openai_api.adapter``, and the budget checks remain in
+``utils_preflight`` and ``utils_usage``. A usage detail error is reported as
+``provider.usage_details_invalid``, which is why this module imports
+`OpenAIUsageDetailError` from ``episodic.llm.openai_validation``.
 """
 
 import asyncio
@@ -14,7 +16,9 @@ import contextlib
 import typing as typ
 
 import httpx
+from tenacity import RetryError
 
+from episodic.llm.openai_api.utils_logging import _log_error_event
 from episodic.llm.openai_validation import OpenAIUsageDetailError
 from episodic.llm.ports import LLMProviderResponseError, LLMTransientProviderError
 
@@ -27,7 +31,7 @@ if typ.TYPE_CHECKING:
 def _provider_failure_outcome(
     error: BaseException | None,
 ) -> tuple[str, str]:
-    """Classify known provider failures into fixed telemetry labels."""
+    """Classify a failure, or an exhausted attempt's absent one, into fixed labels."""
     match error:
         case asyncio.CancelledError():
             return "cancelled", "provider.cancelled"
@@ -72,6 +76,56 @@ def _observe_provider_attempt(
                 (clock.monotonic_seconds() - started) * 1000.0,
                 labels={"operation": operation, "outcome": outcome},
             )
+
+
+@contextlib.contextmanager
+def _observe_provider_retries(
+    tracer: TracerPort,
+    metrics: MetricsPort,
+    *,
+    operation: str,
+    max_attempts: int,
+) -> cabc.Generator[None]:
+    """Record one span for the retry loop, and report its exhaustion."""
+    with tracer.start_span(
+        "llm.provider_retries", attributes={"operation": operation}
+    ) as span:
+        try:
+            yield
+        except RetryError as exc:
+            last = exc.last_attempt.exception()
+            _, category = _provider_failure_outcome(last)
+            span.set_attribute("outcome", "exhausted")
+            span.set_attribute("failure_category", category)
+            event = "openai_adapter.retries_exhausted"
+            _log_error_event(
+                event,
+                max_attempts=max_attempts,
+                last_error_type=type(last).__name__ if last is not None else "unknown",
+            )
+            metrics.increment_counter(
+                event,
+                labels={"operation": operation, "failure_category": category},
+            )
+            raise
+        except BaseException as exc:
+            outcome, category = _provider_failure_outcome(exc)
+            span.set_attribute("outcome", outcome)
+            span.set_attribute("failure_category", category)
+            raise
+        span.set_attribute("outcome", "success")
+
+
+def _record_budget_rejection(
+    metrics: MetricsPort,
+    event: str,
+    *,
+    reason: str,
+    **fields: object,
+) -> None:
+    """Log and count one budget rejection under its first exceeded limit."""
+    _log_error_event(event, reason=reason, **fields)
+    metrics.increment_counter(event, labels={"reason": reason})
 
 
 @contextlib.contextmanager

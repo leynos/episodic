@@ -9,7 +9,8 @@ emit a structured `openai_adapter.preflight_budget_exceeded` error event.
 import math
 import typing as typ
 
-from episodic.llm.openai_api.utils_logging import _log_error_event, _operation_label
+from episodic.llm.openai_api.telemetry import _record_budget_rejection
+from episodic.llm.openai_api.utils_logging import _operation_label
 from episodic.llm.ports import LLMRequest, LLMTokenBudget, LLMTokenBudgetExceededError
 
 if typ.TYPE_CHECKING:
@@ -45,9 +46,9 @@ def _validate_preflight_budget(
         token_fields = {"estimated_input_tokens": estimated_input}
         if reason == "total":
             token_fields["projected_total_tokens"] = projected_total
-        event = "openai_adapter.preflight_budget_exceeded"
-        _log_error_event(
-            event,
+        _record_budget_rejection(
+            enforcement.metrics,
+            "openai_adapter.preflight_budget_exceeded",
             reason=reason,
             model=request.model,
             provider_operation=_operation_label(request.provider_operation),
@@ -57,6 +58,5 @@ def _validate_preflight_budget(
             chars_per_token=enforcement.chars_per_token,
             **token_fields,
         )
-        enforcement.metrics.increment_counter(event, labels={"reason": reason})
         msg = f"Estimated {reason} token budget exceeded: {estimate} > {limit}."
         raise LLMTokenBudgetExceededError(msg)

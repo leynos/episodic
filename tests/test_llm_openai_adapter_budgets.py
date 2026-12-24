@@ -6,6 +6,7 @@ post-response provider usage checks, and the shared fixtures that simulate
 provider transports without leaving the unit-test layer.
 """
 
+import json
 import typing as typ
 
 import httpx
@@ -237,6 +238,69 @@ async def test_generate_rejects_response_usage_that_exceeds_total_budget(
     assert openai_log_spy.messages == snapshot, (
         "each usage rejection log payload must match its recorded snapshot"
     )
+
+
+@pytest.mark.asyncio
+async def test_generate_counts_total_preflight_rejection(
+    openai_adapter_factory: _OpenAIAdapterFactory,
+    openai_json_response: _OpenAIJsonResponseBuilder,
+    openai_log_spy: _OpenAILogSpy,
+) -> None:
+    """Report the total limit when it is the first one the estimate exceeds."""
+    metrics = RecordingMetrics()
+    transport = httpx.MockTransport(lambda _r: openai_json_response({}))
+    request = LLMRequest(
+        model="gpt-4o-mini",
+        prompt="Draft the episode opener.",
+        token_budget=LLMTokenBudget(
+            max_input_tokens=400, max_output_tokens=200, max_total_tokens=100
+        ),
+    )
+    async with openai_adapter_factory(transport=transport, metrics=metrics) as adapter:
+        with pytest.raises(LLMTokenBudgetExceededError, match="total token budget"):
+            await adapter.generate(request)
+
+    assert metrics.counters == [
+        ("openai_adapter.preflight_budget_exceeded", {"reason": "total"})
+    ], metrics.counters
+    [message] = openai_log_spy.messages
+    assert "projected_total_tokens" in json.loads(message), message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason", "token_budget"),
+    [
+        ("input", LLMTokenBudget(max_input_tokens=150, max_output_tokens=200)),
+        ("output", LLMTokenBudget(max_input_tokens=400, max_output_tokens=50)),
+    ],
+    ids=["input", "output"],
+)
+async def test_generate_counts_first_exceeded_usage_limit(
+    openai_adapter_factory: _OpenAIAdapterFactory,
+    openai_json_response: _OpenAIJsonResponseBuilder,
+    reason: str,
+    token_budget: LLMTokenBudget,
+) -> None:
+    """Label the usage rejection counter with the limit that was exceeded."""
+    metrics = RecordingMetrics()
+    transport = httpx.MockTransport(
+        lambda _r: openai_json_response(_OVER_BUDGET_USAGE_PAYLOAD)
+    )
+    async with openai_adapter_factory(transport=transport, metrics=metrics) as adapter:
+        with pytest.raises(LLMTokenBudgetExceededError, match=f"{reason} token budget"):
+            await adapter.generate(
+                LLMRequest(
+                    model="gpt-4o-mini",
+                    prompt="Draft the episode opener.",
+                    token_budget=token_budget,
+                )
+            )
+
+    assert metrics.counters[-1] == (
+        "openai_adapter.usage_budget_exceeded",
+        {"reason": reason},
+    ), metrics.counters
 
 
 @pytest.mark.asyncio

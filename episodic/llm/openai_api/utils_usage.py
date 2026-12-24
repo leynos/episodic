@@ -8,7 +8,8 @@ emit a structured `openai_adapter.usage_budget_exceeded` error event.
 
 import typing as typ
 
-from episodic.llm.openai_api.utils_logging import _log_error_event, _operation_label
+from episodic.llm.openai_api.telemetry import _record_budget_rejection
+from episodic.llm.openai_api.utils_logging import _operation_label
 from episodic.llm.ports import (
     LLMProviderOperation,
     LLMProviderResponseError,
@@ -37,9 +38,9 @@ def _validate_usage_budget(
         if limit is None or actual <= limit:
             continue
 
-        event = "openai_adapter.usage_budget_exceeded"
-        _log_error_event(
-            event,
+        _record_budget_rejection(
+            enforcement.metrics,
+            "openai_adapter.usage_budget_exceeded",
             reason=reason,
             model=response.model,
             provider_operation=_operation_label(operation),
@@ -51,7 +52,6 @@ def _validate_usage_budget(
             max_total_tokens=token_budget.max_total_tokens,
             chars_per_token=enforcement.chars_per_token,
         )
-        enforcement.metrics.increment_counter(event, labels={"reason": reason})
         msg = f"Provider usage exceeded {reason} token budget: {actual} > {limit}."
         raise LLMTokenBudgetExceededError(msg)
 
