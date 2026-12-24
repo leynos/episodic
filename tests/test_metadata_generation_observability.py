@@ -8,6 +8,7 @@ record one latency, covering the provider call, with a bounded outcome and one
 closed span.
 """
 
+import dataclasses as dc
 import json
 import typing as typ
 
@@ -40,158 +41,84 @@ if typ.TYPE_CHECKING:
 _OVERSIZED_INTEGER = "9" * 5000
 _DEEP_NESTING = "[" * 200_000 + "]" * 200_000
 
-
-@pytest.mark.parametrize(
-    ("response", "segments", "event", "error"),
-    [
-        pytest.param('{"chapters": []}', None, None, None, id="success"),
-        pytest.param("{", None, "response_invalid_json", "JSON", id="json"),
-        pytest.param(
-            _OVERSIZED_INTEGER, None, "response_invalid_json", "JSON", id="integer"
-        ),
-        pytest.param(
-            _DEEP_NESTING, None, "response_invalid_json", "JSON", id="nesting"
-        ),
-        pytest.param("{}", None, "response_invalid_structure", "chapters", id="shape"),
-        pytest.param(
-            '{"chapters": [{"title": "Intro", "start": "yesterday"}]}',
-            None,
-            "response_invalid_timing",
-            "start",
-            id="duration",
-        ),
-        pytest.param(
-            '{"chapters": [{"title": "A", "start": "PT0S"}, '
-            '{"title": "B", "start": "PT0S"}]}',
-            None,
-            "response_invalid_timing",
-            "strictly increasing",
-            id="order",
-        ),
-        pytest.param(
-            '{"chapters": [{"title": "Intro", "start": "PT0S"}]}',
-            {"segments": [{"id": "intro", "start": "PT1S"}]},
-            "alignment_validation_failed",
-            "align",
-            id="alignment",
-        ),
-        pytest.param(
-            '{"chapters": [{"title": "Intro", "start": "PT0S"}]}',
-            {
-                "segments": [
-                    {"id": "intro", "start": "PT0S"},
-                    {"id": "intro", "start": "PT1S"},
-                ]
-            },
-            "alignment_validation_failed",
-            "Conflicting",
-            id="locator-conflict",
-        ),
-        pytest.param(
-            '{"chapters": [{"title": "Intro", "start": "PT0S"}]}',
-            {"segments": {"nested": json.loads("[" * 24 + "0" + "]" * 24)}},
-            "alignment_validation_failed",
-            "traversal depth exhausted",
-            id="depth",
-        ),
-    ],
-)
-@pytest.mark.asyncio
-async def test_chapter_marker_metrics(
-    response: str,
-    segments: dict[str, object] | None,
-    event: str | None,
-    error: str | None,
-) -> None:
-    """Record one latency and count each rejected response once."""
-    metrics = RecordingMetrics()
-    tracer = RecordingTracer()
-    clock = ManualClock()
-    generator = ChapterMarkersGenerator(
-        llm=ClockAdvancingLLMPort(valid_llm_response(response), clock),
-        config=ChapterMarkersGeneratorConfig(model="test-model"),
-        runtime=ObservationRuntime(metrics=metrics, clock=clock, tracer=tracer),
-    )
-
-    if error is None:
-        await generator.generate("<TEI/>", segment_structure=segments)
-    else:
-        with pytest.raises(ChapterMarkersResponseFormatError, match=error):
-            await generator.generate("<TEI/>", segment_structure=segments)
-
-    assert metrics.counters == (
-        [] if event is None else [(f"chapter_markers_{event}", {})]
-    ), "Count the chapter-marker rejection exactly once with no labels"
-    labels = (
-        {"outcome": "success"}
-        if error is None
-        else {
-            "outcome": "failed",
-            "failure_category": "invalid_response",
-        }
-    )
-    assert metrics.latencies == [
-        ("chapter_markers.generate.latency_ms", 2000.0, labels)
-    ], "Time each chapter-marker attempt from dispatch through validation"
-    assert [(span.name, span.is_completed) for span in tracer.spans] == [
-        ("chapter_markers.generate", True)
-    ], "Open and close one span for each chapter-marker attempt"
+_FORMAT_ERRORS = {
+    "chapter_markers": ChapterMarkersResponseFormatError,
+    "show_notes": ShowNotesResponseFormatError,
+}
 
 
-@pytest.mark.parametrize(
-    ("response", "event", "error"),
-    [
-        pytest.param('{"entries": []}', None, None, id="success"),
-        pytest.param("{", "response_invalid_json", "JSON", id="json"),
-        pytest.param(_OVERSIZED_INTEGER, "response_invalid_json", "JSON", id="integer"),
-        pytest.param(_DEEP_NESTING, "response_invalid_json", "JSON", id="nesting"),
-        pytest.param("{}", "response_invalid_structure", "entries", id="shape"),
-        pytest.param(
-            '{"entries": [{"topic": "Intro", "summary": "Opening", '
-            '"timestamp": "now"}]}',
-            "response_invalid_timing",
-            "ISO 8601 duration",
-            id="timestamp",
-        ),
-    ],
-)
-@pytest.mark.asyncio
-async def test_show_notes_metrics(
-    response: str, event: str | None, error: str | None
-) -> None:
-    """Emit the equivalent metrics for show-notes generation."""
-    metrics = RecordingMetrics()
-    tracer = RecordingTracer()
-    clock = ManualClock()
-    generator = ShowNotesGenerator(
-        llm=ClockAdvancingLLMPort(valid_llm_response(response), clock),
-        config=ShowNotesGeneratorConfig(model="test-model"),
-        runtime=ObservationRuntime(metrics=metrics, clock=clock, tracer=tracer),
-    )
+@dc.dataclass(frozen=True, slots=True)
+class _Attempt:
+    """One provider response, and the rejection it should cause, if any."""
 
-    if error is None:
-        await generator.generate("<TEI/>")
-    else:
-        with pytest.raises(ShowNotesResponseFormatError, match=error):
-            await generator.generate("<TEI/>")
+    artefact: str
+    response: str
+    event: str | None = None
+    error: str = ""
+    segments: dict[str, object] | None = None
 
-    assert metrics.counters == (
-        [] if event is None else [(f"show_notes_{event}", {})]
-    ), "Count the show-notes rejection exactly once with no labels"
-    labels = (
-        {"outcome": "success"}
-        if error is None
-        else {
-            "outcome": "failed",
-            "failure_category": "invalid_response",
-        }
-    )
-    assert metrics.latencies == [("show_notes.generate.latency_ms", 2000.0, labels)], (
-        "Time each show-notes attempt from dispatch through validation"
-    )
-    assert [(span.name, span.is_completed) for span in tracer.spans] == [
-        ("show_notes.generate", True)
-    ], "Open and close one span for each show-notes attempt"
+
+_INTRO = '{"chapters": [{"title": "Intro", "start": "PT0S"}]}'
+_MALFORMED_JSON = {"json": "{", "integer": _OVERSIZED_INTEGER, "nesting": _DEEP_NESTING}
+_ATTEMPTS = {
+    "chapters-success": _Attempt("chapter_markers", '{"chapters": []}'),
+    "chapters-shape": _Attempt(
+        "chapter_markers", "{}", "response_invalid_structure", "chapters"
+    ),
+    "chapters-duration": _Attempt(
+        "chapter_markers",
+        '{"chapters": [{"title": "Intro", "start": "yesterday"}]}',
+        "response_invalid_timing",
+        "start",
+    ),
+    "chapters-order": _Attempt(
+        "chapter_markers",
+        '{"chapters": [{"title": "A", "start": "PT0S"}, '
+        '{"title": "B", "start": "PT0S"}]}',
+        "response_invalid_timing",
+        "strictly increasing",
+    ),
+    "chapters-alignment": _Attempt(
+        "chapter_markers",
+        _INTRO,
+        "alignment_validation_failed",
+        "align",
+        {"segments": [{"id": "intro", "start": "PT1S"}]},
+    ),
+    "chapters-locator-conflict": _Attempt(
+        "chapter_markers",
+        _INTRO,
+        "alignment_validation_failed",
+        "Conflicting",
+        {
+            "segments": [
+                {"id": "intro", "start": "PT0S"},
+                {"id": "intro", "start": "PT1S"},
+            ]
+        },
+    ),
+    "chapters-depth": _Attempt(
+        "chapter_markers",
+        _INTRO,
+        "alignment_validation_failed",
+        "traversal depth exhausted",
+        {"segments": {"nested": json.loads("[" * 24 + "0" + "]" * 24)}},
+    ),
+    "notes-success": _Attempt("show_notes", '{"entries": []}'),
+    "notes-shape": _Attempt(
+        "show_notes", "{}", "response_invalid_structure", "entries"
+    ),
+    "notes-timestamp": _Attempt(
+        "show_notes",
+        '{"entries": [{"topic": "Intro", "summary": "Opening", "timestamp": "now"}]}',
+        "response_invalid_timing",
+        "ISO 8601 duration",
+    ),
+} | {
+    f"{artefact}-{name}": _Attempt(artefact, text, "response_invalid_json", "JSON")
+    for artefact in ("chapter_markers", "show_notes")
+    for name, text in _MALFORMED_JSON.items()
+}
 
 
 def _build_generator(
@@ -203,6 +130,49 @@ def _build_generator(
         return ChapterMarkersGenerator(llm=llm, config=chapter_config, runtime=runtime)
     notes_config = ShowNotesGeneratorConfig(model="test-model")
     return ShowNotesGenerator(llm=llm, config=notes_config, runtime=runtime)
+
+
+async def _generate(
+    generator: ChapterMarkersGenerator | ShowNotesGenerator, attempt: _Attempt
+) -> None:
+    """Run ``attempt``, passing segments to the generator that takes them."""
+    if isinstance(generator, ChapterMarkersGenerator):
+        await generator.generate("<TEI/>", segment_structure=attempt.segments)
+    else:
+        await generator.generate("<TEI/>")
+
+
+@pytest.mark.parametrize("attempt", _ATTEMPTS.values(), ids=_ATTEMPTS.keys())
+@pytest.mark.asyncio
+async def test_attempt_records_its_outcome(attempt: _Attempt) -> None:
+    """Record one latency and span, and count each rejection once by cause."""
+    metrics = RecordingMetrics()
+    tracer = RecordingTracer()
+    clock = ManualClock()
+    generator = _build_generator(
+        attempt.artefact,
+        ClockAdvancingLLMPort(valid_llm_response(attempt.response), clock),
+        ObservationRuntime(metrics=metrics, clock=clock, tracer=tracer),
+    )
+
+    if attempt.event is None:
+        await _generate(generator, attempt)
+        counters = []
+        labels = {"outcome": "success"}
+    else:
+        with pytest.raises(_FORMAT_ERRORS[attempt.artefact], match=attempt.error):
+            await _generate(generator, attempt)
+        counters = [(f"{attempt.artefact}_{attempt.event}", {})]
+        labels = {"outcome": "failed", "failure_category": "invalid_response"}
+
+    operation = f"{attempt.artefact}.generate"
+    assert metrics.counters == counters, "count a rejection once, with no labels"
+    assert metrics.latencies == [(f"{operation}.latency_ms", 2000.0, labels)], (
+        "time each attempt from dispatch through validation"
+    )
+    assert [(span.name, span.is_completed) for span in tracer.spans] == [
+        (operation, True)
+    ], "open and close one span for each attempt"
 
 
 class _UnavailableLLMPort:
