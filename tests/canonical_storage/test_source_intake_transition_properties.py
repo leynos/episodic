@@ -1,4 +1,13 @@
-"""Tests for at-most-once source-intake storage transitions."""
+"""Tests for at-most-once source-intake storage transitions.
+
+Racing transactions must advance an ``awaiting_sources`` job to
+``ready_for_generation`` exactly once. The PostgreSQL properties are skipped
+when ``EPISODIC_TEST_POSTGRES_DSN`` is unset, and fail if it names a database
+not ending in ``_test``. The sequential repeat test uses the default py-pglite
+``session_factory`` and needs no DSN, but is skipped under
+``EPISODIC_TEST_DB=sqlite``. Attachments reach the transition through
+``episodic.canonical.source_intake_service`` (see ADR 015).
+"""
 
 import asyncio
 import datetime as dt

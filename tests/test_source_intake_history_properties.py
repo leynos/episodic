@@ -1,4 +1,14 @@
-"""Property tests for replayed and conflicting source-intake request histories."""
+"""Property tests for replayed and conflicting source-intake request histories.
+
+Generated histories post bodies under a few idempotency keys to the ingestion
+job, source-attachment and upload routes, using the client in
+``tests.test_source_intake_api_contract_support``. The first body for a key must
+replay HTTP 201 with the same resource, and a different body must return HTTP 409
+``idempotency_conflict``. Persisted resources must match the first accepted one
+per key, read from the list endpoints or from ``UploadRecord`` rows for uploads.
+The py-pglite ``session_factory`` skips these tests under
+``EPISODIC_TEST_DB=sqlite``.
+"""
 
 import collections.abc as cabc  # ruff: ignore[typing-only-standard-library-import] - Hypothesis evaluates annotations during collection.
 import dataclasses as dc

@@ -1,9 +1,12 @@
 """Property tests for source-intake idempotency invariants.
 
-They run ``episodic.api.source_idempotency`` against the in-memory store from
-``tests.idempotency_test_support``, so no database is needed. The properties cover
-claim outcomes, claim release after cancellation or failure, and the rule that an
-attachment key replays only for its own ingestion job.
+They run ``episodic.api.source_idempotency`` against ``InMemoryIdempotencyStore``
+and ``InMemoryUnitOfWork`` from ``tests.idempotency_test_support``, so no database
+is needed. They check replay of a completed key, a conflict for a changed body,
+scoping by principal, claim release under each cancellation policy, and the rule
+that an attachment key replays only for its own ingestion job. They also check
+that ``json_body_hash`` from ``episodic.api.source_intake_support`` ignores key
+order.
 """
 
 import asyncio
