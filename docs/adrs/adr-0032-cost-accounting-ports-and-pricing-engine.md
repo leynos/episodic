@@ -235,6 +235,14 @@ The pricing catalogue parses ISO-8601 timestamps at the YAML boundary using
 `episodic.cost._time`, with existing boundary error messages preserved where
 callers depend on them. ADR-028 still defines the snapshot hash representation.
 
+Provider-call records and ledger entries carry `provider_type` as
+`PricedService`; the code that constructs a record supplies the member, and the
+SQLAlchemy adapter writes its value. Two neighbouring fields stay strings.
+`operation` belongs to the cross-service vocabulary of `PricingSubject`, which
+includes operations such as `messages` and `synthesize` that
+`LLMProviderOperation` does not name. `workflow_run_id` is not always a UUID:
+planning records costs under the request's correlation identifier.
+
 ## References
 
 Roadmap item `2.4.4` in `docs/roadmap.md`.[^1] ExecPlan:

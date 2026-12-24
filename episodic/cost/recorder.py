@@ -33,6 +33,7 @@ from episodic.cost.ports import (
     RunPricingKey,
     TaskRollupLedgerEntry,
     UsageSource,
+    require_priced_service,
 )
 from episodic.cost.pricing_snapshot import (
     PricedService,
@@ -62,7 +63,7 @@ class ProviderCallRecord:
 
     idempotency_key: IdempotencyKey
     parent_cost_entry_id: CostLedgerEntryId | None
-    provider_type: str
+    provider_type: PricedService
     provider_name: str
     model: str
     workflow_node: str
@@ -77,7 +78,8 @@ class ProviderCallRecord:
     recorded_at: dt.datetime
 
     def __post_init__(self) -> None:
-        """Require an unambiguous instant before pricing the call."""
+        """Require a priced service and an unambiguous instant before pricing."""
+        require_priced_service(self.provider_type)
         require_aware(
             self.recorded_at,
             field="recorded_at",
@@ -227,16 +229,8 @@ class CostRecorder:
     @staticmethod
     def _record_subject(record: ProviderCallRecord) -> PricingSubject:
         """Return the priced subject a provider-call record describes."""
-        try:
-            service_kind = PricedService(record.provider_type)
-        except ValueError:
-            msg = (
-                f"provider_type {record.provider_type!r} does not name a "
-                "priced service kind."
-            )
-            raise ValueError(msg) from None
         return PricingSubject(
-            service_kind=service_kind,
+            service_kind=record.provider_type,
             provider_name=record.provider_name,
             model=record.model,
             operation=record.operation,

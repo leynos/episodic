@@ -94,7 +94,7 @@ def _provider_call_record() -> ProviderCallRecord:
     return ProviderCallRecord(
         idempotency_key=IdempotencyKey("run:abc:node:planner:call:1:attempt:0"),
         parent_cost_entry_id=None,
-        provider_type="llm",
+        provider_type=PricedService.LLM,
         provider_name="openai",
         model="gpt-4o-mini",
         workflow_node="planner",

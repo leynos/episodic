@@ -2,6 +2,7 @@
 
 import dataclasses as dc
 import datetime as dt
+import typing as typ
 
 import pytest
 
@@ -55,7 +56,9 @@ class _RecordingCatalogue:
         )
 
 
-def _record(provider_type: str = "llm") -> ProviderCallRecord:
+def _record(
+    provider_type: PricedService = PricedService.LLM,
+) -> ProviderCallRecord:
     """Build a provider-call record with the supplied provider type."""
     return ProviderCallRecord(
         idempotency_key=IdempotencyKey("run:abc:node:planner:call:1:attempt:0"),
@@ -90,43 +93,27 @@ def _recorder(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("provider_type", "service_kind"),
-    [
-        ("llm", PricedService.LLM),
-        ("tts", PricedService.TTS),
-        ("helper_service", PricedService.HELPER_SERVICE),
-    ],
-)
+@pytest.mark.parametrize("service_kind", tuple(PricedService))
 async def test_unpinned_call_derives_service_kind_from_provider_type(
-    provider_type: str,
     service_kind: PricedService,
 ) -> None:
     """A provider-call record's provider type selects the service kind."""
     catalogue = _RecordingCatalogue(snapshot=v1_pricing_snapshot())
 
     await _recorder(catalogue, RecordingLedger()).record_provider_call(
-        _record(provider_type)
+        _record(service_kind)
     )
 
     assert catalogue.subjects[0].service_kind is service_kind, (
-        f"provider type {provider_type!r} must resolve to {service_kind!r}"
+        f"the record must be priced as {service_kind!r}"
     )
 
 
-@pytest.mark.asyncio
-async def test_unknown_provider_type_is_rejected() -> None:
-    """An unrecognized provider type cannot select a service kind."""
-    catalogue = _RecordingCatalogue(snapshot=v1_pricing_snapshot())
-
-    with pytest.raises(ValueError, match="audio"):
-        await _recorder(catalogue, RecordingLedger()).record_provider_call(
-            _record("audio")
-        )
-
-    assert not catalogue.subjects, (
-        "a rejected provider type must not query the catalogue"
-    )
+@pytest.mark.parametrize("raw_value", ["audio", "llm"])
+def test_unparsed_provider_type_is_rejected(raw_value: str) -> None:
+    """A record holds a parsed service kind, never its raw representation."""
+    with pytest.raises(ValueError, match=f"'{raw_value}' does not name"):
+        _record(typ.cast("PricedService", raw_value))
 
 
 @pytest.mark.asyncio

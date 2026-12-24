@@ -371,7 +371,7 @@ def _provider_call_record(
     return ProviderCallRecord(
         idempotency_key=idempotency_key,
         parent_cost_entry_id=None,
-        provider_type="llm",
+        provider_type=PricedService.LLM,
         provider_name=_DEFAULT_PROVIDER_NAME,
         model=context.model,
         workflow_node=context.workflow_node,

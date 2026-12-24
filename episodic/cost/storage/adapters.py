@@ -54,7 +54,7 @@ def _provider_call_values(entry: ProviderCallLedgerEntry) -> dict[str, object]:
         "idempotency_key": str(entry.idempotency_key),
         "parent_cost_entry_id": _optional_entry_id(entry.parent_cost_entry_id),
         "scope": entry.scope.value,
-        "provider_type": entry.provider_type,
+        "provider_type": entry.provider_type.value,
         "provider_name": entry.provider_name,
         "workflow_node": entry.workflow_node,
         "operation": entry.operation,

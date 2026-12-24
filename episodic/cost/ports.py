@@ -19,6 +19,7 @@ import enum
 import typing as typ
 
 from episodic.cost._time import require_aware
+from episodic.cost.pricing_snapshot_values import PricedService
 from episodic.cost.primitives import (
     BillingPeriodKey,
     CostAccountingError,
@@ -83,6 +84,28 @@ def _validate_usage_metrics(usage: cabc.Mapping[str, int]) -> None:
         raise ValueError(msg)
 
 
+def require_priced_service(provider_type: PricedService) -> None:
+    """Reject a provider type that has not been parsed to a priced service.
+
+    Parameters
+    ----------
+    provider_type : PricedService
+        Value supplied to a cost-domain record.
+
+    Raises
+    ------
+    ValueError
+        If the value is not a ``PricedService`` member.
+
+    Examples
+    --------
+    >>> require_priced_service(PricedService.LLM)
+    """
+    if not isinstance(provider_type, PricedService):
+        msg = f"provider_type {provider_type!r} does not name a priced service kind."
+        raise ValueError(msg)  # ruff: ignore[type-check-without-type-error]  # Callers already depend on ValueError.
+
+
 @dc.dataclass(frozen=True, slots=True)
 class PricedCall:
     """Computed cost for one provider call."""
@@ -106,7 +129,7 @@ class ProviderCallLedgerEntry:
     idempotency_key: IdempotencyKey
     parent_cost_entry_id: CostLedgerEntryId | None
     scope: LedgerScope
-    provider_type: str
+    provider_type: PricedService
     provider_name: str
     workflow_node: str
     operation: str
@@ -124,6 +147,7 @@ class ProviderCallLedgerEntry:
 
     def __post_init__(self) -> None:
         """Validate ledger entry invariants."""
+        require_priced_service(self.provider_type)
         require_aware(self.recorded_at, field="recorded_at")
         validate_currency_code(self.currency)
         _validate_usage_metrics(self.usage)

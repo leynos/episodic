@@ -33,6 +33,7 @@ from episodic.cost.ports import (
     PricingModel,
     UsageSource,
 )
+from episodic.cost.pricing_snapshot import PricedService
 from episodic.cost.pricing_snapshot_ports import PricingSnapshotError
 from episodic.cost.recorder import ProviderCallRecord
 from episodic.generation.draft_script import (
@@ -153,7 +154,7 @@ def provider_call_record(request: ProviderCallRecordRequest) -> ProviderCallReco
             f"{request.result.provider_response_id}:attempt:0"
         ),
         parent_cost_entry_id=None,
-        provider_type="llm",
+        provider_type=PricedService.LLM,
         provider_name=request.provider_name,
         model=request.result.model,
         workflow_node="draft",

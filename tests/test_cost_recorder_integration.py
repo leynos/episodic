@@ -198,7 +198,7 @@ async def _record_pinned_provider_call(
                     "run:pinned:node:draft:call:1:attempt:0"
                 ),
                 parent_cost_entry_id=None,
-                provider_type="llm",
+                provider_type=PricedService.LLM,
                 provider_name="openai",
                 model="gpt-4o-mini",
                 workflow_node="draft",

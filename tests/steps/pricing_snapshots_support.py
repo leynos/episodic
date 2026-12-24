@@ -243,7 +243,7 @@ async def record_llm_call(
     record = ProviderCallRecord(
         idempotency_key=IdempotencyKey(f"run:{run_id}:call:{options.call_label}"),
         parent_cost_entry_id=None,
-        provider_type=PricedService.LLM.value,
+        provider_type=PricedService.LLM,
         provider_name="openai",
         model=options.model,
         workflow_node="bdd",
