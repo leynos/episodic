@@ -109,6 +109,9 @@ or delivery planning.
   - source-intake upload storage and idempotency port decisions.
 - [ADR 034: Source-intake cancellation claim release](adrs/adr-0034-source-intake-cancellation-claim-release.md)
   - cancellation-release policy and at-least-once retry trade-off.
+- [ADR 035: TTS port request and result contracts](adrs/adr-0035-tts-port-request-and-result-contracts.md)
+  - speech request and result values, digests, artefact ownership, failures,
+    and caller-side conformance.
 - [ADR 0031: Generation-run port split](adrs/adr-0031-generation-run-port-split.md)
   - generation-run port split decision.
 - [ADR 0032: Cost accounting ports and pricing engine](adrs/adr-0032-cost-accounting-ports-and-pricing-engine.md)

@@ -133,6 +133,7 @@ extend-ignore = [
 # `**/test_*.py` ignores and needs `assert` declared the same way.
 "tests/generation_run_contract_scenarios.py" = ["assert"]
 "tests/generation_run_checkpoint_listing_scenarios.py" = ["assert"]
+"tests/speech_port_contract_scenarios.py" = ["assert"]
 "tests/_content_graph_ownership.py" = ["assert"]
 
 [tool.ruff.lint.flake8-import-conventions]
@@ -980,6 +981,23 @@ type = "method"
 full_name = ["episodic.generation.launch_policy._AlwaysSchedulable.can_schedule"]
 reason = "EpisodeRunCreationService.create_or_reuse invokes the default SchedulingPolicy through its protocol; Skylos does not resolve protocol-typed dispatch."
 
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = [
+    "episodic.speech.contracts.failures._validate_fields",
+    "episodic.speech.contracts.failures._validate_coherence",
+    "episodic.speech.contracts.failures._reject_post_render_unbilled",
+    "episodic.speech.contracts.failures._validate_pending_owner",
+    "episodic.speech.contracts.failures._reject_unbilled_evidence",
+    "episodic.speech.contracts.results._require_warnings",
+]
+reason = "SpeechFailure and SpeechResult call these validators from __post_init__, an implicit construction boundary Skylos does not follow."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = ["episodic.speech.contracts.results.SpeechResult._has_contradictory_normalization"]
+reason = "SpeechResult.__post_init__ rejects contradictory normalization and timing attestations through this method, an implicit construction boundary Skylos does not follow."
+
 [tool.skylos.whitelist]
 names = []
 
@@ -1174,8 +1192,14 @@ reason = "Both frozen cost records call the shared currency validator and check 
 members = ["episodic/cost/pricing_snapshot.py::_require_aware", "episodic/canonical/qa_artefact_validation.py::_validate_aware_datetime"]
 reason = "Two timezone guards in independent packages: one raises over keyword-only pricing-snapshot fields to protect the content hash, the other over positional QA-artefact field names."
 [[tool.duplication_gate.allow]]
-members = ["episodic/cost/pricing_snapshot.py::_require_member", "episodic/qa/pedante/types.py::_require_enum_field"]
-reason = "Instance-of guards narrowed to a different expected type: the snapshot member is a value-object class, the Pedante field an enum member."
+members = ["episodic/cost/pricing_snapshot.py::_require_member", "episodic/qa/pedante/types.py::_require_enum_field", "episodic/speech/contracts/_validation.py::require_instance"]
+reason = "Instance-of guards narrowed to a different expected type: the snapshot member is a value-object class, the Pedante field an enum member, and the speech contract field a domain value type."
+[[tool.duplication_gate.allow]]
+members = ["episodic/cost/pricing_snapshot.py", "episodic/speech/contracts/_validation.py"]
+reason = "The two files share only a three-line instance-of guard and adjacent boilerplate; pricing snapshots and speech validation live in independent bounded contexts, so a shared helper would couple them without extracting any domain logic."
+[[tool.duplication_gate.allow]]
+members = ["episodic/speech/contracts/requests.py", "episodic/speech/contracts/submission.py"]
+reason = "SpeechRequest and SpeechSubmission deliberately carry the same ten fields; the submission is the text-free projection of the request required by D20, with the script text replaced by its hash and character count. Normalising the field list into a shared base would obscure the documented contract shape and couple the two public dataclasses."
 [[tool.duplication_gate.allow]]
 members = ["episodic/cost/storage/adapters.py::record_call", "episodic/cost/storage/adapters.py::record_task_rollup"]
 reason = "Both defer to the same _insert_ledger_row helper; what remains is the values builder each ledger row kind supplies."
@@ -1437,7 +1461,7 @@ reason = "Each branch must own its generate node so the topology states branch o
 members = ["episodic/canonical/generation_quality.py", "episodic/canonical/generation_routing.py"]
 reason = "A one-line docstring terminator coincidence in two pure policy modules; their contents are unrelated."
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/handlers.py", "episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_checkpoint_ports.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_event_log.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/storage/metering.py", "episodic/generation/checkpoint_submission.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py", "episodic/generation/launcher_session.py", "episodic/generation/run_offers.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_metrics.py", "episodic/orchestration/_planning_orchestrator.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py"]
+members = ["episodic/api/handlers.py", "episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_checkpoint_ports.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_event_log.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/storage/metering.py", "episodic/generation/checkpoint_submission.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py", "episodic/generation/launcher_session.py", "episodic/generation/run_offers.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_metrics.py", "episodic/orchestration/_planning_orchestrator.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py", "episodic/speech/contracts/digests.py", "episodic/speech/contracts/submission.py"]
 reason = "Annotation-only TYPE_CHECKING import blocks: each module imports the domain, port and observability names its own signatures use. An import list cannot be factored into a helper, and a re-export facade would add a hop every reader must follow."
 [[tool.duplication_gate.allow]]
 members = ["episodic/generation/launcher_claim.py::ClaimerRuntime", "episodic/generation/launcher_runtime_views.py::_ClaimerHost"]
@@ -1463,6 +1487,12 @@ reason = "Registration, measurement and exposition each traverse the bounded met
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/source_intake_support.py", "episodic/api/source_idempotency.py"]
 reason = "The shared span is a standard adapter import preamble (errors, canonicalization and observability) in two unrelated units; import lists cannot be factored into a helper."
+[[tool.duplication_gate.allow]]
+members = ["episodic/speech/contracts/results.py", "episodic/speech/contracts/__init__.py"]
+reason = "The facade re-exports the public speech values that the result module imports from the same contract modules; the overlapping block is the shared public import surface, not duplicated logic."
+[[tool.duplication_gate.allow]]
+members = ["episodic/canonical/domain_enums.py::EpisodeStatus", "episodic/speech/contracts/_conformance_enums.py::SpeechContractViolation"]
+reason = "Two independent closed StrEnum vocabularies with disjoint domains; the repeated shape is the StrEnum member layout required for every speech contract enum, and a shared base would couple unrelated bounded contexts."
 [tool.hecate]
 root_packages = ["episodic"]
 default_rule_id = "ARCH001"
@@ -1590,6 +1620,7 @@ prefixes = [
     "episodic.orchestration._types",
     "episodic.qa.pedante.types",
     "episodic.worker.workloads",
+    "episodic.speech.contracts",
 ]
 allowed = ["domain_ports", "logging_port"]
 

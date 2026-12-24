@@ -1641,6 +1641,141 @@ at least 1024 bytes and only when compression reduces size. Repository read
 paths always return plain `str` values to domain callers by decoding compressed
 payloads automatically.
 
+## Speech synthesis contracts
+
+`episodic/speech/contracts/` owns the provider-neutral speech request and
+result values recorded in
+[ADR-035](adrs/adr-0035-tts-port-request-and-result-contracts.md). The facade
+`episodic.speech.contracts` re-exports every public symbol; import only from
+the facade. `requests.py` holds the request and policy enums, `submission.py`
+the text-free `SpeechSubmission`, `digests.py` the digests and artefact key,
+`results.py` the result and pending values, `failures.py` the failure values
+and exceptions, `ports.py` `TTSPort`, `conformance.py` the caller-side policy,
+`provider_text.py` the repair helpers, and the underscore-prefixed modules
+their shared helpers and rule tables. The package is in the Hecate
+`domain_ports` group and may import only the standard library, other
+`domain_ports` modules, and the logging port.
+
+### Building a request and the keyword-only convention
+
+All speech contract dataclasses are frozen, slots, and `kw_only=True` so an
+eleven-field request stays readable at the call site (D12). Build a request with
+`SpeechRequest(...)` using a validated `TeiTurnSource`, voice reference,
+`OutputPreferences`, execution mode, normalization policy, verbatim
+requirement, idempotency key, and attempt. `tei_revision` and
+`profile_revision` are bounded to 1 to 2,147,483,647, matching the database
+integer column and staying well below Python's JSON conversion limit, so every
+constructed value hashes successfully. Script text goes in `text` and is
+excluded from `repr`. Derive `SpeechSubmission` with
+`speech_submission(request)`; it replaces text with its SHA-256 hash and
+code-point count. Never put script or transcript text in a warning, exception
+message, log record, or the submission.
+
+### Digests, versions, and artefact ownership
+
+`speech_request_fingerprint(submission)` is `sha256:` plus the SHA-256 of
+canonical JSON over the full submission payload, including the whole-document
+TEI hash. `speech_render_key(submission)` covers only the fields that determine
+the sound: text, voice, language, output, normalization, and verbatim. Neither
+covers the idempotency key or attempt. `SPEECH_CONTRACT_VERSION` changes only
+when the meaning of an existing field changes; optional `None` fields are
+omitted from the payload, so later roadmap items can add fields without
+changing existing digests. `speech_artefact_object_key(submission)` returns
+`speech/renders/<owner>/<fingerprint>/attempt-<n>` from the idempotency key,
+fingerprint, and attempt. Store audio under exactly that key, let the object
+store compute the hash (do not pass `precomputed_sha256`), and never delete or
+overwrite stored audio.
+
+An idempotency key names one logical call of one audio run or voice preview and
+must embed that owner identifier so two runs never share a key. An
+`(idempotency key, attempt)` pair names at most one provider call. A retry that
+cannot know whether attempt `n` reached the provider uses `n + 1`; a retried
+attempt writes beside the earlier attempt rather than over it.
+
+### Adapter and caller obligations
+
+An adapter implements `TTSPort.synthesize(request)` and
+`TTSPort.resume(pending)` and returns outcomes unchecked. `SpeechFulfilment`
+must truthfully attest the execution mode, normalization applied, whether the
+language hint was applied, and whether the path is verbatim. Echo the
+idempotency key, fingerprint, and attempt, place `speech_submission(request)`
+in a pending handle unchanged, resolve a managed voice at its exact
+`profile_revision`, and report `model_revision` whenever the provider states
+one. On resumption, use the route in the handle; with no script text, attest
+transcript verification by hashing or `not_checked`.
+
+The caller persists the submission and any pending handle, and applies
+`require_conformant_outcome(submission, outcome, resumed_from=...)` to every
+outcome. At resumption pass `pending.submission` and the handle as
+`resumed_from`; the policy compares the outcome with the submission alone, so a
+script edit or discarded request cannot weaken the check. A violation raises
+`SpeechContractViolationError` carrying the rejected outcome for cost
+recording. Inspect `speech_result_deviations` for reuse: a stored render stands
+in only when render keys match, the route's provider and model (and reported
+model revision) match the selector's choice, and a `render_not_pinned` result
+is within the run policy's freshness bound measured from
+`provenance.completed_at`.
+
+### Evidence order, failures, and billing
+
+After a provider accepts a call, capture the provider request identifier and
+usage first, building each evidence item independently and dropping one that
+cannot be built; store bytes second; build contract values last. Every exit
+other than a returned outcome or task cancellation is a `SpeechSynthesisError`
+raised with `raise ... from` and carrying a `SpeechFailure` with the echoed
+key, fingerprint, attempt, route, and every evidence item captured so far.
+Never report `not_billed` after a provider success response; report `billed`
+when usage was reported or the success is documented as charged, otherwise
+`unknown`. A `post_render` failure is never `not_billed`, and a `not_billed`
+failure carries no usage, stored audio, or handle.
+
+Branch on the exception type: `SpeechTransientError` means a later attempt may
+succeed, `SpeechPermanentError` means it is not expected to. Whether retrying
+is safe is separate and comes from `billing_state`: retrying after `unknown`
+risks a second charge and needs a deliberate policy choice; adapters never
+retry internally after a billing state other than `not_billed`. Record cost
+from a result, from a rejected outcome, and from any failure whose billing
+state is not `not_billed`, estimating usage from `submission.text_characters`
+with `UsageSource.ESTIMATED` when the failure carries none.
+
+### String rules and provider text
+
+Every string must encode as UTF-8, so no lone surrogate reaches canonical JSON,
+pickling, or persistence; strings are compared and hashed exactly as supplied,
+without Unicode normalization. Labels and tokens reject control,
+line-separator, and paragraph-separator categories; script text permits tab,
+line feed, and carriage return. Lengths are Unicode code points. Repair
+provider-supplied strings with `repair_provider_text` before building a value,
+and validate provider identifiers with `usable_provider_token`; when a repair
+changes a transcript or word, add the `provider_text_repaired` warning. The
+speech object-key rule is narrower than `validate_object_key`.
+
+### Shared contract suite and the Vidai Mock fixture
+
+`tests/speech_port_contract_scenarios.py` holds the plain coroutine scenarios
+every adapter runs (blocking conformance, queued resumption from the handle,
+attempt separation, independent-call separation, and post-render evidence
+retention). A new adapter joins by exposing an `AdapterFactory` over
+`AdapterOptions` and running those scenarios in its own test module, which also
+checks the runtime-checkable `TTSPort` shape. The fake `TTSPort` in
+`tests/speech_in_memory_adapter.py` and its behaviour switches cover the policy
+refusals; the behavioural feature `tests/features/speech_port_contract.feature`
+runs those against the fake and the live wire slice against Vidai Mock.
+
+`tests/steps/speech_vidaimock.py` writes an isolated provider on
+`POST /v1/speech/render` whose JSON body returns base64 audio, a request
+identifier, a billed character count, and a duration echoed from the
+`X-Speech-Duration-Ms` header (zero asks for a zero-length render).
+`tests/steps/speech_probe_adapter.py` holds `ProbeSpeechAdapter` over
+`httpx.AsyncClient` and `FilesystemObjectStore`; its failure mapping turns HTTP
+429 into a transient `provider`/`rate_limited`/`not_billed` failure, an
+undecodable HTTP 200 into a permanent `provider`/`malformed_response`/
+`unknown` failure, and any fault after a decodable HTTP 200 into a
+`post_render` failure carrying the captured evidence. Provider-shaped wire
+names live only in `tests/steps/speech_probe_support.py`; the snapshot test
+`tests/test_speech_wire_snapshot.py` pins the provider payload beside the
+domain payload.
+
 ## Series profile and episode template APIs
 
 Series profile and episode template workflows are implemented as a driving

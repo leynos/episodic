@@ -534,7 +534,8 @@ Every speech request is derived from canonical TEI P5:
   available, cost metering identifiers, and warnings about unsupported
   requested capabilities.
 
-The provider-neutral `TTSPort` request model includes:
+The full target provider-neutral `TTSPort` request model includes (delivered in
+stages by its owning items, as recorded above):
 
 - voice reference, distinguishing provider voice IDs, managed voice profiles,
   and consented reference-audio clips;
@@ -569,6 +570,49 @@ per segment or speaker turn. Dialogue renderers may return a combined artefact
 plus turn-level timing or alignment metadata; if a provider cannot return
 turn-level alignment, the result is marked as less editable and cannot replace
 per-segment stems for workflows that require surgical partial regeneration.
+
+##### Delivered request and result contracts
+
+Roadmap item `3.1.1` delivers the concrete contracts in
+`episodic/speech/contracts/`, recorded by
+[ADR-035](adrs/adr-0035-tts-port-request-and-result-contracts.md). The facade
+exports `SpeechRequest`, `TeiTurnSource`, `OutputPreferences`, `VoiceReference`
+(as `ProviderVoiceRef`, `ManagedVoiceProfileRef`, and `ReferenceAudioVoiceRef`),
+`LanguageHint`, `SpeechSubmission`, `SpeechResult`, `SpeechPending`,
+`AudioArtefact`, `StoredAudio`, `SpeechFulfilment`, `Transcript`, `WordTimings`,
+`SpeechUsage`, `SpeechProvenance`, `SpeechRoute`, `SpeechFailure`, the failure
+exceptions, and the conformance policy. `TTSPort` has only two coroutine
+methods: `synthesize(request)` and `resume(pending)`, both returning
+`SpeechResult | SpeechPending`. The request model is delivered in stages: the
+pronunciation requirements, performance cues, capability descriptor version,
+speech variation controls, and immutable managed voice-profile revisions keep
+their owning items (`3.2.2`, `3.2.4`, `3.1.3`, and `3.1.4`), and the
+fingerprint payload omits `None` fields so those additions are non-breaking.
+TEI and managed-profile revisions are bounded to 1 to 2,147,483,647 so every
+constructed value has a canonical JSON representation.
+
+The adapter returns outcomes unchecked and must attest in `SpeechFulfilment`
+what it did. The caller applies `require_conformant_outcome` to every outcome
+against the text-free `SpeechSubmission`, both at submission and when resuming
+from `SpeechPending`, and inspects `speech_result_deviations` for the reuse and
+cost policy. `speech_request_fingerprint` is the SHA-256 digest of the full
+canonical submission payload; `speech_render_key` covers only the fields that
+determine the sound (text, voice, language, output, normalization, and
+verbatim). Neither digest covers the idempotency key or attempt, and script
+text enters only as its hash and code-point count.
+
+Stored audio has one owner, the logical call: `speech_artefact_object_key`
+returns `speech/renders/<owner>/<fingerprint>/attempt-<n>`, derived from the
+idempotency key, request fingerprint, and attempt. Adapters never delete or
+overwrite stored audio. Reuse of a stored render requires equal render keys,
+matching route provider and model (and model revision where reported), and a
+fresh `provenance.completed_at` whenever the result deviates as
+`render_not_pinned`, since a provider voice or a missing model revision is not
+pinned. After a provider accepts a call, every failure keeps the evidence
+captured so far, raises a `SpeechSynthesisError` carrying `SpeechFailure`, and
+uses the transient and permanent exception types with billing state rather than
+a retry flag. Roadmap item `3.5.1` will add a create-only object write before
+relying on the artefact-key rule at scale.
 
 #### Speech synthesis observability
 

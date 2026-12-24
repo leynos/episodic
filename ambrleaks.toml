@@ -16,4 +16,19 @@ values = [
   '^c357cca0909f1a2aaf833a0d7f277925abb283937c2210525c374af9d61b9c0c$',
   '^912f19b822917adbaa268a6b08384fe8a101528a86733eb6ec39f43039c1e0d7$',
   '^31f5ede6303e271994e141b54203e510d97aa6b65ff3dc2179a6f3aa6f9d85c6$',
+  # The speech digest-vector snapshot pins deterministic SHA-256 digests of
+  # public test values and the example episode identifier from the ExecPlan.
+  '^018f3a1c-7b2e-7c4d-9a51-3f2b6c1d0e9a$',
+  '^05a3db480679ebccbec755a272029a457c343bb80133ddd0b07497f819ad556b$',
+  '^0e641aff94addaa9757c70bfc9c1f94c9d26b1a97134a5c064c1af963cd93311$',
+  '^39e0c12a96aa08b5b9e6d26f3a79409b66a8b93155709d4df0c37b934054b7cb$',
+  '^4cb145a06058da79162ab65b52923ce07cbaa40cd6f3c7b6ffac54fa49d23b03$',
+  '^5a72a4ad8a7c5b0cf9f0723874c0e047360d8936c25d0009e13cf32e23183cc2$',
+  '^7c75801a7be49e9707094d08f61b2487380969fa27e312ffc95bd2b1cfec6131$',
+  '^81763b132cc752cc82e6cb5cef8eb8a5a8a5528f91e84ae2cb85e8be232ce4ff$',
+  '^a33ae0d53eb4896aec2e66b296e080cc98571eb288618068846698c32e08efa0$',
+  '^abababababababababababababababababababababababababababababababab$',
+  '^b8a0e5eb526edd5344135df2c9c28867b12bad37a81b34e002a948a56ecf9a77$',
+  '^c6103cbb686b06a9b3b2b9f637ce180bf812c437481930f02f21d3c5affec971$',
+  '^deb0647bb4700327e08fda22b06cc7f69c52f2dfd6fc76b515a7b96c3aebd634$',
 ]

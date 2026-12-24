@@ -4,6 +4,9 @@
 
 Accepted
 
+> **Amended by ADR-0035 (2026-12-19):** staged delivery of the request and
+> result field lists, recorded under [Amendments](#amendments).
+
 ## Context
 
 Episodic needs to synthesize natural podcast speech without binding its domain
@@ -104,6 +107,18 @@ regeneration semantics.
 - Provider-specific escape hatches may exist inside adapter-owned metadata,
   but they are not canonical episode data and must not be required by ordinary
   orchestration code.
+
+## Amendments
+
+### Staged request and result contracts (2026-12-19)
+
+Amended by [ADR-0035](adr-0035-tts-port-request-and-result-contracts.md). The
+request and result field lists in this decision are delivered in stages:
+roadmap item `3.1.1` delivers the `TTSPort` request and result values for the
+fields that item owns, and the remaining design-listed fields keep their named
+owning items (`3.2.2` pronunciation requirements, `3.2.4` performance cues,
+`3.1.3` capability descriptor version, and `3.1.4` speech variation controls
+and immutable voice-profile revisions). The original decision is not rewritten.
 
 ## References
 
