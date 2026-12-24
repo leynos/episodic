@@ -2064,12 +2064,11 @@ completion or failure transaction. SQLAlchemy nests
 `source_intake.upload.commit_ready` around the three persistence phases. These
 spans carry fixed `operation` and `outcome` attributes.
 
-The API runtime adapts the shared `TracerPort` to the process OpenTelemetry
-tracer provider while retaining structured span logs. The adapter forwards
-allow-listed attributes and disables automatic exception events and status
-descriptions because exception text can expose request or SQL parameters. A
-deployment supplies the tracer provider and exporters. Tests can instead inject
-the shared `RecordingTracer` through API and unit-of-work dependencies.
+These spans go through the shared `TracerPort` that the composition root
+supplies, so they reach the structured span logs. Collector export and
+cross-service trace propagation belong to the observability roadmap, not to
+source intake. Tests inject the shared `RecordingTracer` through the API and
+unit-of-work dependencies.
 
 Use log levels consistently:
 

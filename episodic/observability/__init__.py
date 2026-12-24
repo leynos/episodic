@@ -16,11 +16,9 @@ services across the codebase wire against:
   allow-list of ``operation``, ``outcome``, ``failure_category``,
   ``representation``, and ``pagination``; it drops all other attributes
   because callers may attach sensitive operation metadata.
-  :class:`OpenTelemetryTracer` sends the same allow-listed attributes to the
-  process tracer provider.
 
 The definitions live in cohesive submodules — ports with their inert
-defaults, the backend adapters, and the recording test doubles — while
+defaults, the structured-log adapters, and the recording test doubles — while
 this barrel is the single import surface, so callers keep importing from
 :mod:`episodic.observability`.
 
@@ -30,7 +28,6 @@ subtype with ``dict[str, str]`` labels for feature ports such as
 :class:`MetricsPort` also satisfy it.
 """
 
-from episodic.observability._opentelemetry import OpenTelemetryTracer
 from episodic.observability._ports import (
     MetricsPort,
     MonotonicClockPort,
@@ -60,7 +57,6 @@ __all__ = [
     "NoopMetrics",
     "NoopTracer",
     "NoopValueMetrics",
-    "OpenTelemetryTracer",
     "PerfCounterClock",
     "RecordedSpan",
     "RecordingTracer",

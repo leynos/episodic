@@ -37,7 +37,7 @@ class _RecordingSpan:
         exc_type: type[BaseException] | None,
         exc_value: BaseException | None,
         traceback: object,
-    ) -> typ.Literal[False]:
+    ) -> bool:
         """Record completion without suppressing an operation exception."""
         del exc_type, exc_value, traceback
         self.record.is_completed = True
