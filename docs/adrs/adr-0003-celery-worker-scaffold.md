@@ -55,9 +55,6 @@ The worker scaffold now follows these rules:
      interpreter-pool seam by enabling `EPISODIC_USE_INTERPRETER_POOL=1`,
      tuning dispatch with `EPISODIC_INTERPRETER_POOL_MIN_ITEMS`, and capping
      workers with `EPISODIC_INTERPRETER_POOL_MAX_WORKERS`.
-   - Pool overrides accept `gevent` and `prefork`. Issue #400 retired the
-     deprecated `eventlet` opt-in. The existing `gevent` pool continues to
-     provide cooperative I/O concurrency.
 6. Behavioural coverage for this roadmap slice remains contract-level rather
    than broker-backed. Tests create the Celery app from environment
    configuration, inspect queue, exchange, exchange type, and routing-key
@@ -112,6 +109,17 @@ story across developer machines and CI runners.
 - The default I/O worker profile assumes `gevent` semantics from the design
   document, but the repository does not yet ship a broker-backed operational
   harness for that pool.
+
+## Amendments
+
+### Eventlet pool removed (2026-12-24)
+
+The scaffold also accepted `eventlet` as an opt-in pool override. Eventlet is
+deprecated and in bug-fix mode, so
+[issue #400](https://github.com/leynos/episodic/issues/400) removed the option
+and the dependency. Pool overrides now accept only `gevent` and `prefork`, and
+any other value stops the worker at start-up. The default worker-profile split
+does not change.
 
 ## References
 
