@@ -1,4 +1,14 @@
-"""Shared SQLAlchemy repository primitives for canonical persistence."""
+"""Shared SQLAlchemy repository primitives for canonical persistence.
+
+The repositories in this package inherit ``_RepositoryBase`` to run reads, page
+through rows, and apply updates in one consistent way. They keep only the
+statements and mappers that belong to their own entities, and pass storage page
+limits as ``_PageBounds``.
+
+Reads never flush the caller's staged work, so a constraint failure is always
+reported by the statement that wrote the row. The caller's unit of work owns the
+session and its transaction.
+"""
 
 import dataclasses as dc
 import typing as typ
