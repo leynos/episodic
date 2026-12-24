@@ -270,6 +270,20 @@ def test_llm_response_accepts_optional_provider_call_usage() -> None:
     assert legacy_response.provider_call_usage is None, "Expected value to be absent"
 
 
+def test_provider_call_usage_rejects_naive_started_at() -> None:
+    """A captured call start must identify an instant."""
+    with pytest.raises(ValueError, match="started_at must be timezone-aware"):
+        ProviderCallUsage(
+            usage_metrics={"input_tokens": 1},
+            usage_source=UsageSource.PROVIDER,
+            usage_complete=True,
+            provider_response_id="resp-naive",
+            finish_reason="stop",
+            started_at=dt.datetime(2026, 6, 4),  # ruff: ignore[call-datetime-without-tzinfo] - naive on purpose.
+            latency_ms=1,
+        )
+
+
 def test_pricing_snapshot_rejects_naive_effective_from() -> None:
     """A naive effective date must fail value-object validation."""
     aware = _make_snapshot()

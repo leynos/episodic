@@ -237,6 +237,34 @@ async def test_run_pricing_pins_distinguish_models(
     assert row_count == 2, "expected separate pricing pins for each model"
 
 
+@pytest.mark.asyncio
+async def test_run_pricing_pin_rejects_naive_timestamp(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A naive pin instant fails before any row is written."""
+    async with session_factory() as session:
+        store = SqlAlchemyCostLedgerStore(session)
+        with pytest.raises(ValueError, match="must include timezone information"):
+            await store.pin_run_pricing(
+                RunPricingKey(
+                    workflow_run_id="workflow-run-1",
+                    provider_name="openai",
+                    model="gpt-4o-mini",
+                    operation="chat_completions",
+                    billing_period_key=BillingPeriodKey("2026-06"),
+                ),
+                PricingSnapshotId("018f15f8-8c12-7c3a-9e9f-9f8f8f8f8f8f"),
+                dt.datetime(2026, 6, 4, 10),  # ruff: ignore[call-datetime-without-tzinfo] - naive on purpose.
+            )
+        row_count = (
+            await session.execute(
+                sa.select(sa.func.count(RunPricingPinRecord.pinned_at))
+            )
+        ).scalar_one()
+
+    assert row_count == 0, "a rejected pin must not be stored"
+
+
 def test_ledger_entries_reject_naive_timestamps(rollup: TaskRollupLedgerEntry) -> None:
     """A ledger event must identify an instant before it reaches storage."""
     for entry in (_provider_call_entry(), rollup):

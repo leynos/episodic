@@ -8,6 +8,7 @@ tool adapter, show-notes tool output is preserved, and planner/action usage is
 rolled up into the final `GenerationOrchestrationResult`.
 """
 
+import dataclasses as dc
 import datetime as dt
 import json
 import typing as typ
@@ -225,6 +226,47 @@ async def test_orchestrator_records_cost_entries_when_recorder_is_present() -> N
     )
     assert cost_recorder.provider_calls[1].model == "gpt-4o-mini", _MATCH
     assert cost_recorder.provider_calls[1].usage == tool_usage.usage_metrics, _MATCH
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_stamps_calls_without_a_start_with_utc_now() -> None:
+    """A provider call with no captured start is recorded at the current instant."""
+    planner = StructuredGenerationPlanner(
+        llm=_FakeLLMPort([
+            _response(
+                _plan_payload(),
+                model="gpt-4.1",
+                usage=_usage(input_tokens=20, output_tokens=10),
+            )
+        ]),
+        config=_config(),
+    )
+    usage = _provider_call_usage(
+        input_tokens=12, output_tokens=8, provider_response_id="tool-response"
+    )
+    tool_result = ActionExecutionResult(
+        action_id="action-1",
+        action_kind=ActionKind.GENERATE_SHOW_NOTES,
+        model_tier=ModelTier.EXECUTION,
+        model="gpt-4o-mini",
+        summary="Generated one show-notes payload.",
+        usage=_usage(input_tokens=12, output_tokens=8),
+        provider_call_usage=dc.replace(usage, started_at=None),
+    )
+    cost_recorder = _RecordingCostRecorder()
+    orchestrator = StructuredPlanningOrchestrator(
+        planner=planner,
+        tool_executor=_FakeToolExecutor(result=tool_result),
+        cost_recorder=cost_recorder,
+    )
+
+    before = dt.datetime.now(dt.UTC)
+    await orchestrator.orchestrate(_request())
+    after = dt.datetime.now(dt.UTC)
+
+    (record,) = cost_recorder.provider_calls
+    assert record.recorded_at.utcoffset() == dt.timedelta(0), record.recorded_at
+    assert before <= record.recorded_at <= after, record.recorded_at
 
 
 @pytest.mark.asyncio
