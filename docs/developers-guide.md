@@ -1097,7 +1097,9 @@ The serial coverage workflow starts Slipcover before pytest. The coverage steps
 disable pytest plug-in discovery and explicitly load the test plug-ins from the
 development environment. This avoids rewriting the already imported Slipcover
 package, which instruments the run and writes the Cobertura report. Update the
-plug-in list in both coverage steps when adding or removing a pytest plug-in.
+plug-in list in both coverage steps when adding or removing a pytest plug-in;
+`tests/test_ci_coverage_plugins_contract.py` fails when either list drifts from
+the installed plug-ins.
 
 ### Python dependencies
 
