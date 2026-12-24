@@ -30,14 +30,14 @@ from episodic.canonical.idempotency import (
     Replay,
 )
 from episodic.json_canonicalization import canonical_json_bytes
-from episodic.observability import NoopMetrics, NoopTracer
+from episodic.observability import NoopMetrics, NoopTracer, operation_span
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
     from episodic.api.types import JsonPayload, UowFactory
-    from episodic.observability import TracerPort
+    from episodic.observability import MetricsPort, TracerPort
 
 _IDEMPOTENCY_TTL = dt.timedelta(hours=24)
 _IDEMPOTENCY_KEY_REQUIRED = "Idempotency-Key header is required."
@@ -129,6 +129,27 @@ def attach_source_body_hash(job_id: uuid.UUID, payload: JsonPayload) -> str:
     return json_body_hash({"ingestion_job_id": str(job_id), "request": payload})
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class IntakeRouteTelemetry:
+    """Observability sinks shared by the source-intake ``POST`` routes."""
+
+    metrics: MetricsPort = dataclasses.field(default_factory=NoopMetrics)
+    tracer: TracerPort = dataclasses.field(default_factory=NoopTracer)
+
+    def idempotency_context(
+        self, req: falcon.Request, operation: str, body_hash: str
+    ) -> IdempotencyContext:
+        """Build a route's context, releasing its claim on cancellation."""
+        return IdempotencyContext(
+            req=req,
+            operation=operation,
+            body_hash=body_hash,
+            fail_on_cancellation=True,
+            recorder=ClaimReleaseObserver(self.metrics, operation),
+            tracer=self.tracer,
+        )
+
+
 async def run_idempotent(
     uow_factory: UowFactory,
     *,
@@ -160,36 +181,16 @@ async def run_idempotent(
         If the idempotency key is missing, or ``precondition`` rejects the
         request.
     """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # validation_error builds the Falcon error.
-    operation = "source_intake.idempotency.request"
-    with context.tracer.start_span(
-        operation, attributes={"operation": operation}
-    ) as span:
-        span.set_attribute("outcome", "failed")
-        key = context.req.get_header("Idempotency-Key")
-        if key is None or not key.strip():
-            raise validation_error(
-                _IDEMPOTENCY_KEY_REQUIRED,
-                field="Idempotency-Key",
-                constraint="required",
-            )
-        async with uow_factory() as uow:
-            outcome = await uow.idempotency.acquire(
-                request=IdempotencyAcquireRequest(
-                    principal_id=principal_id(context.req),
-                    operation=context.operation,
-                    idempotency_key=key,
-                    body_hash=context.body_hash,
-                    expires_at=dt.datetime.now(dt.UTC) + _IDEMPOTENCY_TTL,
-                )
-            )
-            await uow.commit()
+    with operation_span(context.tracer, "source_intake.idempotency.request") as span:
+        outcome = await _acquire_claim(uow_factory, context)
         if context.recorder is not None:
             context.recorder.observe_outcome(outcome)
-        if precondition is not None and isinstance(outcome, Conflict | InFlight):
-            precondition()
         if isinstance(outcome, Conflict | InFlight):
-            label = "conflict" if isinstance(outcome, Conflict) else "in_flight"
-            span.set_attribute("outcome", label)
+            if precondition is not None:
+                precondition()
+            span.set_attribute(
+                "outcome", "conflict" if isinstance(outcome, Conflict) else "in_flight"
+            )
         response = await _idempotent_response(
             uow_factory,
             outcome,
@@ -203,6 +204,32 @@ async def run_idempotent(
             "outcome", "replay" if isinstance(outcome, Replay) else "acquired"
         )
         return response
+
+
+async def _acquire_claim(
+    uow_factory: UowFactory,
+    context: IdempotencyContext,
+) -> Acquired | Replay | Conflict | InFlight:
+    """Require the request's key and commit the outcome of claiming it."""
+    key = context.req.get_header("Idempotency-Key")
+    if key is None or not key.strip():
+        raise validation_error(
+            _IDEMPOTENCY_KEY_REQUIRED,
+            field="Idempotency-Key",
+            constraint="required",
+        )
+    async with uow_factory() as uow:
+        outcome = await uow.idempotency.acquire(
+            request=IdempotencyAcquireRequest(
+                principal_id=principal_id(context.req),
+                operation=context.operation,
+                idempotency_key=key,
+                body_hash=context.body_hash,
+                expires_at=dt.datetime.now(dt.UTC) + _IDEMPOTENCY_TTL,
+            )
+        )
+        await uow.commit()
+    return outcome
 
 
 def apply_response(resp: falcon.Response, response: IdempotentResponse) -> None:

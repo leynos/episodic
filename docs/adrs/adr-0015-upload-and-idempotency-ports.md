@@ -174,6 +174,11 @@ Required trace spans:
   `source_intake.ingestion_job.attach_source` wrap job and source-attachment
   service operations.
 
+A span that ends in cancellation records the `cancelled` outcome. The
+object-store `open` and `delete`, idempotency `complete`, and ingestion-job
+spans are not yet implemented. Spans go through `TracerPort`; collector export
+and cross-service propagation are roadmap item 6.3.3.
+
 Span attributes are limited to `operation`, `outcome`, `error_code`,
 `content_type_family`, `upload_state`, `intake_state`, and `target_kind`.
 Correlation to a specific request belongs in logs and trace context, not in

@@ -6,6 +6,7 @@ import hashlib
 import typing as typ
 
 from episodic.logging import get_logger, log_info, log_warning
+from episodic.observability import operation_span
 
 from .source_intake_errors import UploadHashMismatchError, UploadSizeMismatchError
 from .source_intake_runtime import SourceIntakeRuntime, source_intake_runtime
@@ -51,36 +52,16 @@ async def register_upload(
         The committed upload in the ready state.
     """
     providers = source_intake_runtime(runtime)
-    operation = "source_intake.upload.register"
-    with providers.tracer.start_span(
-        operation, attributes={"operation": operation}
-    ) as span:
-        span.set_attribute("outcome", "failed")
+    with operation_span(providers.tracer, "source_intake.upload.register") as span:
         payload_sha256 = hashlib.sha256(request.payload).hexdigest()
         _validate_declared_upload(request, payload_sha256)
         started_at = providers.monotonic_clock.monotonic_seconds()
-        upload_id = providers.uuid_factory()
-        storage_key = f"{_UPLOAD_STORAGE_PREFIX}/{upload_id}"
-        now = providers.clock()
-        upload = Upload(
-            id=upload_id,
-            owner_principal_id=request.owner_principal_id,
-            content_type=request.content_type,
-            declared_size=request.declared_size,
-            actual_size=None,
-            declared_sha256=request.declared_sha256,
-            content_hash=None,
-            storage_key=storage_key,
-            state=UploadState.PENDING,
-            metadata=request.metadata,
-            created_at=now,
-            updated_at=now,
-        )
+        upload = _new_pending_upload(request, providers)
         await _commit_pending_upload(uow_factory, upload, providers)
         stored_upload = await _store_upload_bytes(
             object_store,
             _UploadStorageInput(
-                ref=_UploadRef(id=upload_id, storage_key=storage_key),
+                ref=_UploadRef(id=upload.id, storage_key=upload.storage_key),
                 request=request,
                 precomputed_sha256=payload_sha256,
             ),
@@ -89,24 +70,56 @@ async def register_upload(
         ready_upload = await _commit_ready_upload(
             uow_factory, stored_upload, started_at, providers
         )
-        log_info(
-            logger,
-            "source_intake_upload_ready upload_id=%s storage_key=%s actual_size=%s",
-            stored_upload.ref.id,
-            stored_upload.ref.storage_key,
-            stored_upload.stored.size,
-        )
-        providers.metrics.increment_counter(
-            "source_intake_upload_events_total",
-            labels={"event": "ready"},
-        )
-        providers.metrics.observe_latency_ms(
-            "source_intake_upload_register_latency_ms",
-            (providers.monotonic_clock.monotonic_seconds() - started_at) * 1000,
-            labels={"outcome": "ready"},
-        )
+        _report_upload_ready(stored_upload, started_at, providers)
         span.set_attribute("outcome", "ready")
         return ready_upload
+
+
+def _new_pending_upload(
+    request: UploadBytesRequest,
+    providers: SourceIntakeRuntime,
+) -> Upload:
+    """Build the pending row for a validated upload request."""
+    upload_id = providers.uuid_factory()
+    now = providers.clock()
+    return Upload(
+        id=upload_id,
+        owner_principal_id=request.owner_principal_id,
+        content_type=request.content_type,
+        declared_size=request.declared_size,
+        actual_size=None,
+        declared_sha256=request.declared_sha256,
+        content_hash=None,
+        storage_key=f"{_UPLOAD_STORAGE_PREFIX}/{upload_id}",
+        state=UploadState.PENDING,
+        metadata=request.metadata,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _report_upload_ready(
+    stored_upload: _StoredUpload,
+    started_at: float,
+    providers: SourceIntakeRuntime,
+) -> None:
+    """Log and measure a committed ready upload."""
+    log_info(
+        logger,
+        "source_intake_upload_ready upload_id=%s storage_key=%s actual_size=%s",
+        stored_upload.ref.id,
+        stored_upload.ref.storage_key,
+        stored_upload.stored.size,
+    )
+    providers.metrics.increment_counter(
+        "source_intake_upload_events_total",
+        labels={"event": "ready"},
+    )
+    providers.metrics.observe_latency_ms(
+        "source_intake_upload_register_latency_ms",
+        (providers.monotonic_clock.monotonic_seconds() - started_at) * 1000,
+        labels={"outcome": "ready"},
+    )
 
 
 async def _commit_pending_upload(
@@ -115,11 +128,9 @@ async def _commit_pending_upload(
     providers: SourceIntakeRuntime,
 ) -> None:
     """Commit a recoverable pending upload row."""
-    operation = "source_intake.upload.commit_pending"
-    with providers.tracer.start_span(
-        operation, attributes={"operation": operation}
+    with operation_span(
+        providers.tracer, "source_intake.upload.commit_pending"
     ) as span:
-        span.set_attribute("outcome", "failed")
         async with uow_factory() as uow:
             await uow.uploads.add(upload)
             await uow.commit()
@@ -171,11 +182,7 @@ async def _store_upload_bytes(
     providers: SourceIntakeRuntime,
 ) -> _StoredUpload:
     """Store upload bytes through the object-store port."""
-    operation = "source_intake.object_store.put"
-    with providers.tracer.start_span(
-        operation, attributes={"operation": operation}
-    ) as span:
-        span.set_attribute("outcome", "failed")
+    with operation_span(providers.tracer, "source_intake.object_store.put") as span:
         stored = await object_store.put(
             storage_input.ref.storage_key,
             _single_chunk_stream(storage_input.request.payload),
@@ -208,11 +215,7 @@ async def _commit_ready_upload(
     providers: SourceIntakeRuntime,
 ) -> Upload:
     """Mark a stored upload ready or preserve recovery signals on failure."""
-    operation = "source_intake.upload.commit_ready"
-    with providers.tracer.start_span(
-        operation, attributes={"operation": operation}
-    ) as span:
-        span.set_attribute("outcome", "failed")
+    with operation_span(providers.tracer, "source_intake.upload.commit_ready") as span:
         upload_id = stored_upload.ref.id
         storage_key = stored_upload.ref.storage_key
         stored = stored_upload.stored

@@ -41,6 +41,7 @@ from .resources import (
     UploadsResource,
 )
 from .resources.generation_runs import GenerationRunsResourceConfig
+from .source_idempotency import IntakeRouteTelemetry
 from .source_intake_support import UploadResourceConfig
 
 if typ.TYPE_CHECKING:
@@ -162,12 +163,11 @@ def _register_intake_routes(
             ),
         ),
     )
+    telemetry = IntakeRouteTelemetry(dependencies.metrics, dependencies.tracer)
     app.add_route("/v1/uploads/{upload_id}", UploadResource(uow_factory))
     app.add_route(
         "/v1/ingestion-jobs",
-        IngestionJobsResource(
-            uow_factory, metrics=dependencies.metrics, tracer=dependencies.tracer
-        ),
+        IngestionJobsResource(uow_factory, telemetry=telemetry),
     )
     app.add_route(
         "/v1/ingestion-jobs/{ingestion_job_id}",
@@ -175,9 +175,7 @@ def _register_intake_routes(
     )
     app.add_route(
         "/v1/ingestion-jobs/{ingestion_job_id}/sources",
-        IngestionJobSourcesResource(
-            uow_factory, metrics=dependencies.metrics, tracer=dependencies.tracer
-        ),
+        IngestionJobSourcesResource(uow_factory, telemetry=telemetry),
     )
 
 

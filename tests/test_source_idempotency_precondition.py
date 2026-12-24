@@ -217,3 +217,28 @@ async def test_idempotency_span_covers_failed_work() -> None:
         "operation": "source_intake.idempotency.request",
         "outcome": "failed",
     }, "expected bounded attributes without work or request details"
+
+
+@pytest.mark.asyncio
+async def test_idempotency_span_reports_cancelled_work() -> None:
+    """A cancelled request closes its span with a bounded outcome."""
+    tracer = RecordingTracer()
+
+    async def cancelled_work() -> IdempotentResponse:
+        """Yield once, then cancel as a disconnected client would."""
+        await asyncio.sleep(0)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_idempotent(
+            typ.cast("typ.Any", _factory(_IdempotencyStore(Acquired(uuid.uuid4())))),
+            context=dc.replace(_context(), tracer=tracer),
+            work=cancelled_work,
+        )
+
+    span = tracer.spans[0]
+    assert span.is_completed, "expected a closed request span"
+    assert span.attributes == {
+        "operation": "source_intake.idempotency.request",
+        "outcome": "cancelled",
+    }, "expected the cancelled outcome"

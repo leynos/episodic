@@ -1368,6 +1368,13 @@ default test doubles for the boundary. For tracing, tests should reuse
 `RecordedSpan` (with its attributes and completion state) for deterministic
 assertions.
 
+Use `episodic.observability.operation_span(tracer, operation)` when a span only
+needs an operation name and a bounded outcome. It starts the outcome as
+`failed`, records `cancelled` when `asyncio.CancelledError` escapes, and leaves
+the caller to record the outcome of a completed operation. Use
+`episodic.operation_observation.OperationObservation` instead when the operation
+also needs a latency metric.
+
 Composition roots should use the feature-specific runtime bundles at adapter
 boundaries: `OpenAICompatibleLLMRuntime` for the OpenAI-compatible LLM adapter
 and `UnitOfWorkRuntime` for canonical storage. These frozen values keep related
@@ -2062,7 +2069,9 @@ completion or failure transaction. SQLAlchemy nests
 `source_intake.upload.register` covers upload validation and nests
 `source_intake.upload.commit_pending`, `source_intake.object_store.put`, and
 `source_intake.upload.commit_ready` around the three persistence phases. These
-spans carry fixed `operation` and `outcome` attributes.
+spans carry fixed `operation` and `outcome` attributes. The object-store
+`open` and `delete`, idempotency `complete`, ingestion-job creation, and source
+attachment spans listed above are not yet implemented.
 
 These spans go through the shared `TracerPort` that the composition root
 supplies, so they reach the structured span logs. Collector export and
