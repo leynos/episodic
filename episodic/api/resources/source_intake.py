@@ -1,4 +1,9 @@
-"""Falcon resources for source-intake uploads and ingestion jobs."""
+"""Falcon resources for source-intake uploads and ingestion jobs.
+
+Handlers parse and authorize requests, call ``source_intake_service``, and map its
+errors and results through ``source_intake_support``. POST routes run inside
+``source_idempotency.run_idempotent``, so a repeated key replays its response.
+"""
 
 import typing as typ
 
@@ -124,9 +129,7 @@ class UploadsResource:
                     ),
                 )
             except SourceIntakeError as exc:
-                raise map_source_intake_error(
-                    exc,
-                ) from exc
+                raise map_source_intake_error(exc) from exc
             return IdempotentResponse(falcon.HTTP_201, serialize_upload(upload))
 
         result = await run_idempotent(

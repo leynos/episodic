@@ -1954,6 +1954,13 @@ hash. A repeated request with the same key and same canonical body replays the
 stored response. A repeated request with the same key and a different canonical
 body returns `409 Conflict`.
 
+The request hash for `POST /v1/ingestion-jobs/{job_id}/sources` covers the
+ingestion job that the URL names as well as the canonical body.
+`attach_source_body_hash` in `episodic/api/source_idempotency.py` builds it, so
+one key and body sent to two jobs conflicts instead of replaying the first
+job's response. When a new route names its target in the URL, include that
+target in its hash in the same way.
+
 When source-intake work is cancelled, the server attempts to mark its acquired
 record failed; when that release succeeds, the same key and body can acquire
 the claim again immediately. The route opts in with

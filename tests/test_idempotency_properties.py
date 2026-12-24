@@ -1,4 +1,10 @@
-"""Property tests for source-intake idempotency invariants."""
+"""Property tests for source-intake idempotency invariants.
+
+They run ``episodic.api.source_idempotency`` against the in-memory store from
+``tests.idempotency_test_support``, so no database is needed. The properties cover
+claim outcomes, claim release after cancellation or failure, and the rule that an
+attachment key replays only for its own ingestion job.
+"""
 
 import asyncio
 import typing as typ

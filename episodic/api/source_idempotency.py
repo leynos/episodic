@@ -1,4 +1,11 @@
-"""HTTP-adapter idempotency helpers for source-intake routes."""
+"""HTTP-adapter idempotency helpers for source-intake routes.
+
+``run_idempotent`` claims an ``Idempotency-Key`` through the unit of work's
+idempotency store, then runs the route's work, replays the stored response, or
+raises a 409 error. ``episodic.api.resources.source_intake`` calls it from each
+POST route, and ``episodic.api.idempotency_release`` releases a claim when the
+work fails. ``attach_source_body_hash`` binds an attachment key to its job.
+"""
 
 import asyncio
 import dataclasses
