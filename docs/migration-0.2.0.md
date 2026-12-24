@@ -3,14 +3,15 @@
 This guide describes what a deployment must change when it moves from Episodic
 0.1.0 to 0.2.0. It covers the renamed command-line entry point, the database
 migration that must run before the service starts, the pricing snapshot
-conversion, and the new quality assurance (QA) retrieval interfaces.
+conversion, the removed Eventlet worker pool, and the new quality assurance
+(QA) retrieval interfaces.
 
 ## Who should read this
 
 Existing `draft_without_qa` clients need no action: their request shape,
-events, metrics, and cancellation behaviour are unchanged. Read this guide if
-you operate the database, if you call the generation-run API, or if you consume
-episode TEI.
+events, metrics, and cancellation behaviour are unchanged. This guide is for
+operators of the database or the Celery workers, for clients of the
+generation-run API, and for consumers of episode TEI.
 
 ## Impact at a glance
 
@@ -18,6 +19,7 @@ episode TEI.
 | ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
 | Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                                                      |
 | Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                   |
+| Required if set    | Celery workers     | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.          |
 | Review if called   | Source-intake API  | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.               |
 | Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. |
 | Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                            |
@@ -39,6 +41,24 @@ with `episodic`.
 Any wrapper, container entry point, or local documentation that invokes
 `stilyagi` must invoke `episodic` instead. The distribution name and the
 `episodic` import path are unchanged.
+
+## Eventlet worker pool
+
+Version 0.2.0 removes the deprecated Eventlet worker pool and no longer
+installs the `eventlet` package. It affects a deployment that selects the pool
+in either of two places:
+
+- **Environment:** a worker whose `EPISODIC_CELERY_IO_POOL` or
+  `EPISODIC_CELERY_CPU_POOL` is `eventlet` stops at start-up with a
+  configuration error.
+- **Command line:** Celery reads `--pool eventlet` itself, so Episodic does not
+  reject it. The command fails when the package is absent, and runs an
+  unsupported pool when something else installed it.
+
+Before upgrading, change both places to `gevent` for I/O workers and `prefork`
+for CPU workers. Unset pool variables already use those defaults. A deployment
+that uses Eventlet in neither place needs no change. See
+[the users' guide](users-guide.md) for the worker commands.
 
 ## Source-intake cancellation and failure retries
 

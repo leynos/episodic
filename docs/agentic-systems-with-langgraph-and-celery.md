@@ -186,11 +186,10 @@ Designing the Celery worker fleet requires tuning based on the workload type.
 1. **I/O Bound Queues (The “Network” Workers):**
 
    - _Tasks:_ Web scraping, API calls (MCP tools), Database queries.
-   - _Configuration:_ Use the `gevent` or `eventlet` execution pools. These
-     allow
-     a single CPU core to handle hundreds of concurrent connections, maximizing
-     throughput for network-heavy agent tools.
-   - _Concurrency:_ High (e.g., 100–500 threads per worker).
+   - _Configuration:_ Use the `gevent` execution pool for cooperative I/O.
+     A single CPU core can handle hundreds of concurrent connections when
+     tasks use cooperative I/O libraries.
+   - _Concurrency:_ High (e.g., 100–500 greenlets per worker).
 
 2. **CPU Bound Queues (The “Compute” Workers):**
 

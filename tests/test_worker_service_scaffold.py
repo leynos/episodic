@@ -1,4 +1,9 @@
-"""Tests for the Celery worker scaffold."""
+"""Tests for the Celery worker scaffold.
+
+Covers the queue topology, launch profiles, and runtime configuration in
+``episodic.worker``, plus the Celery app. The retired ``eventlet`` pool must
+be rejected. Fakes come from ``tests.conftest``.
+"""
 
 import typing as typ
 
@@ -125,14 +130,20 @@ def test_worker_runtime_config_rejects_non_worker_pool_values(
         pytest.param(
             "EPISODIC_CELERY_IO_POOL",
             "threads",
-            "EPISODIC_CELERY_IO_POOL must be one of prefork, gevent, or eventlet.",
+            "EPISODIC_CELERY_IO_POOL must be prefork or gevent.",
             id="invalid_io_pool",
         ),
         pytest.param(
             "EPISODIC_CELERY_CPU_POOL",
-            "bogus",
-            "EPISODIC_CELERY_CPU_POOL must be one of prefork, gevent, or eventlet.",
-            id="invalid_cpu_pool",
+            "eventlet",
+            "EPISODIC_CELERY_CPU_POOL must be prefork or gevent.",
+            id="retired_cpu_pool",
+        ),
+        pytest.param(
+            "EPISODIC_CELERY_IO_POOL",
+            "eventlet",
+            "EPISODIC_CELERY_IO_POOL must be prefork or gevent.",
+            id="retired_io_pool",
         ),
         pytest.param(
             "EPISODIC_CELERY_IO_CONCURRENCY",
@@ -183,14 +194,14 @@ def test_build_worker_launch_profiles_maps_workloads_to_distinct_pools(
 
     config = load_runtime_config({
         **runtime_environ,
-        "EPISODIC_CELERY_IO_POOL": "eventlet",
+        "EPISODIC_CELERY_IO_POOL": "gevent",
         "EPISODIC_CELERY_IO_CONCURRENCY": "128",
         "EPISODIC_CELERY_CPU_CONCURRENCY": "6",
     })
 
     profiles = build_worker_launch_profiles(config)
 
-    assert profiles[WorkloadClass.IO_BOUND].pool is WorkerPool.EVENTLET, "must match"
+    assert profiles[WorkloadClass.IO_BOUND].pool is WorkerPool.GEVENT, "must match"
     assert profiles[WorkloadClass.IO_BOUND].concurrency == 128, "must match"
     assert profiles[WorkloadClass.IO_BOUND].queue_name == "episodic.io", "must match"
     assert profiles[WorkloadClass.CPU_BOUND].pool is WorkerPool.PREFORK, "must match"
