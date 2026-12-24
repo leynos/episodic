@@ -86,6 +86,17 @@ def _marker_strings(node: ast.AST, marker: str) -> cabc.Iterator[str]:
                     yield from str(constant.value).replace(",", " ").split()
 
 
+def _parameter_names(decorator: ast.expr) -> cabc.Iterator[str]:
+    """Yield the names to which ``parametrize`` gives plain values."""
+    # ``indirect`` turns names back into fixture requests. Exempt none of a call's
+    # names if it might use that option, so an unclear case fails the check.
+    match decorator:
+        case ast.Call(args=[_, _], keywords=keywords) if {
+            keyword.arg for keyword in keywords
+        } <= {"ids", "scope"}:
+            yield from _marker_strings(decorator, "parametrize")
+
+
 def _requested_fixtures(source: str) -> set[str]:
     """Return the fixtures that a module's tests and fixtures ask for by name."""
     requested: set[str] = set()
@@ -101,7 +112,7 @@ def _requested_fixtures(source: str) -> set[str]:
             parameters = {
                 name
                 for decorator in node.decorator_list
-                for name in _marker_strings(decorator, "parametrize")
+                for name in _parameter_names(decorator)
             }
             requested |= arguments - parameters - {"self"}
     return requested
@@ -142,6 +153,18 @@ def test_private_unit_tests_use_only_permitted_fixtures() -> None:
             {"snapshot"},
         ),
         ("@pytest.mark.parametrize('a, b', [])\ndef test_x(a, b): ...", set()),
+        (
+            "@pytest.mark.parametrize('uow', [1], indirect=True)\ndef test_x(uow): ...",
+            {"uow"},
+        ),
+        (
+            (
+                "@pytest.mark.parametrize('a, uow', [], indirect=['uow'])\n"
+                "def test_x(a, uow): ..."
+            ),
+            {"a", "uow"},
+        ),
+        ("@pytest.mark.parametrize('uow', [1], True)\ndef test_x(uow): ...", {"uow"}),
         ("def helper(session_factory): ...", set()),
     ],
 )
