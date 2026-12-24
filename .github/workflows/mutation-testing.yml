@@ -26,6 +26,10 @@ jobs:
       # The project declares requires-python >= 3.14; the shared workflow's
       # default (3.13) would fail `uv run` inside the project.
       python-version: "3.14"
+      # The shared default (3.6.0) reads a private pytest attribute that
+      # pytest 9.2 removed, so it fails while collecting baseline statistics.
+      # Drop this override once the shared default is 3.8.1 or later.
+      mutmut-version: "3.8.1"
 
   # Raise an issue when a scheduled run fails, and comment on that issue while
   # it stays open. Only failed runs join the concurrency group: GitHub cancels
