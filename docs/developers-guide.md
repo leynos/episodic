@@ -35,9 +35,11 @@ Accepted design decisions relevant to current implementation work:
 - Use the canonical content modules under `episodic/canonical` for schema and
   repository logic.
 - The pinned [`tei-rapporteur` revision][tei-rapporteur-pin] builds its
-  native extension on CPython 3.14 with PyO3 0.28.3 and maturin 1.13.3. Verify
-  a pin change with an isolated build and native parse and emit tests, with
-  `PYO3_USE_ABI3_FORWARD_COMPATIBILITY` unset.
+  native extension on CPython 3.14 with PyO3 0.28.3 and maturin 1.13.3. The
+  Makefile, CI workflows and Dockerfile leave
+  `PYO3_USE_ABI3_FORWARD_COMPATIBILITY` unset, so an unsupported interpreter
+  fails the build instead of being masked. Verify a pin change with an isolated
+  build and native parse and emit tests.
 - The build backend is `uv_build` (`>=0.11.32,<0.12.0`), declared in the
   `[build-system]` table of `pyproject.toml`.
 
