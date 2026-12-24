@@ -242,9 +242,9 @@ asserts each owns a distinct database that survives until its own teardown.
 The claim tests poll `pg_stat_activity` for a row-lock wait. The pricing
 snapshot tests in `tests/test_cost_snapshot_concurrency.py` use the same
 fixture and poll `pg_blocking_pids` to confirm that one writer is waiting on
-the other before committing or rolling back. For distinct snapshots, both
-inserts must finish before either transaction commits. These tests complement
-the py-pglite suite that `make test` runs by default.
+the other before committing or rolling back. For distinct snapshots, the second
+call must finish while the first is still paused inside `ensure`. These tests
+complement the py-pglite suite that `make test` runs by default.
 
 To run just the live pricing snapshot cases with rootless Podman, start a
 disposable server on a loopback port. The `timeout` command stops waiting if

@@ -41,8 +41,6 @@ if typ.TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-    from episodic.cost.pricing_snapshot_ports import EnsuredPricingSnapshot
-
     type SessionFactory = async_sessionmaker[AsyncSession]
 else:  # pragma: no cover - runtime alias for evaluated test annotations.
     type SessionFactory = object
@@ -238,25 +236,29 @@ async def test_live_postgres_identical_snapshot_writers(
 @pytest.mark.asyncio
 async def test_live_postgres_distinct_snapshot_writers(
     postgres_factory: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each writer inserts its own row while the other transaction is open."""
+    """A second call completes while the first is still inside ``ensure``."""
     first_snapshot = _snapshot("concurrent-first")
     second_snapshot = _snapshot("concurrent-second")
-    ready_to_commit = asyncio.Barrier(2)
+    async with postgres_factory() as holder, postgres_factory() as contender:
+        paused, resume = _pause_after_insert(holder, monkeypatch)
+        async with (
+            asyncio.timeout(_POSTGRES_RACE_TIMEOUT),
+            asyncio.TaskGroup() as tasks,
+        ):
+            holding = tasks.create_task(
+                SqlAlchemyPricingSnapshotStore(holder).ensure(first_snapshot)
+            )
+            await paused.wait()
+            second = await SqlAlchemyPricingSnapshotStore(contender).ensure(
+                second_snapshot
+            )
+            resume.set()
+        first = holding.result()
+        await holder.commit()
+        await contender.commit()
 
-    async def ensure_then_commit(snapshot: PricingSnapshot) -> EnsuredPricingSnapshot:
-        """Hold each insert uncommitted until both ensures have returned."""
-        async with postgres_factory() as session:
-            result = await SqlAlchemyPricingSnapshotStore(session).ensure(snapshot)
-            await ready_to_commit.wait()
-            await session.commit()
-            return result
-
-    async with asyncio.timeout(_POSTGRES_RACE_TIMEOUT), asyncio.TaskGroup() as tasks:
-        first_task = tasks.create_task(ensure_then_commit(first_snapshot))
-        second_task = tasks.create_task(ensure_then_commit(second_snapshot))
-
-    first, second = first_task.result(), second_task.result()
     assert first.outcome == second.outcome == SnapshotEnsureOutcome.PERSISTED, (
         first.outcome,
         second.outcome,
