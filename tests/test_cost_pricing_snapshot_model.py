@@ -13,19 +13,10 @@ from episodic.cost.pricing_snapshot import (
     UsageUnit,
 )
 from episodic.cost.primitives import CurrencyCode, PricingSourceKind
+from tests.pricing_snapshot_hash_strategies import OffsetlessZone
 
 _RETRIEVED_AT = dt.datetime(2026, 5, 1, tzinfo=dt.UTC)
 _INPUT_RATE = MeteredRate.reduced(15, 1_000_000, UsageUnit.TOKEN)
-
-
-class _OffsetlessTz(dt.tzinfo):
-    """A zone that reports no UTC offset, leaving its instants naive."""
-
-    # pylint: disable-next=useless-return  # The override must report no offset.
-    def utcoffset(self, instant: dt.datetime | None) -> dt.timedelta | None:
-        """Report no offset so the datetime behaves as naive."""
-        del instant
-        return None
 
 
 def _snapshot(**overrides: object) -> PricingSnapshot:
@@ -147,7 +138,7 @@ def test_boolean_schema_version_is_rejected() -> None:
 
 def test_instant_without_a_utc_offset_is_rejected() -> None:
     """A zone that reports no offset would hash differently on each host."""
-    offsetless = dt.datetime(2026, 5, 1, tzinfo=_OffsetlessTz())
+    offsetless = dt.datetime(2026, 5, 1, tzinfo=OffsetlessZone())
     with pytest.raises(ValueError, match="timezone-aware"):
         _snapshot(retrieved_at=offsetless)
 

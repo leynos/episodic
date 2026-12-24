@@ -222,7 +222,9 @@ The TTS consequence also changes. TTS pricing is now representable in a
 snapshot, but no TTS adapter or usage producer exercises it yet, so the
 reservation recorded above is a live shape rather than a reserved name.
 
-## Cost timestamp boundary
+## Amendments
+
+### Cost timestamp boundary (2026-12-24)
 
 Cost recording requests and ledger entries carry timezone-aware datetimes.
 Generation supplies the recording clock value directly. Planning uses the
