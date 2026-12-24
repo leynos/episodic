@@ -1214,10 +1214,13 @@ scrape_configs:
 | `episodic_orchestration_tokens_total`           | Counter                    | `stage` is `plan`, `execute`, or `resume`. `direction` is `input` or `output`.                                                             |
 | `episodic_orchestration_tool_executions_total`  | Counter                    | `action_kind` is a supported `ActionKind` (currently `generate_show_notes` or `generate_guest_bios`). `outcome` is `success` or `failure`. |
 
-The current schema exposes 25 series per process. Labels come from fixed
-vocabularies and exclude identifiers, model names, exception text, and request
-content. Stage metrics count attempts, including retries. Cancellation
-contributes elapsed stage time. The failure counter counts ordinary exceptions.
+The orchestration families above expose 25 series per process; the families
+described under
+[generation metrics](#chapter-marker-and-show-notes-generation-metrics) add 13.
+Labels come from fixed vocabularies and exclude identifiers, model names,
+exception text, and request content. Stage metrics count attempts, including
+retries. Cancellation contributes elapsed stage time. The failure counter counts
+ordinary exceptions.
 Tool outcomes record returns and ordinary exceptions from the local executor.
 Resume measures receipt of the external result and reports its usage. Token
 counters accumulate reported usage as each result arrives, including results
@@ -1246,8 +1249,8 @@ its `_count`, aggregating each by `stage`. Cluster-wide Prometheus and
 collector deployment are tracked separately in the roadmap.
 
 To smoke-test the target, request `GET /metrics` before running a workflow and
-check that all four families have `HELP`, `TYPE`, and zero-valued samples. Run
-a successful plan with a tool and one that raises from the executor. Scrape
+check that all thirteen families have `HELP`, `TYPE`, and zero-valued samples.
+Run a successful plan with a tool and one that raises from the executor. Scrape
 again and check the stage counts, the reported token totals, the tool success
 and failure counters, and the execute-stage failure counter.
 
@@ -1310,8 +1313,10 @@ one of those existing feature ports.
 ### Chapter-marker and show-notes generation metrics
 
 Both generators accept `metrics=` and `clock=` for the shared `MetricsPort` and
-`MonotonicClockPort`. `ShowNotesToolExecutor` passes its `metrics=` sink to the
-generator it constructs. The no-op sink is the default.
+`MonotonicClockPort`. `ShowNotesToolExecutor` passes its `metrics=` sink and
+`clock=` to the generator it constructs. The no-op sink is the default. Pass the
+process's `PrometheusOrchestrationMetrics` instance as `metrics=` to export
+these measurements from the scrape endpoint.
 
 `chapter_markers.generate.latency_ms` and `show_notes.generate.latency_ms`
 measure each attempt from `LLMPort.generate` dispatch through parsing and
@@ -1334,6 +1339,14 @@ counter with an empty label mapping.
 - Segment alignment and metadata failures increment
   `chapter_markers_alignment_validation_failed`. This includes locator
   conflicts and traversal depth exhaustion.
+
+The Prometheus adapter exports each latency as the summary
+`episodic_chapter_markers_generation_duration_seconds` or
+`episodic_show_notes_generation_duration_seconds`, in seconds, with the
+`outcome` and `failure_category` labels above. It exports each rejection event
+as an unlabelled counter named `episodic_<event>_total`, for example
+`episodic_show_notes_response_invalid_json_total`. A new rejection event needs
+registering in the adapter, which ignores unknown names.
 
 Adapters that satisfy `MetricsPort` also satisfy `BoundedMetricsPort` for
 callers that construct their label dictionaries as concrete `dict` instances.

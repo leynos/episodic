@@ -16,7 +16,7 @@ from episodic.llm.ports import (
     LLMTransientProviderError,
 )
 from episodic.logging import log_event as _log_event
-from episodic.observability import NoopMetrics
+from episodic.observability import NoopMetrics, PerfCounterClock
 
 from ._dto import (
     ActionExecutionResult,
@@ -34,7 +34,7 @@ from ._types import (
 )
 
 if typing.TYPE_CHECKING:
-    from episodic.observability import MetricsPort
+    from episodic.observability import MetricsPort, MonotonicClockPort
 
     from ._protocols import _ShowNotesGeneratorPort
 
@@ -130,12 +130,15 @@ class ShowNotesToolExecutor:
         afterward.
     metrics : MetricsPort, optional
         Sink for validation and latency metrics from the default generator.
+    clock : MonotonicClockPort, optional
+        Clock with which the default generator measures latency.
     """
 
     llm: LLMPort
     config: GenerationOrchestrationConfig
     generator: _ShowNotesGeneratorPort | None = None
     metrics: MetricsPort = dc.field(default_factory=NoopMetrics, kw_only=True)
+    clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock, kw_only=True)
 
     def __post_init__(self) -> None:
         """Build and store the show-notes generator when none is injected."""
@@ -146,6 +149,7 @@ class ShowNotesToolExecutor:
                 ShowNotesGenerator(
                     llm=self.llm,
                     metrics=self.metrics,
+                    clock=self.clock,
                     config=ShowNotesGeneratorConfig(
                         model=self.config.execution_model,
                         provider_operation=self.config.execution_provider_operation,

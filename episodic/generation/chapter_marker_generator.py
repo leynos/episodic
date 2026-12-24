@@ -10,10 +10,8 @@ from episodic.generation.chapter_marker_models import (
     ChapterMarkersGeneratorConfig,
     ChapterMarkersResponseFormatError,
     ChapterMarkersResult,
-    _decode_object,
     _InvalidChapterTimingError,
-    _parse_chapter,
-    _require_list,
+    _parse_result,
 )
 from episodic.generation.chapter_marker_segments import (
     _validate_chapters_align_to_segments,
@@ -72,19 +70,7 @@ class ChapterMarkersGenerator:
             raise ChapterMarkersResponseFormatError(msg) from exc
 
         try:
-            payload_dict = _decode_object(payload, "response")
-            chapters_raw = _require_list(payload_dict.get("chapters"), "chapters")
-            chapters = tuple(
-                _parse_chapter(_decode_object(chapter, "chapter"))
-                for chapter in chapters_raw
-            )
-            result = ChapterMarkersResult(
-                chapters=chapters,
-                usage=response.usage,
-                model=response.model,
-                provider_response_id=response.provider_response_id,
-                finish_reason=response.finish_reason,
-            )
+            result = _parse_result(payload, response)
         except _InvalidChapterTimingError:
             _record_rejection(
                 logger, self.metrics, "chapter_markers_response_invalid_timing"
@@ -95,11 +81,6 @@ class ChapterMarkersGenerator:
                 logger, self.metrics, "chapter_markers_response_invalid_structure"
             )
             raise
-        except ValueError as exc:
-            _record_rejection(
-                logger, self.metrics, "chapter_markers_response_invalid_timing"
-            )
-            raise ChapterMarkersResponseFormatError(str(exc)) from exc
         log_info(
             logger,
             "chapter_markers_response_parsed chapter_count=%s",

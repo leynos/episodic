@@ -1,4 +1,4 @@
-"""Prometheus scrape adapter for structured planning hosts."""
+"""Prometheus scrape adapter for structured planning and generation hosts."""
 
 import dataclasses as dc
 import itertools
@@ -23,39 +23,80 @@ if typ.TYPE_CHECKING:
 
 @dc.dataclass(frozen=True, slots=True)
 class _Family:
-    """Prometheus metadata and finite label vocabulary for one port metric."""
+    """Prometheus metadata and finite label series for one port metric."""
 
     name: str
     kind: str
     help_text: str
     label_names: tuple[str, ...]
-    label_values: tuple[tuple[str, ...], ...]
+    series: tuple[tuple[str, ...], ...]
 
 
 _STAGES = tuple(stage.value for stage in _Stage)
+# An empty label value is an absent label: successes carry no failure category.
+_GENERATION_SERIES = (
+    ("success", ""),
+    ("failed", "invalid_response"),
+    ("failed", "unexpected_error"),
+)
+_REJECTION_EVENTS = (
+    "chapter_markers_response_invalid_json",
+    "chapter_markers_response_invalid_structure",
+    "chapter_markers_response_invalid_timing",
+    "chapter_markers_alignment_validation_failed",
+    "show_notes_response_invalid_json",
+    "show_notes_response_invalid_structure",
+    "show_notes_response_invalid_timing",
+)
+
+
+def _generation_latency(artefact: str) -> _Family:
+    """Describe the latency family of one generated artefact."""
+    return _Family(
+        f"episodic_{artefact}_generation_duration_seconds",
+        "summary",
+        "Elapsed time for generation attempts, including response validation.",
+        ("outcome", "failure_category"),
+        _GENERATION_SERIES,
+    )
+
+
+def _rejection_counter(event: str) -> _Family:
+    """Describe the unlabelled counter for one validation rejection event."""
+    return _Family(
+        f"episodic_{event}_total",
+        "counter",
+        "Generation responses rejected by validation.",
+        (),
+        ((),),
+    )
+
+
 _FAMILIES = {
     _STAGE_LATENCY: _Family(
         "episodic_orchestration_stage_duration_seconds",
         "summary",
         "Elapsed time for structured orchestration stage attempts.",
         ("stage",),
-        (_STAGES,),
+        tuple(itertools.product(_STAGES)),
     ),
     _STAGE_FAILURES: _Family(
         "episodic_orchestration_stage_failures_total",
         "counter",
         "Structured orchestration stage attempts that raised an exception.",
         ("stage",),
-        (_STAGES,),
+        tuple(itertools.product(_STAGES)),
     ),
     _USAGE_METRIC: _Family(
         "episodic_orchestration_tokens_total",
         "counter",
         "Reported input and output tokens from structured orchestration results.",
         ("stage", "direction"),
-        (
-            (_Stage.PLAN.value, _Stage.EXECUTE.value, _Stage.RESUME.value),
-            _TOKEN_DIRECTIONS,
+        tuple(
+            itertools.product(
+                (_Stage.PLAN.value, _Stage.EXECUTE.value, _Stage.RESUME.value),
+                _TOKEN_DIRECTIONS,
+            )
         ),
     ),
     _TOOL_OUTCOMES: _Family(
@@ -63,9 +104,15 @@ _FAMILIES = {
         "counter",
         "Completed structured orchestration tool calls by outcome.",
         ("action_kind", "outcome"),
-        (tuple(kind.value for kind in ActionKind), _TOOL_RESULTS),
+        tuple(itertools.product((kind.value for kind in ActionKind), _TOOL_RESULTS)),
     ),
+    **{
+        f"{artefact}.generate.latency_ms": _generation_latency(artefact)
+        for artefact in ("chapter_markers", "show_notes")
+    },
+    **{event: _rejection_counter(event) for event in _REJECTION_EVENTS},
 }
+_COUNTER_NAMES = frozenset({_STAGE_FAILURES, _TOOL_OUTCOMES, *_REJECTION_EVENTS})
 
 
 @dc.dataclass(slots=True)
@@ -77,10 +124,11 @@ class _Sample:
 
 
 class PrometheusOrchestrationMetrics:
-    """Collect process-local orchestration metrics using bounded label sets.
+    """Collect process-local orchestration and generation metrics with bounded labels.
 
     The recorder implements the shared `ValueMetricsPort`. Hosts create one
-    instance per process and inject it into their orchestration entry points.
+    instance per process and inject it into their orchestration entry points,
+    tool executors and generators.
     A lock keeps scrapes consistent with updates made by concurrent runs.
     Transport adapters read `render()`; the recorder has no HTTP dependency.
 
@@ -94,9 +142,7 @@ class PrometheusOrchestrationMetrics:
         """Register all supported series at zero before the first run."""
         self._lock = threading.Lock()
         self._samples = {
-            name: {
-                values: _Sample() for values in itertools.product(*family.label_values)
-            }
+            name: {values: _Sample() for values in family.series}
             for name, family in _FAMILIES.items()
         }
 
@@ -111,11 +157,12 @@ class PrometheusOrchestrationMetrics:
         """Update only a registered series with a finite, non-negative value."""
         family = _FAMILIES[name]
         is_measurable = math.isfinite(value) and value >= 0
-        has_registered_labels = labels.keys() == set(family.label_names)
+        has_registered_labels = labels.keys() <= set(family.label_names)
         if not (is_measurable and has_registered_labels):
             return
         stored_value = value / divisor
-        key = tuple(labels[label] for label in family.label_names)
+        # A missing label yields "", which only optional labels register.
+        key = tuple(labels.get(label, "") for label in family.label_names)
         with self._lock:
             sample = self._samples[name].get(key)
             if sample is not None:
@@ -123,15 +170,15 @@ class PrometheusOrchestrationMetrics:
                 sample.count += 1
 
     def increment_counter(self, name: str, *, labels: cabc.Mapping[str, str]) -> None:
-        """Count one stage failure or tool outcome with registered labels."""
-        if name in {_STAGE_FAILURES, _TOOL_OUTCOMES}:
+        """Count a stage failure, tool outcome or validation rejection."""
+        if name in _COUNTER_NAMES:
             self._observe(name, 1, labels)
 
     def observe_latency_ms(
         self, name: str, value: float, *, labels: cabc.Mapping[str, str]
     ) -> None:
-        """Record a stage duration, converting milliseconds to seconds."""
-        if name == _STAGE_LATENCY:
+        """Record a stage or generation duration, converting ms to seconds."""
+        if name in _FAMILIES and _FAMILIES[name].kind == "summary":
             self._observe(name, value, labels, divisor=1000)
 
     def observe_value(
@@ -155,9 +202,11 @@ class PrometheusOrchestrationMetrics:
                 labels = ",".join(
                     f'{label}="{value}"'
                     for label, value in zip(family.label_names, values, strict=True)
+                    if value
                 )
+                selector = f"{{{labels}}}" if labels else ""
                 if family.kind == "summary":
-                    yield f"{family.name}_count{{{labels}}} {sample.count}"
-                    yield f"{family.name}_sum{{{labels}}} {sample.total}"
+                    yield f"{family.name}_count{selector} {sample.count}"
+                    yield f"{family.name}_sum{selector} {sample.total}"
                 else:
-                    yield f"{family.name}{{{labels}}} {sample.total}"
+                    yield f"{family.name}{selector} {sample.total}"

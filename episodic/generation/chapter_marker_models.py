@@ -12,7 +12,7 @@ from episodic.generation.tei_payload import (
     require_non_empty_str_value,
     require_sequence,
 )
-from episodic.llm import LLMProviderOperation, LLMTokenBudget, LLMUsage
+from episodic.llm import LLMProviderOperation, LLMResponse, LLMTokenBudget, LLMUsage
 
 
 class ChapterMarkersResponseFormatError(ValueError):
@@ -176,4 +176,23 @@ def _parse_chapter(raw: dict[str, object]) -> ChapterMarker:
             tei_locator=tei_locator,
         )
     except (TypeError, ValueError) as exc:
+        raise _InvalidChapterTimingError(str(exc)) from exc
+
+
+def _parse_result(payload: object, response: LLMResponse) -> ChapterMarkersResult:
+    """Validate a decoded payload, classifying shape and timing failures by type."""
+    payload_dict = _decode_object(payload, "response")
+    chapters = tuple(
+        _parse_chapter(_decode_object(chapter, "chapter"))
+        for chapter in _require_list(payload_dict.get("chapters"), "chapters")
+    )
+    try:
+        return ChapterMarkersResult(
+            chapters=chapters,
+            usage=response.usage,
+            model=response.model,
+            provider_response_id=response.provider_response_id,
+            finish_reason=response.finish_reason,
+        )
+    except ValueError as exc:
         raise _InvalidChapterTimingError(str(exc)) from exc
