@@ -98,9 +98,7 @@ async def test_register_upload_keeps_pending_row_when_ready_commit_fails(
         "expected the failed transaction after prior phases"
     )
     assert all(span.is_completed for span in tracer.spans), "expected closed spans"
-    registration, *phases = tracer.spans
-    assert registration.parent is None, "expected registration to be outermost"
-    assert all(span.parent is registration for span in phases), (
+    assert [span.parent for span in tracer.spans] == [None, *[tracer.spans[0]] * 3], (
         "expected every phase inside the registration span"
     )
 

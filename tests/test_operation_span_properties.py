@@ -76,13 +76,14 @@ async def test_concurrent_spans_keep_their_own_parents() -> None:
 
     await asyncio.gather(run("first"), run("second"))
 
-    parents = {span.name: span.parent and span.parent.name for span in tracer.spans}
-    assert parents == {
+    expected_parents = {
         "first": None,
         "second": None,
         "first.child": "first",
         "second.child": "second",
-    }, "expected each child inside its own task's span"
+    }
+    parents = {span.name: span.parent and span.parent.name for span in tracer.spans}
+    assert parents == expected_parents, "expected each child inside its own task's span"
 
 
 @pytest.mark.hypothesis

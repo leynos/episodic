@@ -102,39 +102,29 @@ async def test_upload_and_replay_trace_decisions(
     assert [(name, labels) for name, _, labels in metrics.latencies] == [
         ("source_intake_upload_register_latency_ms", {"outcome": "ready"})
     ], "expected the registration latency in the configured sink"
-    expected_spans = [
-        ("source_intake.idempotency.request", "acquired"),
-        ("source_intake.idempotency.acquire", "acquired"),
-        ("source_intake.idempotency.insert_in_flight", "inserted"),
-        ("source_intake.upload.register", "ready"),
-        ("source_intake.upload.commit_pending", "pending_committed"),
-        ("source_intake.object_store.put", "object_stored"),
-        ("source_intake.upload.commit_ready", "ready"),
-        ("source_intake.idempotency.request", "replay"),
-        ("source_intake.idempotency.acquire", "replay"),
-        ("source_intake.idempotency.request", "conflict"),
-        ("source_intake.idempotency.acquire", "conflict"),
-    ]
-    recorded_spans = [(span.name, span.attributes["outcome"]) for span in tracer.spans]
-    assert recorded_spans == expected_spans, (
-        "expected ordered upload and idempotency spans"
-    )
-    upload = "source_intake.upload.register"
     request = "source_intake.idempotency.request"
     acquire = "source_intake.idempotency.acquire"
-    assert [span.parent and span.parent.name for span in tracer.spans] == [
-        None,
-        request,
-        acquire,
-        request,
-        upload,
-        upload,
-        upload,
-        None,
-        request,
-        None,
-        request,
-    ], "expected each span inside the operation that started it"
+    register = "source_intake.upload.register"
+    expected_spans = [
+        (request, "acquired", None),
+        (acquire, "acquired", request),
+        ("source_intake.idempotency.insert_in_flight", "inserted", acquire),
+        (register, "ready", request),
+        ("source_intake.upload.commit_pending", "pending_committed", register),
+        ("source_intake.object_store.put", "object_stored", register),
+        ("source_intake.upload.commit_ready", "ready", register),
+        (request, "replay", None),
+        (acquire, "replay", request),
+        (request, "conflict", None),
+        (acquire, "conflict", request),
+    ]
+    recorded_spans = [
+        (span.name, span.attributes["outcome"], span.parent and span.parent.name)
+        for span in tracer.spans
+    ]
+    assert recorded_spans == expected_spans, (
+        "expected ordered upload and idempotency spans, each inside its caller's"
+    )
     for span in tracer.spans:
         assert span.is_completed, f"{span.name} should be closed"
         assert span.attributes == {

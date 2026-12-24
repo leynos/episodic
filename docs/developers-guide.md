@@ -1365,8 +1365,8 @@ Tests should reuse `episodic.observability.NoopMetrics` and `PerfCounterClock`
 (or the feature-specific noops, such as the private `_NoopChronoMetrics`) as
 default test doubles for the boundary. For tracing, tests should reuse
 `episodic.observability.RecordingTracer`, which records each started span as a
-`RecordedSpan` (with its attributes and completion state) for deterministic
-assertions.
+`RecordedSpan` (with its attributes, completion state and enclosing `parent`
+span) for deterministic assertions.
 
 Use `episodic.observability.operation_span(tracer, operation)` when a span only
 needs an operation name and a bounded outcome. It starts the outcome as
@@ -1983,9 +1983,12 @@ Claim-release persistence and observability live in
 `episodic/api/idempotency_release.py`; the idempotency adapter in
 `episodic/api/source_idempotency.py` delegates to that unit.
 `IdempotencyPolicy` in `episodic/api/source_idempotency.py` carries only the
-`fail_on_cancellation` opt-in (default false). Routes inject a
-`ClaimReleaseObserver` built from the dependencies metrics and the route
-operation; `run_idempotent` groups the policy and recorder into an
+`fail_on_cancellation` opt-in (default false). Each source-intake `POST` route
+holds an `IntakeRouteTelemetry`, which `episodic/api/routes.py` builds from the
+metrics and tracer in `ApiDependencies`. Its `idempotency_context` method
+returns the `IdempotencyContext` for one request: it opts in to release on
+cancellation, and supplies the tracer and a `ClaimReleaseObserver` for the
+route operation. `run_idempotent` groups the policy and recorder into an
 `IdempotentExecution`. Every claim release increments
 `source_intake_idempotency_release_total` and emits
 `source_intake_idempotency_claim_released` with `operation`, `record_id`,
@@ -2072,6 +2075,11 @@ completion or failure transaction. SQLAlchemy nests
 spans carry fixed `operation` and `outcome` attributes. The object-store `open`
 and `delete`, idempotency `complete`, ingestion-job creation, and source
 attachment spans listed above are not yet implemented.
+
+`UploadObserver` in `episodic/canonical/source_intake_upload_observation.py`
+holds the logs, metrics and span outcomes for `register_upload`, which opens
+the spans. Add upload telemetry there, and keep the phase helpers in
+`source_intake_uploads.py` to persistence.
 
 These spans go through the shared `TracerPort` that the composition root
 supplies, so they reach the structured span logs. Collector export and
