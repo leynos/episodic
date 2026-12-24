@@ -501,11 +501,6 @@ strict = true
 
 
 [[tool.skylos.dead_code.entrypoints]]
-type = "class"
-full_name = ["episodic.orchestration.prometheus._Sample"]
-reason = "Constructed by PrometheusOrchestrationMetrics.__init__ for every registered label tuple. The tested scrape endpoint reads these counters and summaries."
-
-[[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
     "episodic.orchestration.prometheus.PrometheusOrchestrationMetrics.increment_counter",
@@ -536,29 +531,6 @@ reason = "Constructed by create_scrape_app for the /metrics route; Falcon dispat
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
-    "episodic.orchestration.prometheus_asgi.PrometheusScrapeResource.on_get",
-]
-reason = "Falcon dispatches on_get dynamically for GET /metrics; Skylos does not follow framework routing."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "function"
-full_name = ["episodic.generation.launcher._load_source_document"]
-reason = "Referenced through _LauncherSourceLoadRuntime.load_document, which preserves the module patch point; Skylos does not follow property-returned callables."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "class"
-full_name = [
-    "episodic.generation.launcher._LauncherClaimerRuntime",
-    "episodic.generation.launcher._LauncherPersistenceRuntime",
-    "episodic.generation.launcher._LauncherSchedulerRuntime",
-    "episodic.generation.launcher._LauncherSourceLoadRuntime",
-]
-reason = "Live runtime views constructed by InProcessGenerationRunLauncher._components and __post_init__; Skylos does not follow construction inside a class entrypoint."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "method"
-full_name = [
-    "episodic.generation.launcher.InProcessGenerationRunLauncher._components",
     "episodic.generation.launcher.InProcessGenerationRunLauncher._execute_run",
     "episodic.generation.launcher.InProcessGenerationRunLauncher._read_quality_mode",
     "episodic.generation.launcher.InProcessGenerationRunLauncher._record_cancellation",
@@ -596,7 +568,6 @@ type = "parameter"
 full_name = [
     "episodic.api.app._ShutdownHooksMiddleware.process_shutdown.scope",
     "episodic.api.app._ShutdownHooksMiddleware.process_shutdown.event",
-    "episodic.api.errors.serialize_http_error.req",
     "episodic.api.generation_metrics._GenerationRouteMetricsMiddleware.process_request.resp",
     "episodic.api.generation_metrics._GenerationRouteMetricsMiddleware.process_response.resource",
     "episodic.api.generation_metrics._GenerationRouteMetricsMiddleware.process_response.req_succeeded",
@@ -604,8 +575,6 @@ full_name = [
     "episodic.api.resources.health.HealthReadyResource.on_get.req",
     "episodic.api.resources.reference_bindings.ReferenceBindingResource.on_get.req",
     "episodic.api.resources.reference_documents.ReferenceDocumentResource.on_get.req",
-    "episodic.api.resources.source_intake.UploadResource.on_get.req",
-    "episodic.api.resources.source_intake.IngestionJobResource.on_get.req",
 ]
 reason = "Falcon supplies these callback parameters through its ASGI and resource protocols."
 
@@ -673,17 +642,16 @@ full_name = [
 reason = "Alembic invokes these downgrade helpers and their rendering helpers when an operator rolls migration revisions back."
 
 [[tool.skylos.dead_code.entrypoints]]
-type = "class"
+type = "function"
 full_name = [
-    "episodic.canonical.storage.review_checkpoints.SqlAlchemyReviewCheckpointStore",
+    "episodic.canonical.storage.generation_run_lease_reclamation.expired_lease_candidates",
 ]
-reason = "No runtime caller until roadmap 2.6.3 wires the checkpoint store into the launcher; the shared contract scenarios are the only current consumer."
+reason = "GenerationRunLeaseReclamationMixin.fail_expired_leases runs this query, and the port adapter calls that method through a protocol-typed attribute; Skylos does not follow the call."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "parameter"
 full_name = [
     "episodic.canonical.adapters.generation_run_lease_reclamation.InMemoryGenerationRunLeaseReclamationMixin.fail_expired_leases.now",
-    "episodic.canonical.adapters.generation_run_lease_reclamation.InMemoryGenerationRunLeaseReclamationMixin.fail_expired_leases.limit",
 ]
 reason = "The mixin's no-op must match GenerationRunLeaseReclamationPort.fail_expired_leases, which GenerationRunPort composes; InMemoryGenerationRunStore mixes it in and the port contract tests call it through the protocol."
 
@@ -691,15 +659,6 @@ reason = "The mixin's no-op must match GenerationRunLeaseReclamationPort.fail_ex
 type = "function"
 full_name = ["episodic.cost.pricing_snapshot._require_schema_version"]
 reason = "PricingSnapshot.__post_init__ validates the version through this helper, which has a single call site; with --no-grep-verify Skylos resolves single-call private helpers as unused."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "function"
-full_name = [
-    "episodic.cli.entrypoint.main",
-    "episodic.cli.app.build_app.launcher",
-    "episodic.cli.qa.register.list_evaluations",
-]
-reason = "The generated `episodic` console script calls `main`, and cyclopts invokes the meta launcher and the decorator-registered command."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
@@ -721,7 +680,6 @@ reason = "dataclasses invokes __post_init__ when QualityEvaluatorSet or ApiDepen
 type = "function"
 full_name = [
     "episodic.api.authorization._authorization_result",
-    "episodic.api.dependencies._validate_async_callable",
     "episodic.api.dependencies._validate_readiness_probe",
     "episodic.api.dependencies._validate_authorization_port",
 ]
@@ -732,44 +690,8 @@ type = "method"
 full_name = [
     "episodic.api.app._ShutdownHooksMiddleware.process_shutdown",
     "episodic.api.authorization.AuthorizationMiddleware.process_request",
-    "episodic.api.app._GenerationRouteMetricsMiddleware.process_request",
-    "episodic.api.app._GenerationRouteMetricsMiddleware.process_response",
 ]
 reason = "Falcon invokes these middleware lifecycle callbacks through its ASGI request, response, and shutdown protocols."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "function"
-full_name = [
-    "episodic.api.authorization_observability._authorization_failure_category",
-    "episodic.api.authorization_observability._authorization_failure_diagnostic_id",
-]
-reason = "AuthorizationMiddleware delegates safe failure categorization and diagnostic fingerprints to AuthorizationObserver before shaping the 503 response."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "method"
-full_name = [
-    "episodic.api.authorization_observability.AuthorizationObserver._record_adapter_failure_metric",
-]
-reason = "AuthorizationObserver records the bounded failure metric through the injected MetricsPort."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "parameter"
-full_name = [
-    "episodic.api.app._GenerationRouteMetricsMiddleware.process_request.resp",
-    "episodic.api.app._GenerationRouteMetricsMiddleware.process_response.resource",
-    "episodic.api.app._GenerationRouteMetricsMiddleware.process_response.req_succeeded",
-]
-reason = "Falcon supplies these required middleware callback parameters although bounded metrics do not inspect them."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "function"
-full_name = [
-    "episodic.api.app._generation_run_operation",
-    "episodic.api.app._generation_route_operation",
-    "episodic.api.app._response_outcome",
-    "episodic.canonical.adapters.generation_runs._event_page_minimum_seq",
-]
-reason = "Falcon middleware and the in-memory event-list adapter call these private helpers through registered protocol callbacks."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
@@ -782,9 +704,6 @@ full_name = [
     "episodic.canonical.ingestion_sources._validate_weight",
     "episodic.canonical.uploads._require_non_negative",
     "episodic.canonical.uploads._require_non_negative_if_present",
-    "episodic.canonical.domain_validation._require_positive_integer",
-    "episodic.canonical.domain_validation._require_value",
-    "episodic.canonical.domain_validation._validate_draft_without_qa_metadata",
     "episodic.canonical.qa_artefacts._validate_citation",
     "episodic.canonical.qa_artefacts._validate_citation_sequence",
     "episodic.canonical.qa_artefacts._validate_citations",
@@ -794,10 +713,6 @@ full_name = [
     "episodic.canonical.qa_artefacts._validate_finding_ownership",
     "episodic.canonical.qa_artefacts._validate_findings_shape",
     "episodic.canonical.qa_artefacts._validate_findings_against_summary",
-    "episodic.canonical.qa_artefact_validation._validate_non_negative_integer",
-    "episodic.canonical.qa_artefact_validation._validate_optional_non_negative_integer",
-    "episodic.canonical.qa_artefact_validation._validate_positive_integer",
-    "episodic.canonical.qa_artefact_validation._normalize_rubric_score",
 ]
 reason = "Canonical value objects call these validators from dataclass post-initialization hooks."
 
@@ -813,27 +728,11 @@ full_name = [
 reason = "Canonical value objects call these validation methods from dataclass post-initialization hooks."
 
 [[tool.skylos.dead_code.entrypoints]]
-type = "method"
-full_name = [
-    "episodic.concurrent_interpreters._PerfCounterCpuTaskExecutorClock.monotonic_seconds",
-    "episodic.observability._ports.NoopMetrics.increment_counter",
-    "episodic.observability._ports.NoopMetrics.observe_latency_ms",
-    "episodic.observability._ports.NoopValueMetrics.observe_value",
-    "episodic.observability._ports.NoopTracer.start_span",
-    "episodic.observability._recording.RecordingTracer.start_span",
-    "episodic.observability._ports.PerfCounterClock.monotonic_seconds",
-]
-reason = "Clock, no-op, and recording adapters satisfy runtime-selected protocol interfaces."
-
-[[tool.skylos.dead_code.entrypoints]]
 type = "function"
 full_name = [
     "episodic.cost.ports._validate_usage_metrics",
-    "episodic.generation.field_validation.ensure_non_empty_fields",
     "episodic.generation.show_notes_models._ensure_optional_iso8601_duration",
     "episodic.generation.show_notes_models._normalize_optional_tei_locator",
-    "episodic.orchestration._dto._coerce_single_model_tier",
-    "episodic.orchestration._dto._normalize_required_inputs",
 ]
 reason = "Domain DTO constructors and response parsers invoke these validation and normalization helpers."
 
@@ -869,14 +768,12 @@ reason = "Worker configuration and task DTO constructors invoke these validation
 type = "function"
 full_name = [
     "episodic.api.runtime.create_app_from_env",
-    "episodic.asyncio_tasks.create_task_in_group",
 ]
 reason = "Granian imports the application factory by string, and create_task_in_group is a documented public concurrency helper."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
 full_name = [
-    "episodic.api.runtime._load_runtime_config",
     "episodic.api.runtime._build_database_probe",
     "episodic.api.runtime._build_database_probe.check_database",
     "episodic.api.runtime._build_database_probe.uow_factory",
@@ -900,15 +797,6 @@ reason = "Authorization middleware dispatches to this production AuthorizationPo
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
-    "episodic.api.authorization_observability.AuthorizationObserver._log_warning",
-    "episodic.api.authorization_observability.AuthorizationObserver._record_denial",
-    "episodic.api.authorization_observability.AuthorizationObserver._record_adapter_failure",
-]
-reason = "AuthorizationObserver.record_authorization_outcome dispatches outcomes to the private record helpers; those helpers and _record_adapter_failure_metric call _log_warning for bounded diagnostics."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "method"
-full_name = [
     "episodic.canonical.health.HealthReport.from_checks",
     "episodic.canonical.health.ProbeHealthObserver.observe",
     "episodic.canonical.health.ProbeHealthObserver._observe_one",
@@ -920,7 +808,6 @@ type = "class"
 full_name = [
     "episodic.canonical.adapters.generation_checkpoints._CheckpointTransitionSpec",
     "episodic.canonical.adapters.generation_runs.InMemoryGenerationRunStore",
-    "episodic.cost.recorder.CostRecorder",
 ]
 reason = "These documented public adapters are instantiated by application composition and local-development consumers."
 
@@ -928,27 +815,8 @@ reason = "These documented public adapters are instantiated by application compo
 type = "class"
 full_name = [
     "episodic.api.runtime._GenerationLauncherRuntime",
-    "episodic.observability._structured._StructuredLogSpan",
-    "episodic.observability._recording._RecordingSpan",
-    "episodic.observability._recording.RecordingTracer",
 ]
 reason = "Runtime composition and observability adapters instantiate these supporting types through protocol-facing entry points."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "method"
-full_name = [
-    "episodic.observability._structured.StructuredLogMetrics.increment_counter",
-    "episodic.observability._structured.StructuredLogMetrics.observe_latency_ms",
-    "episodic.observability._structured.StructuredLogMetrics.observe_value",
-    "episodic.observability._structured.StructuredLogMetrics._emit_value",
-    "episodic.observability._structured.StructuredLogTracer.start_span",
-]
-reason = "Metrics and tracing adapters implement runtime-selected observability protocols and their bounded emission path."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "function"
-full_name = ["episodic.observability._structured._emit_structured_event"]
-reason = "StructuredLogMetrics.increment_counter, StructuredLogMetrics._emit_value, _NoopSpan.__exit__, and StructuredLogTracer.start_span call this shared helper; Skylos flags it despite these local callers."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
@@ -975,11 +843,6 @@ full_name = [
 ]
 reason = "Process launchers and structured exception consumers read these documented public contract values."
 
-[[tool.skylos.dead_code.entrypoints]]
-type = "method"
-full_name = ["episodic.generation.launch_policy._AlwaysSchedulable.can_schedule"]
-reason = "EpisodeRunCreationService.create_or_reuse invokes the default SchedulingPolicy through its protocol; Skylos does not resolve protocol-typed dispatch."
-
 [tool.skylos.whitelist]
 names = []
 
@@ -995,8 +858,6 @@ names = []
 "_pedante_node" = "Delivered by completed roadmap items 2.2.1 and 2.2.6 and retained under the developers' guide policy for deferred implementation until roadmap item 4.4.1 supplies the qa_gated run-path caller; no production caller exists today, so delete this entry in the commit that lands item 4.4.1."
 "chrono_node" = "Delivered by completed roadmap items 2.2.1 and 2.2.6 and retained under the developers' guide policy for deferred implementation until roadmap item 4.4.1 supplies the qa_gated run-path caller; no production caller exists today, so delete this entry in the commit that lands item 4.4.1."
 "_run_pedante_node" = "Delivered by completed roadmap items 2.2.1 and 2.2.6 and retained under the developers' guide policy for deferred implementation until roadmap item 4.4.1 supplies the qa_gated run-path caller; no production caller exists today, so delete this entry in the commit that lands item 4.4.1."
-"enum" = "Used by PEP 695 generic bounds; Ruff still rejects genuinely unused imports."
-"_VersionedEntity" = "Used as the PEP 695 bound for versioned profile and template helpers."
 "create_reference_binding" = "Public compatibility re-export listed in the reference-document facade __all__."
 "get_reference_binding" = "Public compatibility re-export listed in the reference-document facade __all__."
 "list_reference_bindings" = "Public compatibility re-export listed in the reference-document facade __all__."
@@ -1015,7 +876,6 @@ names = []
 "StaleEventSequence" = "Reserved generation-run port error required by the accepted lifecycle contract."
 "UploadInitRequest" = "Reserved source-intake request DTO required by the accepted upload contract."
 
-PrometheusOrchestrationMetrics = "ADR 005 and issue #76 deliver the tested standalone Prometheus scrape app. Roadmap item 6.3.2 will wire this collector into deployment. Remove this entry when that runtime constructs the collector."
 
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/resources/episode_generation_runs.py", "episodic/api/resources/generation_runs_events.py", "episodic/api/resources/qa_artefacts.py"]
