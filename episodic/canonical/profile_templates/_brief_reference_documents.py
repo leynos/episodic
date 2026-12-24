@@ -17,11 +17,11 @@ from ._brief_loaders import (
     _load_template_bindings_for_brief,
     _validate_episode_for_brief,
 )
-from ._brief_serializers import (
+from ._brief_ownership import (
     _assert_document_owner,
     _serialize_bindings_for_owner,
-    _serialize_reference_document_for_brief,
 )
+from ._brief_serializers import _serialize_reference_document_for_brief
 
 if typ.TYPE_CHECKING:
     import uuid

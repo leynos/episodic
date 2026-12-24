@@ -23,6 +23,7 @@ PRIVATE_PREFIXES = (
 PRIVATE_UNIT_TESTS = {
     "tests/test_binding_validation.py",
     "tests/test_brief_loaders.py",
+    "tests/test_brief_ownership.py",
     "tests/test_brief_reference_documents.py",
     "tests/test_brief_serializers.py",
 }

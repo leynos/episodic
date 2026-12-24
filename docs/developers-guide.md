@@ -1855,8 +1855,10 @@ These helpers are scoped to reference binding services.
 - `brief.py` exports `build_series_brief`.
 - `_brief_loaders.py` handles repository reads, batch loading, and episode
   membership checks.
-- `_brief_serializers.py` shapes brief payloads and checks ownership of
-  documents during serialization.
+- `_brief_serializers.py` shapes brief payloads and performs no ownership
+  checks, so it stays a pure data-shaping layer.
+- `_brief_ownership.py` checks that each reference document belongs to the
+  requested series profile before its binding is serialized.
 - `_brief_reference_documents.py` coordinates episode-aware and unfiltered
   reference resolution, sharing the batch-loading path for unresolved bindings.
 
