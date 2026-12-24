@@ -20,10 +20,10 @@ generation-run API, and for consumers of episode TEI.
 | ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                                                                                                                                                |
 | Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                                                                             |
-| Required if set    | Celery workers     | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.          |
+| Required if set    | Celery workers     | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.                                                                                                    |
 | Review if called   | Source-intake API  | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.                                                                                                         |
 | Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
-| Optional           | Generation metrics | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.            |
+| Optional           | Generation metrics | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
 | Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
 
 *Table 1: Obligations when moving to 0.2.0.*
