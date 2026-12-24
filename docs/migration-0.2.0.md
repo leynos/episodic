@@ -313,8 +313,8 @@ The adapter now reports budget rejections and retries. No client or
 configuration change is required.
 
 - New counters `openai_adapter.preflight_budget_exceeded` and
-  `openai_adapter.usage_budget_exceeded`, each with a `reason` label. The log
-  events of the same names now include `chars_per_token`.
+  `openai_adapter.usage_budget_exceeded`, each with a `reason` label. The usage
+  log event now includes `chars_per_token`, as the preflight event already did.
 - A new `llm.provider_retries` span around the HTTP retry loop, and a new
   `openai_adapter.retries_exhausted` counter.
 
