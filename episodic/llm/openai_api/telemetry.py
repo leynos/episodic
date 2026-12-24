@@ -1,4 +1,13 @@
-"""Observe provider attempts and responses with bounded failure labels."""
+"""Observe provider attempts and responses with bounded failure labels.
+
+This module supplies the span, counter, and latency instrumentation that
+``episodic.llm.openai_api.adapter`` uses for each provider attempt and each
+response validation. `_provider_failure_outcome` maps every failure to one of a
+fixed set of outcome and category labels, so metric labels stay bounded. The
+retry loop and its ``llm.provider_retries`` span remain in the adapter. A usage
+detail error is reported as ``provider.usage_details_invalid``, which is why this
+module imports `OpenAIUsageDetailError` from ``episodic.llm.openai_validation``.
+"""
 
 import asyncio
 import contextlib

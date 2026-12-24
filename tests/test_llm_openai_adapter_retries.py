@@ -1,4 +1,11 @@
-"""Unit tests for retry and transport behavior in the OpenAI adapter."""
+"""Unit tests for retry and transport behavior in the OpenAI adapter.
+
+These tests drive `OpenAICompatibleLLMAdapter` through an ``httpx`` mock
+transport, so no network is used. HTTP 429 and 5xx responses, and transport
+errors, are retried up to ``max_attempts``. An exhausted budget surfaces as
+`LLMTransientProviderError`. Other HTTP statuses, malformed JSON, and non-object
+JSON surface as `LLMProviderResponseError`.
+"""
 
 import json
 import typing as typ

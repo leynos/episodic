@@ -1,4 +1,13 @@
-"""Observability coverage for the OpenAI-compatible provider adapter."""
+"""Observability coverage for the OpenAI-compatible provider adapter.
+
+These tests drive `OpenAICompatibleLLMAdapter` from ``episodic.llm.openai_adapter``
+through an ``httpx`` mock transport, with recording tracer and metrics fakes and a
+stepping clock from ``tests.llm_observability_support``. They check that an
+interrupted or failed attempt never reports success and that the original
+exception propagates unchanged. They also check that metric labels stay bounded:
+a failure reports a fixed category, and raw token counts never reach a label. A
+runtime's tracer, metrics, and clock must reach the adapter unchanged.
+"""
 
 import asyncio
 import typing as typ
