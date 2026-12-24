@@ -20,9 +20,7 @@ from tests.llm_observability_support import SteppingClock
 async def test_generator_observations_reach_the_scrape(artefact: str) -> None:
     """A success and a rejection update the registered generation series."""
     metrics = PrometheusOrchestrationMetrics()
-    payload = (
-        '{"chapters": []}' if artefact == "chapter_markers" else '{"entries": []}'
-    )
+    payload = '{"chapters": []}' if artefact == "chapter_markers" else '{"entries": []}'
 
     for response in (payload, "{"):
         llm = FakeLLMPort(valid_llm_response(response))
