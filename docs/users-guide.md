@@ -120,7 +120,8 @@ The implemented endpoints are `POST /v1/uploads`, `POST /v1/ingestion-jobs`,
 `Idempotency-Key`; the server scopes that key by the authenticated principal
 from authorization. Repeated requests from the same principal with the same key
 and canonical body replay the stored response. Reusing the same key with a
-different canonical body returns `409 Conflict`. If a `POST /v1/uploads`,
+different canonical body returns `409 Conflict`. So does reusing a
+source-attachment key for a different ingestion job. If a `POST /v1/uploads`,
 `POST /v1/ingestion-jobs` or `POST /v1/ingestion-jobs/{job_id}/sources` request
 has acquired work that fails or is cancelled, the server attempts to release
 its idempotency claim so the same key and body can be retried immediately. If

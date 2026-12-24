@@ -82,8 +82,11 @@ until an S3-compatible or resumable upload adapter has a concrete consumer.
 ## Request hashes
 
 JSON request hashes use canonical UTF-8 JSON with stable key ordering and no
-insignificant whitespace. Multipart upload hashes are derived from the streamed
-body hash and the metadata fields that affect the created upload.
+insignificant whitespace. When the URL names the target resource, as in
+`POST /v1/ingestion-jobs/{job_id}/sources`, the hash also covers the target
+identifier, so reusing a key for another target conflicts instead of replaying
+the first response. Multipart upload hashes are derived from the streamed body
+hash and the metadata fields that affect the created upload.
 
 For `POST /v1/uploads`, the metadata allowlist is:
 
