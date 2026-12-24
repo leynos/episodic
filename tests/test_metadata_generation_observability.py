@@ -9,6 +9,7 @@ closed span.
 """
 
 import json
+import typing as typ
 
 import pytest
 from chapter_marker_generation_helpers import FakeLLMPort, valid_llm_response
@@ -23,6 +24,7 @@ from episodic.generation.show_notes import (
     ShowNotesGeneratorConfig,
     ShowNotesResponseFormatError,
 )
+from episodic.llm import LLMTransientProviderError
 from episodic.observability import RecordingTracer
 from episodic.operation_observation import ObservationRuntime
 from tests.llm_observability_support import (
@@ -30,6 +32,9 @@ from tests.llm_observability_support import (
     ManualClock,
     RecordingMetrics,
 )
+
+if typ.TYPE_CHECKING:
+    from episodic.llm import LLMError, LLMPort, LLMRequest, LLMResponse
 
 # Well-formed JSON that the decoder still refuses, without a JSONDecodeError.
 _OVERSIZED_INTEGER = "9" * 5000
@@ -189,25 +194,67 @@ async def test_show_notes_metrics(
     ], "Open and close one span for each show-notes attempt"
 
 
+def _build_generator(
+    artefact: str, llm: LLMPort, runtime: ObservationRuntime
+) -> ChapterMarkersGenerator | ShowNotesGenerator:
+    """Build the generator for ``artefact`` around the given collaborators."""
+    if artefact == "chapter_markers":
+        chapter_config = ChapterMarkersGeneratorConfig(model="test-model")
+        return ChapterMarkersGenerator(llm=llm, config=chapter_config, runtime=runtime)
+    notes_config = ShowNotesGeneratorConfig(model="test-model")
+    return ShowNotesGenerator(llm=llm, config=notes_config, runtime=runtime)
+
+
+class _UnavailableLLMPort:
+    """Fail every request with one provider error, after some elapsed time."""
+
+    def __init__(self, error: LLMError, clock: ManualClock) -> None:
+        """Keep the error to raise and the clock to advance."""
+        self.error = error
+        self.clock = clock
+
+    async def generate(self, request: LLMRequest) -> LLMResponse:
+        """Advance the clock, then raise the configured error."""
+        _ = request
+        self.clock.advance(2.0)
+        raise self.error
+
+
+@pytest.mark.parametrize("artefact", ["chapter_markers", "show_notes"])
+@pytest.mark.asyncio
+async def test_provider_failure_is_not_a_rejection(artefact: str) -> None:
+    """A provider error is timed and traced, but never counted as a bad response."""
+    metrics = RecordingMetrics()
+    tracer = RecordingTracer()
+    clock = ManualClock()
+    error = LLMTransientProviderError("provider unavailable")
+    generator = _build_generator(
+        artefact,
+        _UnavailableLLMPort(error, clock),
+        ObservationRuntime(metrics=metrics, clock=clock, tracer=tracer),
+    )
+
+    with pytest.raises(LLMTransientProviderError) as caught:
+        await generator.generate("<TEI/>")
+
+    labels = {"outcome": "failed", "failure_category": "unexpected_error"}
+    assert caught.value is error, "expected the provider's own error"
+    assert not metrics.counters, "expected no rejection counter"
+    assert metrics.latencies == [(f"{artefact}.generate.latency_ms", 2000.0, labels)], (
+        "expected one latency that names an unexpected error"
+    )
+    assert [(span.name, span.is_completed) for span in tracer.spans] == [
+        (f"{artefact}.generate", True)
+    ], "expected one completed span"
+
+
 @pytest.mark.parametrize("artefact", ["chapter_markers", "show_notes"])
 def test_parsing_alone_records_nothing(artefact: str) -> None:
     """Only a generation attempt counts a rejection; parsing just raises."""
     metrics = RecordingMetrics()
-    runtime = ObservationRuntime(metrics=metrics)
     response = valid_llm_response("{")
-    llm = FakeLLMPort(response)
-    generator = (
-        ChapterMarkersGenerator(
-            llm=llm,
-            config=ChapterMarkersGeneratorConfig(model="test-model"),
-            runtime=runtime,
-        )
-        if artefact == "chapter_markers"
-        else ShowNotesGenerator(
-            llm=llm,
-            config=ShowNotesGeneratorConfig(model="test-model"),
-            runtime=runtime,
-        )
+    generator = _build_generator(
+        artefact, FakeLLMPort(response), ObservationRuntime(metrics=metrics)
     )
 
     with pytest.raises(ValueError, match="not valid JSON"):

@@ -79,16 +79,31 @@ _SHOW_NOTES_RESPONSES = st.one_of(
 )
 
 
+_FORMAT_ERRORS = {
+    "chapter_markers": ChapterMarkersResponseFormatError,
+    "show_notes": ShowNotesResponseFormatError,
+}
+
+
+def _is_json(text: str) -> bool:
+    """Decide independently of the generators whether ``text`` is JSON."""
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
 def _check_attempt(
     attempt: cabc.Coroutine[object, object, object],
+    response: str,
     metrics: RecordingMetrics,
     artefact: str,
-    error: type[ValueError],
 ) -> None:
     """Run one attempt and check that its error, counter and latency agree."""
     try:
         asyncio.run(attempt)
-    except error:
+    except _FORMAT_ERRORS[artefact]:
         was_rejected = True
     else:
         was_rejected = False
@@ -98,6 +113,9 @@ def _check_attempt(
     )
     for name, labels in metrics.counters:
         assert name.startswith(f"{artefact}_"), "count against the right artefact"
+        assert (name == f"{artefact}_response_invalid_json") != _is_json(response), (
+            "blame the JSON only when the response is not JSON"
+        )
         exporter = PrometheusOrchestrationMetrics()
         exporter.increment_counter(name, labels=labels)
         assert f"episodic_{name}_total 1.0" in exporter.render().splitlines(), (
@@ -135,9 +153,9 @@ def test_every_chapter_marker_response_is_classified(
 
     _check_attempt(
         generator.generate("<TEI/>", segment_structure=segments),
+        response,
         metrics,
         "chapter_markers",
-        ChapterMarkersResponseFormatError,
     )
 
 
@@ -155,7 +173,7 @@ def test_every_show_notes_response_is_classified(response: str) -> None:
 
     _check_attempt(
         generator.generate("<TEI/>"),
+        response,
         metrics,
         "show_notes",
-        ShowNotesResponseFormatError,
     )
