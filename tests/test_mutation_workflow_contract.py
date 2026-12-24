@@ -204,3 +204,24 @@ def test_mutable_runtime_checkable_ports_are_excluded() -> None:
     ]
 
     assert not unprotected, f"add '# pragma: no mutate block' to {unprotected}"
+
+
+def test_property_tests_are_not_methods() -> None:
+    """Keep property tests runnable twice in one process, as mutmut runs them.
+
+    Hypothesis fails a ``@given`` method when a second class instance calls it.
+    """
+    methods = [
+        f"{path.relative_to(REPOSITORY_ROOT)}:{method.lineno} {method.name}"
+        for path in sorted((REPOSITORY_ROOT / "tests").rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.ClassDef)
+        for method in node.body
+        if isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef)
+        and any(
+            ast.unparse(item).startswith(("given(", "hypothesis.given("))
+            for item in method.decorator_list
+        )
+    ]
+
+    assert not methods, f"move these property tests to module level: {methods}"

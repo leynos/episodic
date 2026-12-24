@@ -121,39 +121,37 @@ class TestChronoContracts:
             f"stderr:\n{completed.stderr}"
         )
 
-    @given(
-        spoken_word_count=_PUBLIC_API_WORD_COUNTS,
-        words_per_minute=_VALID_WORDS_PER_MINUTE,
-    )
-    def test_estimate_matches_ceiling_formula(
-        self,
-        spoken_word_count: int,
-        words_per_minute: int,
-    ) -> None:
-        """The public estimator should match Chrono's arithmetic contracts."""
-        request = ChronoEvaluationRequest(
-            script_tei_xml=_script_with_word_count(spoken_word_count)
-        )
-        result = ChronoRuntimeEstimator(
-            config=ChronoEstimatorConfig(words_per_minute=words_per_minute)
-        ).estimate(request)
-        estimated_seconds = result.estimated_seconds
 
-        assert estimated_seconds == (
-            _integer_ceiling_seconds(spoken_word_count, words_per_minute)
-        ), "Expected values to match"
-        assert result.metadata.spoken_word_count == spoken_word_count, (
-            "Expected values to match"
-        )
-        assert result.metadata.words_per_minute == words_per_minute, (
-            "Expected values to match"
-        )
-        assert estimated_seconds >= 0, (
-            "Expected values to satisfy the required ordering"
-        )
-        assert (spoken_word_count == 0) == (estimated_seconds == 0), (
-            "Expected values to match"
-        )
-        assert spoken_word_count == 0 or estimated_seconds == _integer_ceiling_seconds(
-            spoken_word_count, words_per_minute
-        ), "Expected values to match"
+@given(
+    spoken_word_count=_PUBLIC_API_WORD_COUNTS,
+    words_per_minute=_VALID_WORDS_PER_MINUTE,
+)
+def test_estimate_matches_ceiling_formula(
+    spoken_word_count: int,
+    words_per_minute: int,
+) -> None:
+    """The public estimator should match Chrono's arithmetic contracts."""
+    request = ChronoEvaluationRequest(
+        script_tei_xml=_script_with_word_count(spoken_word_count)
+    )
+    result = ChronoRuntimeEstimator(
+        config=ChronoEstimatorConfig(words_per_minute=words_per_minute)
+    ).estimate(request)
+    estimated_seconds = result.estimated_seconds
+
+    assert estimated_seconds == (
+        _integer_ceiling_seconds(spoken_word_count, words_per_minute)
+    ), "Expected values to match"
+    assert result.metadata.spoken_word_count == spoken_word_count, (
+        "Expected values to match"
+    )
+    assert result.metadata.words_per_minute == words_per_minute, (
+        "Expected values to match"
+    )
+    assert estimated_seconds >= 0, "Expected values to satisfy the required ordering"
+    assert (spoken_word_count == 0) == (estimated_seconds == 0), (
+        "Expected values to match"
+    )
+    assert spoken_word_count == 0 or estimated_seconds == _integer_ceiling_seconds(
+        spoken_word_count, words_per_minute
+    ), "Expected values to match"

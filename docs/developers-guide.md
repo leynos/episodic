@@ -287,6 +287,10 @@ read its conclusion.
 - **Source-checking tests:** tests that run a type checker or CrossHair over
   `episodic/` would judge the instrumented code. `pytest_add_cli_args`
   deselects them.
+- **Property tests:** mutmut runs the suite more than once in one process, and
+  Hypothesis fails a `@given` method that a second class instance calls. Write
+  property tests as module-level functions. The same contract module checks
+  this.
 - **Vidai Mock:** the shared workflow cannot install the binary, so the live
   scenarios skip under mutmut. In every other CI run a missing binary fails.
 
