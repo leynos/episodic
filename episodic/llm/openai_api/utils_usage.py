@@ -8,7 +8,6 @@ emit a structured `openai_adapter.usage_budget_exceeded` error event.
 
 import typing as typ
 
-from episodic.llm.openai_api.utils_config import _DEFAULT_CHARS_PER_TOKEN
 from episodic.llm.openai_api.utils_logging import _log_error_event, _operation_label
 from episodic.llm.ports import (
     LLMProviderOperation,
@@ -19,18 +18,14 @@ from episodic.llm.ports import (
 )
 
 if typ.TYPE_CHECKING:
-    from episodic.observability import MetricsPort
+    from episodic.llm.openai_api.utils_config import _BudgetEnforcement
 
 
-# Preserve the existing validation arguments and accept telemetry context by keyword.
-# pylint: disable-next=too-many-arguments
-def _validate_usage_budget(  # ruff: ignore[too-many-arguments]
+def _validate_usage_budget(
     response: LLMResponse,
     token_budget: LLMTokenBudget,
     operation: LLMProviderOperation,
-    *,
-    chars_per_token: float = _DEFAULT_CHARS_PER_TOKEN,
-    metrics: MetricsPort | None = None,
+    enforcement: _BudgetEnforcement,
 ) -> None:
     """Log and count the first provider-reported usage limit exceeded."""
     usage = response.usage
@@ -54,10 +49,9 @@ def _validate_usage_budget(  # ruff: ignore[too-many-arguments]
             max_input_tokens=token_budget.max_input_tokens,
             max_output_tokens=token_budget.max_output_tokens,
             max_total_tokens=token_budget.max_total_tokens,
-            chars_per_token=chars_per_token,
+            chars_per_token=enforcement.chars_per_token,
         )
-        if metrics is not None:
-            metrics.increment_counter(event, labels={"reason": reason})
+        enforcement.metrics.increment_counter(event, labels={"reason": reason})
         msg = f"Provider usage exceeded {reason} token budget: {actual} > {limit}."
         raise LLMTokenBudgetExceededError(msg)
 

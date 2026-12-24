@@ -3934,6 +3934,11 @@ The preflight and post-response checks each log the configured
 `reason` label (`input`, `output`, or `total`). Request payloads, credentials,
 and token counts stay out of metric labels and span attributes.
 
+`_BudgetEnforcement` in `utils_config.py` carries the `chars_per_token` ratio
+and metrics sink. The adapter builds one at construction and passes it to both
+budget checks. It is private to this adapter package; add to it only settings
+that both checks share.
+
 ### OpenAI-compatible adapter package layout
 
 `episodic.llm.openai_adapter` is the compatibility facade exported to callers.
@@ -3950,8 +3955,8 @@ module remains responsible for HTTP lifecycle and retry orchestration.
   endpoint path and JSON payload.
 - `response.py` classifies HTTP status codes, decodes JSON bodies, and
   normalizes OpenAI-compatible payloads through `openai_client` adapters.
-- `telemetry.py` observes individual HTTP attempts for this adapter and
-  classifies failures for both attempt and retry-loop spans.
+- `telemetry.py` observes individual HTTP attempts and provider response
+  validation, and classifies failures for both attempt and retry-loop spans.
 - `utils.py` is a façade over four helper modules and re-exports their
   functions for existing callers: `utils_config.py` validates configuration,
   `utils_preflight.py` estimates preflight token counts and enforces the input

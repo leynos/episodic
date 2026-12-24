@@ -1,4 +1,4 @@
-"""Observe provider HTTP attempts and classify failures with bounded labels."""
+"""Observe provider attempts and responses with bounded failure labels."""
 
 import asyncio
 import contextlib
@@ -6,6 +6,7 @@ import typing as typ
 
 import httpx
 
+from episodic.llm.openai_validation import OpenAIUsageDetailError
 from episodic.llm.ports import LLMProviderResponseError, LLMTransientProviderError
 
 if typ.TYPE_CHECKING:
@@ -62,3 +63,35 @@ def _observe_provider_attempt(
                 (clock.monotonic_seconds() - started) * 1000.0,
                 labels={"operation": operation, "outcome": outcome},
             )
+
+
+@contextlib.contextmanager
+def _observe_response_validation(
+    tracer: TracerPort,
+    metrics: MetricsPort,
+    operation: str,
+) -> cabc.Iterator[None]:
+    """Record one validation span, and count a rejected provider response."""
+    with tracer.start_span(
+        "llm.provider_response_validation", attributes={"operation": operation}
+    ) as span:
+        try:
+            yield
+        except LLMProviderResponseError as exc:
+            failure_category = (
+                "provider.usage_details_invalid"
+                if isinstance(exc.__cause__, OpenAIUsageDetailError)
+                else "provider.response_invalid"
+            )
+            span.set_attribute("outcome", "error")
+            span.set_attribute("failure_category", failure_category)
+            metrics.increment_counter(
+                "llm.provider_validation",
+                labels={
+                    "operation": operation,
+                    "outcome": "error",
+                    "failure_category": failure_category,
+                },
+            )
+            raise
+        span.set_attribute("outcome", "success")

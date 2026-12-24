@@ -13,7 +13,7 @@ from episodic.llm.openai_api.utils_logging import _log_error_event, _operation_l
 from episodic.llm.ports import LLMRequest, LLMTokenBudget, LLMTokenBudgetExceededError
 
 if typ.TYPE_CHECKING:
-    from episodic.observability import MetricsPort
+    from episodic.llm.openai_api.utils_config import _BudgetEnforcement
 
 
 def _estimate_token_count(chars_per_token: float, *parts: str | None) -> int:
@@ -28,13 +28,11 @@ def _estimate_token_count(chars_per_token: float, *parts: str | None) -> int:
 def _validate_preflight_budget(
     request: LLMRequest,
     token_budget: LLMTokenBudget,
-    chars_per_token: float,
-    *,
-    metrics: MetricsPort | None = None,
+    enforcement: _BudgetEnforcement,
 ) -> None:
     """Log and count the first estimated input or projected total overrun."""
     estimated_input = _estimate_token_count(
-        chars_per_token, request.system_prompt, request.prompt
+        enforcement.chars_per_token, request.system_prompt, request.prompt
     )
     projected_total = estimated_input + token_budget.max_output_tokens
     for reason, estimate, limit in (
@@ -56,10 +54,9 @@ def _validate_preflight_budget(
             max_input_tokens=token_budget.max_input_tokens,
             max_output_tokens=token_budget.max_output_tokens,
             max_total_tokens=token_budget.max_total_tokens,
-            chars_per_token=chars_per_token,
+            chars_per_token=enforcement.chars_per_token,
             **token_fields,
         )
-        if metrics is not None:
-            metrics.increment_counter(event, labels={"reason": reason})
+        enforcement.metrics.increment_counter(event, labels={"reason": reason})
         msg = f"Estimated {reason} token budget exceeded: {estimate} > {limit}."
         raise LLMTokenBudgetExceededError(msg)

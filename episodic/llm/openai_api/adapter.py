@@ -37,6 +37,7 @@ from episodic.llm.openai_api.response import (
 )
 from episodic.llm.openai_api.telemetry import (
     _observe_provider_attempt,
+    _observe_response_validation,
     _provider_failure_outcome,
 )
 from episodic.llm.openai_api.utils import (
@@ -46,8 +47,10 @@ from episodic.llm.openai_api.utils import (
     _validate_preflight_budget,
     _validate_usage_budget,
 )
-from episodic.llm.openai_api.utils_config import _DEFAULT_CHARS_PER_TOKEN
-from episodic.llm.openai_validation import OpenAIUsageDetailError
+from episodic.llm.openai_api.utils_config import (
+    _DEFAULT_CHARS_PER_TOKEN,
+    _BudgetEnforcement,
+)
 from episodic.llm.ports import (
     LLMPort,
     LLMProviderOperation,
@@ -175,7 +178,9 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         self._max_attempts = config.max_attempts
         self._retry_delay_seconds = config.retry_delay_seconds
         self._timeout_seconds = config.timeout_seconds
-        self._chars_per_token = config.chars_per_token
+        self._budget_enforcement = _BudgetEnforcement(
+            chars_per_token=config.chars_per_token, metrics=self._metrics
+        )
         # OpenAIPayloadOptions validates token_limit_param at construction.
         self._payload_options = OpenAIPayloadOptions(
             reasoning_effort=config.reasoning_effort,
@@ -243,9 +248,7 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         """  # ruff: ignore[extraneous-docstring-exception]  # Documents exceptions propagated by collaborators.
         token_budget = request.token_budget
         if token_budget is not None:
-            _validate_preflight_budget(
-                request, token_budget, self._chars_per_token, metrics=self._metrics
-            )
+            _validate_preflight_budget(request, token_budget, self._budget_enforcement)
 
         operation = _coerce_operation(
             self._provider_operation
@@ -257,40 +260,14 @@ class OpenAICompatibleLLMAdapter(LLMPort):
             payload=_build_payload(request, operation, options=self._payload_options),
             operation_value=operation.value,
         )
-        with self._tracer.start_span(
-            "llm.provider_response_validation",
-            attributes={"operation": operation.value},
-        ) as span:
-            try:
-                if token_budget is not None:
-                    _require_concrete_usage_counts(response_payload, operation)
-                response = _normalize_payload(response_payload, operation)
-            except LLMProviderResponseError as exc:
-                failure_category = (
-                    "provider.usage_details_invalid"
-                    if isinstance(exc.__cause__, OpenAIUsageDetailError)
-                    else "provider.response_invalid"
-                )
-                span.set_attribute("outcome", "error")
-                span.set_attribute("failure_category", failure_category)
-                self._metrics.increment_counter(
-                    "llm.provider_validation",
-                    labels={
-                        "operation": operation.value,
-                        "outcome": "error",
-                        "failure_category": failure_category,
-                    },
-                )
-                raise
-            span.set_attribute("outcome", "success")
+        with _observe_response_validation(self._tracer, self._metrics, operation.value):
+            if token_budget is not None:
+                _require_concrete_usage_counts(response_payload, operation)
+            response = _normalize_payload(response_payload, operation)
 
         if token_budget is not None:
             _validate_usage_budget(
-                response,
-                token_budget,
-                operation,
-                chars_per_token=self._chars_per_token,
-                metrics=self._metrics,
+                response, token_budget, operation, self._budget_enforcement
             )
         return response
 

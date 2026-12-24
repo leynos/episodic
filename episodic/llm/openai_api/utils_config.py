@@ -6,17 +6,27 @@ token-estimation ratio) and emits a structured `openai_adapter.config_rejected`
 error event before raising when any field is invalid.
 """
 
+import dataclasses as dc
 import json
 import math
 import typing as typ
 
 from episodic.llm.openai_api.utils_logging import _log_error_event, _operation_label
+from episodic.observability import MetricsPort, NoopMetrics
 
 if typ.TYPE_CHECKING:
     from episodic.llm.ports import LLMProviderOperation
 
 _DEFAULT_CHARS_PER_TOKEN = 4.0
 _MIN_CHARS_PER_TOKEN = 0.001
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _BudgetEnforcement:
+    """Estimation ratio and rejection-counter sink shared by both budget checks."""
+
+    chars_per_token: float = _DEFAULT_CHARS_PER_TOKEN
+    metrics: MetricsPort = dc.field(default_factory=NoopMetrics)
 
 
 class _OpenAIConfigForValidation(typ.Protocol):
