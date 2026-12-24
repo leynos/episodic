@@ -7,7 +7,7 @@ otherwise be dropped without an error.
 """
 
 import pytest
-from chapter_marker_generation_helpers import FakeLLMPort, valid_llm_response
+from chapter_marker_generation_helpers import valid_llm_response
 
 from episodic.generation.chapter_markers import (
     ChapterMarkersGenerator,
@@ -18,7 +18,7 @@ from episodic.generation.show_notes import (
     ShowNotesGeneratorConfig,
 )
 from episodic.orchestration.prometheus import PrometheusOrchestrationMetrics
-from tests.llm_observability_support import SteppingClock
+from tests.llm_observability_support import ClockAdvancingLLMPort, ManualClock
 
 
 @pytest.mark.parametrize("artefact", ["chapter_markers", "show_notes"])
@@ -29,20 +29,21 @@ async def test_generator_observations_reach_the_scrape(artefact: str) -> None:
     payload = '{"chapters": []}' if artefact == "chapter_markers" else '{"entries": []}'
 
     for response in (payload, "{"):
-        llm = FakeLLMPort(valid_llm_response(response))
+        clock = ManualClock()
+        llm = ClockAdvancingLLMPort(valid_llm_response(response), clock)
         generator = (
             ChapterMarkersGenerator(
                 llm=llm,
                 config=ChapterMarkersGeneratorConfig(model="test-model"),
                 metrics=metrics,
-                clock=SteppingClock(),
+                clock=clock,
             )
             if artefact == "chapter_markers"
             else ShowNotesGenerator(
                 llm=llm,
                 config=ShowNotesGeneratorConfig(model="test-model"),
                 metrics=metrics,
-                clock=SteppingClock(),
+                clock=clock,
             )
         )
         if response == payload:
@@ -55,7 +56,7 @@ async def test_generator_observations_reach_the_scrape(artefact: str) -> None:
     duration = f"episodic_{artefact}_generation_duration_seconds"
     for expected in (
         f'{duration}_count{{outcome="success"}} 1',
-        f'{duration}_sum{{outcome="success"}} 0.5',
+        f'{duration}_sum{{outcome="success"}} 2.0',
         f'{duration}_count{{outcome="failed",failure_category="invalid_response"}} 1',
         f"episodic_{artefact}_response_invalid_json_total 1.0",
     ):

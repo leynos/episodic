@@ -29,7 +29,7 @@ from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
 from episodic.operation_observation import OperationObservation
 
 if typ.TYPE_CHECKING:
-    from episodic.observability import MetricsPort, MonotonicClockPort
+    from episodic.observability import MetricsPort, MonotonicClockPort, TracerPort
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -46,12 +46,15 @@ class ChapterMarkersGenerator:
         Sink for generation latency and validation rejection counts.
     clock : MonotonicClockPort, optional
         Clock used to measure elapsed generation time.
+    tracer : TracerPort, optional
+        Span sink that records one span for each generation attempt.
     """
 
     llm: LLMPort
     config: ChapterMarkersGeneratorConfig
     metrics: MetricsPort = dc.field(default_factory=NoopMetrics, kw_only=True)
     clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock, kw_only=True)
+    tracer: TracerPort = dc.field(default_factory=NoopTracer, kw_only=True)
 
     @staticmethod
     def build_prompt(
@@ -136,7 +139,7 @@ class ChapterMarkersGenerator:
         )
         log_info(logger, "chapter_markers_generation_requested")
         with OperationObservation(
-            NoopTracer(), self.metrics, self.clock, "chapter_markers.generate"
+            self.tracer, self.metrics, self.clock, "chapter_markers.generate"
         ) as observation:
             response = await self.llm.generate(request)
             try:

@@ -2,9 +2,9 @@
 
 ``ShowNotesToolExecutor`` lets structured orchestration run a planned
 ``generate_show_notes`` action through ``episodic.generation.show_notes``. It
-rejects unsupported actions, passes the host's metrics and clock to the generator
-that it builds, and translates generator failures into orchestration errors.
-Callers import the class from ``episodic.orchestration.generation``.
+rejects unsupported actions, passes the host's metrics, clock and tracer to the
+generator that it builds, and translates generator failures into orchestration
+errors. Callers import the class from ``episodic.orchestration.generation``.
 """
 
 import dataclasses as dc
@@ -23,7 +23,7 @@ from episodic.llm.ports import (
     LLMTransientProviderError,
 )
 from episodic.logging import log_event as _log_event
-from episodic.observability import NoopMetrics, PerfCounterClock
+from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
 
 from ._dto import (
     ActionExecutionResult,
@@ -41,7 +41,7 @@ from ._types import (
 )
 
 if typing.TYPE_CHECKING:
-    from episodic.observability import MetricsPort, MonotonicClockPort
+    from episodic.observability import MetricsPort, MonotonicClockPort, TracerPort
 
     from ._protocols import _ShowNotesGeneratorPort
 
@@ -139,6 +139,8 @@ class ShowNotesToolExecutor:
         Sink for validation and latency metrics from the default generator.
     clock : MonotonicClockPort, optional
         Clock with which the default generator measures latency.
+    tracer : TracerPort, optional
+        Span sink for the default generator's attempts.
     """
 
     llm: LLMPort
@@ -146,6 +148,7 @@ class ShowNotesToolExecutor:
     generator: _ShowNotesGeneratorPort | None = None
     metrics: MetricsPort = dc.field(default_factory=NoopMetrics, kw_only=True)
     clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock, kw_only=True)
+    tracer: TracerPort = dc.field(default_factory=NoopTracer, kw_only=True)
 
     def __post_init__(self) -> None:
         """Build and store the show-notes generator when none is injected."""
@@ -157,6 +160,7 @@ class ShowNotesToolExecutor:
                     llm=self.llm,
                     metrics=self.metrics,
                     clock=self.clock,
+                    tracer=self.tracer,
                     config=ShowNotesGeneratorConfig(
                         model=self.config.execution_model,
                         provider_operation=self.config.execution_provider_operation,

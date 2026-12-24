@@ -1312,11 +1312,13 @@ one of those existing feature ports.
 
 ### Chapter-marker and show-notes generation metrics
 
-Both generators accept `metrics=` and `clock=` for the shared `MetricsPort` and
-`MonotonicClockPort`. `ShowNotesToolExecutor` passes its `metrics=` sink and
-`clock=` to the generator it constructs. The no-op sink is the default. Pass
-the process's `PrometheusOrchestrationMetrics` instance as `metrics=` to export
-these measurements from the scrape endpoint.
+Both generators accept `metrics=`, `clock=` and `tracer=` for the shared
+`MetricsPort`, `MonotonicClockPort` and `TracerPort`. `ShowNotesToolExecutor`
+passes all three to the generator it constructs. The no-op metrics sink and
+tracer are the defaults. Pass the process's `PrometheusOrchestrationMetrics`
+instance as `metrics=` to export these measurements from the scrape endpoint.
+Each attempt opens one `chapter_markers.generate` or `show_notes.generate` span
+on the injected tracer and closes it when the attempt ends.
 
 `chapter_markers.generate.latency_ms` and `show_notes.generate.latency_ms`
 measure each attempt from `LLMPort.generate` dispatch through parsing and

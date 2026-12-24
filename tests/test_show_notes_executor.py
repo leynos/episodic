@@ -2,8 +2,8 @@
 
 These tests drive ``ShowNotesToolExecutor`` through ``episodic.orchestration`` with
 a fake ``LLMPort``. They cover the execution model it selects, the actions and
-model tiers it rejects, the metrics it passes to its generator, and how it
-translates generator and provider failures.
+model tiers it rejects, the metrics and tracer it passes to its
+generator, and how it translates generator and provider failures.
 """
 
 import json
@@ -20,6 +20,7 @@ from episodic.llm import (
     LLMProviderResponseError,
     LLMTransientProviderError,
 )
+from episodic.observability import RecordingTracer
 from episodic.orchestration import (
     ActionKind,
     ModelTier,
@@ -69,8 +70,13 @@ async def test_show_notes_tool_executor_uses_execution_model_and_returns_result(
         )
     ])
     metrics = RecordingMetrics()
+    tracer = RecordingTracer()
     tool_executor = ShowNotesToolExecutor(
-        llm=llm, config=_config(), metrics=metrics, clock=SteppingClock()
+        llm=llm,
+        config=_config(),
+        metrics=metrics,
+        clock=SteppingClock(),
+        tracer=tracer,
     )
 
     result = await tool_executor.execute(_planned_action(), _request())
@@ -78,6 +84,9 @@ async def test_show_notes_tool_executor_uses_execution_model_and_returns_result(
     assert [(name, value) for name, value, _ in metrics.latencies] == [
         ("show_notes.generate.latency_ms", 500.0)
     ], "The executor should pass its sink and clock to its default generator"
+    assert [span.name for span in tracer.spans] == ["show_notes.generate"], (
+        "The executor should pass its tracer to its default generator"
+    )
     assert result.model == "gpt-4o-mini", "Expected values to match"
     assert result.usage == _usage(input_tokens=18, output_tokens=7), (
         "Expected values to match"

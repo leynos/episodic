@@ -4,13 +4,14 @@ Each case feeds one provider response to a generator from
 ``episodic.generation.chapter_markers`` or ``episodic.generation.show_notes`` with
 recording fakes from ``tests.llm_observability_support``. A rejected response must
 increment exactly one counter, named after its cause, and every attempt must
-record one latency with a bounded outcome.
+record one latency, covering the provider call, with a bounded outcome and one
+closed span.
 """
 
 import json
 
 import pytest
-from chapter_marker_generation_helpers import FakeLLMPort, valid_llm_response
+from chapter_marker_generation_helpers import valid_llm_response
 
 from episodic.generation.chapter_markers import (
     ChapterMarkersGenerator,
@@ -22,7 +23,12 @@ from episodic.generation.show_notes import (
     ShowNotesGeneratorConfig,
     ShowNotesResponseFormatError,
 )
-from tests.llm_observability_support import RecordingMetrics, SteppingClock
+from episodic.observability import RecordingTracer
+from tests.llm_observability_support import (
+    ClockAdvancingLLMPort,
+    ManualClock,
+    RecordingMetrics,
+)
 
 # Well-formed JSON that the decoder still refuses, without a JSONDecodeError.
 _OVERSIZED_INTEGER = "9" * 5000
@@ -93,11 +99,14 @@ async def test_chapter_marker_metrics(
 ) -> None:
     """Record one latency and count each rejected response once."""
     metrics = RecordingMetrics()
+    tracer = RecordingTracer()
+    clock = ManualClock()
     generator = ChapterMarkersGenerator(
-        llm=FakeLLMPort(valid_llm_response(response)),
+        llm=ClockAdvancingLLMPort(valid_llm_response(response), clock),
         config=ChapterMarkersGeneratorConfig(model="test-model"),
         metrics=metrics,
-        clock=SteppingClock(),
+        clock=clock,
+        tracer=tracer,
     )
 
     if error is None:
@@ -118,8 +127,11 @@ async def test_chapter_marker_metrics(
         }
     )
     assert metrics.latencies == [
-        ("chapter_markers.generate.latency_ms", 500.0, labels)
+        ("chapter_markers.generate.latency_ms", 2000.0, labels)
     ], "Time each chapter-marker attempt from dispatch through validation"
+    assert [(span.name, span.is_completed) for span in tracer.spans] == [
+        ("chapter_markers.generate", True)
+    ], "Open and close one span for each chapter-marker attempt"
 
 
 @pytest.mark.parametrize(
@@ -145,11 +157,14 @@ async def test_show_notes_metrics(
 ) -> None:
     """Emit the equivalent metrics for show-notes generation."""
     metrics = RecordingMetrics()
+    tracer = RecordingTracer()
+    clock = ManualClock()
     generator = ShowNotesGenerator(
-        llm=FakeLLMPort(valid_llm_response(response)),
+        llm=ClockAdvancingLLMPort(valid_llm_response(response), clock),
         config=ShowNotesGeneratorConfig(model="test-model"),
         metrics=metrics,
-        clock=SteppingClock(),
+        clock=clock,
+        tracer=tracer,
     )
 
     if error is None:
@@ -169,6 +184,9 @@ async def test_show_notes_metrics(
             "failure_category": "invalid_response",
         }
     )
-    assert metrics.latencies == [("show_notes.generate.latency_ms", 500.0, labels)], (
+    assert metrics.latencies == [("show_notes.generate.latency_ms", 2000.0, labels)], (
         "Time each show-notes attempt from dispatch through validation"
     )
+    assert [(span.name, span.is_completed) for span in tracer.spans] == [
+        ("show_notes.generate", True)
+    ], "Open and close one span for each show-notes attempt"
