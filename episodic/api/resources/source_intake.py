@@ -22,6 +22,7 @@ from episodic.api.source_idempotency import (
     IdempotencyContext,
     IdempotentResponse,
     apply_response,
+    attach_source_body_hash,
     principal_id,
     run_idempotent,
 )
@@ -311,11 +312,7 @@ class IngestionJobSourcesResource:
         """Attach one upload or remote URI source to an ingestion job."""
         parsed_job_id = parse_uuid(ingestion_job_id, "ingestion_job_id")
         payload = require_payload_dict(await req.get_media())
-        # The URL names the target, so a body-only hash would replay across jobs.
-        body_hash = json_body_hash({
-            "ingestion_job_id": str(parsed_job_id),
-            "request": payload,
-        })
+        body_hash = attach_source_body_hash(parsed_job_id, payload)
         attach_request = build_attach_source_request(parsed_job_id, payload)
 
         async def work() -> IdempotentResponse:

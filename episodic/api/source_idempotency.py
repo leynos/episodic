@@ -14,6 +14,7 @@ from episodic.api.idempotency_release import (
     ClaimReleaseRecorder,
     release_claim,
 )
+from episodic.api.source_intake_support import json_body_hash
 from episodic.canonical.idempotency import (
     Acquired,
     Conflict,
@@ -90,6 +91,33 @@ class IdempotencyContext:
     body_hash: str
     fail_on_cancellation: bool = False
     recorder: ClaimReleaseRecorder | None = None
+
+
+def attach_source_body_hash(job_id: uuid.UUID, payload: JsonPayload) -> str:
+    """Return the request hash for attaching ``payload`` to one ingestion job.
+
+    Parameters
+    ----------
+    job_id : uuid.UUID
+        Ingestion job named by the request URL.
+    payload : JsonPayload
+        Decoded JSON request body.
+
+    Returns
+    -------
+    str
+        SHA-256 hex digest covering both the job and the body.
+
+    Examples
+    --------
+    >>> import uuid
+    >>> payload = {"type": "source_uri"}
+    >>> first = attach_source_body_hash(uuid.UUID(int=1), payload)
+    >>> first == attach_source_body_hash(uuid.UUID(int=2), payload)
+    False
+    """
+    # The URL names the target, so a body-only hash would replay across jobs.
+    return json_body_hash({"ingestion_job_id": str(job_id), "request": payload})
 
 
 async def run_idempotent(
