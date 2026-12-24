@@ -268,15 +268,22 @@ runs and the upload does not.
 ### Mutation testing
 
 `.github/workflows/mutation-testing.yml` calls the shared mutmut workflow every
-day, and on request for any branch. mutmut copies the project into `mutants/`,
-instruments `episodic/`, and must see the whole suite pass there before it
-tests a mutant. A passing pull request does not prove that this baseline works,
-so after changing the settings below, dispatch the workflow on the branch and
-read its conclusion.
+day, and on request for any branch. A daily run tests only modules that changed
+on `main` in the last 25 hours; a requested run tests all of `episodic/`.
+mutmut copies the project into `mutants/`, instruments the source, and must see
+the whole suite pass there before it tests a mutant.
+
+A passing pull request does not prove that this baseline works, so after
+changing the settings below, dispatch the workflow on the branch. The baseline
+takes about 15 minutes, and it has passed once the log starts to count mutants.
+A full run needs more than five hours.
 
 - **Version:** the caller pins `mutmut` 3.8.1. The shared default, 3.6.0, reads
   a private attribute that pytest 9.2 removed. Drop the pin once the shared
   default is 3.8.1 or later.
+- **Time limit:** `timeout-minutes` is 345, because the shared default of 90
+  covers only about 6,600 mutants. The shared job itself ends at 360 minutes
+  and would lose the results.
 - **Files:** a test that reads a new file from the repository root needs that
   path in `also_copy` under `[tool.mutmut]` in `pyproject.toml`.
 - **Runtime-checkable ports:** mutmut adds members to every class that it
@@ -291,6 +298,10 @@ read its conclusion.
   Hypothesis fails a `@given` method that a second class instance calls. Write
   property tests as module-level functions. The same contract module checks
   this.
+- **Captured logs:** a femtologging reset in one test leaves modules with stale
+  logger handles. Use `collect_module_log_records` from
+  `tests/log_record_support.py` to read what a module logs through its own
+  `logger`.
 - **Vidai Mock:** the shared workflow cannot install the binary, so the live
   scenarios skip under mutmut. In every other CI run a missing binary fails.
 

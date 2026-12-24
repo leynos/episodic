@@ -29,12 +29,14 @@ USES_RE = re.compile(
 #: source lives under ``episodic/`` and no ``src/`` prefix is stripped;
 #: Python 3.14 because the project declares ``requires-python >= 3.14``
 #: and the shared workflow's default (3.13) cannot satisfy it;
-#: mutmut 3.8.1 because the shared default cannot run under pytest 9.2.
+#: mutmut 3.8.1 because the shared default cannot run under pytest 9.2;
+#: 345 minutes because a full run outlasts the shared default of 90.
 EXPECTED_WITH = {
     "paths": "episodic/",
     "module-prefix-strip": "",
     "python-version": "3.14",
     "mutmut-version": "3.8.1",
+    "timeout-minutes": 345,
 }
 
 EXPECTED_CRON = "5 7 * * *"

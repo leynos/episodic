@@ -30,6 +30,10 @@ jobs:
       # pytest 9.2 removed, so it fails while collecting baseline statistics.
       # Drop this override once the shared default is 3.8.1 or later.
       mutmut-version: "3.8.1"
+      # A manual run tests about 31,000 mutants at some 90 a minute, after a
+      # 15-minute baseline. The shared job stops everything at 360 minutes, so
+      # stay below that to keep the results.
+      timeout-minutes: 345
 
   # Raise an issue when a scheduled run fails, and comment on that issue while
   # it stays open. Only failed runs join the concurrency group: GitHub cancels
