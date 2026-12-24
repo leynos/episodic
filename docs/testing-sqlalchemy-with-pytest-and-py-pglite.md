@@ -247,14 +247,15 @@ inserts must finish before either transaction commits. These tests complement
 the py-pglite suite that `make test` runs by default.
 
 To run just the live pricing snapshot cases with rootless Podman, start a
-disposable server on a loopback port and wait for `pg_isready` to report that
-it is accepting connections.
+disposable server on a loopback port. The `timeout` command stops waiting if
+the server does not accept connections within 60 seconds.
 
 ```sh
 podman run --rm -d --name episodic-pricing-postgres \
   -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=episodic \
   docker.io/library/postgres:18
-podman exec episodic-pricing-postgres pg_isready -h 127.0.0.1
+timeout 60 sh -c \
+  'until podman exec episodic-pricing-postgres pg_isready -h 127.0.0.1; do sleep 1; done' &&
 EPISODIC_TEST_POSTGRES_DSN=postgresql+psycopg://postgres:episodic@127.0.0.1:55432/episodic_test \
   uv run pytest tests/test_cost_snapshot_concurrency.py -k live_postgres
 podman stop episodic-pricing-postgres

@@ -142,6 +142,35 @@ async def test_concurrent_ensure_persists_exactly_one_snapshot(
     )
 
 
+def _pause_after_insert(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Pause ``ensure`` after its insert; return the paused and resume events."""
+    paused, resume = asyncio.Event(), asyncio.Event()
+    execute = session.execute
+
+    async def execute_then_pause(statement: sa.Insert) -> sa.Result[tuple[object]]:
+        """Run the insert, then hold its result until resumed."""
+        result = await execute(statement)
+        paused.set()
+        await resume.wait()
+        return result
+
+    monkeypatch.setattr(session, "execute", execute_then_pause)
+    return paused, resume
+
+
+async def _wait_until_blocked(
+    observer: AsyncSession, holder_pid: int | None, contender_pid: int | None
+) -> None:
+    """Return once the contender's backend waits on a lock the holder has."""
+    blocked = sa.text("SELECT :holder = ANY(pg_blocking_pids(:contender))")
+    pids = {"holder": holder_pid, "contender": contender_pid}
+    # PostgreSQL exposes the lock wait through a query, so poll for it.
+    while not await observer.scalar(blocked, pids):  # ruff: ignore[async-busy-wait]
+        await asyncio.sleep(0.05)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("holder_commits", "expected_outcome"),
@@ -152,29 +181,32 @@ async def test_concurrent_ensure_persists_exactly_one_snapshot(
 )
 async def test_live_postgres_identical_snapshot_writers(
     postgres_factory: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
     *,
     holder_commits: bool,
     expected_outcome: SnapshotEnsureOutcome,
 ) -> None:
-    """The blocked writer reuses a committed row or replaces a rolled-back row."""
+    """An overlapping call reuses a committed row or replaces a rolled-back one."""
     snapshot = _snapshot("concurrent-identical")
     async with postgres_factory() as holder, postgres_factory() as contender:
-        first = await SqlAlchemyPricingSnapshotStore(holder).ensure(snapshot)
         holder_pid = await holder.scalar(sa.select(sa.func.pg_backend_pid()))
         contender_pid = await contender.scalar(sa.select(sa.func.pg_backend_pid()))
-        blocked = sa.text("SELECT :holder = ANY(pg_blocking_pids(:contender))")
-        pids = {"holder": holder_pid, "contender": contender_pid}
+        paused, resume = _pause_after_insert(holder, monkeypatch)
 
         async with (
             asyncio.timeout(_POSTGRES_RACE_TIMEOUT),
             asyncio.TaskGroup() as tasks,
         ):
+            holding = tasks.create_task(
+                SqlAlchemyPricingSnapshotStore(holder).ensure(snapshot)
+            )
+            await paused.wait()
             waiting = tasks.create_task(
                 SqlAlchemyPricingSnapshotStore(contender).ensure(snapshot)
             )
-            # PostgreSQL exposes the lock wait through a query, so poll for it.
-            while not await holder.scalar(blocked, pids):  # ruff: ignore[async-busy-wait]
-                await asyncio.sleep(0.05)
+            await _wait_until_blocked(holder, holder_pid, contender_pid)
+            resume.set()
+            first = await holding
             if holder_commits:
                 await holder.commit()
             else:
