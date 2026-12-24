@@ -1,4 +1,13 @@
-"""REST scenarios for source-attachment replay and concurrency."""
+"""REST scenarios for source-attachment replay and concurrency.
+
+These post to ``/v1/ingestion-jobs/{id}/sources`` through the helpers in
+``tests.test_source_intake_api_contract_support``, on the py-pglite
+``session_factory`` (skipped under ``EPISODIC_TEST_DB=sqlite``). They check that
+a key replays only for the job it was first used on, that claims written before
+the job was bound to the key conflict rather than replay, and that concurrent
+attachments all persist while only one advances the job to
+``ready_for_generation``.
+"""
 
 import asyncio
 import typing as typ

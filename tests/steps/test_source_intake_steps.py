@@ -1,4 +1,11 @@
-"""Behavioural tests for source-intake upload and attachment workflows."""
+"""Behavioural tests for source-intake upload and attachment workflows.
+
+pytest-bdd binds these scenarios to ``tests/features/source_intake.feature``.
+Step functions delegate HTTP work to ``tests.steps.source_intake_support`` and
+assert the recorded outcomes: the awaiting-sources poll hint and its removal
+once a source is attached, replayed uploads, 409 idempotency conflicts, and the
+error status and code for each rejected input.
+"""
 
 from __future__ import annotations
 

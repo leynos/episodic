@@ -1,4 +1,11 @@
-"""Tests for the filesystem source-intake object-store adapter."""
+"""Tests for the filesystem source-intake object-store adapter.
+
+These call ``FilesystemObjectStore`` directly, with no API or database, and use
+the error types from ``episodic.canonical.object_store``. They check that
+chunked writes round-trip, that a precomputed SHA-256 is used without hashing
+the bytes, that keys cannot escape the store root on write or delete, that
+deletion is idempotent, and that an oversized write leaves no object behind.
+"""
 
 import asyncio
 import hashlib

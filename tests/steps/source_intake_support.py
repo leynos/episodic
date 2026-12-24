@@ -1,4 +1,11 @@
-"""Support helpers for source-intake BDD scenarios."""
+"""Support helpers for source-intake BDD scenarios.
+
+The scenario steps in ``tests.steps.test_source_intake_steps`` call these
+helpers. Each one builds the source-intake Falcon app and drives it through an
+in-process ``httpx`` ASGI transport, with a ``FilesystemObjectStore`` under the
+test's ``tmp_path``. HTTP request builders come from
+``tests.steps.source_intake_api_helpers``.
+"""
 
 import asyncio
 import dataclasses as dc

@@ -1,4 +1,11 @@
-"""Named REST scenarios for uploads and ingestion-job collections."""
+"""Named REST scenarios for uploads and ingestion-job collections.
+
+These run through the helpers in ``tests.test_source_intake_api_contract_support``
+on the py-pglite ``session_factory`` (skipped under ``EPISODIC_TEST_DB=sqlite``).
+They cover the documented upload media types, which must return ready metadata
+that matches a re-fetch; job creation replay with a 409 for a changed body; and
+ingestion-job listing, where profile and state filters apply before pagination.
+"""
 
 import hashlib
 import typing as typ
