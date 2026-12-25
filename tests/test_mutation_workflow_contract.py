@@ -9,13 +9,22 @@ flat-layout configuration) fails CI on the pull request rather than
 surfacing in a scheduled or manual run. The caller must reference the
 correct reusable workflow at a commit SHA; Dependabot owns the SHA
 value, so these tests assert its shape rather than its exact value.
+
+Other tests here keep the suite and source fit for mutmut, which runs the
+suite against an instrumented copy of ``episodic/``. They require a pragma
+on runtime-checkable ports with default arguments, reject property tests
+written as methods, and check that each ``--deselect`` entry under
+``[tool.mutmut]`` in ``pyproject.toml`` names a test that exists. Pytest
+ignores an unknown entry, so a stale exclusion would otherwise pass unseen.
 """
 
 import ast
 import pathlib as pl
 import re
+import tomllib
 import typing as typ
 
+import pytest
 import yaml
 
 REPOSITORY_ROOT = pl.Path(__file__).resolve().parents[1]
@@ -233,3 +242,62 @@ def test_property_tests_are_not_methods() -> None:
     ]
 
     assert not methods, f"move these property tests to module level: {methods}"
+
+
+def _defines_node(source: bytes, names: list[str]) -> bool:
+    """Return whether nested definitions match a pytest node's exact path."""
+    scope: ast.AST = ast.parse(source)
+    for name in names:
+        match = next(
+            (
+                node
+                for node in ast.iter_child_nodes(scope)
+                if isinstance(
+                    node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+                )
+                and node.name == name
+            ),
+            None,
+        )
+        if match is None:
+            return False
+        scope = match
+    return bool(names)
+
+
+@pytest.mark.parametrize(
+    ("node", "expected"),
+    [
+        ("TestA::test_x", True),
+        ("test_y", True),
+        ("TestB::test_x", False),
+        ("test_x", False),
+        ("", False),
+    ],
+)
+def test_node_lookup_follows_nesting(node: str, *, expected: bool) -> None:
+    """A test that moved to another class no longer matches its old path."""
+    source = b"""
+class TestA:
+    def test_x(self): ...
+class TestB: ...
+async def test_y(): ...
+"""
+    names = [name for name in node.split("::") if name]
+
+    assert _defines_node(source, names) is expected, node
+
+
+def test_deselected_tests_exist() -> None:
+    """Pytest ignores an unknown ``--deselect``, so a rename would go unnoticed."""
+    config = tomllib.loads(
+        (REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    missing = []
+    for argument in config["tool"]["mutmut"]["pytest_add_cli_args"]:
+        path, *names = argument.removeprefix("--deselect=").split("::")
+        module = REPOSITORY_ROOT / path
+        if not (module.is_file() and _defines_node(module.read_bytes(), names)):
+            missing.append(argument)
+
+    assert not missing, f"Update the mutmut exclusions for renamed tests: {missing}"
