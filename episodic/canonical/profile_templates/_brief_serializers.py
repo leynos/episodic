@@ -1,10 +1,10 @@
-"""Serialisers that shape entity data into structured-brief payloads.
+"""Shape entities into brief payloads without checking ownership.
 
-These functions are pure data-shaping transforms to ``JsonMapping`` payloads
-with no database dependencies. Consumed by ``_brief_loaders`` (via
-``_serialize_bindings_for_owner``) and by ``_brief_reference_documents``
-(via ``_serialize_reference_document_for_brief``). Not part of the public
-package API; import only through the ``brief`` entry point.
+``brief`` uses the profile and template serializers, and
+``_brief_reference_documents`` uses the binding serializer. Profile and template
+payloads reuse field builders from ``helpers``. These functions assume the
+caller has already verified that each document belongs to the requested series;
+``_brief_ownership`` owns that check.
 """
 
 import typing as typ

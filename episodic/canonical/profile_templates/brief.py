@@ -2,11 +2,13 @@
 
 Orchestrates loading, validation, and serialisation of series profiles,
 episode templates, and reference documents into a single brief payload.
-Delegates to three private submodules:
+Delegates to four private submodules:
 
-- ``_brief_serializers`` — pure data-shaping transforms; no I/O.
-- ``_brief_loaders`` — bulk entity loading, binding serialisation, and
-  template-item resolution.
+- ``_brief_serializers`` — data shaping for brief payloads.
+- ``_brief_ownership`` — reference-document ownership checks before
+  serialization.
+- ``_brief_loaders`` — bulk loading of templates, bindings, and linked
+  reference entities.
 - ``_brief_reference_documents`` — episode-aware and legacy
   reference-document resolution strategies.
 
