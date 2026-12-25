@@ -23,6 +23,7 @@ from episodic.cli.errors import (
 )
 from episodic.cli.responses import decode_page
 from episodic.observability import (
+    LogFlush,
     MetricsPort,
     MonotonicClockPort,
     NoopMetrics,
@@ -53,6 +54,11 @@ class ClientOptions:
     timeout: float = DEFAULT_TIMEOUT_SECONDS
 
 
+def _nothing_queued() -> LogFlush:
+    """Report a complete flush for sinks that queue no log records."""
+    return LogFlush.COMPLETE
+
+
 @dc.dataclass(frozen=True, slots=True)
 class CliSinks:
     """Observability sinks one CLI invocation reports to.
@@ -70,11 +76,15 @@ class CliSinks:
         Latency sink for each API call.
     clock : MonotonicClockPort
         Elapsed-time source for the latency observations.
+    flush_logs : cabc.Callable[[], LogFlush]
+        Waits for queued log records before the command writes a failure to
+        standard error, and reports whether they were all written.
     """
 
     tracer: TracerPort = dc.field(default_factory=NoopTracer)
     metrics: MetricsPort = dc.field(default_factory=NoopMetrics)
     clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
+    flush_logs: cabc.Callable[[], LogFlush] = _nothing_queued
 
 
 @dc.dataclass(slots=True)

@@ -388,10 +388,11 @@ app = create_app(ApiDependencies(uow_factory=uow_factory, offers=offers))
 
 The `episodic` command now waits for queued telemetry before it writes a
 failure message and hint, to keep each JSON record on its own line. The wait is
-limited, so the order is best effort, and a notice says when it ran out. Python
-hosts that share a stream with a log handler can wait the same way with the new
-`flush_logging()`, which returns `False` when records may still be unwritten.
-See [logging](users-guide.md#logging) in the users' guide.
+limited, so the order is best effort, and a notice says when some records may
+not have been written. Python hosts that share a stream with a log handler can
+wait the same way with the new `flush_logging()`, which returns `False` when
+records may still be unwritten. See [logging](users-guide.md#logging) in the
+users' guide.
 
 ## Evaluator graph builders moved out of the package barrel
 

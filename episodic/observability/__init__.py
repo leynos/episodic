@@ -41,15 +41,17 @@ from episodic.observability._ports import (
 )
 from episodic.observability._recording import RecordedSpan, RecordingTracer
 from episodic.observability._structured import (
+    LogFlush,
     StructuredLogMetrics,
     StructuredLogTracer,
     admits_telemetry,
     configure_structured_logging,
     configure_structured_observability,
-    print_after_log_records,
+    flush_structured_logging,
 )
 
 __all__ = [
+    "LogFlush",
     "MetricsPort",
     "MonotonicClockPort",
     "NoopMetrics",
@@ -66,5 +68,5 @@ __all__ = [
     "admits_telemetry",
     "configure_structured_logging",
     "configure_structured_observability",
-    "print_after_log_records",
+    "flush_structured_logging",
 ]

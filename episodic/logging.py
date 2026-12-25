@@ -75,14 +75,14 @@ def flush_logging() -> bool:
 
     femtologging writes from worker threads. Call this before writing directly
     to a stream that a log handler shares, or the text can land inside a
-    record. Each logger bounds its own wait, so a stalled handler delays the
-    caller without blocking it for good.
+    record. The pinned femtologging revision bounds each logger's wait, so a
+    stalled handler delays the caller without blocking it for good.
 
     Returns
     -------
     bool
         ``True`` when every record was written. ``False`` when a logger ran out
-        of time or a handler failed, so records may still be on their way.
+        of time or a handler failed, so records may be late or lost.
 
     Examples
     --------

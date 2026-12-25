@@ -1,9 +1,8 @@
-"""Check that direct output waits for queued log records, within a bound.
+"""Check that a log flush reaches every logger and returns within a bound.
 
-``episodic.logging.flush_logging`` drains the femtologging queues, and
-``episodic.observability.print_after_log_records`` relies on it. Recording fakes
-prove the order and the reported outcome. One subprocess uses the real backend
-with a reader that has stalled, because that is when a flush could hang.
+``episodic.logging.flush_logging`` drains the femtologging queues. Recording
+fakes prove the order and the reported outcome. One subprocess uses the real
+backend with a reader that has stalled, because that is when a flush could hang.
 """
 
 import dataclasses as dc
@@ -14,7 +13,6 @@ import pytest
 
 from episodic import logging as episodic_logging
 from episodic._logging_types import _NamedLoggerRegistry
-from episodic.observability import print_after_log_records
 
 _MORE_RECORDS_THAN_ANY_QUEUE_HOLDS = 4000
 _FLUSH_WITH_STALLED_STDERR = f"""
@@ -79,30 +77,6 @@ def test_flush_drains_named_loggers_then_root(
         "record from named",
         "record from root",
     ], "both loggers should flush, in order"
-
-
-@pytest.mark.parametrize("is_drained", [True, False])
-def test_lines_follow_queued_records(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    *,
-    is_drained: bool,
-) -> None:
-    """Lines print after the records, with a notice when some may be late."""
-    _install(
-        monkeypatch, _RecordingLogger("named"), _RecordingLogger("root", is_drained)
-    )
-    notice = [] if is_drained else ["episodic: log records were still being written"]
-
-    print_after_log_records("episodic: it failed", "episodic: try again")
-
-    assert capsys.readouterr().err.splitlines() == [
-        "record from named",
-        "record from root",
-        *notice,
-        "episodic: it failed",
-        "episodic: try again",
-    ], "expected the records, any notice, then the lines in order"
 
 
 def test_flush_returns_when_standard_error_has_stalled() -> None:

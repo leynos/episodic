@@ -845,11 +845,10 @@ Each record is one JSON object on its own line, for example:
 
 When a command fails, it waits for the telemetry records to be written, then
 prints its message and hint on their own lines. The wait is limited, so this
-order is best effort. If it runs out, the command first prints
-`episodic: log records were still being written`, and a late record may then
-mix with the notice or the messages. This usually means that whatever reads
-standard error is not keeping up: check that program, or send standard error to
-a file.
+order is best effort. If the wait runs out or a write fails, the command first
+prints `episodic: some log records may not have been written`. Records may then
+be missing, or arrive late and mix with the notice or the messages. Check that
+the program or file that receives standard error is working and keeping up.
 
 Only the bounded `operation`, `outcome`, `failure_category`, `representation`,
 and `pagination` attributes are logged. Credentials and response payloads are

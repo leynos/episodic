@@ -8,7 +8,7 @@ adapters emit at.
 """
 
 import dataclasses as dc
-import sys
+import enum
 import typing as typ
 
 from episodic.logging import (
@@ -58,31 +58,31 @@ def configure_structured_logging(level: str | None) -> LogLevel:
     return effective
 
 
-_LATE_RECORDS_NOTICE = "episodic: log records were still being written"
+class LogFlush(enum.Enum):
+    """Report whether a flush wrote every queued log record."""
+
+    COMPLETE = "complete"
+    INCOMPLETE = "incomplete"
 
 
-def print_after_log_records(*lines: str) -> None:
-    """Print ``lines`` to standard error after waiting for queued records.
+def flush_structured_logging() -> LogFlush:
+    """Wait for the records that the structured sinks have queued.
 
-    The logging backend writes to the same stream from worker threads. Printing
-    without waiting can put text between a JSON record and its newline, which
-    corrupts the record. The wait is bounded. When it ends early, a notice
-    precedes ``lines``, because a late record can then still mix with them.
+    Callers that may not import the logging port use this before they write to
+    a stream that a log handler shares.
 
-    Parameters
-    ----------
-    *lines : str
-        The lines to print, in order.
+    Returns
+    -------
+    LogFlush
+        ``INCOMPLETE`` when a logger ran out of time or a handler failed, so
+        records may be late or lost. The backend does not say which.
 
     Examples
     --------
-    >>> print_after_log_records("episodic: the request timed out")
+    >>> flush_structured_logging()
+    <LogFlush.COMPLETE: 'complete'>
     """
-    if not flush_logging():
-        # The log itself is what stalled, so report this on the stream directly.
-        print(_LATE_RECORDS_NOTICE, file=sys.stderr)
-    for line in lines:
-        print(line, file=sys.stderr)
+    return LogFlush.COMPLETE if flush_logging() else LogFlush.INCOMPLETE
 
 
 def admits_telemetry(level: LogLevel) -> bool:
