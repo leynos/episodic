@@ -11,6 +11,7 @@ order.
 
 import asyncio
 import typing as typ
+import uuid
 
 import pytest
 from hypothesis import given
