@@ -1,4 +1,10 @@
-"""Reference-document SQLAlchemy repositories for canonical persistence."""
+"""SQLAlchemy repositories for reference documents, revisions and bindings.
+
+They implement the ports in ``episodic.canonical.reference_protocols`` on
+``_RepositoryBase``, using the models and mappers beside this module. Duplicate
+revisions and bindings raise ``ReferenceConflictError``. ``SqlAlchemyUnitOfWork``
+builds the repositories and owns their session and transaction.
+"""
 
 import typing as typ
 
@@ -172,10 +178,8 @@ class SqlAlchemyReferenceDocumentRepository(
             sa
             .update(ReferenceDocumentRecord)
             .where(
-                sa.and_(
-                    ReferenceDocumentRecord.id == document.id,
-                    ReferenceDocumentRecord.lock_version == expected_lock_version,
-                )
+                ReferenceDocumentRecord.id == document.id,
+                ReferenceDocumentRecord.lock_version == expected_lock_version,
             )
             .values(
                 owner_series_profile_id=document.owner_series_profile_id,
@@ -348,10 +352,8 @@ class SqlAlchemyReferenceBindingRepository(_RepositoryBase, ReferenceBindingRepo
             sa
             .select(ReferenceBindingRecord)
             .where(
-                sa.and_(
-                    ReferenceBindingRecord.target_kind == target_kind,
-                    target_field.in_(list(target_ids)),
-                )
+                ReferenceBindingRecord.target_kind == target_kind,
+                target_field.in_(list(target_ids)),
             )
             .order_by(ReferenceBindingRecord.created_at)
         )
@@ -371,10 +373,8 @@ class SqlAlchemyReferenceBindingRepository(_RepositoryBase, ReferenceBindingRepo
             .select(sa.func.count())
             .select_from(ReferenceBindingRecord)
             .where(
-                sa.and_(
-                    ReferenceBindingRecord.target_kind == target_kind,
-                    target_field == target_id,
-                )
+                ReferenceBindingRecord.target_kind == target_kind,
+                target_field == target_id,
             )
         )
         result = await self._session.execute(statement)
