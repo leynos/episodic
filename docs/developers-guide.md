@@ -1550,7 +1550,19 @@ Key expectations:
   needs `CREATE DATABASE` (and `DROP DATABASE`) permission. See
   `tests/canonical_storage/_postgres_claim_race_support.py` for the guard that
   enforces the `_test` suffix, and
-  `docs/testing-sqlalchemy-with-pytest-and-py-pglite.md` for the full procedure.
+  `docs/testing-sqlalchemy-with-pytest-and-py-pglite.md` for the full
+  procedure. The concurrent source-intake transition property uses this fixture
+  to run competing conditional updates in independent transactions, so it is
+  opt-in through `EPISODIC_TEST_POSTGRES_DSN` and skips when that is unset. The
+  default-run guard is
+  `test_repeated_ingestion_job_transition_succeeds_only_once`, in the same
+  module, which repeats the transition in separate units of work on py-pglite;
+  it does not exercise concurrency. The same module races complete source
+  attachments, also opt-in, and expects every attachment to persist while one
+  advances the job. The HTTP idempotency properties in
+  `tests/test_source_intake_history_properties.py` use the standard py-pglite
+  fixtures to check replay, conflict and persisted resources across generated
+  request histories for uploads, ingestion jobs and source attachments.
 - If a non-SQLite backend is requested while py-pglite is unavailable, the
   fixtures raise a clear error instead of silently skipping tests.
 - `make check-migrations` uses the same database technology, but a separate

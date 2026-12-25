@@ -24,7 +24,7 @@ from episodic.api.source_idempotency import (
     _idempotent_response,
 )
 from episodic.canonical.idempotency import Acquired, Conflict, InFlight, Replay
-from episodic.logging import flush_logging, get_logger
+from episodic.logging import get_logger, log_info
 from tests.fixtures.recording_metrics import RecordingMetrics
 from tests.idempotency_test_support import (
     InMemoryIdempotencyStore,
@@ -152,7 +152,10 @@ def test_each_claim_outcome_is_counted_and_refusals_are_logged(
 
     with collect_module_log_records(idempotency_release_module) as records:
         ClaimReleaseObserver(metrics, "upload.create").observe_outcome(outcome)
-        flush_logging()
+        # ``flush_logging`` cannot drain a Python handler: it waits while it holds
+        # the interpreter lock. Records arrive in order, so wait for a marker.
+        log_info(idempotency_release_module.logger, "marker")
+        assert wait_for_message(records, "marker", timeout_seconds=5.0), "no marker"
 
     assert metrics.counters == [
         (
@@ -164,7 +167,8 @@ def test_each_claim_outcome_is_counted_and_refusals_are_logged(
         "source_intake_idempotency_claim_refused operation=upload.create "
         f"record_id={_RECORD_ID} outcome={label}"
     )
-    assert records.messages == ([refusal] if is_refused else []), records.messages
+    expected = [refusal, "marker"] if is_refused else ["marker"]
+    assert records.messages == expected, records.messages
 
 
 class _RecordingObserver:

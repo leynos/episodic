@@ -1,9 +1,12 @@
 """Property tests for source-intake idempotency invariants.
 
-They run ``episodic.api.source_idempotency`` against the in-memory store from
-``tests.idempotency_test_support``, so no database is needed. The properties cover
-claim outcomes, claim release after cancellation or failure, and the rule that an
-attachment key replays only for its own ingestion job.
+They run ``episodic.api.source_idempotency`` against ``InMemoryIdempotencyStore``
+and ``InMemoryUnitOfWork`` from ``tests.idempotency_test_support``, so no database
+is needed. They check replay of a completed key, a conflict for a changed body,
+scoping by principal, claim release under each cancellation policy, and the rule
+that an attachment key replays only for its own ingestion job. They also check
+that ``json_body_hash`` from ``episodic.api.source_intake_support`` ignores key
+order.
 """
 
 import asyncio
@@ -21,6 +24,7 @@ from episodic.api.source_idempotency import (
     _idempotent_response,
     attach_source_body_hash,
 )
+from episodic.api.source_intake_support import json_body_hash
 from episodic.canonical.idempotency import Acquired, Conflict, InFlight, Replay
 from tests.idempotency_test_support import (
     InMemoryIdempotencyStore,
@@ -28,6 +32,27 @@ from tests.idempotency_test_support import (
     acquire,
     request,
 )
+
+_JSON_SCALARS = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(min_value=-(2**53 - 1), max_value=2**53 - 1),
+    st.text(max_size=24),
+)
+_JSON_OBJECTS = st.dictionaries(
+    st.text(max_size=16),
+    st.recursive(
+        _JSON_SCALARS,
+        lambda children: (
+            st.lists(children, max_size=3)
+            | st.dictionaries(st.text(max_size=16), children, min_size=2, max_size=4)
+        ),
+        max_leaves=12,
+    ),
+    min_size=2,
+    max_size=5,
+)
+
 
 if typ.TYPE_CHECKING:
     from episodic.api.types import UowFactory
@@ -216,3 +241,27 @@ async def test_task_cancellation_releases_claim_for_retry() -> None:
         request=request(body_hash="body-a", key="task-cancel-key")
     )
     assert isinstance(retry, Acquired), retry
+
+
+def _permute_keys(value: object, data: st.DataObject) -> object:
+    """Rebuild a JSON value with drawn key orders at every nesting level."""
+    match value:
+        case dict():
+            items = data.draw(st.permutations(list(value.items())))
+            return {key: _permute_keys(child, data) for key, child in items}
+        case list():
+            return [_permute_keys(child, data) for child in value]
+        case _:
+            return value
+
+
+@pytest.mark.hypothesis
+@given(payload=_JSON_OBJECTS, data=st.data())
+def test_canonical_json_body_hash_ignores_key_order(
+    payload: dict[str, object],
+    data: st.DataObject,
+) -> None:
+    """Key permutations at any depth, including inside arrays, hash equally."""
+    reordered = typ.cast("dict[str, object]", _permute_keys(payload, data))
+
+    assert json_body_hash(payload) == json_body_hash(reordered), reordered
