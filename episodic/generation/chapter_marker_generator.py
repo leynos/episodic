@@ -1,30 +1,63 @@
-"""LLM orchestration for chapter-marker generation."""
+"""LLM orchestration for chapter-marker generation.
+
+``ChapterMarkersGenerator`` sends a script to an ``LLMPort``, parses the response with
+``chapter_marker_models``, and checks it against any supplied segment structure
+with ``chapter_marker_segments``. Each attempt is timed from dispatch through
+validation, and each rejection is counted by its cause. Callers import the class
+from ``episodic.generation.chapter_markers``.
+"""
 
 import dataclasses as dc
 import json
 
+from episodic.generation._validation_observation import observe_generation
 from episodic.generation.chapter_marker_common import JsonMapping, logger
 from episodic.generation.chapter_marker_models import (
     ChapterMarkersGeneratorConfig,
     ChapterMarkersResponseFormatError,
     ChapterMarkersResult,
-    _decode_object,
-    _parse_chapter,
-    _require_list,
+    _ChapterAlignmentError,
+    _InvalidChapterJsonError,
+    _parse_result,
 )
 from episodic.generation.chapter_marker_segments import (
     _validate_chapters_align_to_segments,
 )
 from episodic.llm import LLMPort, LLMRequest, LLMResponse
-from episodic.logging import log_info, log_warning
+from episodic.logging import log_info
+from episodic.operation_observation import ObservationRuntime
+
+
+def _require_alignment(
+    result: ChapterMarkersResult, segment_structure: JsonMapping | None
+) -> None:
+    """Raise an alignment error when chapters disagree with the segments."""
+    try:
+        _validate_chapters_align_to_segments(result, segment_structure)
+    except ChapterMarkersResponseFormatError as exc:
+        raise _ChapterAlignmentError(str(exc)) from exc
 
 
 @dc.dataclass(frozen=True, slots=True)
 class ChapterMarkersGenerator:
-    """Chapter-marker generator service backed by an LLM."""
+    """Chapter-marker generator service backed by an LLM.
+
+    Parameters
+    ----------
+    llm : LLMPort
+        Provider used to extract chapter markers from a script.
+    config : ChapterMarkersGeneratorConfig
+        Model, prompt, provider operation and token budget for extraction.
+    runtime : ObservationRuntime, optional
+        Metrics sink, clock and tracer that record each generation attempt's
+        span, latency and validation rejections.
+    """
 
     llm: LLMPort
     config: ChapterMarkersGeneratorConfig
+    runtime: ObservationRuntime = dc.field(
+        default_factory=ObservationRuntime, kw_only=True
+    )
 
     @staticmethod
     def build_prompt(
@@ -43,34 +76,11 @@ class ChapterMarkersGenerator:
         """Parse an LLM response into a ChapterMarkersResult."""
         try:
             payload = json.loads(response.text)
-        except json.JSONDecodeError as exc:
+        # The decoder raises these for oversized integers and deep nesting too.
+        except (ValueError, RecursionError) as exc:
             msg = "LLM response is not valid JSON."
-            log_warning(logger, "chapter_markers_response_invalid_json")
-            raise ChapterMarkersResponseFormatError(msg) from exc
-
-        payload_dict = _decode_object(payload, "response")
-        chapters_raw = _require_list(payload_dict.get("chapters"), "chapters")
-        chapters = tuple(
-            _parse_chapter(_decode_object(chapter, "chapter"))
-            for chapter in chapters_raw
-        )
-        try:
-            result = ChapterMarkersResult(
-                chapters=chapters,
-                usage=response.usage,
-                model=response.model,
-                provider_response_id=response.provider_response_id,
-                finish_reason=response.finish_reason,
-            )
-        except ValueError as exc:
-            log_warning(logger, "chapter_markers_response_invalid_timing")
-            raise ChapterMarkersResponseFormatError(str(exc)) from exc
-        log_info(
-            logger,
-            "chapter_markers_response_parsed chapter_count=%s",
-            len(result.chapters),
-        )
-        return result
+            raise _InvalidChapterJsonError(msg) from exc
+        return _parse_result(payload, response)
 
     async def generate(
         self,
@@ -78,7 +88,27 @@ class ChapterMarkersGenerator:
         *,
         segment_structure: JsonMapping | None = None,
     ) -> ChapterMarkersResult:
-        """Generate chapter markers from a TEI script body."""
+        """Generate chapter markers from a TEI script body.
+
+        Parameters
+        ----------
+        script_tei_xml : str
+            TEI P5 script from which to extract chapter markers.
+        segment_structure : JsonMapping or None, optional
+            Explicit segment transitions used to guide extraction and validate
+            chapter start times and locators.
+
+        Returns
+        -------
+        ChapterMarkersResult
+            Validated chapter markers and provider usage metadata.
+
+        Raises
+        ------
+        ChapterMarkersResponseFormatError
+            If the response is malformed or its markers fail timing or
+            segment-alignment validation.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Documents exceptions propagated by collaborators.
         prompt = self.build_prompt(
             script_tei_xml,
             segment_structure=segment_structure,
@@ -91,11 +121,13 @@ class ChapterMarkersGenerator:
             token_budget=self.config.token_budget,
         )
         log_info(logger, "chapter_markers_generation_requested")
-        response = await self.llm.generate(request)
-        result = self._result_from_response(response)
-        try:
-            _validate_chapters_align_to_segments(result, segment_structure)
-        except ChapterMarkersResponseFormatError:
-            log_warning(logger, "chapter_markers_alignment_validation_failed")
-            raise
+        with observe_generation(self.runtime, logger, "chapter_markers.generate"):
+            response = await self.llm.generate(request)
+            result = self._result_from_response(response)
+            log_info(
+                logger,
+                "chapter_markers_response_parsed chapter_count=%s",
+                len(result.chapters),
+            )
+            _require_alignment(result, segment_structure)
         return result

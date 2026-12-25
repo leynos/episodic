@@ -1,4 +1,10 @@
-"""DTOs and response parsing validation for chapter markers."""
+"""DTOs and response parsing validation for chapter markers.
+
+The chapter-marker generator, segment alignment and TEI modules share these types.
+JSON, timing and alignment failures have their own subclasses of
+``ChapterMarkersResponseFormatError``, so the generator can count each cause apart
+while callers still handle one error type.
+"""
 
 import dataclasses as dc
 
@@ -12,11 +18,23 @@ from episodic.generation.tei_payload import (
     require_non_empty_str_value,
     require_sequence,
 )
-from episodic.llm import LLMProviderOperation, LLMTokenBudget, LLMUsage
+from episodic.llm import LLMProviderOperation, LLMResponse, LLMTokenBudget, LLMUsage
 
 
 class ChapterMarkersResponseFormatError(ValueError):
     """Raised when an LLM response cannot be parsed into chapter markers."""
+
+
+class _InvalidChapterJsonError(ChapterMarkersResponseFormatError):
+    """Distinguish undecodable JSON from an invalid response shape."""
+
+
+class _ChapterAlignmentError(ChapterMarkersResponseFormatError):
+    """Distinguish a segment-alignment failure from a malformed response."""
+
+
+class _InvalidChapterTimingError(ChapterMarkersResponseFormatError):
+    """Distinguish an invalid duration from an invalid response shape."""
 
 
 def _duration_to_seconds(duration: str, field_name: str) -> int:
@@ -172,4 +190,23 @@ def _parse_chapter(raw: dict[str, object]) -> ChapterMarker:
             tei_locator=tei_locator,
         )
     except (TypeError, ValueError) as exc:
-        raise ChapterMarkersResponseFormatError(str(exc)) from exc
+        raise _InvalidChapterTimingError(str(exc)) from exc
+
+
+def _parse_result(payload: object, response: LLMResponse) -> ChapterMarkersResult:
+    """Validate a decoded payload, classifying shape and timing failures by type."""
+    payload_dict = _decode_object(payload, "response")
+    chapters = tuple(
+        _parse_chapter(_decode_object(chapter, "chapter"))
+        for chapter in _require_list(payload_dict.get("chapters"), "chapters")
+    )
+    try:
+        return ChapterMarkersResult(
+            chapters=chapters,
+            usage=response.usage,
+            model=response.model,
+            provider_response_id=response.provider_response_id,
+            finish_reason=response.finish_reason,
+        )
+    except ValueError as exc:
+        raise _InvalidChapterTimingError(str(exc)) from exc

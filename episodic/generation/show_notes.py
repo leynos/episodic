@@ -56,6 +56,7 @@ importing from this module.
 import dataclasses as dc
 import json
 
+from episodic.generation._validation_observation import observe_generation
 from episodic.generation.show_notes_enrichment import enrich_tei_with_show_notes
 from episodic.generation.show_notes_models import (
     JsonMapping,
@@ -66,10 +67,13 @@ from episodic.generation.show_notes_models import (
 from episodic.generation.show_notes_parsing import (
     ShowNotesResponseFormatError,
     _decode_object,
+    _InvalidShowNotesJsonError,
     _parse_entry,
     _require_list,
 )
 from episodic.llm import LLMPort, LLMRequest, LLMResponse
+from episodic.logging import get_logger
+from episodic.operation_observation import ObservationRuntime
 
 __all__ = [
     "ShowNotesEntry",
@@ -79,6 +83,8 @@ __all__ = [
     "ShowNotesResult",
     "enrich_tei_with_show_notes",
 ]
+
+logger = get_logger(__name__)
 
 
 @dc.dataclass(slots=True)
@@ -91,10 +97,16 @@ class ShowNotesGenerator:
         LLM adapter for generating show-notes content.
     config : ShowNotesGeneratorConfig
         Generator configuration including model, operation, and token budget.
+    runtime : ObservationRuntime, optional
+        Metrics sink, clock and tracer that record each generation attempt's
+        span, latency and validation rejections.
     """
 
     llm: LLMPort
     config: ShowNotesGeneratorConfig
+    runtime: ObservationRuntime = dc.field(
+        default_factory=ObservationRuntime, kw_only=True
+    )
 
     @staticmethod
     def build_prompt(
@@ -124,34 +136,19 @@ class ShowNotesGenerator:
 
     @staticmethod
     def _result_from_response(response: LLMResponse) -> ShowNotesResult:
-        """Parse an LLM response into a ShowNotesResult.
-
-        Parameters
-        ----------
-        response : LLMResponse
-            LLM response containing JSON-formatted show-notes entries.
-
-        Returns
-        -------
-        ShowNotesResult
-            Parsed show-notes result with validated entries.
-
-        Raises
-        ------
-        ShowNotesResponseFormatError
-            If the response text cannot be parsed as JSON or does not conform
-            to the expected schema.
-        """
+        """Parse an LLM response into a ShowNotesResult."""
         try:
             payload = json.loads(response.text)
-        except json.JSONDecodeError as exc:
+        # The decoder raises these for oversized integers and deep nesting too.
+        except (ValueError, RecursionError) as exc:
             msg = "LLM response is not valid JSON."
-            raise ShowNotesResponseFormatError(msg) from exc
+            raise _InvalidShowNotesJsonError(msg) from exc
 
         payload_dict = _decode_object(payload, "response")
         entries_raw = _require_list(payload_dict.get("entries"), "entries")
-
-        entries = tuple(_parse_entry(_decode_object(e, "entry")) for e in entries_raw)
+        entries = tuple(
+            _parse_entry(_decode_object(entry, "entry")) for entry in entries_raw
+        )
 
         return ShowNotesResult(
             entries=entries,
@@ -206,5 +203,6 @@ class ShowNotesGenerator:
             token_budget=self.config.token_budget,
         )
 
-        response = await self.llm.generate(request)
-        return self._result_from_response(response)
+        with observe_generation(self.runtime, logger, "show_notes.generate"):
+            response = await self.llm.generate(request)
+            return self._result_from_response(response)

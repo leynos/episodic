@@ -22,6 +22,7 @@ generation-run API, and for consumers of episode TEI.
 | Required if set    | Celery workers     | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.          |
 | Review if called   | Source-intake API  | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.               |
 | Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. |
+| Optional           | Generation metrics | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.            |
 | Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                            |
 
 *Table 1: Obligations when moving to 0.2.0.*
@@ -408,6 +409,21 @@ orchestration stack, so a deployment that needs only the Pedante or Chrono
 contracts no longer pulls in `langgraph`. Code that imported these three names
 from `episodic.qa` must change its import statement; the symbols themselves are
 unchanged.
+
+## Chapter-marker and show-notes metrics
+
+`ChapterMarkersGenerator`, `ShowNotesGenerator` and `ShowNotesToolExecutor`
+accept an optional `runtime` argument that carries a metrics sink, a clock and
+a tracer. Existing constructor calls keep working, and nothing is exported
+unless the host injects a recorder.
+
+A host that already serves `PrometheusOrchestrationMetrics` will see the new
+series at zero after the upgrade, because the recorder registers them at
+start-up. They stay at zero until the host also passes that recorder to the
+generators. The [users' guide][generation-metrics] shows the setup and names
+each series.
+
+[generation-metrics]: users-guide.md#chapter-marker-and-show-notes-metrics
 
 ## Configuration summary
 

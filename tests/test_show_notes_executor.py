@@ -1,4 +1,10 @@
-"""Tests for ShowNotesToolExecutor."""
+"""Tests for ShowNotesToolExecutor.
+
+These tests drive ``ShowNotesToolExecutor`` through ``episodic.orchestration`` with
+a fake ``LLMPort``. They cover the execution model it selects, the actions and
+model tiers it rejects, the observation runtime it passes to
+its generator, and how it translates generator and provider failures.
+"""
 
 import json
 import typing as typ
@@ -14,6 +20,8 @@ from episodic.llm import (
     LLMProviderResponseError,
     LLMTransientProviderError,
 )
+from episodic.observability import RecordingTracer
+from episodic.operation_observation import ObservationRuntime
 from episodic.orchestration import (
     ActionKind,
     ModelTier,
@@ -36,6 +44,7 @@ from tests._orchestration_fakes import (
     _response,
     _usage,
 )
+from tests.llm_observability_support import RecordingMetrics, SteppingClock
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -61,10 +70,24 @@ async def test_show_notes_tool_executor_uses_execution_model_and_returns_result(
             usage=_usage(input_tokens=18, output_tokens=7),
         )
     ])
-    tool_executor = ShowNotesToolExecutor(llm=llm, config=_config())
+    metrics = RecordingMetrics()
+    tracer = RecordingTracer()
+    tool_executor = ShowNotesToolExecutor(
+        llm=llm,
+        config=_config(),
+        runtime=ObservationRuntime(
+            metrics=metrics, clock=SteppingClock(), tracer=tracer
+        ),
+    )
 
     result = await tool_executor.execute(_planned_action(), _request())
 
+    assert [(name, value) for name, value, _ in metrics.latencies] == [
+        ("show_notes.generate.latency_ms", 500.0)
+    ], "The executor should pass its sink and clock to its default generator"
+    assert [span.name for span in tracer.spans] == ["show_notes.generate"], (
+        "The executor should pass its tracer to its default generator"
+    )
     assert result.model == "gpt-4o-mini", "Expected values to match"
     assert result.usage == _usage(input_tokens=18, output_tokens=7), (
         "Expected values to match"
@@ -81,6 +104,17 @@ async def test_show_notes_tool_executor_uses_execution_model_and_returns_result(
     assert request.provider_operation == LLMProviderOperation.CHAT_COMPLETIONS, (
         "Expected values to match"
     )
+
+
+def test_show_notes_executor_rejects_a_runtime_it_would_ignore() -> None:
+    """A supplied generator keeps its own runtime, so passing both is an error."""
+    with pytest.raises(ValueError, match="runtime applies only"):
+        ShowNotesToolExecutor(
+            llm=_FakeLLMPort([]),
+            config=_config(),
+            generator=typ.cast("typ.Any", _RaisingShowNotesGenerator()),
+            runtime=ObservationRuntime(),
+        )
 
 
 @pytest.mark.asyncio

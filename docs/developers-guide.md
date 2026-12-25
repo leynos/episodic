@@ -1214,14 +1214,17 @@ scrape_configs:
 | `episodic_orchestration_tokens_total`           | Counter                    | `stage` is `plan`, `execute`, or `resume`. `direction` is `input` or `output`.                                                             |
 | `episodic_orchestration_tool_executions_total`  | Counter                    | `action_kind` is a supported `ActionKind` (currently `generate_show_notes` or `generate_guest_bios`). `outcome` is `success` or `failure`. |
 
-The current schema exposes 25 series per process. Labels come from fixed
-vocabularies and exclude identifiers, model names, exception text, and request
-content. Stage metrics count attempts, including retries. Cancellation
-contributes elapsed stage time. The failure counter counts ordinary exceptions.
-Tool outcomes record returns and ordinary exceptions from the local executor.
-Resume measures receipt of the external result and reports its usage. Token
-counters accumulate reported usage as each result arrives, including results
-from attempts that later fail. Missing usage produces no increment.
+The orchestration families above expose 25 series per process; the families
+described under
+[generation metrics](#chapter-marker-and-show-notes-generation-metrics) add 19.
+Labels come from fixed vocabularies and exclude identifiers, model names,
+exception text, and request content. Stage metrics count attempts, including
+retries. Cancellation contributes elapsed stage time. The failure counter
+counts ordinary exceptions. Tool outcomes record returns and ordinary
+exceptions from the local executor. Resume measures receipt of the external
+result and reports its usage. Token counters accumulate reported usage as each
+result arrives, including results from attempts that later fail. Missing usage
+produces no increment.
 
 Add a Prometheus rule file to `rule_files` and choose a threshold for the
 expected workload. For example, to alert when a stage fails more than three
@@ -1246,8 +1249,8 @@ its `_count`, aggregating each by `stage`. Cluster-wide Prometheus and
 collector deployment are tracked separately in the roadmap.
 
 To smoke-test the target, request `GET /metrics` before running a workflow and
-check that all four families have `HELP`, `TYPE`, and zero-valued samples. Run
-a successful plan with a tool and one that raises from the executor. Scrape
+check that all thirteen families have `HELP`, `TYPE`, and zero-valued samples.
+Run a successful plan with a tool and one that raises from the executor. Scrape
 again and check the stage counts, the reported token totals, the tool success
 and failure counters, and the execute-stage failure counter.
 
@@ -1306,6 +1309,55 @@ output.
 (`ChronoMetricsPort`, `CpuTaskExecutorMetricsPort`) that historically extended
 them. New code should depend on the canonical `MetricsPort` unless extending
 one of those existing feature ports.
+
+### Chapter-marker and show-notes generation metrics
+
+Both generators accept `runtime=`, an `ObservationRuntime` from
+`episodic/operation_observation.py` that holds a `MetricsPort`, a
+`MonotonicClockPort` and a `TracerPort`. `ShowNotesToolExecutor` passes its
+runtime to the generator it constructs, and raises `ValueError` when given both
+a runtime and a ready-made generator. The no-op metrics sink and tracer are the
+defaults. Set the runtime's `metrics` to the process's
+`PrometheusOrchestrationMetrics` instance to export these measurements from the
+scrape endpoint. Each attempt opens one `chapter_markers.generate` or
+`show_notes.generate` span on the injected tracer and closes it when the
+attempt ends.
+
+`ObservationRuntime` is scoped to services that observe operations through
+`OperationObservation`; reuse it in new ones instead of declaring the three
+collaborators separately, and leave feature runtimes that predate it as they
+are.
+
+`chapter_markers.generate.latency_ms` and `show_notes.generate.latency_ms`
+measure each attempt from `LLMPort.generate` dispatch through parsing and
+validation. The `outcome` label is `success` or `failed`. Failures also carry
+`failure_category`, with `invalid_response` for validation rejections and
+`unexpected_error` for other exceptional exits, including cancellation.
+
+`observe_generation` in `episodic/generation/_validation_observation.py` wraps
+each attempt for both generators. The generators only dispatch, parse and
+raise. Each rejection cause has its own error type, which this module maps to
+one event, logs as a warning, and counts under the same name with no labels.
+
+- Malformed JSON increments `chapter_markers_response_invalid_json` or
+  `show_notes_response_invalid_json`.
+- Invalid object, list or field shape increments
+  `chapter_markers_response_invalid_structure` or
+  `show_notes_response_invalid_structure`.
+- Invalid duration strings or non-increasing chapter starts increment
+  `chapter_markers_response_invalid_timing` or
+  `show_notes_response_invalid_timing`.
+- Segment alignment and metadata failures increment
+  `chapter_markers_alignment_validation_failed`. This includes locator
+  conflicts and traversal depth exhaustion.
+
+The Prometheus adapter exports each latency as the summary
+`episodic_chapter_markers_generation_duration_seconds` or
+`episodic_show_notes_generation_duration_seconds`, in seconds, with the
+`outcome` and `failure_category` labels above. It exports each rejection event
+as an unlabelled counter named `episodic_<event>_total`, for example
+`episodic_show_notes_response_invalid_json_total`. A new rejection event needs
+registering in the adapter, which ignores unknown names.
 
 Adapters that satisfy `MetricsPort` also satisfy `BoundedMetricsPort` for
 callers that construct their label dictionaries as concrete `dict` instances.
@@ -2556,6 +2608,20 @@ async def enrich_with_chapters(llm_port, script_tei_xml: str) -> str:
   when a revision identifier is unknown, or when the response duplicates a
   source revision. Treat this as malformed model output and surface it without
   silently dropping guests.
+
+### Testing published examples
+
+`tests/documented_examples.py` loads the runnable examples from user-facing
+documents, for integration tests and behavioural scenarios alike.
+`load_users_guide_examples()` returns the users' guide's examples by identifier;
+`load_tested_examples()` accepts any other document's text. Use them instead
+of extracting a fence in the test.
+
+Loading fails on an unmarked or unterminated example, and on a missing,
+duplicate or detached marker. The users' guide has 21 unmarked examples that
+predate the loader, listed in the module by content digest, so replacing one
+also fails. To add or change an example, mark it and test it. When marking one
+of the 21, delete its digest.
 
 ### Testing content generation services
 

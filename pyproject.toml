@@ -1078,9 +1078,6 @@ reason = "Both carry an llm port and a config of different config types."
 members = ["episodic/generation/tei_payload.py::require_mapping", "episodic/generation/tei_payload.py::require_sequence"]
 reason = "Same error-class-parameterised guard structure with a different type test and noun; one generic guard would take the test and the noun as parameters and read worse."
 [[tool.duplication_gate.allow]]
-members = ["episodic/generation/chapter_marker_generator.py::build_prompt", "episodic/generation/show_notes.py::build_prompt"]
-reason = "Each builds a different prompt from different template inputs; only the signature shape repeats."
-[[tool.duplication_gate.allow]]
 members = ["episodic/generation/guest_bios.py", "episodic/generation/show_notes.py"]
 reason = "Each builds its request with its own system prompt and payload; the shared lines are the request-construction idiom."
 [[tool.duplication_gate.allow]]
@@ -1197,9 +1194,6 @@ reason = "Sibling guards with different bounds and messages."
 [[tool.duplication_gate.allow]]
 members = ["episodic/cost/storage/adapters.py::__init__", "episodic/cost/storage/metering.py::__init__"]
 reason = "Two session-bound SQLAlchemy stores each bind the single dependency their own port declares; a shared base would couple unrelated ports."
-[[tool.duplication_gate.allow]]
-members = ["episodic/generation/chapter_marker_models.py", "episodic/generation/guest_bios_parsing.py"]
-reason = "Response parsers for different tools read different keys through shared helpers."
 [[tool.duplication_gate.allow]]
 members = ["episodic/generation/guest_bios_parsing.py", "episodic/generation/show_notes_parsing.py"]
 reason = "Response parsers for different tools read different keys through shared helpers."

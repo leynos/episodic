@@ -1,4 +1,11 @@
-"""ShowNotesToolExecutor: tool adapter for the show-notes enrichment path."""
+"""ShowNotesToolExecutor: tool adapter for the show-notes enrichment path.
+
+``ShowNotesToolExecutor`` lets structured orchestration run a planned
+``generate_show_notes`` action through ``episodic.generation.show_notes``. It
+rejects unsupported actions, passes the host's observation runtime to the
+generator that it builds, and translates generator failures into orchestration
+errors. Callers import the class from ``episodic.orchestration.generation``.
+"""
 
 import dataclasses as dc
 import typing  # ruff: ignore[unconventional-import-alias]  # Qualified typing names distinguish the module's dense protocol annotations.
@@ -16,6 +23,7 @@ from episodic.llm.ports import (
     LLMTransientProviderError,
 )
 from episodic.logging import log_event as _log_event
+from episodic.operation_observation import ObservationRuntime
 
 from ._dto import (
     ActionExecutionResult,
@@ -125,20 +133,33 @@ class ShowNotesToolExecutor:
         ``__post_init__`` attaches a freshly built ``ShowNotesGenerator`` backed by
         ``llm`` and ``config`` so callers never observe deferred field mutation
         afterward.
+    runtime : ObservationRuntime or None, optional
+        Metrics sink, clock and tracer for the default generator's attempts.
+        Leave it unset with ``generator``, which brings its own.
+
+    Raises
+    ------
+    ValueError
+        If both ``generator`` and ``runtime`` are supplied.
     """
 
     llm: LLMPort
     config: GenerationOrchestrationConfig
     generator: _ShowNotesGeneratorPort | None = None
+    runtime: ObservationRuntime | None = dc.field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         """Build and store the show-notes generator when none is injected."""
+        if self.generator is not None and self.runtime is not None:
+            msg = "runtime applies only to the default generator; set it on yours"
+            raise ValueError(msg)
         if self.generator is None:
             object.__setattr__(
                 self,
                 "generator",
                 ShowNotesGenerator(
                     llm=self.llm,
+                    runtime=self.runtime or ObservationRuntime(),
                     config=ShowNotesGeneratorConfig(
                         model=self.config.execution_model,
                         provider_operation=self.config.execution_provider_operation,

@@ -1,4 +1,10 @@
-"""Scrape structured orchestration metrics through the ASGI boundary."""
+"""Scrape structured orchestration metrics through the ASGI boundary.
+
+These tests run structured orchestration with the recorder from
+``episodic.orchestration.prometheus`` and read the result from the scrape app in
+``prometheus_asgi``. They cover completed, failed and resumed runs, zero-valued
+series before the first run, and observations that the recorder must ignore.
+"""
 
 import math
 import typing as typ
@@ -113,8 +119,8 @@ async def test_metrics_are_registered_with_bounded_labels_before_a_run() -> None
     assert content_type == "text/plain; version=0.0.4; charset=utf-8", (
         "the target should advertise the Prometheus text format"
     )
-    assert scrape.text.count("# TYPE ") == 4, "all four families should be registered"
-    assert len(samples) == 25, "unregistered labels must not create new series"
+    assert scrape.text.count("# TYPE ") == 13, "every family should be registered"
+    assert len(samples) == 44, "unregistered labels must not create new series"
     assert set(samples.values()) == {0.0}, "registered series should start at zero"
     assert "corr-graph" not in scrape.text, "identifiers must stay out of the scrape"
 
