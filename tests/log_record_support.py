@@ -54,6 +54,9 @@ def collect_log_records(logger_name: str) -> cabc.Generator[RecordCollector]:
     reach the collector. Use ``collect_module_log_records`` for a module that
     resolved its handle at import time.
 
+    The block receives ``INFO`` records even when an earlier test configured a
+    quieter level, and restores that level afterwards.
+
     Yields
     ------
     RecordCollector
@@ -64,6 +67,9 @@ def collect_log_records(logger_name: str) -> cabc.Generator[RecordCollector]:
     backend = femtologging.get_logger(logger_name)
     backend.clear_handlers()
     backend.set_propagate(False)
+    level = backend.level
+    if not backend.isEnabledFor("INFO"):
+        backend.set_level("INFO")
     collector = RecordCollector()
     backend.add_handler(collector)
     try:
@@ -71,6 +77,7 @@ def collect_log_records(logger_name: str) -> cabc.Generator[RecordCollector]:
     finally:
         backend.clear_handlers()
         backend.set_propagate(True)
+        backend.set_level(level)
 
 
 @contextlib.contextmanager
