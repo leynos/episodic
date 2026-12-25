@@ -2,7 +2,7 @@
 
 This module provides reusable revision, snapshot, and optimistic-lock helpers
 used by profile/template service functions. Use these helpers when composing
-service-layer workflows that need consistent history revision behavior.
+service-layer workflows that need consistent history revision behaviour.
 
 Examples
 --------
