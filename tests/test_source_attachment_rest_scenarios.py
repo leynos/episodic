@@ -11,6 +11,7 @@ attachments all persist while only one advances the job to
 
 import asyncio
 import typing as typ
+from unittest import mock
 
 import pytest
 import sqlalchemy as sa
@@ -21,6 +22,8 @@ from episodic.canonical.storage.ingestion_job_repositories import (
     SqlAlchemyIngestionJobRepository,
 )
 from episodic.canonical.storage.source_intake_models import IdempotencyRecordModel
+from tests.fixtures.recording_metrics import RecordingMetrics
+from tests.fixtures.source_intake_api import source_intake_client
 from tests.test_source_intake_api_contract_support import (
     _create_ingestion_job,
     _create_series_profile,
@@ -52,7 +55,10 @@ async def test_source_attachment_replays_only_for_the_same_job(
     tmp_path: Path,
 ) -> None:
     """A key replays for its own job and conflicts when reused for another."""
-    async with _source_intake_client(session_factory, tmp_path) as client:
+    metrics = RecordingMetrics()
+    async with source_intake_client(
+        session_factory, tmp_path, metrics=metrics
+    ) as client:
         profile_id = await _create_series_profile(client)
         first_job = await _create_ingestion_job(client, profile_id)
         second_job = await _create_ingestion_job(client, profile_id)
@@ -75,6 +81,12 @@ async def test_source_attachment_replays_only_for_the_same_job(
     assert other_job.json()["code"] == "idempotency_conflict", other_job.text
     assert first_sources == [created.json()["id"]], first_sources
     assert second_sources == [], second_sources
+    assert [
+        labels["outcome"]
+        for name, labels in metrics.counters
+        if name == "source_intake_idempotency_outcomes_total"
+        and labels["operation"] == "ingestion_job.source.attach"
+    ] == ["acquired", "replay", "conflict"], metrics.counters
 
 
 @pytest.mark.parametrize(
@@ -129,7 +141,6 @@ async def test_a_claim_from_before_job_binding_never_replays(
 async def test_concurrent_source_attachments_transition_the_job_once(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Concurrent attachments all persist, but only one readies the job."""
     transition = SqlAlchemyIngestionJobRepository.transition_intake_state
@@ -149,26 +160,30 @@ async def test_concurrent_source_attachments_transition_the_job_once(
         transitions.append(changed)
         return changed
 
-    monkeypatch.setattr(
-        SqlAlchemyIngestionJobRepository, "transition_intake_state", record_transition
+    transition_spy = mock.patch.object(
+        SqlAlchemyIngestionJobRepository,
+        "transition_intake_state",
+        autospec=True,
+        side_effect=record_transition,
     )
-    async with _source_intake_client(session_factory, tmp_path) as client:
-        job_id = await _create_ingestion_job(
-            client, await _create_series_profile(client)
-        )
-        responses = await asyncio.gather(
-            *(
-                _post_attach_source(
-                    client,
-                    job_id,
-                    idempotency_key=f"concurrent-source-{index}",
-                    payload=_source_uri_payload(),
-                )
-                for index in range(3)
+    with transition_spy:
+        async with _source_intake_client(session_factory, tmp_path) as client:
+            job_id = await _create_ingestion_job(
+                client, await _create_series_profile(client)
             )
-        )
-        source_ids = await _list_source_ids(client, job_id)
-        polled = await client.get(f"/v1/ingestion-jobs/{job_id}")
+            responses = await asyncio.gather(
+                *(
+                    _post_attach_source(
+                        client,
+                        job_id,
+                        idempotency_key=f"concurrent-source-{index}",
+                        payload=_source_uri_payload(),
+                    )
+                    for index in range(3)
+                )
+            )
+            source_ids = await _list_source_ids(client, job_id)
+            polled = await client.get(f"/v1/ingestion-jobs/{job_id}")
 
     assert [response.status_code for response in responses] == [201] * 3, responses
     assert sorted(source_ids) == sorted(

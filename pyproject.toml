@@ -574,8 +574,10 @@ type = "method"
 full_name = [
     "episodic.api.idempotency_release.ClaimReleaseObserver.observe",
     "episodic.api.idempotency_release.ClaimReleaseObserver._observe_failure",
+    "episodic.api.idempotency_release.ClaimReleaseObserver.observe_outcome",
+    "episodic.api.idempotency_release.ClaimReleaseObserver._warn_refused",
 ]
-reason = "ClaimReleaseObserver is injected as a ClaimReleaseRecorder, and _release_and_observe calls observe on every claim release; observe delegates failed releases to _observe_failure. Skylos does not follow calls made through a protocol-typed seam."
+reason = "ClaimReleaseObserver is injected as a ClaimReleaseRecorder, and _release_and_observe calls observe on every claim release; observe delegates failed releases to _observe_failure. run_idempotent calls observe_outcome on the same recorder for every claim, and observe_outcome delegates refused requests to _warn_refused. Skylos does not follow calls made through a protocol-typed seam."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "parameter"

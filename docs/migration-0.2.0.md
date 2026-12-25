@@ -90,6 +90,13 @@ expires at most 24 hours later. If a client lost the original response, it
 should list the job's sources with `GET /v1/ingestion-jobs/{job_id}/sources`,
 and attach with a new key only if the source is missing.
 
+Operators can watch for these conflicts after the upgrade. The API counts them
+in `source_intake_idempotency_outcomes_total` with
+`operation="ingestion_job.source.attach"` and `outcome="conflict"`, and logs
+`source_intake_idempotency_claim_refused` with the `record_id`. Conflicts on
+keys from before the upgrade stop within 24 hours; later ones mean that a
+client is reusing keys.
+
 ## QA-gated generation
 
 QA-gated generation is capability-gated. A deployment accepts

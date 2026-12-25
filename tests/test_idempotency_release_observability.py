@@ -1,6 +1,13 @@
-"""Observability tests for claim-release persistence and recording."""
+"""Observability tests for idempotency claim outcomes and releases.
+
+``ClaimReleaseObserver`` in ``episodic.api.idempotency_release`` counts how each
+request's claim was answered and how each acquired claim was released. The
+HTTP path that calls it is covered in
+``tests/test_source_attachment_rest_scenarios.py``.
+"""
 
 import typing as typ
+import uuid
 
 import pytest
 
@@ -16,7 +23,8 @@ from episodic.api.source_idempotency import (
     IdempotentResponse,
     _idempotent_response,
 )
-from episodic.logging import get_logger
+from episodic.canonical.idempotency import Acquired, Conflict, InFlight, Replay
+from episodic.logging import flush_logging, get_logger
 from tests.fixtures.recording_metrics import RecordingMetrics
 from tests.idempotency_test_support import (
     InMemoryIdempotencyStore,
@@ -26,13 +34,15 @@ from tests.idempotency_test_support import (
 from tests.log_record_support import (
     RecordCollector,
     collect_log_records,
+    collect_module_log_records,
     wait_for_message,
 )
 
 if typ.TYPE_CHECKING:
-    import uuid
-
     from episodic.api.types import UowFactory
+    from episodic.canonical.idempotency import IdempotencyOutcome
+
+_RECORD_ID = uuid.UUID(int=1)
 
 
 async def _raise_release_failure(  # ruff: ignore[unused-async] - raises before any await.
@@ -125,6 +135,38 @@ async def test_release_failure_is_observed_and_original_error_kept(
     _assert_release_failure_observed(metrics, records, outcome.record_id)
 
 
+@pytest.mark.parametrize(
+    ("outcome", "label", "is_refused"),
+    [
+        (Acquired(_RECORD_ID), "acquired", False),
+        (Replay(b"{}"), "replay", False),
+        (Conflict(_RECORD_ID), "conflict", True),
+        (InFlight(_RECORD_ID), "in_flight", True),
+    ],
+)
+def test_each_claim_outcome_is_counted_and_refusals_are_logged(
+    outcome: IdempotencyOutcome, label: str, *, is_refused: bool
+) -> None:
+    """Every outcome is counted; only a refused request is worth a warning."""
+    metrics = RecordingMetrics()
+
+    with collect_module_log_records(idempotency_release_module) as records:
+        ClaimReleaseObserver(metrics, "upload.create").observe_outcome(outcome)
+        flush_logging()
+
+    assert metrics.counters == [
+        (
+            "source_intake_idempotency_outcomes_total",
+            {"operation": "upload.create", "outcome": label},
+        )
+    ], metrics.counters
+    refusal = (
+        "source_intake_idempotency_claim_refused operation=upload.create "
+        f"record_id={_RECORD_ID} outcome={label}"
+    )
+    assert records.messages == ([refusal] if is_refused else []), records.messages
+
+
 class _RecordingObserver:
     """Record claim-release observations for assertions."""
 
@@ -141,6 +183,10 @@ class _RecordingObserver:
     ) -> None:
         """Keep one observation with its outcome."""
         self.calls.append((record_id, reason, release.outcome))
+
+    def observe_outcome(self, outcome: IdempotencyOutcome) -> None:
+        """Reject a claim outcome, which released work must not report."""
+        pytest.fail(f"unexpected claim outcome: {outcome}")
 
 
 @pytest.mark.asyncio

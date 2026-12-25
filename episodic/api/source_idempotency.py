@@ -144,8 +144,8 @@ async def run_idempotent(
     return value is ignored, so a caller can pass a validation function that
     returns its prepared result.
 
-    ``context.recorder`` observes any release of an acquired record. Direct
-    callers may omit it.
+    ``context.recorder`` observes how the claim was answered and any release of
+    an acquired record. Direct callers may omit it.
 
     Returns
     -------
@@ -176,6 +176,8 @@ async def run_idempotent(
             )
         )
         await uow.commit()
+    if context.recorder is not None:
+        context.recorder.observe_outcome(outcome)
     if precondition is not None and isinstance(outcome, Conflict | InFlight):
         precondition()
     return await _idempotent_response(
