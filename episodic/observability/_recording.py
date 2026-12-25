@@ -4,6 +4,7 @@ Tests assert on captured spans, so these adapters keep their state public.
 They perform no I/O and are imported by tests only.
 """
 
+import contextvars
 import dataclasses as dc
 import typing as typ
 
@@ -15,11 +16,22 @@ if typ.TYPE_CHECKING:
 
 @dc.dataclass(slots=True)
 class RecordedSpan:
-    """Captured span data exposed by :class:`RecordingTracer` for tests."""
+    """Captured span data exposed by :class:`RecordingTracer` for tests.
+
+    ``parent`` is the span that was open in the same context when this one was
+    entered, or ``None`` for an outermost span.
+    """
 
     name: str
     attributes: dict[str, str]
     is_completed: bool = False
+    parent: RecordedSpan | None = None
+
+
+# A context variable keeps the parents of concurrent tasks apart.
+_active_span: contextvars.ContextVar[RecordedSpan | None] = contextvars.ContextVar(
+    "recording_active_span", default=None
+)
 
 
 @dc.dataclass(slots=True)
@@ -27,9 +39,12 @@ class _RecordingSpan:
     """Mark a recorded span complete when its context exits."""
 
     record: RecordedSpan
+    _token: contextvars.Token[RecordedSpan | None] | None = None
 
     def __enter__(self) -> typ.Self:
-        """Enter the recording span context."""
+        """Record the enclosing span and become the active one."""
+        self.record.parent = _active_span.get()
+        self._token = _active_span.set(self.record)
         return self
 
     def __exit__(
@@ -41,6 +56,9 @@ class _RecordingSpan:
         """Record completion without suppressing an operation exception."""
         del exc_type, exc_value, traceback
         self.record.is_completed = True
+        if self._token is not None:
+            _active_span.reset(self._token)
+            self._token = None
         return False
 
     def set_attribute(self, name: str, value: str) -> None:

@@ -40,6 +40,7 @@ from episodic.observability._ports import (
     ValueMetricsPort,
 )
 from episodic.observability._recording import RecordedSpan, RecordingTracer
+from episodic.observability._spans import operation_span
 from episodic.observability._structured import (
     LogFlush,
     StructuredLogMetrics,
@@ -69,4 +70,5 @@ __all__ = [
     "configure_structured_logging",
     "configure_structured_observability",
     "flush_structured_logging",
+    "operation_span",
 ]

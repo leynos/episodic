@@ -5,6 +5,7 @@ errors and results through ``source_intake_support``. POST routes run inside
 ``source_idempotency.run_idempotent``, so a repeated key replays its response.
 """
 
+import dataclasses as dc
 import typing as typ
 
 import falcon
@@ -17,14 +18,12 @@ from episodic.api.helpers import (
     parse_uuid,
     require_payload_dict,
 )
-from episodic.api.idempotency_release import ClaimReleaseObserver
 from episodic.api.serializers import (
     serialize_ingestion_job,
     serialize_ingestion_job_source,
     serialize_upload,
 )
 from episodic.api.source_idempotency import (
-    IdempotencyContext,
     IdempotentResponse,
     apply_response,
     attach_source_body_hash,
@@ -40,28 +39,28 @@ from episodic.api.source_intake_support import (
     require_ingestion_job_owner,
     require_str,
 )
+from episodic.api.source_intake_telemetry import IntakeRouteTelemetry
 from episodic.canonical.domain import IngestionJobListFilters, IntakeState
 from episodic.canonical.idempotency_service import (
     multipart_request_hash,
 )
 from episodic.canonical.source_intake_errors import UploadNotFoundError
+from episodic.canonical.source_intake_runtime import source_intake_runtime
 from episodic.canonical.source_intake_service import (
     CreateIngestionJobRequest,
     SourceIntakeError,
-    UploadBytesRequest,
     attach_source_to_ingestion_job,
     create_ingestion_job,
     get_ingestion_job_status,
     get_upload,
     list_ingestion_job_sources,
     list_ingestion_jobs,
-    register_upload,
 )
-from episodic.observability import NoopMetrics
+from episodic.canonical.source_intake_types import UploadBytesRequest
+from episodic.canonical.source_intake_uploads import register_upload
 
 if typ.TYPE_CHECKING:
     from episodic.api.types import UowFactory
-    from episodic.observability import MetricsPort
 
 _UPLOAD_OPERATION = "upload.create"
 _INGESTION_JOB_OPERATION = "ingestion_job.create"
@@ -80,6 +79,10 @@ class UploadsResource:
         """Store the unit-of-work factory and the upload configuration."""
         self._uow_factory = uow_factory
         self._config = config
+        self._telemetry = IntakeRouteTelemetry(config.metrics, config.tracer)
+        self._runtime = dc.replace(
+            source_intake_runtime(None), metrics=config.metrics, tracer=config.tracer
+        )
 
     async def on_post(self, req: falcon.Request, resp: falcon.Response) -> None:
         """Create one ready upload from multipart form data."""
@@ -127,6 +130,7 @@ class UploadsResource:
                         max_bytes=self._config.max_bytes,
                         metadata=parsed.metadata,
                     ),
+                    runtime=self._runtime,
                 )
             except SourceIntakeError as exc:
                 raise map_source_intake_error(exc) from exc
@@ -134,12 +138,8 @@ class UploadsResource:
 
         result = await run_idempotent(
             self._uow_factory,
-            context=IdempotencyContext(
-                req=req,
-                operation=_UPLOAD_OPERATION,
-                body_hash=body_hash,
-                fail_on_cancellation=True,
-                recorder=ClaimReleaseObserver(self._config.metrics, _UPLOAD_OPERATION),
+            context=self._telemetry.idempotency_context(
+                req, _UPLOAD_OPERATION, body_hash
             ),
             work=work,
         )
@@ -180,11 +180,11 @@ class IngestionJobsResource:
         self,
         uow_factory: UowFactory,
         *,
-        metrics: MetricsPort | None = None,
+        telemetry: IntakeRouteTelemetry | None = None,
     ) -> None:
-        """Store the unit-of-work factory and release metrics sink."""
+        """Store the unit-of-work factory and observability sinks."""
         self._uow_factory = uow_factory
-        self._metrics = NoopMetrics() if metrics is None else metrics
+        self._telemetry = IntakeRouteTelemetry() if telemetry is None else telemetry
 
     async def on_post(self, req: falcon.Request, resp: falcon.Response) -> None:
         """Create one intake-stage ingestion job."""
@@ -224,12 +224,8 @@ class IngestionJobsResource:
 
         result = await run_idempotent(
             self._uow_factory,
-            context=IdempotencyContext(
-                req=req,
-                operation=_INGESTION_JOB_OPERATION,
-                body_hash=body_hash,
-                fail_on_cancellation=True,
-                recorder=ClaimReleaseObserver(self._metrics, _INGESTION_JOB_OPERATION),
+            context=self._telemetry.idempotency_context(
+                req, _INGESTION_JOB_OPERATION, body_hash
             ),
             work=work,
         )
@@ -300,11 +296,11 @@ class IngestionJobSourcesResource:
         self,
         uow_factory: UowFactory,
         *,
-        metrics: MetricsPort | None = None,
+        telemetry: IntakeRouteTelemetry | None = None,
     ) -> None:
-        """Store the unit-of-work factory and release metrics sink."""
+        """Store the unit-of-work factory and observability sinks."""
         self._uow_factory = uow_factory
-        self._metrics = NoopMetrics() if metrics is None else metrics
+        self._telemetry = IntakeRouteTelemetry() if telemetry is None else telemetry
 
     async def on_post(
         self,
@@ -336,14 +332,8 @@ class IngestionJobSourcesResource:
 
         result = await run_idempotent(
             self._uow_factory,
-            context=IdempotencyContext(
-                req=req,
-                operation=_INGESTION_SOURCE_OPERATION,
-                body_hash=body_hash,
-                fail_on_cancellation=True,
-                recorder=ClaimReleaseObserver(
-                    self._metrics, _INGESTION_SOURCE_OPERATION
-                ),
+            context=self._telemetry.idempotency_context(
+                req, _INGESTION_SOURCE_OPERATION, body_hash
             ),
             work=work,
         )

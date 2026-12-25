@@ -1,4 +1,10 @@
-"""SQLAlchemy repositories for source-intake entities."""
+"""SQLAlchemy repositories for source-intake entities.
+
+These cover uploads, source attachments and the idempotency store. The store
+inserts an in-flight row inside a savepoint. If a racing request wins that
+insert, the winning row is read back, so the loser sees its outcome rather than
+an error. A body-hash mismatch is a conflict; a completed record is a replay.
+"""
 
 import typing as typ
 
@@ -21,6 +27,7 @@ from episodic.canonical.upload_protocols import (
 )
 from episodic.canonical.uploads import UploadState
 from episodic.logging import get_logger, log_info, log_warning
+from episodic.observability import operation_span
 
 from .repository_base import _RepositoryBase
 from .source_intake_mappers import (
@@ -183,6 +190,25 @@ class SqlAlchemyIdempotencyStore(_RepositoryBase, IdempotencyStore):
         now: dt.datetime,
     ) -> IdempotencyRecordModel | None:
         """Insert an in-flight idempotency record or return the conflicting row."""
+        with operation_span(
+            self._runtime.tracer, "source_intake.idempotency.insert_in_flight"
+        ) as span:
+            record = await self._try_insert(
+                request=request, record_id=record_id, now=now
+            )
+            span.set_attribute(
+                "outcome", "inserted" if record is None else "existing_record"
+            )
+            return record
+
+    async def _try_insert(
+        self,
+        *,
+        request: IdempotencyAcquireRequest,
+        record_id: uuid.UUID,
+        now: dt.datetime,
+    ) -> IdempotencyRecordModel | None:
+        """Insert inside a savepoint, loading the row that won a race."""
         try:
             async with self._session.begin_nested():
                 self._session.add(
@@ -222,6 +248,18 @@ class SqlAlchemyIdempotencyStore(_RepositoryBase, IdempotencyStore):
         request: IdempotencyAcquireRequest,
     ) -> IdempotencyOutcome:
         """Acquire or inspect an idempotency record."""
+        with operation_span(
+            self._runtime.tracer, "source_intake.idempotency.acquire"
+        ) as span:
+            outcome = await self._claim_or_inspect(request)
+            span.set_attribute("outcome", _outcome_metric_label(outcome))
+            return outcome
+
+    async def _claim_or_inspect(
+        self,
+        request: IdempotencyAcquireRequest,
+    ) -> IdempotencyOutcome:
+        """Claim a free key or report the state of the existing record."""
         started_at = self._runtime.monotonic_clock.monotonic_seconds()
         record = await self._get_record(
             principal_id=request.principal_id,

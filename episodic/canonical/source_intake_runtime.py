@@ -1,14 +1,22 @@
-"""Runtime provider configuration for source-intake services."""
+"""Runtime provider configuration for source-intake services.
+
+``source_intake_runtime`` returns the runtime it is given. With ``None`` it
+builds one with production defaults (the ``utc_now`` clock, ``uuid4``
+identifiers, no-op metrics and tracer, and a perf-counter monotonic clock).
+Callers that own an observability sink replace that field on the result. It is
+used by ``episodic.canonical.source_intake_service``,
+``episodic.canonical.source_intake_uploads`` and the source-intake API resource.
+"""
 
 import dataclasses as dc
 import typing as typ
 import uuid
 
-from episodic.observability import NoopMetrics, PerfCounterClock
+from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
 from episodic.runtime_providers import Clock, UuidFactory, utc_now
 
 if typ.TYPE_CHECKING:
-    from episodic.observability import MetricsPort, MonotonicClockPort
+    from episodic.observability import MetricsPort, MonotonicClockPort, TracerPort
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -19,6 +27,7 @@ class SourceIntakeRuntime:
     uuid_factory: UuidFactory
     metrics: MetricsPort
     monotonic_clock: MonotonicClockPort
+    tracer: TracerPort = dc.field(default_factory=NoopTracer)
 
 
 def source_intake_runtime(

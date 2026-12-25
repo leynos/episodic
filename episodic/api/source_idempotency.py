@@ -1,10 +1,15 @@
 """HTTP-adapter idempotency helpers for source-intake routes.
 
-``run_idempotent`` claims an ``Idempotency-Key`` through the unit of work's
-idempotency store, then runs the route's work, replays the stored response, or
-raises a 409 error. ``episodic.api.resources.source_intake`` calls it from each
-POST route, and ``episodic.api.idempotency_release`` releases a claim when the
-work fails. ``attach_source_body_hash`` binds an attachment key to its job.
+``run_idempotent`` wraps a route's work in the claim protocol from
+``episodic.canonical.idempotency``. It replays a stored response, reports a
+conflict or in-flight request, or runs the work and stores its response. If the
+work itself fails, its claim is released, so a retry can repeat the work and
+create a duplicate row, which ``IdempotencyPolicy`` documents. If the work is
+cancelled, the claim stays unless the route sets ``fail_on_cancellation``. If
+the work succeeds but storing its response fails or is cancelled, the claim is
+not released. The release is ``release_claim`` in
+``episodic.api.idempotency_release``. ``attach_source_body_hash`` binds an
+attachment key to its job.
 """
 
 import asyncio
@@ -30,13 +35,14 @@ from episodic.canonical.idempotency import (
     Replay,
 )
 from episodic.json_canonicalization import canonical_json_bytes
-from episodic.observability import NoopMetrics
+from episodic.observability import NoopMetrics, NoopTracer, operation_span
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
     from episodic.api.types import JsonPayload, UowFactory
+    from episodic.observability import TracerPort
 
 _IDEMPOTENCY_TTL = dt.timedelta(hours=24)
 _IDEMPOTENCY_KEY_REQUIRED = "Idempotency-Key header is required."
@@ -98,6 +104,7 @@ class IdempotencyContext:
     body_hash: str
     fail_on_cancellation: bool = False
     recorder: ClaimReleaseRecorder | None = None
+    tracer: TracerPort = dataclasses.field(default_factory=NoopTracer)
 
 
 def attach_source_body_hash(job_id: uuid.UUID, payload: JsonPayload) -> str:
@@ -157,7 +164,37 @@ async def run_idempotent(
     falcon.HTTPBadRequest
         If the idempotency key is missing, or ``precondition`` rejects the
         request.
-    """  # ruff: ignore[undocumented-raised-exception, extraneous-docstring-exception]  # validation_error builds the Falcon error.
+    """  # ruff: ignore[extraneous-docstring-exception]  # validation_error builds the Falcon error.
+    with operation_span(context.tracer, "source_intake.idempotency.request") as span:
+        outcome = await _acquire_claim(uow_factory, context)
+        if context.recorder is not None:
+            context.recorder.observe_outcome(outcome)
+        if isinstance(outcome, Conflict | InFlight):
+            if precondition is not None:
+                precondition()
+            span.set_attribute(
+                "outcome", "conflict" if isinstance(outcome, Conflict) else "in_flight"
+            )
+        response = await _idempotent_response(
+            uow_factory,
+            outcome,
+            work,
+            IdempotentExecution(
+                policy=IdempotencyPolicy(context.fail_on_cancellation),
+                recorder=context.recorder,
+            ),
+        )
+        span.set_attribute(
+            "outcome", "replay" if isinstance(outcome, Replay) else "acquired"
+        )
+        return response
+
+
+async def _acquire_claim(
+    uow_factory: UowFactory,
+    context: IdempotencyContext,
+) -> Acquired | Replay | Conflict | InFlight:
+    """Require the request's key and commit the outcome of claiming it."""
     key = context.req.get_header("Idempotency-Key")
     if key is None or not key.strip():
         raise validation_error(
@@ -176,19 +213,7 @@ async def run_idempotent(
             )
         )
         await uow.commit()
-    if context.recorder is not None:
-        context.recorder.observe_outcome(outcome)
-    if precondition is not None and isinstance(outcome, Conflict | InFlight):
-        precondition()
-    return await _idempotent_response(
-        uow_factory,
-        outcome,
-        work,
-        IdempotentExecution(
-            policy=IdempotencyPolicy(context.fail_on_cancellation),
-            recorder=context.recorder,
-        ),
-    )
+    return outcome
 
 
 def apply_response(resp: falcon.Response, response: IdempotentResponse) -> None:

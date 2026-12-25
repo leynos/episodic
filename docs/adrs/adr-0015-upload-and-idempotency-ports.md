@@ -257,6 +257,26 @@ a key returns `409 idempotency_conflict` and attaches nothing until the claim
 expires, at most 24 hours later. A client that lost the original response
 should list the job's sources before it attaches with a new key.
 
+### Source-intake trace spans (2026-12-24)
+
+This changes the required trace spans under
+[Observability contract](#observability-contract):
+
+- `source_intake.idempotency.request` is added. It wraps acquisition, work, and
+  completion or failure clean-up at the HTTP adapter, so idempotency completion
+  falls inside this span rather than `source_intake.upload.register`.
+- `source_intake.upload.register` wraps metadata validation, hashing, and
+  upload persistence. The `source_intake.upload.commit_pending` and
+  `source_intake.upload.commit_ready` spans cover the two database phases.
+- `source_intake.idempotency.insert_in_flight` covers the insert attempt within
+  `source_intake.idempotency.acquire`.
+
+A span that ends in cancellation records the `cancelled` outcome. The
+object-store `open` and `delete`, idempotency `complete`, and ingestion-job
+spans are still required but not yet implemented. Spans go through
+`TracerPort`; collector export and cross-service propagation are roadmap item
+6.3.3.
+
 ## References
 
 ADR 009 defines the source-to-script REST slice.[^1] ADR 014 defines the

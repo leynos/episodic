@@ -23,7 +23,7 @@ from episodic.canonical.reference_documents import (
     ReferenceRevisionConflictError,
     ReferenceValidationError,
 )
-from episodic.canonical.source_intake_service import (
+from episodic.canonical.source_intake_errors import (
     IngestionJobNotFoundError,
     SeriesProfileNotFoundError,
     SourceIntakeError,

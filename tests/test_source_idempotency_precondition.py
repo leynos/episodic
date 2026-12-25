@@ -1,4 +1,12 @@
-"""The ``run_idempotent`` precondition runs only when a replay is ruled out."""
+"""The ``run_idempotent`` precondition runs only for a conflict or in-flight outcome.
+
+These tests call ``run_idempotent`` in ``episodic.api.source_idempotency`` with
+in-memory store and unit-of-work doubles, so no database is needed. They check
+that the precondition is skipped for acquired and replayed records, runs before
+a conflict or in-flight error, and that its 400 takes precedence over a
+conflict. The span tests check that the request span closes with a bounded
+``outcome`` (``failed`` or ``cancelled``) and no work details.
+"""
 
 import asyncio
 import dataclasses as dc
@@ -15,6 +23,7 @@ from episodic.api.source_idempotency import (
     run_idempotent,
 )
 from episodic.canonical.idempotency import Acquired, Conflict, InFlight, Replay
+from episodic.observability import RecordingTracer
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -188,3 +197,56 @@ async def test_a_rejecting_precondition_outranks_the_conflict() -> None:
             work=_work,
             precondition=precondition,
         )
+
+
+@pytest.mark.asyncio
+async def test_idempotency_span_covers_failed_work() -> None:
+    """The request span stays open during work and closes on failure."""
+    tracer = RecordingTracer()
+
+    async def failing_work() -> IdempotentResponse:
+        """Check the span across an await before the error escapes."""
+        await asyncio.sleep(0)
+        assert len(tracer.spans) == 1, "expected a request span"
+        assert not tracer.spans[0].is_completed, "expected an active request span"
+        msg = "private work details"
+        raise RuntimeError(msg)
+
+    with pytest.raises(RuntimeError, match="private work details"):
+        await run_idempotent(
+            typ.cast("typ.Any", _factory(_IdempotencyStore(Acquired(uuid.uuid4())))),
+            context=dc.replace(_context(), tracer=tracer),
+            work=failing_work,
+        )
+
+    span = tracer.spans[0]
+    assert span.is_completed, "expected a closed request span"
+    assert span.attributes == {
+        "operation": "source_intake.idempotency.request",
+        "outcome": "failed",
+    }, "expected bounded attributes without work or request details"
+
+
+@pytest.mark.asyncio
+async def test_idempotency_span_reports_cancelled_work() -> None:
+    """A cancelled request closes its span with a bounded outcome."""
+    tracer = RecordingTracer()
+
+    async def cancelled_work() -> IdempotentResponse:
+        """Yield once, then cancel as a disconnected client would."""
+        await asyncio.sleep(0)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_idempotent(
+            typ.cast("typ.Any", _factory(_IdempotencyStore(Acquired(uuid.uuid4())))),
+            context=dc.replace(_context(), tracer=tracer),
+            work=cancelled_work,
+        )
+
+    span = tracer.spans[0]
+    assert span.is_completed, "expected a closed request span"
+    assert span.attributes == {
+        "operation": "source_intake.idempotency.request",
+        "outcome": "cancelled",
+    }, "expected the cancelled outcome"
