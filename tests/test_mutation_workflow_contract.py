@@ -17,6 +17,7 @@ import re
 import tomllib
 import typing as typ
 
+import pytest
 import yaml
 
 REPOSITORY_ROOT = pl.Path(__file__).resolve().parents[1]
@@ -236,6 +237,50 @@ def test_property_tests_are_not_methods() -> None:
     assert not methods, f"move these property tests to module level: {methods}"
 
 
+def _defines_node(source: bytes, names: list[str]) -> bool:
+    """Return whether nested definitions match a pytest node's exact path."""
+    scope: ast.AST = ast.parse(source)
+    for name in names:
+        match = next(
+            (
+                node
+                for node in ast.iter_child_nodes(scope)
+                if isinstance(
+                    node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+                )
+                and node.name == name
+            ),
+            None,
+        )
+        if match is None:
+            return False
+        scope = match
+    return bool(names)
+
+
+@pytest.mark.parametrize(
+    ("node", "expected"),
+    [
+        ("TestA::test_x", True),
+        ("test_y", True),
+        ("TestB::test_x", False),
+        ("test_x", False),
+        ("", False),
+    ],
+)
+def test_node_lookup_follows_nesting(node: str, *, expected: bool) -> None:
+    """A test that moved to another class no longer matches its old path."""
+    source = b"""
+class TestA:
+    def test_x(self): ...
+class TestB: ...
+async def test_y(): ...
+"""
+    names = [name for name in node.split("::") if name]
+
+    assert _defines_node(source, names) is expected, node
+
+
 def test_deselected_tests_exist() -> None:
     """Pytest ignores an unknown ``--deselect``, so a rename would go unnoticed."""
     config = tomllib.loads(
@@ -245,18 +290,7 @@ def test_deselected_tests_exist() -> None:
     for argument in config["tool"]["mutmut"]["pytest_add_cli_args"]:
         path, *names = argument.removeprefix("--deselect=").split("::")
         module = REPOSITORY_ROOT / path
-        defined = (
-            {
-                node.name
-                for node in ast.walk(ast.parse(module.read_bytes()))
-                if isinstance(
-                    node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
-                )
-            }
-            if module.is_file()
-            else set()
-        )
-        if not names or not defined.issuperset(names):
+        if not (module.is_file() and _defines_node(module.read_bytes(), names)):
             missing.append(argument)
 
     assert not missing, f"Update the mutmut exclusions for renamed tests: {missing}"
