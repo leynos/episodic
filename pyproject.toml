@@ -1065,8 +1065,8 @@ reason = "Import blocks: the mappers module re-exports what the repositories mod
 members = ["episodic/generation/guest_bios_parsing.py::_require_non_empty_string", "episodic/qa/pedante/parsing.py::_require_non_empty_string_item", "episodic/worker/tasks.py::_require_non_empty_string", "episodic/cost/pricing_snapshot.py::_require_non_blank"]
 reason = "Each reader raises over its own field names: guest-bios response format, Pedante parsing, a worker task, and the pricing-snapshot identifiers. The shared part is one blank test."
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/handlers.py::UpdateEntityRequest", "episodic/canonical/domain_ingestion.py::SourceDocument", "episodic/canonical/profile_templates/services/_generic.py::_KindDispatch"]
-reason = "Dataclasses for different operations share declaration layout and docstring shape; their fields differ."
+members = ["episodic/api/handlers.py::UpdateEntityRequest", "episodic/canonical/domain_ingestion.py::SourceDocument", "episodic/canonical/profile_templates/services/_generic.py::_KindDispatch", "episodic/canonical/profile_templates/helpers.py::_VersionedUpdate"]
+reason = "These dataclasses represent separate operations and share declaration layout. Versioned update parameters bind repository types and audit metadata."
 [[tool.duplication_gate.allow]]
 members = ["episodic/generation/chapter_marker_models.py::_require_optional_string", "episodic/generation/guest_bios_parsing.py::_require_optional_string", "episodic/generation/show_notes_parsing.py::_require_optional_string"]
 reason = "Each reader raises its own parser's error (chapter markers, show notes, guest bios) for its own tool contract."

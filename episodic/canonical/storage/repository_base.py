@@ -1,4 +1,14 @@
-"""Shared SQLAlchemy repository primitives for canonical persistence."""
+"""Shared SQLAlchemy repository primitives for canonical persistence.
+
+The repositories in this package inherit ``_RepositoryBase`` to run reads, page
+through rows, and apply updates in one consistent way. They keep only the
+statements and mappers that belong to their own entities, and pass storage page
+limits as ``_PageBounds``.
+
+Reads never flush the caller's staged work, so a constraint failure is always
+reported by the statement that wrote the row. The caller's unit of work owns the
+session and its transaction.
+"""
 
 import dataclasses as dc
 import typing as typ
@@ -10,6 +20,14 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@dc.dataclass(frozen=True, slots=True, kw_only=True)
+class _PageBounds:
+    """Carry storage page bounds, with None leaving the row count unbounded."""
+
+    limit: int | None = None
+    offset: int = 0
 
 
 @dc.dataclass(slots=True)
@@ -87,29 +105,16 @@ class _RepositoryBase:
             mapper,
         )
 
-    # Pylint reports the finding the Ruff noqa below already accepts; the
-    # refactor to parameter objects is tracked in leynos/episodic#345.
-    # pylint: disable-next=too-many-arguments
-    async def _list_paginated[RecordT, DomainT](  # ruff: ignore[too-many-parameters]  # filters and pagination bounds are independent inputs
+    async def _list_paginated[RecordT, DomainT](
         self,
-        record_type: type[RecordT],
-        where_clause: typ.Any,  # ruff: ignore[any-type]  # TODO(@codex): https://github.com/leynos/episodic/pull/14 - SQLAlchemy clause typing.
-        order_by_clause: typ.Any,  # ruff: ignore[any-type]  # TODO(@codex): https://github.com/leynos/episodic/pull/14 - SQLAlchemy clause typing.
+        statement: sa.Select[tuple[RecordT]],
         mapper: cabc.Callable[[RecordT], DomainT],
-        *,
-        limit: int | None = None,
-        offset: int = 0,
+        page: _PageBounds,
     ) -> list[DomainT]:
-        """List mapped records with ordering and optional limit/offset paging."""
-        statement = (
-            sa
-            .select(record_type)
-            .where(where_clause)
-            .order_by(order_by_clause)
-            .offset(offset)
-        )
-        if limit is not None:
-            statement = statement.limit(limit)
+        """Apply page bounds to an ordered query and map its results."""
+        statement = statement.offset(page.offset)
+        if page.limit is not None:
+            statement = statement.limit(page.limit)
         result = await self._read(statement)
         return [mapper(row) for row in result.scalars()]
 
