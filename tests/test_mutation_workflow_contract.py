@@ -14,6 +14,7 @@ value, so these tests assert its shape rather than its exact value.
 import ast
 import pathlib as pl
 import re
+import tomllib
 import typing as typ
 
 import yaml
@@ -233,3 +234,29 @@ def test_property_tests_are_not_methods() -> None:
     ]
 
     assert not methods, f"move these property tests to module level: {methods}"
+
+
+def test_deselected_tests_exist() -> None:
+    """Pytest ignores an unknown ``--deselect``, so a rename would go unnoticed."""
+    config = tomllib.loads(
+        (REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    missing = []
+    for argument in config["tool"]["mutmut"]["pytest_add_cli_args"]:
+        path, *names = argument.removeprefix("--deselect=").split("::")
+        module = REPOSITORY_ROOT / path
+        defined = (
+            {
+                node.name
+                for node in ast.walk(ast.parse(module.read_bytes()))
+                if isinstance(
+                    node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+                )
+            }
+            if module.is_file()
+            else set()
+        )
+        if not names or not defined.issuperset(names):
+            missing.append(argument)
+
+    assert not missing, f"Update the mutmut exclusions for renamed tests: {missing}"

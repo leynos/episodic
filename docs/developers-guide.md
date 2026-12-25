@@ -293,8 +293,10 @@ before it has tested every mutant.
   bodies never run, so no useful mutant is lost.
   `tests/test_mutation_workflow_contract.py` fails when the pragma is missing.
 - **Source-checking tests:** tests that run a type checker or CrossHair over
-  `episodic/` would judge the instrumented code. `pytest_add_cli_args`
-  deselects them. Ordinary CI still runs them.
+  `episodic/`, or limit the length of its files, would judge the instrumented
+  code. `pytest_add_cli_args` deselects them, and the same contract module
+  fails when an entry names a test that no longer exists. Ordinary CI still
+  runs them.
 - **Property tests:** mutmut runs the suite more than once in one process, and
   Hypothesis fails a `@given` method that a second class instance calls. Write
   property tests as module-level functions. The same contract module checks

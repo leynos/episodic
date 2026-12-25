@@ -456,9 +456,11 @@ filterwarnings = [
 
 [tool.mutmut]
 source_paths = ["episodic/"]
-# These tests run a type checker and CrossHair over the source tree. Against
-# instrumented source they judge mutmut's trampolines, not the project.
+# These tests run a type checker and CrossHair over the source tree, or measure
+# its files. Against instrumented source they judge mutmut's additions, not the
+# project.
 pytest_add_cli_args = [
+    "--deselect=tests/test_canonical_facade_boundaries.py::test_binding_and_brief_submodules_fit_size_budget",
     "--deselect=tests/test_chrono_contracts.py::TestChronoContracts::test_chrono_crosshair_contracts_pass",
     "--deselect=tests/test_logging_port_enforcement.py::test_typechecker_rejects_direct_logger_handle_calls",
 ]
