@@ -9,6 +9,13 @@ flat-layout configuration) fails CI on the pull request rather than
 surfacing in a scheduled or manual run. The caller must reference the
 correct reusable workflow at a commit SHA; Dependabot owns the SHA
 value, so these tests assert its shape rather than its exact value.
+
+Other tests here keep the suite and source fit for mutmut, which runs the
+suite against an instrumented copy of ``episodic/``. They require a pragma
+on runtime-checkable ports with default arguments, reject property tests
+written as methods, and check that each ``--deselect`` entry under
+``[tool.mutmut]`` in ``pyproject.toml`` names a test that exists. Pytest
+ignores an unknown entry, so a stale exclusion would otherwise pass unseen.
 """
 
 import ast
