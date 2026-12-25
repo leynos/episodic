@@ -1,4 +1,4 @@
-"""Unit tests for retry and transport behavior in the OpenAI adapter.
+"""Unit tests for retry and transport behaviour in the OpenAI adapter.
 
 These tests drive `OpenAICompatibleLLMAdapter` through an ``httpx`` mock
 transport, so no network is used. HTTP 429 and 5xx responses, and transport
