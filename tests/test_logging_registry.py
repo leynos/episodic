@@ -7,7 +7,9 @@ stands in for the femtologging backend, so no worker thread runs here.
 
 import dataclasses as dc
 
+import hypothesis.strategies as st
 import pytest
+from hypothesis import given
 
 from episodic._logging_types import _NamedLoggerRegistry
 
@@ -83,13 +85,14 @@ def test_configure_updates_every_tracked_logger() -> None:
     assert second.levels == expected, "The second logger must follow each configure"
 
 
-@pytest.mark.parametrize("is_drained", [True, False])
-def test_flush_reaches_every_tracked_logger(*, is_drained: bool) -> None:
-    """Each logger is flushed once, even after one reports a failure."""
+@pytest.mark.hypothesis
+@given(outcomes=st.lists(st.booleans(), max_size=8))
+def test_flush_reaches_every_tracked_logger(outcomes: list[bool]) -> None:
+    """Each logger is flushed once, wherever the failures are."""
     registry = _NamedLoggerRegistry()
-    loggers = [_RecordingLogger(is_drained=is_drained), _RecordingLogger()]
+    loggers = [_RecordingLogger(is_drained=outcome) for outcome in outcomes]
     for logger in loggers:
         registry.register(logger)
 
-    assert registry.flush() is is_drained, "One failure should fail the whole flush"
-    assert [logger.flushes for logger in loggers] == [1, 1], "Every queue must drain"
+    assert registry.flush() is all(outcomes), "One failure should fail the whole flush"
+    assert all(logger.flushes == 1 for logger in loggers), "Every queue must drain once"

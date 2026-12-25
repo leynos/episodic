@@ -54,7 +54,7 @@ def _install(
 
 @pytest.mark.parametrize(
     ("is_named_drained", "is_root_drained"),
-    [(True, True), (False, True), (True, False)],
+    [(True, True), (False, True), (True, False), (False, False)],
 )
 def test_flush_drains_named_loggers_then_root(
     monkeypatch: pytest.MonkeyPatch,

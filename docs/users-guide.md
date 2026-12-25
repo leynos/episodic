@@ -791,8 +791,9 @@ through the port's configured logger.
 
 Records are written in the background. A Python host that writes directly to
 standard error, or to another stream that a log handler uses, should call
-`flush_logging()` first so that its text cannot split a record. The call waits
-for a limited time and returns `False` if some records were still unwritten.
+`flush_logging()` first, to keep its text from splitting a record. The call
+waits for a limited time. It returns `False` if some records may still be
+unwritten, and direct output can then mix with them.
 
 Use `episodic.logging.log_event(level, message, **fields)` to emit an event.
 Its signature is
@@ -842,10 +843,13 @@ Each record is one JSON object on its own line, for example:
 {"event": "trace_span_completed", "operation": "cli.qa_evaluations.list", "outcome": "success", "span_name": "cli.qa_evaluations.list"}
 ```
 
-When a command fails, its message and hint follow every telemetry record, each
-on its own line. If the records cannot be written within a few seconds, the
-command first prints `episodic: log records were still being written`; a record
-may then appear among the messages.
+When a command fails, it waits for the telemetry records to be written, then
+prints its message and hint on their own lines. The wait is limited, so this
+order is best effort. If it runs out, the command first prints
+`episodic: log records were still being written`, and a late record may then
+mix with the notice or the messages. This usually means that whatever reads
+standard error is not keeping up: check that program, or send standard error to
+a file.
 
 Only the bounded `operation`, `outcome`, `failure_category`, `representation`,
 and `pagination` attributes are logged. Credentials and response payloads are

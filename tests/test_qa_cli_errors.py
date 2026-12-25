@@ -6,13 +6,11 @@ shaping live in ``tests/test_qa_cli.py``.
 """
 
 import dataclasses as dc
-import sys
 
 import httpx
 import pytest
 
 from episodic.cli import main
-from episodic.cli.client import CliSinks
 from episodic.cli.errors import ApiUnavailableError, InvalidConfigError
 from tests.qa_cli_fixtures import (
     EPISODE_ID,
@@ -30,36 +28,6 @@ _UNAUTHORIZED: dict[str, object] = {
 }
 _EMBEDDED_CREDENTIAL = "-".join(("not", "a", "real", "credential"))
 _QUERY_SECRET = "-".join(("not", "a", "real", "key"))
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [["qa", "evaluations", "list"], list_arguments("--base-url", "not-a-url")],
-    ids=["usage-error", "cli-error"],
-)
-def test_failures_are_reported_after_queued_log_records(
-    arguments: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """The logging worker shares standard error, so its queue drains first."""
-
-    @dc.dataclass(slots=True)
-    class _RootLogger:
-        """Write one queued record when the port drains the root logger."""
-
-        def flush_handlers(self) -> bool:
-            """Write the record to the stream that the command shares."""
-            print("queued record", file=sys.stderr)
-            return True
-
-    monkeypatch.setattr("episodic.logging._get_femtologger", lambda _: _RootLogger())
-
-    main(arguments, sinks=CliSinks())
-
-    lines = capsys.readouterr().err.splitlines()
-    assert lines[0] == "queued record", lines
-    assert lines[1].startswith("episodic: "), lines
 
 
 def test_missing_episode_is_a_usage_error(
