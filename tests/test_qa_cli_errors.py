@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from episodic.cli import main
+from episodic.cli.client import CliSinks
 from episodic.cli.errors import ApiUnavailableError, InvalidConfigError
 from tests.qa_cli_fixtures import (
     EPISODE_ID,
@@ -42,12 +43,19 @@ def test_failures_are_reported_after_queued_log_records(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The logging worker shares standard error, so its queue drains first."""
-    monkeypatch.setattr(
-        "episodic.observability._structured.flush_logging",
-        lambda: print("queued record", file=sys.stderr),
-    )
 
-    main(arguments)
+    @dc.dataclass(slots=True)
+    class _RootLogger:
+        """Write one queued record when the port drains the root logger."""
+
+        def flush_handlers(self) -> bool:
+            """Write the record to the stream that the command shares."""
+            print("queued record", file=sys.stderr)
+            return True
+
+    monkeypatch.setattr("episodic.logging._get_femtologger", lambda _: _RootLogger())
+
+    main(arguments, sinks=CliSinks())
 
     lines = capsys.readouterr().err.splitlines()
     assert lines[0] == "queued record", lines

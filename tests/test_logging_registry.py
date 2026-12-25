@@ -7,6 +7,8 @@ stands in for the femtologging backend, so no worker thread runs here.
 
 import dataclasses as dc
 
+import pytest
+
 from episodic._logging_types import _NamedLoggerRegistry
 
 
@@ -16,15 +18,16 @@ class _RecordingLogger:
 
     levels: list[str] = dc.field(default_factory=list)
     flushes: int = 0
+    is_drained: bool = True
 
     def set_level(self, level: str) -> None:
         """Record one level application."""
         self.levels += [level]
 
     def flush_handlers(self) -> bool:
-        """Record one flush."""
+        """Record one flush and report the configured outcome."""
         self.flushes += 1
-        return True
+        return self.is_drained
 
 
 def test_registered_logger_receives_configured_level() -> None:
@@ -80,13 +83,13 @@ def test_configure_updates_every_tracked_logger() -> None:
     assert second.levels == expected, "The second logger must follow each configure"
 
 
-def test_flush_reaches_every_tracked_logger() -> None:
-    """Flushing drains each tracked logger once."""
+@pytest.mark.parametrize("is_drained", [True, False])
+def test_flush_reaches_every_tracked_logger(*, is_drained: bool) -> None:
+    """Each logger is flushed once, even after one reports a failure."""
     registry = _NamedLoggerRegistry()
-    loggers = [_RecordingLogger(), _RecordingLogger()]
+    loggers = [_RecordingLogger(is_drained=is_drained), _RecordingLogger()]
     for logger in loggers:
         registry.register(logger)
 
-    registry.flush()
-
+    assert registry.flush() is is_drained, "One failure should fail the whole flush"
     assert [logger.flushes for logger in loggers] == [1, 1], "Every queue must drain"

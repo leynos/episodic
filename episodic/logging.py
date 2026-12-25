@@ -70,7 +70,7 @@ def configure_logging(
     return (normalized, used_default)
 
 
-def flush_logging() -> None:
+def flush_logging() -> bool:
     """Wait for queued log records to reach their handlers.
 
     femtologging writes from worker threads. Call this before writing directly
@@ -78,13 +78,21 @@ def flush_logging() -> None:
     record. Each logger bounds its own wait, so a stalled handler delays the
     caller without blocking it for good.
 
+    Returns
+    -------
+    bool
+        ``True`` when every record was written. ``False`` when a logger ran out
+        of time or a handler failed, so records may still be on their way.
+
     Examples
     --------
     >>> flush_logging()
+    True
     """
-    _named_loggers.flush()
+    are_named_drained = _named_loggers.flush()
     # Named loggers propagate to the root logger, which owns the handlers.
-    _get_femtologger("root").flush_handlers()
+    is_root_drained = _get_femtologger("root").flush_handlers()
+    return are_named_drained and is_root_drained
 
 
 type _CompatibleLogger = _SupportsConvenienceLog | _SupportsLogMethod

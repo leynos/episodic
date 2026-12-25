@@ -4021,6 +4021,13 @@ a log handler shares must call `flush_logging()` first. The CLI reports
 failures through `print_after_log_records()`, which does both. Otherwise the
 text can land between a record and its newline, which corrupts the JSON line.
 
+The wait is bounded, so ordering is best effort. `flush_logging()` returns
+`False` when a logger runs out of time or a handler fails, and
+`print_after_log_records()` then prints a notice before its own lines.
+`tests/test_logging_flush.py` checks that a stalled standard error cannot block
+the flush. That depends on the port's stream handler having its own queue: a
+handler that can block a femtologging logger's worker would remove the bound.
+
 The wrappers fall back to the backend's generic `log` method when a level
 method is absent. If a DEBUG call raises `TypeError` and signature inspection
 shows that its method rejects the helper's keyword arguments, `log_debug`

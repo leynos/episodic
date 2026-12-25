@@ -58,12 +58,16 @@ def configure_structured_logging(level: str | None) -> LogLevel:
     return effective
 
 
+_LATE_RECORDS_NOTICE = "episodic: log records were still being written"
+
+
 def print_after_log_records(*lines: str) -> None:
-    """Print ``lines`` to standard error once every queued record is written.
+    """Print ``lines`` to standard error after waiting for queued records.
 
     The logging backend writes to the same stream from worker threads. Printing
     without waiting can put text between a JSON record and its newline, which
-    corrupts the record.
+    corrupts the record. The wait is bounded. When it ends early, a notice
+    precedes ``lines``, because a late record can then still mix with them.
 
     Parameters
     ----------
@@ -74,7 +78,9 @@ def print_after_log_records(*lines: str) -> None:
     --------
     >>> print_after_log_records("episodic: the request timed out")
     """
-    flush_logging()
+    if not flush_logging():
+        # The log itself is what stalled, so report this on the stream directly.
+        print(_LATE_RECORDS_NOTICE, file=sys.stderr)
     for line in lines:
         print(line, file=sys.stderr)
 

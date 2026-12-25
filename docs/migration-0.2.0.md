@@ -376,6 +376,11 @@ The Celery worker now configures logging from `EPISODIC_LOG_LEVEL` before it
 builds the app and emits `worker.startup` at `INFO`. See the
 [worker runtime](users-guide.md#worker-runtime) section of the users' guide.
 
+The `episodic` command now writes its failure message and hint after all queued
+telemetry, so each JSON record stays on its own line. Python hosts that share a
+stream with a log handler can get the same ordering from the new
+`flush_logging()`. See [logging](users-guide.md#logging) in the users' guide.
+
 ```python
 from episodic.api import ApiDependencies, create_app
 from episodic.generation.episode_run_commands import RunOfferRegistry

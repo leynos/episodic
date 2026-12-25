@@ -205,10 +205,14 @@ class _NamedLoggerRegistry:
         for logger in self.loggers:
             typ.cast("_SettableLevelLogger", logger).set_level(level)
 
-    def flush(self) -> None:
-        """Drain the record queue of every tracked backend logger."""
-        for logger in self.loggers:
+    def flush(self) -> bool:
+        """Drain every tracked logger's queue and report whether all finished."""
+        # Build the list first: ``all`` alone would stop at the first failure.
+        outcomes = [
             typ.cast("_FlushableLogger", logger).flush_handlers()
+            for logger in self.loggers
+        ]
+        return all(outcomes)
 
 
 _named_loggers = _NamedLoggerRegistry()
