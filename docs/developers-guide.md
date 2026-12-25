@@ -1954,6 +1954,13 @@ hash. A repeated request with the same key and same canonical body replays the
 stored response. A repeated request with the same key and a different canonical
 body returns `409 Conflict`.
 
+The request hash for `POST /v1/ingestion-jobs/{job_id}/sources` covers the
+ingestion job that the URL names as well as the canonical body.
+`attach_source_body_hash` in `episodic/api/source_idempotency.py` builds it, so
+one key and body sent to two jobs conflicts instead of replaying the first
+job's response. When a new route names its target in the URL, include that
+target in its hash in the same way.
+
 When source-intake work is cancelled, the server attempts to mark its acquired
 record failed; when that release succeeds, the same key and body can acquire
 the claim again immediately. The route opts in with
@@ -1987,6 +1994,15 @@ returns `409 idempotency_in_progress` until expiry or operator recovery. Routes
 that inject no recorder still observe releases through an inert default
 recorder with operation `unknown`; injected recorders add the route operation
 and metrics labels.
+
+An injected recorder also counts how each request's claim was answered, in
+`source_intake_idempotency_outcomes_total` with `operation` and `outcome`
+labels. A request refused with `409` also emits
+`source_intake_idempotency_claim_refused` at `WARNING` with `operation`,
+`record_id` and `outcome` (`conflict` or `in_flight`). A conflict does not say
+whether the key was reused for another job or was stored before keys were bound
+to jobs, because the stored hash cannot show which. `complete_failed`, which
+ADR 015 also lists, is not recorded yet.
 
 `require_ingestion_job_owner` in `episodic/api/source_intake_support.py` treats
 a job outside the authenticated principal as not found, so ownership failures
@@ -2026,7 +2042,7 @@ Required metrics are:
 - `source_intake_upload_errors_total`
 - `source_intake_object_store_operations_total`
 - `source_intake_object_store_operation_duration_seconds`
-- `source_intake_idempotency_outcomes_total`
+- `source_intake_idempotency_outcomes_total` (labels: operation, outcome)
 - `source_intake_idempotency_release_total` (labels: operation, reason;
   reason includes `cancelled`, `failed`, and `release_failed`)
 - `source_intake_orphan_uploads_total`

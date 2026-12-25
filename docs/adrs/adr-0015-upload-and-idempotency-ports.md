@@ -243,6 +243,20 @@ committed write can create a duplicate resource; the intake contract is
 at-least-once at that boundary. ADR-0034 records the full decision, the release
 counter and events, and the duplicate-cleanup trade-off.
 
+### Source-attachment job binding (2026-12-24)
+
+This extends [Request hashes](#request-hashes). When the URL names the target
+resource, as in `POST /v1/ingestion-jobs/{job_id}/sources`, the hash also
+covers the target identifier, so reusing a key for another target conflicts
+instead of replaying the first response.
+
+Source-attachment claims made before the hash covered the target job cannot
+show which job they belong to. They are not accepted as replays, because that
+would restore the cross-job defect. After an upgrade, a retry that reuses such
+a key returns `409 idempotency_conflict` and attaches nothing until the claim
+expires, at most 24 hours later. A client that lost the original response
+should list the job's sources before it attaches with a new key.
+
 ## References
 
 ADR 009 defines the source-to-script REST slice.[^1] ADR 014 defines the

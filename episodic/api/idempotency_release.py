@@ -1,17 +1,26 @@
-"""Claim-release persistence and observability for idempotency records."""
+"""Observe idempotency claims, and release a claim when its work fails.
+
+``episodic.api.source_idempotency`` reports how each request's claim was
+answered, and calls ``release_claim`` after failed or cancelled work. The
+metric names and labels follow ADR 015: they carry the operation and a bounded
+outcome or reason, never a key, job, principal or request hash.
+"""
 
 import dataclasses
 import enum
 import typing as typ
 
-from episodic.logging import get_logger, log_error, log_info
+from episodic.canonical.idempotency import Acquired, Conflict, InFlight, Replay
+from episodic.logging import get_logger, log_error, log_info, log_warning
 
 if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.api.types import UowFactory
+    from episodic.canonical.idempotency import IdempotencyOutcome
     from episodic.observability import MetricsPort
 
+_IDEMPOTENCY_OUTCOMES_TOTAL = "source_intake_idempotency_outcomes_total"
 _IDEMPOTENCY_RELEASE_TOTAL = "source_intake_idempotency_release_total"
 
 logger = get_logger(__name__)
@@ -37,7 +46,10 @@ class ClaimRelease:
 
 
 class ClaimReleaseRecorder(typ.Protocol):
-    """Bounded sink for claim-release observations."""
+    """Bounded sink for claim outcomes and releases."""
+
+    def observe_outcome(self, outcome: IdempotencyOutcome) -> None:
+        """Record how one request's claim was answered."""
 
     def observe(
         self,
@@ -51,10 +63,39 @@ class ClaimReleaseRecorder(typ.Protocol):
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class ClaimReleaseObserver:
-    """Bounded observability sink for claim releases."""
+    """Bounded observability sink for claim outcomes and releases."""
 
     metrics: MetricsPort
     operation: str | None = None
+
+    def observe_outcome(self, outcome: IdempotencyOutcome) -> None:
+        """Count one claim outcome, and warn when the request is refused."""
+        match outcome:
+            case Acquired():
+                label = "acquired"
+            case Replay():
+                label = "replay"
+            case Conflict(record_id=record_id):
+                label = "conflict"
+                self._warn_refused(record_id, label)
+            case InFlight(record_id=record_id):
+                label = "in_flight"
+                self._warn_refused(record_id, label)
+        self.metrics.increment_counter(
+            _IDEMPOTENCY_OUTCOMES_TOTAL,
+            labels={"operation": self.operation or "unknown", "outcome": label},
+        )
+
+    def _warn_refused(self, record_id: uuid.UUID, outcome: str) -> None:
+        """Log the record that made a request fail with a 409 error."""
+        log_warning(
+            logger,
+            "source_intake_idempotency_claim_refused operation=%s record_id=%s "
+            "outcome=%s",
+            self.operation or "unknown",
+            record_id,
+            outcome,
+        )
 
     def observe(
         self,

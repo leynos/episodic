@@ -1,4 +1,9 @@
-"""Falcon resources for source-intake uploads and ingestion jobs."""
+"""Falcon resources for source-intake uploads and ingestion jobs.
+
+Handlers parse and authorize requests, call ``source_intake_service``, and map its
+errors and results through ``source_intake_support``. POST routes run inside
+``source_idempotency.run_idempotent``, so a repeated key replays its response.
+"""
 
 import typing as typ
 
@@ -22,6 +27,7 @@ from episodic.api.source_idempotency import (
     IdempotencyContext,
     IdempotentResponse,
     apply_response,
+    attach_source_body_hash,
     principal_id,
     run_idempotent,
 )
@@ -123,9 +129,7 @@ class UploadsResource:
                     ),
                 )
             except SourceIntakeError as exc:
-                raise map_source_intake_error(
-                    exc,
-                ) from exc
+                raise map_source_intake_error(exc) from exc
             return IdempotentResponse(falcon.HTTP_201, serialize_upload(upload))
 
         result = await run_idempotent(
@@ -311,7 +315,7 @@ class IngestionJobSourcesResource:
         """Attach one upload or remote URI source to an ingestion job."""
         parsed_job_id = parse_uuid(ingestion_job_id, "ingestion_job_id")
         payload = require_payload_dict(await req.get_media())
-        body_hash = json_body_hash(payload)
+        body_hash = attach_source_body_hash(parsed_job_id, payload)
         attach_request = build_attach_source_request(parsed_job_id, payload)
 
         async def work() -> IdempotentResponse:

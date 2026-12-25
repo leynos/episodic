@@ -1,7 +1,14 @@
-"""Property tests for source-intake idempotency invariants."""
+"""Property tests for source-intake idempotency invariants.
+
+They run ``episodic.api.source_idempotency`` against the in-memory store from
+``tests.idempotency_test_support``, so no database is needed. The properties cover
+claim outcomes, claim release after cancellation or failure, and the rule that an
+attachment key replays only for its own ingestion job.
+"""
 
 import asyncio
 import typing as typ
+import uuid
 
 import pytest
 from hypothesis import given
@@ -12,6 +19,7 @@ from episodic.api.source_idempotency import (
     IdempotentExecution,
     IdempotentResponse,
     _idempotent_response,
+    attach_source_body_hash,
 )
 from episodic.canonical.idempotency import Acquired, Conflict, InFlight, Replay
 from tests.idempotency_test_support import (
@@ -134,6 +142,49 @@ async def test_claim_release_follows_cancellation_policy(
         assert isinstance(retry, InFlight), retry
     else:
         assert isinstance(retry, Acquired), retry
+
+
+_JOB_IDS = st.builds(uuid.UUID, int=st.integers(min_value=0, max_value=2**128 - 1))
+_JSON_PAYLOADS = st.dictionaries(
+    st.text(),
+    st.recursive(
+        st.none() | st.booleans() | st.integers() | st.text(),
+        lambda children: (
+            st.lists(children, max_size=3)
+            | st.dictionaries(st.text(), children, max_size=3)
+        ),
+        max_leaves=8,
+    ),
+    max_size=4,
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.hypothesis
+@given(
+    jobs=st.lists(_JOB_IDS, min_size=2, max_size=2, unique=True),
+    payload=_JSON_PAYLOADS,
+)
+async def test_attachment_key_replays_only_for_its_own_job(
+    jobs: list[uuid.UUID],
+    payload: dict[str, object],
+) -> None:
+    """Property: one payload replays for its job and conflicts for any other."""
+    own_job, other_job = jobs
+    own_hash = attach_source_body_hash(own_job, payload)
+    other_hash = attach_source_body_hash(other_job, payload)
+    store = InMemoryIdempotencyStore()
+    first = await acquire(store, body_hash=own_hash)
+    await store.complete(record_id=first.record_id, serialised_outcome=b"created")
+
+    again = await store.acquire(
+        request=request(body_hash=attach_source_body_hash(own_job, dict(payload)))
+    )
+    elsewhere = await store.acquire(request=request(body_hash=other_hash))
+
+    assert own_hash != other_hash, "different jobs must not share a request hash"
+    assert isinstance(again, Replay), "the same job and payload must replay"
+    assert isinstance(elsewhere, Conflict), "another job must not replay the claim"
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,11 @@
-"""HTTP-adapter idempotency helpers for source-intake routes."""
+"""HTTP-adapter idempotency helpers for source-intake routes.
+
+``run_idempotent`` claims an ``Idempotency-Key`` through the unit of work's
+idempotency store, then runs the route's work, replays the stored response, or
+raises a 409 error. ``episodic.api.resources.source_intake`` calls it from each
+POST route, and ``episodic.api.idempotency_release`` releases a claim when the
+work fails. ``attach_source_body_hash`` binds an attachment key to its job.
+"""
 
 import asyncio
 import dataclasses
@@ -14,6 +21,7 @@ from episodic.api.idempotency_release import (
     ClaimReleaseRecorder,
     release_claim,
 )
+from episodic.api.source_intake_support import json_body_hash
 from episodic.canonical.idempotency import (
     Acquired,
     Conflict,
@@ -92,6 +100,33 @@ class IdempotencyContext:
     recorder: ClaimReleaseRecorder | None = None
 
 
+def attach_source_body_hash(job_id: uuid.UUID, payload: JsonPayload) -> str:
+    """Return the request hash for attaching ``payload`` to one ingestion job.
+
+    Parameters
+    ----------
+    job_id : uuid.UUID
+        Ingestion job named by the request URL.
+    payload : JsonPayload
+        Decoded JSON request body.
+
+    Returns
+    -------
+    str
+        SHA-256 hex digest covering both the job and the body.
+
+    Examples
+    --------
+    >>> import uuid
+    >>> payload = {"type": "source_uri"}
+    >>> first = attach_source_body_hash(uuid.UUID(int=1), payload)
+    >>> first == attach_source_body_hash(uuid.UUID(int=2), payload)
+    False
+    """
+    # The URL names the target, so a body-only hash would replay across jobs.
+    return json_body_hash({"ingestion_job_id": str(job_id), "request": payload})
+
+
 async def run_idempotent(
     uow_factory: UowFactory,
     *,
@@ -109,8 +144,8 @@ async def run_idempotent(
     return value is ignored, so a caller can pass a validation function that
     returns its prepared result.
 
-    ``context.recorder`` observes any release of an acquired record. Direct
-    callers may omit it.
+    ``context.recorder`` observes how the claim was answered and any release of
+    an acquired record. Direct callers may omit it.
 
     Returns
     -------
@@ -141,6 +176,8 @@ async def run_idempotent(
             )
         )
         await uow.commit()
+    if context.recorder is not None:
+        context.recorder.observe_outcome(outcome)
     if precondition is not None and isinstance(outcome, Conflict | InFlight):
         precondition()
     return await _idempotent_response(

@@ -21,7 +21,7 @@ generation-run API, and for consumers of episode TEI.
 | Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                                                                                                                                                |
 | Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                                                                             |
 | Required if set    | Celery workers     | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.                                                                                                    |
-| Review if called   | Source-intake API  | Retries after a failure or cancellation may duplicate a resource; treat the newest attempt as authoritative.                                                                                                         |
+| Review if called   | Source-intake API  | Retries after failure or cancellation may duplicate resources. Source-attachment keys are now bound to a job.                                                                                                        |
 | Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
 | Optional           | Generation metrics | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
 | Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
@@ -76,6 +76,26 @@ the same recovery. If the failure or cancellation arrived after the command
 committed, the retry can create a duplicate upload, ingestion job or source
 attachment; treat the newest attempt as authoritative and remove the surplus
 resource.
+
+## Source-attachment idempotency
+
+A source-attachment `Idempotency-Key` is now bound to the ingestion job named
+in the URL. Reusing a key from `POST /v1/ingestion-jobs/{job_id}/sources` for
+another job returns `409 idempotency_conflict` and attaches nothing, even when
+the body is identical.
+
+Keys stored before the upgrade do not record their job, so reusing one returns
+the same `409 idempotency_conflict`, even for the original job, until the key
+expires at most 24 hours later. If a client lost the original response, it
+should list the job's sources with `GET /v1/ingestion-jobs/{job_id}/sources`,
+and attach with a new key only if the source is missing.
+
+Operators can watch for these conflicts after the upgrade. The API counts them
+in `source_intake_idempotency_outcomes_total` with
+`operation="ingestion_job.source.attach"` and `outcome="conflict"`, and logs
+`source_intake_idempotency_claim_refused` with the `record_id`. Conflicts on
+keys from before the upgrade stop within 24 hours; later ones mean that a
+client is reusing keys.
 
 ## QA-gated generation
 
