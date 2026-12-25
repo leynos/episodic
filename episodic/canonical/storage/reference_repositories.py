@@ -1,9 +1,10 @@
 """SQLAlchemy repositories for reference documents, revisions and bindings.
 
 They implement the ports in ``episodic.canonical.reference_protocols`` on
-``_RepositoryBase``, using the models and mappers beside this module. Duplicate
-revisions and bindings raise ``ReferenceConflictError``. ``SqlAlchemyUnitOfWork``
-builds the repositories and owns their session and transaction.
+``_RepositoryBase``, using the models and mappers beside this module. Adding a
+repeated revision hash or target binding raises ``ReferenceConflictError``; any
+other ``IntegrityError`` propagates unchanged. ``SqlAlchemyUnitOfWork`` builds the
+repositories and owns their session and transaction.
 """
 
 import typing as typ
