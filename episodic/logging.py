@@ -70,6 +70,31 @@ def configure_logging(
     return (normalized, used_default)
 
 
+def flush_logging() -> bool:
+    """Wait for queued log records to reach their handlers.
+
+    femtologging writes from worker threads. Call this before writing directly
+    to a stream that a log handler shares, or the text can land inside a
+    record. The pinned femtologging revision bounds each logger's wait, so a
+    stalled handler delays the caller without blocking it for good.
+
+    Returns
+    -------
+    bool
+        ``True`` when every record was written. ``False`` when a logger ran out
+        of time or a handler failed, so records may be late or lost.
+
+    Examples
+    --------
+    >>> flush_logging()
+    True
+    """
+    are_named_drained = _named_loggers.flush()
+    # Named loggers propagate to the root logger, which owns the handlers.
+    is_root_drained = _get_femtologger("root").flush_handlers()
+    return are_named_drained and is_root_drained
+
+
 type _CompatibleLogger = _SupportsConvenienceLog | _SupportsLogMethod
 
 
@@ -349,6 +374,7 @@ __all__ = (
     "LogLevel",
     "LoggerHandle",
     "configure_logging",
+    "flush_logging",
     "format_log_event",
     "getLogger",
     "get_logger",

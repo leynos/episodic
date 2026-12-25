@@ -2329,16 +2329,16 @@ database client. See
 - The top-level noun structure is provisional until roadmap item `4.6.1` adds
   a second command group.
 - `main` accepts a `CliSinks` keyword and forwards it through `build_app` into
-  `CliRuntime`. `CliSinks` groups the tracer, metrics sink, and monotonic clock
-  so the entry point's parameter list stays bounded as sinks are added. When
-  `sinks` is unset, `main` builds production sinks from `EPISODIC_LOG_LEVEL`.
-  At the default `WARNING` level, the no-op adapters apply, so instrumentation
-  changes no output or exit code. At `INFO`, `DEBUG`, or `TRACE`, records go to
-  standard error. `QaApiClient.list_evaluations` opens one
-  `cli.qa_evaluations.list` span with a bounded outcome (`success`, `api_error`,
-  `rate_limited`, `transport_failure`, `invalid_url`) and emits its latency;
-  tests inject `CliSinks` built from `RecordingTracer`, `RecordingMetrics`, and
-  `StepClock` through `main`.
+  `CliRuntime`. `CliSinks` groups the tracer, metrics sink, monotonic clock,
+  and log flush so the entry point's parameter list stays bounded as sinks are
+  added. When `sinks` is unset, `main` builds production sinks from
+  `EPISODIC_LOG_LEVEL`. At the default `WARNING` level, the no-op adapters
+  apply, so instrumentation changes no output or exit code. At `INFO`, `DEBUG`,
+  or `TRACE`, records go to standard error. `QaApiClient.list_evaluations`
+  opens one `cli.qa_evaluations.list` span with a bounded outcome (`success`,
+  `api_error`, `rate_limited`, `transport_failure`, `invalid_url`) and emits
+  its latency; tests inject `CliSinks` built from `RecordingTracer`,
+  `RecordingMetrics`, and `StepClock` through `main`.
 
 ### Adding a command
 
@@ -4015,6 +4015,23 @@ are filtered; a command that must stay quiet above `INFO` still declines the
 sinks itself rather than relying on level filtering alone. Keep that pair
 together: a new adapter that logs through femtologging needs a configuration
 seam and an end-to-end delivery test, not only a unit test of the adapter.
+
+femtologging writes from worker threads. Code that writes directly to a stream
+a log handler shares must call `flush_logging()` first. Otherwise the text can
+land between a record and its newline, which corrupts the JSON line. The CLI
+takes the flush through `CliSinks.flush_logs` and writes its own failure text in
+`episodic.cli.entrypoint`. Production passes `flush_structured_logging()` from
+`episodic.observability`, because the CLI may not import the logging port;
+tests pass a recording function.
+
+The wait is bounded, so ordering is best effort. The bound comes from the
+pinned femtologging revision: each logger allows its worker two seconds and
+each handler applies its own flush timeout. `flush_logging()` returns `False`
+when a logger runs out of time or a handler fails; the backend does not say
+which. The CLI then prints a notice before its message.
+`tests/test_logging_flush.py` checks that a stalled standard error cannot block
+the flush. That depends on the port's stream handler having its own queue: a
+handler that can block a femtologging logger's worker would remove the bound.
 
 The wrappers fall back to the backend's generic `log` method when a level
 method is absent. If a DEBUG call raises `TypeError` and signature inspection

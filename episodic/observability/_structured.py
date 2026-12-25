@@ -8,12 +8,14 @@ adapters emit at.
 """
 
 import dataclasses as dc
+import enum
 import typing as typ
 
 from episodic.logging import (
     LoggerHandle,
     LogLevel,
     configure_logging,
+    flush_logging,
     format_log_event,
     get_logger,
     log_info,
@@ -54,6 +56,33 @@ def configure_structured_logging(level: str | None) -> LogLevel:
     """
     effective, _ = configure_logging(level)
     return effective
+
+
+class LogFlush(enum.Enum):
+    """Report whether a flush wrote every queued log record."""
+
+    COMPLETE = "complete"
+    INCOMPLETE = "incomplete"
+
+
+def flush_structured_logging() -> LogFlush:
+    """Wait for the records that the structured sinks have queued.
+
+    Callers that may not import the logging port use this before they write to
+    a stream that a log handler shares.
+
+    Returns
+    -------
+    LogFlush
+        ``INCOMPLETE`` when a logger ran out of time or a handler failed, so
+        records may be late or lost. The backend does not say which.
+
+    Examples
+    --------
+    >>> flush_structured_logging()
+    <LogFlush.COMPLETE: 'complete'>
+    """
+    return LogFlush.COMPLETE if flush_logging() else LogFlush.INCOMPLETE
 
 
 def admits_telemetry(level: LogLevel) -> bool:

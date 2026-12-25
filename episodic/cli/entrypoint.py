@@ -1,9 +1,9 @@
 """The ``episodic`` command-line interface.
 
-This module is the command's only writer of standard output and its only
-source of process exit codes. Every other CLI module returns values and raises
-:class:`~episodic.cli.errors.CliError`, which keeps the output boundary in one
-reviewable place.
+This module is the command's only direct writer of standard output and standard
+error, and its only source of process exit codes. Every other CLI module returns
+values and raises :class:`~episodic.cli.errors.CliError`, which keeps the output
+boundary in one reviewable place.
 """
 
 import os
@@ -16,8 +16,10 @@ from episodic.cli.app import build_app
 from episodic.cli.client import CliSinks
 from episodic.cli.errors import CliError
 from episodic.observability import (
+    LogFlush,
     PerfCounterClock,
     configure_structured_observability,
+    flush_structured_logging,
 )
 
 if typ.TYPE_CHECKING:
@@ -27,6 +29,7 @@ if typ.TYPE_CHECKING:
 
 USAGE_EXIT_CODE = 2
 LOG_LEVEL_ENV = "EPISODIC_LOG_LEVEL"
+UNWRITTEN_RECORDS_NOTICE = "some log records may not have been written"
 # Warnings and errors still reach an operator who configured nothing, while a
 # successful command keeps standard error silent. Telemetry is opt-in because
 # the command's contract is JSON on standard output.
@@ -56,7 +59,8 @@ def _production_sinks() -> CliSinks:
     -------
     CliSinks
         Structured-log tracer and metrics sink with a performance-counter
-        clock, or the no-op sinks when the level excludes ``INFO``.
+        clock, or the no-op sinks when the level excludes ``INFO``. Both wait
+        for the process logger, which carries warnings at every level.
     """
     metrics, tracer = configure_structured_observability(
         os.environ.get(LOG_LEVEL_ENV, DEFAULT_LOG_LEVEL)
@@ -65,6 +69,7 @@ def _production_sinks() -> CliSinks:
         tracer=tracer,
         metrics=metrics,
         clock=PerfCounterClock(),
+        flush_logs=flush_structured_logging,
     )
 
 
@@ -102,17 +107,15 @@ def main(
     2
     """
     tokens = list(sys.argv[1:] if argv is None else argv)
-    application = build_app(
-        transport,
-        sinks=_production_sinks() if sinks is None else sinks,
-    )
+    resolved = _production_sinks() if sinks is None else sinks
+    application = build_app(transport, sinks=resolved)
     try:
         rendered = application.run(tokens)
     except CliError as error:
-        _report(error)
+        _write_failure(resolved.flush_logs, str(error), error.hint)
         return error.exit_code
     except cyclopts.CycloptsError as error:
-        print(f"episodic: {error}", file=sys.stderr)
+        _write_failure(resolved.flush_logs, str(error))
         return USAGE_EXIT_CODE
     except SystemExit as error:
         return typ.cast("int", error.code or 0)
@@ -123,11 +126,17 @@ def main(
     return 0
 
 
-def _report(error: CliError) -> None:
-    """Write a failure and its optional hint to standard error."""
-    print(f"episodic: {error}", file=sys.stderr)
-    if error.hint is not None:
-        print(f"episodic: {error.hint}", file=sys.stderr)
+def _write_failure(
+    flush_logs: cabc.Callable[[], LogFlush], message: str, hint: str | None = None
+) -> None:
+    """Write a failure and its optional hint after any queued log records."""
+    # The logging worker shares standard error. Writing without waiting can put
+    # text between a JSON record and its newline, which corrupts the record.
+    is_complete = flush_logs() is LogFlush.COMPLETE
+    notice = None if is_complete else UNWRITTEN_RECORDS_NOTICE
+    for line in (notice, message, hint):
+        if line is not None:
+            print(f"episodic: {line}", file=sys.stderr)
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised via the entry point

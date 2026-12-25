@@ -14,10 +14,13 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import subprocess  # ruff: ignore[suspicious-subprocess-import]  # The test starts the installed console script.
 import sys
 import threading
 import typing as typ
+
+import pytest
 
 from tests.qa_cli_fixtures import PAGE, list_arguments
 
@@ -134,6 +137,40 @@ def _telemetry(stream: str) -> list[dict[str, object]]:
     return events
 
 
+# femtologging writes ``<logger> [<LEVEL>] <message>``.
+_RECORD_LINE = re.compile(r"[\w.]+ \[[A-Z]+\] (?P<event>\{.*\})")
+
+
+def _is_whole_line(line: str) -> bool:
+    """Return whether ``line`` is one complete record or one CLI message."""
+    if line.startswith("episodic: "):
+        return "{" not in line
+    record = _RECORD_LINE.fullmatch(line)
+    if record is None:
+        return False
+    try:
+        json.loads(record["event"])
+    except json.JSONDecodeError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize(
+    ("line", "is_whole"),
+    [
+        ('episodic.observability [INFO] {"event": "a"}', True),
+        ("episodic: 429 Too many requests.", True),
+        ('episodic.observability [INFO] {"event": "a"}episodic: 429', False),
+        ('episodic: 429episodic.observability [INFO] {"event": "a"}', False),
+        ('stray episodic.observability [INFO] {"event": "a"}', False),
+        ('episodic.observability [INFO] {"event": ', False),
+    ],
+)
+def test_whole_lines_exclude_mixed_output(line: str, *, is_whole: bool) -> None:
+    """The check used below rejects each way that two writers can collide."""
+    assert _is_whole_line(line) is is_whole, line
+
+
 def _only(events: list[dict[str, object]], name: str) -> dict[str, object]:
     """Return the single event named ``name``, failing if it is not unique."""
     matching = [event for event in events if event["event"] == name]
@@ -193,6 +230,12 @@ def test_installed_command_delivers_a_bounded_failure_observation(
         "outcome": "failed",
         "failure_category": "rate_limited",
     }, latency
+
+    lines = result.stderr.splitlines()
+    messages = [line for line in lines if line.startswith("episodic: ")]
+    assert all(_is_whole_line(line) for line in lines), result.stderr
+    assert messages, "expected the command to explain the failure"
+    assert lines[-len(messages) :] == messages, "messages should follow every record"
 
 
 def test_default_level_keeps_a_successful_command_silent(
