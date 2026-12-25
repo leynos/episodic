@@ -1108,6 +1108,27 @@ require a live RabbitMQ broker.
   ratio by comparing sampled prompt character counts with provider-reported
   input-token usage, then use a conservative value that rejects oversized
   prompts before a provider call.
+- The `openai_adapter.preflight_budget_exceeded` counter increments when the
+  estimated tokens exceed the budget, so no provider call is made. Its `reason`
+  label is `input` (the estimated prompt is over `max_input_tokens`) or `total`
+  (the estimate plus `max_output_tokens` is over `max_total_tokens`). A rise
+  suggests oversized prompts, tight budgets, or a strict `chars_per_token`.
+- The `openai_adapter.usage_budget_exceeded` counter increments when the usage
+  that the provider reports exceeds the budget, after the call has been made
+  and its tokens spent. Its `reason` label is `input` (prompt tokens), `output`
+  (generated tokens), or `total` (their sum as the provider reports it). An
+  `input` rise suggests that `chars_per_token` underestimates prompts.
+- Both counters report only the first limit exceeded, in the order listed. The
+  log events of the same names carry `chars_per_token` and the token values.
+- The `llm.provider_retries` span covers one request's whole retry loop,
+  including backoff. When retries run out it records `outcome=exhausted` and a
+  fixed failure category.
+- The `openai_adapter.retries_exhausted` counter increments once each time every
+  attempt fails transiently. Its labels are `operation` and `failure_category`
+  (`provider.timeout` or `provider.transient`). A rise suggests a provider
+  outage, rate limiting, or a network fault.
+- These metric labels and span attributes exclude request payloads, credentials,
+  and token counts.
 - Migration note: OpenAI adapter classes are no longer exported from
   `episodic.llm`. Import `OpenAICompatibleLLMAdapter` and
   `OpenAICompatibleLLMConfig` from `episodic.llm.openai_adapter`. Continue to

@@ -12,7 +12,6 @@ retries, normalizes the provider payload into `LLMResponse`, and enforces the
 configured token budget before returning to application code.
 """
 
-import asyncio
 import dataclasses as dc
 import typing as typ
 
@@ -36,19 +35,24 @@ from episodic.llm.openai_api.response import (
     _decode_json_response,
     _normalize_payload,
 )
-from episodic.llm.openai_api.telemetry import _provider_failure_outcome
+from episodic.llm.openai_api.telemetry import (
+    _observe_provider_attempt,
+    _observe_provider_retries,
+    _observe_response_validation,
+)
 from episodic.llm.openai_api.utils import (
-    _log_error_event,
     _require_concrete_usage_counts,
     _validate_llm_config,
     _validate_preflight_budget,
     _validate_usage_budget,
 )
-from episodic.llm.openai_validation import OpenAIUsageDetailError
+from episodic.llm.openai_api.utils_config import (
+    _DEFAULT_CHARS_PER_TOKEN,
+    _BudgetEnforcement,
+)
 from episodic.llm.ports import (
     LLMPort,
     LLMProviderOperation,
-    LLMProviderResponseError,
     LLMRequest,
     LLMResponse,
     LLMTransientProviderError,
@@ -108,7 +112,7 @@ class OpenAICompatibleLLMConfig:
     max_attempts: int = 3
     retry_delay_seconds: float = 0.5
     timeout_seconds: float = 30.0
-    chars_per_token: float = 4.0
+    chars_per_token: float = _DEFAULT_CHARS_PER_TOKEN
     # Optional provider-specific request options; see OpenAIPayloadOptions.
     reasoning_effort: str | None = None
     service_tier: str | None = None
@@ -172,7 +176,9 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         self._max_attempts = config.max_attempts
         self._retry_delay_seconds = config.retry_delay_seconds
         self._timeout_seconds = config.timeout_seconds
-        self._chars_per_token = config.chars_per_token
+        self._budget_enforcement = _BudgetEnforcement(
+            chars_per_token=config.chars_per_token, metrics=self._metrics
+        )
         # OpenAIPayloadOptions validates token_limit_param at construction.
         self._payload_options = OpenAIPayloadOptions(
             reasoning_effort=config.reasoning_effort,
@@ -240,7 +246,7 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         """  # ruff: ignore[extraneous-docstring-exception]  # Documents exceptions propagated by collaborators.
         token_budget = request.token_budget
         if token_budget is not None:
-            _validate_preflight_budget(request, token_budget, self._chars_per_token)
+            _validate_preflight_budget(request, token_budget, self._budget_enforcement)
 
         operation = _coerce_operation(
             self._provider_operation
@@ -252,35 +258,15 @@ class OpenAICompatibleLLMAdapter(LLMPort):
             payload=_build_payload(request, operation, options=self._payload_options),
             operation_value=operation.value,
         )
-        with self._tracer.start_span(
-            "llm.provider_response_validation",
-            attributes={"operation": operation.value},
-        ) as span:
-            try:
-                if token_budget is not None:
-                    _require_concrete_usage_counts(response_payload, operation)
-                response = _normalize_payload(response_payload, operation)
-            except LLMProviderResponseError as exc:
-                failure_category = (
-                    "provider.usage_details_invalid"
-                    if isinstance(exc.__cause__, OpenAIUsageDetailError)
-                    else "provider.response_invalid"
-                )
-                span.set_attribute("outcome", "error")
-                span.set_attribute("failure_category", failure_category)
-                self._metrics.increment_counter(
-                    "llm.provider_validation",
-                    labels={
-                        "operation": operation.value,
-                        "outcome": "error",
-                        "failure_category": failure_category,
-                    },
-                )
-                raise
-            span.set_attribute("outcome", "success")
+        with _observe_response_validation(self._tracer, self._metrics, operation.value):
+            if token_budget is not None:
+                _require_concrete_usage_counts(response_payload, operation)
+            response = _normalize_payload(response_payload, operation)
 
         if token_budget is not None:
-            _validate_usage_budget(response, token_budget, operation)
+            _validate_usage_budget(
+                response, token_budget, operation, self._budget_enforcement
+            )
         return response
 
     async def _send_with_retries(
@@ -292,35 +278,34 @@ class OpenAICompatibleLLMAdapter(LLMPort):
     ) -> dict[str, object]:
         """Send a provider request with retry handling for transient failures."""
         try:
-            async for attempt in AsyncRetrying(
-                stop=stop_after_attempt(self._max_attempts),
-                wait=wait_random_exponential(
-                    multiplier=self._retry_delay_seconds,
-                    max=self._retry_delay_seconds * 16,
-                ),
-                retry=retry_if_exception_type((
-                    httpx.TransportError,
-                    LLMTransientProviderError,
-                )),
-                reraise=False,
-            ):
-                with attempt:
-                    return await self._send_once(
-                        path=path,
-                        payload=payload,
-                        operation_value=operation_value,
-                    )
-        except RetryError as exc:
-            last = exc.last_attempt.exception()
-            _log_error_event(
-                "openai_adapter.retries_exhausted",
+            with _observe_provider_retries(
+                self._tracer,
+                self._metrics,
+                operation=operation_value,
                 max_attempts=self._max_attempts,
-                last_error_type=type(last).__name__ if last is not None else "unknown",
-            )
+            ):
+                async for attempt in AsyncRetrying(
+                    stop=stop_after_attempt(self._max_attempts),
+                    wait=wait_random_exponential(
+                        multiplier=self._retry_delay_seconds,
+                        max=self._retry_delay_seconds * 16,
+                    ),
+                    retry=retry_if_exception_type((
+                        httpx.TransportError,
+                        LLMTransientProviderError,
+                    )),
+                    reraise=False,
+                ):
+                    with attempt:
+                        return await self._send_once(
+                            path=path,
+                            payload=payload,
+                            operation_value=operation_value,
+                        )
+        except RetryError as exc:
             msg = "Transient provider failure after exhausting retries."
             raise LLMTransientProviderError(msg) from exc
-        # Unreachable: AsyncRetrying always raises RetryError on exhaustion
-        # when reraise=False. Guard satisfies ty's return-type analysis.
+        # AsyncRetrying raises RetryError on exhaustion when reraise=False.
         msg = "unreachable: tenacity retry loop exhausted"
         raise AssertionError(msg)
 
@@ -331,66 +316,18 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         payload: dict[str, object],
         operation_value: str,
     ) -> dict[str, object]:
-        """Send one instrumented provider request and decode its payload.
-
-        Returns
-        -------
-        dict[str, object]
-            Decoded JSON payload of a successful provider response.
-
-        Raises
-        ------
-        asyncio.CancelledError
-            If the caller cancels the provider request.
-        httpx.TransportError
-            If HTTP transport fails, including ``httpx.TimeoutException``.
-        LLMTransientProviderError
-            If the provider returns a retryable HTTP status.
-        LLMProviderResponseError
-            If the provider returns a non-retryable or malformed response.
-        """
-        started = self._clock.monotonic_seconds()
-        outcome = "error"
-        failure_category: str | None = "provider.unexpected_error"
-        with self._tracer.start_span(
-            "llm.provider_request",
-            attributes={"operation": operation_value},
-        ) as span:
-            try:
-                response = await self._client.post(
-                    f"{self._base_url}{path}",
-                    json=payload,
-                    headers={
-                        "authorization": f"Bearer {self._api_key}",
-                        "content-type": "application/json",
-                    },
-                    timeout=self._timeout_seconds,
-                )
-                _check_http_status(response)
-                decoded_response = _decode_json_response(response)
-            except (
-                asyncio.CancelledError,
-                httpx.TransportError,
-                LLMTransientProviderError,
-                LLMProviderResponseError,
-            ) as error:
-                outcome, failure_category = _provider_failure_outcome(error)
-                raise
-            else:
-                outcome, failure_category = "success", None
-                return decoded_response
-            finally:
-                span.set_attribute("outcome", outcome)
-                labels = {"operation": operation_value, "outcome": outcome}
-                if failure_category is not None:
-                    span.set_attribute("failure_category", failure_category)
-                    labels["failure_category"] = failure_category
-                self._metrics.increment_counter(
-                    "llm.provider_request",
-                    labels=labels,
-                )
-                self._metrics.observe_latency_ms(
-                    "llm.provider_request.duration_ms",
-                    (self._clock.monotonic_seconds() - started) * 1000.0,
-                    labels={"operation": operation_value, "outcome": outcome},
-                )
+        """Send one instrumented provider request and decode its payload."""
+        with _observe_provider_attempt(
+            self._tracer, self._metrics, self._clock, operation_value
+        ):
+            response = await self._client.post(
+                f"{self._base_url}{path}",
+                json=payload,
+                headers={
+                    "authorization": f"Bearer {self._api_key}",
+                    "content-type": "application/json",
+                },
+                timeout=self._timeout_seconds,
+            )
+            _check_http_status(response)
+            return _decode_json_response(response)
