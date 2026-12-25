@@ -80,6 +80,22 @@ async def _post_upload(client: httpx.AsyncClient, payload: bytes) -> httpx.Respo
     )
 
 
+def _assert_upload_counters(metrics: RecordingMetrics) -> None:
+    """Check the counts for an upload, its replay, and a conflicting retry."""
+    claim, *uploads, replay, conflict = metrics.counters
+    assert uploads == [
+        ("source_intake_upload_events_total", {"event": event})
+        for event in ("pending_committed", "object_stored", "ready")
+    ], "expected the route to report upload events to its configured sink"
+    assert [claim, replay, conflict] == [
+        (
+            "source_intake_idempotency_outcomes_total",
+            {"operation": "upload.create", "outcome": outcome},
+        )
+        for outcome in ("acquired", "replay", "conflict")
+    ], "expected the route to count each claim outcome in the same sink"
+
+
 @pytest.mark.asyncio
 async def test_upload_and_replay_trace_decisions(
     session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
@@ -95,10 +111,7 @@ async def test_upload_and_replay_trace_decisions(
             response = await _post_upload(client, payload)
             assert response.status_code == status, response.text
 
-    assert metrics.counters == [
-        ("source_intake_upload_events_total", {"event": event})
-        for event in ("pending_committed", "object_stored", "ready")
-    ], "expected the route to report upload events to its configured sink"
+    _assert_upload_counters(metrics)
     assert [(name, labels) for name, _, labels in metrics.latencies] == [
         ("source_intake_upload_register_latency_ms", {"outcome": "ready"})
     ], "expected the registration latency in the configured sink"

@@ -1984,14 +1984,14 @@ Claim-release persistence and observability live in
 `episodic/api/source_idempotency.py` delegates to that unit.
 `IdempotencyPolicy` in `episodic/api/source_idempotency.py` carries only the
 `fail_on_cancellation` opt-in (default false). Each source-intake `POST` route
-holds an `IntakeRouteTelemetry`, which `episodic/api/routes.py` builds from the
-metrics and tracer in `ApiDependencies`. Its `idempotency_context` method
-returns the `IdempotencyContext` for one request: it opts in to release on
-cancellation, and supplies the tracer and a `ClaimReleaseObserver` for the
-route operation. `run_idempotent` groups the policy and recorder into an
-`IdempotentExecution`. Every claim release increments
-`source_intake_idempotency_release_total` and emits
-`source_intake_idempotency_claim_released` with `operation`, `record_id`,
+holds an `IntakeRouteTelemetry` from `episodic/api/source_intake_telemetry.py`,
+which `episodic/api/routes.py` builds from the metrics and tracer in
+`ApiDependencies`. Its `idempotency_context` method returns the
+`IdempotencyContext` for one request: it opts in to release on cancellation,
+and supplies the tracer and a `ClaimReleaseObserver` for the route operation.
+`run_idempotent` groups the policy and recorder into an `IdempotentExecution`.
+Every claim release increments `source_intake_idempotency_release_total` and
+emits `source_intake_idempotency_claim_released` with `operation`, `record_id`,
 `reason` (`cancelled` or `failed`) and `transition=in_flight_to_released`;
 neither the idempotency key, body nor principal is logged or labelled. A failed
 release write increments the same counter with `reason="release_failed"` and

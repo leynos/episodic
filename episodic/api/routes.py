@@ -41,8 +41,8 @@ from .resources import (
     UploadsResource,
 )
 from .resources.generation_runs import GenerationRunsResourceConfig
-from .source_idempotency import IntakeRouteTelemetry
 from .source_intake_support import UploadResourceConfig
+from .source_intake_telemetry import IntakeRouteTelemetry
 
 if typ.TYPE_CHECKING:
     from falcon import asgi

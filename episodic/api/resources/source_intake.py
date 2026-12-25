@@ -25,7 +25,6 @@ from episodic.api.serializers import (
 )
 from episodic.api.source_idempotency import (
     IdempotentResponse,
-    IntakeRouteTelemetry,
     apply_response,
     attach_source_body_hash,
     principal_id,
@@ -40,6 +39,7 @@ from episodic.api.source_intake_support import (
     require_ingestion_job_owner,
     require_str,
 )
+from episodic.api.source_intake_telemetry import IntakeRouteTelemetry
 from episodic.canonical.domain import IngestionJobListFilters, IntakeState
 from episodic.canonical.idempotency_service import (
     multipart_request_hash,

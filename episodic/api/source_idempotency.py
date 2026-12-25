@@ -42,7 +42,7 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.api.types import JsonPayload, UowFactory
-    from episodic.observability import MetricsPort, TracerPort
+    from episodic.observability import TracerPort
 
 _IDEMPOTENCY_TTL = dt.timedelta(hours=24)
 _IDEMPOTENCY_KEY_REQUIRED = "Idempotency-Key header is required."
@@ -132,27 +132,6 @@ def attach_source_body_hash(job_id: uuid.UUID, payload: JsonPayload) -> str:
     """
     # The URL names the target, so a body-only hash would replay across jobs.
     return json_body_hash({"ingestion_job_id": str(job_id), "request": payload})
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class IntakeRouteTelemetry:
-    """Observability sinks shared by the source-intake ``POST`` routes."""
-
-    metrics: MetricsPort = dataclasses.field(default_factory=NoopMetrics)
-    tracer: TracerPort = dataclasses.field(default_factory=NoopTracer)
-
-    def idempotency_context(
-        self, req: falcon.Request, operation: str, body_hash: str
-    ) -> IdempotencyContext:
-        """Build a route's context, releasing its claim on cancellation."""
-        return IdempotencyContext(
-            req=req,
-            operation=operation,
-            body_hash=body_hash,
-            fail_on_cancellation=True,
-            recorder=ClaimReleaseObserver(self.metrics, operation),
-            tracer=self.tracer,
-        )
 
 
 async def run_idempotent(
