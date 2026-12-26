@@ -6,9 +6,17 @@ one slow registry response surfaces as `subprocess.TimeoutExpired` out of
 `PGliteManager.start()`. Priming the modules once per session and pointing
 each later work directory at the result turns a per-test network dependency
 into a single attempt.
+
+py-pglite's own server uses ``pglite-socket`` 0.0.8, which passes each socket
+read to PGlite as if it were a whole protocol message. A value large enough to
+be split across reads then drops the connection. ``stage_pglite_server`` puts
+the pinned package and server script from ``tests/fixtures/pglite_node`` in the
+work directory first, and py-pglite keeps files that are already there.
 """
 
+import json
 import os
+import pathlib
 import shutil
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - py-pglite shell-out shape is mirrored for retry handling.
 import typing as typ
@@ -34,6 +42,8 @@ except ModuleNotFoundError:  # pragma: no cover - optional dependency
 # directory pays that cost, and that risk, once per test; these attempts bound
 # the single shared install instead.
 PGLITE_START_ATTEMPTS = 3
+
+_SERVER_SOURCE = pathlib.Path(__file__).parent / "pglite_node"
 
 
 def should_use_pglite() -> bool:
@@ -65,9 +75,8 @@ def prepare_pglite_work_dir(source: Path, destination: Path) -> Path:
     py-pglite skips its own install when the work directory already holds
     ``node_modules``, so linking the session's copy in keeps each work
     directory isolated while making the network call unnecessary. Only the
-    module tree is shared: py-pglite regenerates ``package.json`` and
-    ``pglite_manager.js`` for the destination, and the generated script has
-    the destination's own socket path baked into it.
+    module tree is shared: ``stage_pglite_server`` writes the server files for
+    each destination, because each server has its own socket path.
 
     Parameters
     ----------
@@ -88,6 +97,27 @@ def prepare_pglite_work_dir(source: Path, destination: Path) -> Path:
     return destination
 
 
+def stage_pglite_server(work_dir: Path, socket_path: str) -> None:
+    """Write the server py-pglite must run from ``work_dir``.
+
+    Call this before ``PGliteManager.start``, which otherwise writes its own
+    ``package.json`` and ``pglite_manager.js``.
+
+    Parameters
+    ----------
+    work_dir : pathlib.Path
+        Directory py-pglite will run the server from.
+    socket_path : str
+        Unix socket the server must listen on, from ``PGliteConfig``.
+    """
+    work_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("package.json", "pglite_manager.js"):
+        shutil.copyfile(_SERVER_SOURCE / name, work_dir / name)
+    (work_dir / "server.json").write_text(
+        json.dumps({"socketPath": socket_path}), encoding="utf-8"
+    )
+
+
 @pytest.fixture(scope="session")
 def pglite_node_environment(
     tmp_path_factory: pytest.TempPathFactory,
@@ -104,10 +134,9 @@ def pglite_node_modules(pglite_node_environment: Path) -> Path:
     """Prime py-pglite's Node dependencies once for the whole session.
 
     The fixture starts one throwaway py-pglite server, which is what makes
-    py-pglite stage its own ``package.json`` and install the modules into the
-    session directory. A failed attempt clears any partial ``node_modules``
-    first, so py-pglite retries the install rather than treating a truncated
-    tree as usable.
+    py-pglite install the staged ``package.json`` into the session directory. A
+    failed attempt clears any partial ``node_modules`` first, so py-pglite
+    retries the install rather than treating a truncated tree as usable.
 
     Returns
     -------
@@ -129,6 +158,7 @@ def pglite_node_modules(pglite_node_environment: Path) -> Path:
         if attempt > 1:
             shutil.rmtree(seed_dir / "node_modules", ignore_errors=True)
         config = PGliteConfig(work_dir=seed_dir, timeout=90)
+        stage_pglite_server(seed_dir, config.socket_path)
         manager = PGliteManager(config)
         try:
             manager.start()
@@ -150,4 +180,5 @@ __all__ = [
     "pglite_node_modules",
     "prepare_pglite_work_dir",
     "should_use_pglite",
+    "stage_pglite_server",
 ]

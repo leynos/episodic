@@ -34,6 +34,7 @@ from tests.fixtures.pglite_runtime import (
     pglite_node_modules,
     prepare_pglite_work_dir,
     should_use_pglite,
+    stage_pglite_server,
 )
 
 # This module is loaded as a pytest plugin unconditionally, so it has to import
@@ -101,6 +102,7 @@ async def _pglite_sqlalchemy_manager(
             work_dir=attempt_work_dir,
             timeout=90,
         )
+        stage_pglite_server(attempt_work_dir, config.socket_path)
         manager = SQLAlchemyAsyncPGliteManager(config)
         try:
             manager.start()
@@ -229,6 +231,7 @@ async def _start_migrated_pglite(
         socket_path=str(socket_dir / ".s.PGSQL.5432"),
         timeout=90,
     )
+    stage_pglite_server(work_dir, config.socket_path)
     manager = PGliteManager(config)
     manager.start()
     try:

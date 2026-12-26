@@ -41,9 +41,9 @@ Database-backed tests should build on these fixtures, in this order:
 - `pglite_node_environment` owns the session work root for py-pglite.
 - `pglite_node_modules` primes py-pglite's Node dependencies once for the
   session. It starts one throwaway server in the work root, which is what makes
-  py-pglite stage its own `package.json` and run `npm install`, and it retries
-  up to `PGLITE_START_ATTEMPTS` times, clearing a partial `node_modules`
-  between attempts.
+  py-pglite run `npm install` on the staged `package.json`, and it retries up to
+  `PGLITE_START_ATTEMPTS` times, clearing a partial `node_modules` between
+  attempts.
 - `migrated_database_url` yields a migrated database URL for tests that drive
   the application as a separate process. It starts its own short-lived server
   per test, because those tests mutate process-global environment, and retries
@@ -52,17 +52,40 @@ Database-backed tests should build on these fixtures, in this order:
 
 The Node module tree installed by `pglite_node_modules` is shared session-wide:
 `migrated_database_url` symlinks it into each per-test work directory instead
-of reinstalling, and only that tree is shared. py-pglite regenerates
-`package.json` and `pglite_manager.js` for each work directory because the
-generated script has that directory's socket path baked into it, and each work
-directory gets its own socket directory so concurrently running servers cannot
-collide. py-pglite runs `npm install` in every work directory it is handed
-under a fixed 60-second timeout it does not catch, so priming the module tree
-once per session limits that install, and its timeout risk, to one attempt.
+of reinstalling, and only that tree is shared. `stage_pglite_server` writes the
+server files into each work directory, because each server has its own socket
+path, and each work directory gets its own socket directory so concurrently
+running servers cannot collide. py-pglite runs `npm install` in every work
+directory it is handed under a fixed 60-second timeout it does not catch, so
+priming the module tree once per session limits that install, and its timeout
+risk, to one attempt.
 
 Because `migrated_engine` drops and recreates the `public` schema before
 applying migrations, each database-backed test gets isolated schema state while
 the `pglite_sqlalchemy_manager` process is session-scoped for SQLAlchemy tests.
+
+### The pinned PGlite server
+
+The fixtures run the server in `tests/fixtures/pglite_node`, not the one
+py-pglite 0.5.3 generates. `stage_pglite_server` copies its `package.json` and
+`pglite_manager.js` into the work directory before each start, and py-pglite
+keeps files that are already there. The staged server differs from the
+generated one in two ways:
+
+- It reassembles protocol messages. py-pglite uses `pglite-socket` 0.0.8, which
+  treats every socket read as a whole message. A bound value split across two
+  reads drops the connection, so tests that sent about 16 KB failed at random.
+- It rolls back after each connection, so a client that vanishes
+  mid-transaction leaves nothing for the next one.
+
+Like 0.0.8, it serves connections strictly in turn. Do not replace it with a
+newer `pglite-socket`. Releases that reassemble messages either refuse a second
+connection or, with `maxConnections` raised, interleave its messages with the
+first one's on PGlite's only session, which breaks tests that open two sessions
+at once.
+
+`package.json` pins the PGlite version, and the CI npm cache key hashes that
+file. Call `stage_pglite_server` in any new fixture that starts py-pglite.
 
 ### Preferred fixture choices
 
