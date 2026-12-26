@@ -126,15 +126,14 @@ async def test_server_rolls_back_for_a_vanished_client(
     pglite_engine: AsyncEngine,
 ) -> None:
     """A client that drops mid-transaction leaves nothing for the next one."""
-    connection = await pglite_engine.connect()
-    await connection.execute(sa.text("CREATE TABLE abandoned (id integer)"))
-    raw = await connection.get_raw_connection()
-    driver = raw.driver_connection
-    assert driver is not None, "expected an open driver connection"
-    with socket.socket(fileno=os.dup(driver.fileno())) as client:
-        client.shutdown(socket.SHUT_RDWR)
-    await connection.invalidate()
-    await connection.close()
+    async with pglite_engine.connect() as connection:
+        await connection.execute(sa.text("CREATE TABLE abandoned (id integer)"))
+        raw = await connection.get_raw_connection()
+        driver = raw.driver_connection
+        assert driver is not None, "expected an open driver connection"
+        with socket.socket(fileno=os.dup(driver.fileno())) as client:
+            client.shutdown(socket.SHUT_RDWR)
+        await connection.invalidate()
 
     async with pglite_engine.connect() as survivor:
         table = await survivor.scalar(sa.text("SELECT to_regclass('abandoned')"))

@@ -41,7 +41,9 @@ async function serve(socket) {
       const messages = new Uint8Array(pending.subarray(0, end));
       pending = pending.subarray(end);
       isFirst = false;
-      const reply = await db.execProtocolRaw(messages);
+      // The result is a view of memory that the next query overwrites, and the
+      // socket may still be holding this reply by then, so copy it.
+      const reply = Buffer.from(await db.execProtocolRaw(messages));
       if (reply.length > 0 && socket.writable) socket.write(reply);
     }
   } catch (error) {

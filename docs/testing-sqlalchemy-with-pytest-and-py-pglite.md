@@ -69,8 +69,8 @@ the `pglite_sqlalchemy_manager` process is session-scoped for SQLAlchemy tests.
 The fixtures run the server in `tests/fixtures/pglite_node`, not the one
 py-pglite 0.5.3 generates. `stage_pglite_server` copies its `package.json` and
 `pglite_manager.js` into the work directory before each start, and py-pglite
-keeps files that are already there. Ours differs from the generated server in
-two ways:
+keeps files that are already there. The staged server differs from the
+generated one in two ways:
 
 - It reassembles protocol messages. py-pglite uses `pglite-socket` 0.0.8, which
   treats every socket read as a whole message. A bound value split across two
