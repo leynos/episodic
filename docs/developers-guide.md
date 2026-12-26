@@ -597,6 +597,16 @@ protocol declarations, adapter pairs that implement one port, mapper
 directions, and validators whose exception contracts differ by layer. A new
 family is adjudicated the same way, in the change that introduces it.
 
+## ADR numbering
+
+Every file in `docs/adrs` must be named `adr-nnnn-title-slug.md` with a number
+that no other ADR uses.
+[`tests/test_adr_numbering_contract.py`](../tests/test_adr_numbering_contract.py)
+fails `make test` otherwise. Git merges two ADRs that share a number without a
+conflict, because their file names differ, so the second pull request must
+renumber its ADR as the
+[style guide](documentation-style-guide.md#naming-convention) describes.
+
 ## Spelling policy
 
 Run `make spelling` to enforce en-GB-oxendict spelling; `make all` and

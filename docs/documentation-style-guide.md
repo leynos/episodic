@@ -539,7 +539,8 @@ Name ADR files using the pattern `adrs/adr-nnnn-title-slug.md`, relative to the
   in the same commit, the one whose title sorts later alphabetically) to the
   next free number, record "Renumbered from NNNN on YYYY-MM-DD (duplicate
   number)" under its title, and update every inbound link, including
-  number-only references.
+  number-only references. `tests/test_adr_numbering_contract.py` fails when two
+  ADRs share a number.
 
 ### Required sections
 
