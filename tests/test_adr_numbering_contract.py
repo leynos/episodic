@@ -59,14 +59,15 @@ def test_shared_numbers_reports_only_clashes(
 def test_shared_numbers_groups_every_repeated_number(numbers: list[int]) -> None:
     """Exactly the repeated numbers are reported, each with all its files."""
     names = [f"adr-{number:04}-title-{i}.md" for i, number in enumerate(numbers)]
+    repeated = {number for number in numbers if numbers.count(number) > 1}
+    expected = {
+        f"{number:04}": sorted(
+            name for name, used in zip(names, numbers, strict=True) if used == number
+        )
+        for number in repeated
+    }
 
-    shared = _shared_numbers(names)
-
-    assert {number: len(found) for number, found in shared.items()} == {
-        f"{number:04}": count
-        for number, count in collections.Counter(numbers).items()
-        if count > 1
-    }, names
+    assert _shared_numbers(names) == expected, names
 
 
 def test_misnamed_files_are_found_in_a_directory(tmp_path: pathlib.Path) -> None:
