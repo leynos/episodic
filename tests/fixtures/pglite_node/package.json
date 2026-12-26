@@ -1,0 +1,8 @@
+{
+  "name": "episodic-pglite-test-server",
+  "private": true,
+  "description": "PGlite server for the database fixtures",
+  "dependencies": {
+    "@electric-sql/pglite": "0.3.3"
+  }
+}

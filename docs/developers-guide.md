@@ -1535,6 +1535,10 @@ Key expectations:
   cascade into setup errors. The manager work directory links the session's
   seeded `node_modules`, so the shared server performs no `npm install`; the
   seed install retries `subprocess.SubprocessError`.
+- `stage_pglite_server` in `tests/fixtures/pglite_runtime.py` installs the
+  pinned server from `tests/fixtures/pglite_node` in place of the one py-pglite
+  generates; see
+  [the pinned PGlite server](testing-sqlalchemy-with-pytest-and-py-pglite.md#the-pinned-pglite-server).
 - Keep direct driver tests narrowly scoped. Do not introduce a parallel
   `asyncpg` fixture stack or bespoke connection bootstrap unless py-pglite's
   async-driver compatibility has been verified for the current dependency set.
