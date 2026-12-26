@@ -18,8 +18,9 @@ if typ.TYPE_CHECKING:
 class RecordedSpan:
     """Captured span data exposed by :class:`RecordingTracer` for tests.
 
-    ``parent`` is the span that was open in the same context when this one was
-    entered, or ``None`` for an outermost span.
+    ``parent`` is the active span in the context that entered this one, or
+    ``None`` for an outermost span. A task copies its creator's context, so a
+    detached task can record a parent that has already closed.
     """
 
     name: str

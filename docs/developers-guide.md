@@ -2024,14 +2024,16 @@ Claim-release persistence and observability live in
 `episodic/api/source_idempotency.py` delegates to that unit.
 `IdempotencyPolicy` in `episodic/api/source_idempotency.py` carries only the
 `fail_on_cancellation` opt-in (default false). Each source-intake `POST` route
-holds an `IntakeRouteTelemetry` from `episodic/api/source_intake_telemetry.py`,
-which `episodic/api/routes.py` builds from the metrics and tracer in
-`ApiDependencies`. Its `idempotency_context` method returns the
-`IdempotencyContext` for one request: it opts in to release on cancellation,
-and supplies the tracer and a `ClaimReleaseObserver` for the route operation.
-`run_idempotent` groups the policy and recorder into an `IdempotentExecution`.
-Every claim release increments `source_intake_idempotency_release_total` and
-emits `source_intake_idempotency_claim_released` with `operation`, `record_id`,
+holds an `IntakeRouteTelemetry` from `episodic/api/source_intake_telemetry.py`.
+`episodic/api/routes.py` builds one from the metrics and tracer in
+`ApiDependencies` for the ingestion-job and source routes; `UploadsResource`
+builds its own from the same sinks in its `UploadResourceConfig`. Its
+`idempotency_context` method returns the `IdempotencyContext` for one request:
+it opts in to release on cancellation, and supplies the tracer and a
+`ClaimReleaseObserver` for the route operation. `run_idempotent` groups the
+policy and recorder into an `IdempotentExecution`. Every claim release
+increments `source_intake_idempotency_release_total` and emits
+`source_intake_idempotency_claim_released` with `operation`, `record_id`,
 `reason` (`cancelled` or `failed`) and `transition=in_flight_to_released`;
 neither the idempotency key, body nor principal is logged or labelled. A failed
 release write increments the same counter with `reason="release_failed"` and
@@ -2117,9 +2119,10 @@ and `delete`, idempotency `complete`, ingestion-job creation, and source
 attachment spans listed above are not yet implemented.
 
 `UploadObserver` in `episodic/canonical/source_intake_upload_observation.py`
-holds the logs, metrics and span outcomes for `register_upload`, which opens
-the spans. Add upload telemetry there, and keep the phase helpers in
-`source_intake_uploads.py` to persistence.
+holds the logs, metrics and most span outcomes for `register_upload`, which
+opens the spans and sets the `ready` outcome of
+`source_intake.upload.commit_ready` itself. Add upload telemetry there, and
+keep the phase helpers in `source_intake_uploads.py` to persistence.
 
 These spans go through the shared `TracerPort` that the composition root
 supplies, so they reach the structured span logs. Collector export and

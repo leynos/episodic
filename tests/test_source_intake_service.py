@@ -3,9 +3,10 @@
 These call ``register_upload`` from ``episodic.canonical.source_intake_uploads``
 with ``SqlAlchemyUnitOfWork`` on the py-pglite ``session_factory`` (skipped
 under ``EPISODIC_TEST_DB=sqlite``) and a ``FilesystemObjectStore``. They check
-that a failed ready commit leaves a recoverable pending row, that the stored
-hash comes from the uploaded bytes, and that a declared hash is checked against
-the precomputed digest.
+that a failed ready commit leaves a recoverable pending row and is reported in
+the span, counter, latency and warning, that the stored hash comes from the
+uploaded bytes, and that a declared hash is checked against the precomputed
+digest.
 """
 
 import dataclasses as dc
@@ -15,6 +16,7 @@ import typing as typ
 import pytest
 import sqlalchemy as sa
 
+from episodic.canonical import source_intake_upload_observation
 from episodic.canonical.source_intake_errors import UploadHashMismatchError
 from episodic.canonical.source_intake_runtime import source_intake_runtime
 from episodic.canonical.source_intake_types import UploadBytesRequest
@@ -26,12 +28,16 @@ from episodic.canonical.storage import FilesystemObjectStore, SqlAlchemyUnitOfWo
 from episodic.canonical.storage.source_intake_models import UploadRecord
 from episodic.canonical.uploads import UploadState
 from episodic.observability import RecordingTracer
+from tests.generation_run_claim_support import RecordingMetrics, SteppingMonotonicClock
+from tests.log_record_support import collect_module_log_records, wait_for_message
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from tests.log_record_support import RecordCollector
 
 
 class _SecondCommitFailsUnitOfWork(SqlAlchemyUnitOfWork):
@@ -56,6 +62,27 @@ class _SecondCommitFailsUnitOfWork(SqlAlchemyUnitOfWork):
         await super().commit()
 
 
+def _assert_failed_ready_commit_reported(
+    metrics: RecordingMetrics, logs: RecordCollector
+) -> None:
+    """Check the metrics and warning for an upload whose ready commit failed."""
+    assert metrics.counters == [
+        ("source_intake_upload_events_total", {"event": event})
+        for event in ("pending_committed", "object_stored", "ready_commit_failed")
+    ], "expected one count per phase, ending in the failure"
+    assert metrics.latencies == [
+        (
+            "source_intake_upload_register_latency_ms",
+            250.0,
+            {"outcome": "ready_commit_failed"},
+        )
+    ], "expected the time from the start of registration"
+    event = "source_intake_upload_ready_commit_failed"
+    assert len(wait_for_message(logs, event)) == 1, logs.messages
+    levels = [r["level"] for r in logs.records if event in str(r["message"])]
+    assert levels == ["WARN"], "expected the failed commit to be a warning"
+
+
 @pytest.mark.asyncio
 async def test_register_upload_keeps_pending_row_when_ready_commit_fails(
     session_factory: async_sessionmaker[AsyncSession],
@@ -63,6 +90,7 @@ async def test_register_upload_keeps_pending_row_when_ready_commit_fails(
 ) -> None:
     """A failed ready commit leaves the pending upload row recoverable."""
     tracer = RecordingTracer()
+    metrics = RecordingMetrics()
     commit_counter = [0]
     object_store = FilesystemObjectStore(tmp_path / "objects")
     payload = b"recoverable upload\n"
@@ -71,7 +99,10 @@ async def test_register_upload_keeps_pending_row_when_ready_commit_fails(
         """Build a unit of work; the shared counter fails the second commit overall."""
         return _SecondCommitFailsUnitOfWork(session_factory, commit_counter)
 
-    with pytest.raises(RuntimeError, match="simulated ready commit failure"):
+    with (
+        collect_module_log_records(source_intake_upload_observation) as logs,
+        pytest.raises(RuntimeError, match="simulated ready commit failure"),
+    ):
         await register_upload(
             failing_uow_factory,
             object_store,
@@ -84,8 +115,14 @@ async def test_register_upload_keeps_pending_row_when_ready_commit_fails(
                 max_bytes=1024,
                 metadata={"language": "en"},
             ),
-            runtime=dc.replace(source_intake_runtime(None), tracer=tracer),
+            runtime=dc.replace(
+                source_intake_runtime(None),
+                tracer=tracer,
+                metrics=metrics,
+                monotonic_clock=SteppingMonotonicClock(iter((1.0, 1.25))),
+            ),
         )
+    _assert_failed_ready_commit_reported(metrics, logs)
     assert commit_counter[0] == 2, "expected pending and ready commits to run"
     expected_spans = [
         ("source_intake.upload.register", "failed"),
