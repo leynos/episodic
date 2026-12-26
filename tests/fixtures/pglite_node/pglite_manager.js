@@ -9,7 +9,6 @@
 // messages and serves connections strictly in turn.
 
 const { PGlite } = require('@electric-sql/pglite');
-const { rmSync } = require('fs');
 const net = require('net');
 const { socketPath } = require('./server.json');
 
@@ -46,8 +45,6 @@ async function serve(socket) {
       const reply = Buffer.from(await db.execProtocolRaw(messages));
       if (reply.length > 0 && socket.writable) socket.write(reply);
     }
-  } catch (error) {
-    console.error('Connection failed:', error);
   } finally {
     socket.destroy();
     // A client that vanished must not leave its transaction to the next one.
@@ -59,27 +56,19 @@ async function serve(socket) {
 
 async function main() {
   await db.waitReady;
-  rmSync(socketPath, { force: true });
 
   let previous = Promise.resolve();
   // Half-open sockets let `serve` finish replying after the client's last byte.
   const options = { allowHalfOpen: true, pauseOnConnect: true };
   const server = net.createServer(options, (socket) => {
-    // A waiting client may give up before its turn; `serve` then sees the end.
-    socket.on('error', () => {});
     previous = previous.then(() => serve(socket)).catch(console.error);
   });
-
-  const shutDown = () => process.exit(0);
-  process.on('SIGINT', shutDown);
-  process.on('SIGTERM', shutDown);
 
   server.listen(socketPath, () => {
     console.log(`Server started on socket ${socketPath}`);
   });
 }
 
-main().catch((error) => {
-  console.error('Failed to start PGlite server:', error);
-  process.exit(1);
-});
+// py-pglite removes an old socket before each start, and Node already exits
+// with an error when startup fails, and stops on a signal.
+main();

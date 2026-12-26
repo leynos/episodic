@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import pathlib
 import socket
 import typing as typ
 from unittest import mock
@@ -79,8 +80,9 @@ def test_stage_pglite_server_names_the_requested_socket(tmp_path: Path) -> None:
 
     config = json.loads((work_dir / "server.json").read_text(encoding="utf-8"))
     assert config == {"socketPath": "/second/.s.PGSQL.5432"}, config
-    assert (work_dir / "package.json").is_file(), "py-pglite must find a manifest"
-    assert (work_dir / "pglite_manager.js").is_file(), "py-pglite must find a script"
+    source = pathlib.Path(pglite_runtime.__file__).parent / "pglite_node"
+    for name in ("package.json", "pglite_manager.js"):
+        assert (work_dir / name).read_bytes() == (source / name).read_bytes(), name
 
 
 @pytest.mark.asyncio

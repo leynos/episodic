@@ -10,12 +10,15 @@ import itertools
 import pathlib
 import socket
 import struct
+import subprocess  # ruff: ignore[suspicious-subprocess-import]  # The test runs the staged server directly.
 import time
 import typing as typ
 
 import hypothesis
 import hypothesis.strategies as st
 import pytest
+
+from tests.fixtures import pglite_runtime
 
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -117,6 +120,46 @@ def test_replies_survive_a_client_that_reads_late(server_socket: pathlib.Path) -
 
     for letter, rows in zip(letters, replies, strict=True):
         assert rows == [letter * 1_000_000], f"the reply for {letter!r} changed"
+
+
+def test_abrupt_disconnections_do_not_stop_the_server(
+    server_socket: pathlib.Path,
+) -> None:
+    """Clients that leave early, served or still queued, cost others nothing."""
+    with _WireClient(server_socket) as served:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as queued:
+            queued.connect(str(server_socket))
+            queued.sendall(b"\0")
+        for _ in range(4):
+            served.send(_query("SELECT repeat('a', 1000000)"))
+            time.sleep(_CHUNK_GAP_SECONDS)
+
+    with _WireClient(server_socket) as survivor:
+        survivor.send(_select("alive"))
+        assert survivor.read_rows() == ["alive"], "the server must still answer"
+
+
+def test_unusable_socket_path_fails_startup(
+    pglite_node_modules: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    """The process exits with the reason, so py-pglite reports the failure."""
+    work_dir = pglite_runtime.prepare_pglite_work_dir(pglite_node_modules, tmp_path)
+    socket_path = str(tmp_path / "missing" / ".s.PGSQL.5432")
+    pglite_runtime.stage_pglite_server(work_dir, socket_path)
+
+    result = subprocess.run(
+        ["node", "pglite_manager.js"],  # ruff: ignore[start-process-with-partial-path]  # py-pglite also finds node on PATH.
+        cwd=work_dir,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert result.returncode != 0, result.stdout
+    assert f"listen EACCES: permission denied {socket_path}" in result.stderr, (
+        result.stderr
+    )
 
 
 @_property_settings
