@@ -1,7 +1,8 @@
 """Observability sinks for the source-intake ``POST`` routes.
 
 ``episodic.api.routes`` builds one ``IntakeRouteTelemetry`` from the metrics and
-tracer in ``ApiDependencies``. Each route in
+tracer in ``ApiDependencies`` for the ingestion-job and source routes, and
+``UploadsResource`` builds its own from the same sinks. Each route in
 ``episodic.api.resources.source_intake`` uses it to build the context for
 ``episodic.api.source_idempotency.run_idempotent``, so claims, releases and
 spans all report to the configured sinks.
