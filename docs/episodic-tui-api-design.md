@@ -76,9 +76,9 @@ expose.
 4. **Idempotency for side-effecting operations.** Introduce an
    `Idempotency-Key` request header for run triggers, uploads, and export jobs.
    This aligns with the system design emphasis on idempotency in orchestration.
-5. **Pagination consistency.** Use `{items, limit, offset, total}` for list
-   endpoints, consistent with the existing implementation where
-   `1 <= limit <= 100` and `offset >= 0`.
+5. **Pagination consistency.** See [pagination contract](#pagination-contract)
+   for proposed opt-in cursors. Offset mode uses the shared fields
+   `{items, limit, offset, total}`, with `1 <= limit <= 100` and `offset >= 0`.
 6. **Separation of concerns.** Keep voice preview synthesis separate
    from episode audio runs. Keep export job creation separate from download
    byte serving.
@@ -219,7 +219,7 @@ POST   /v1/ingestion-jobs
        Body: series_profile_id, target_episode_id (optional)
        Header: Idempotency-Key
 GET    /v1/ingestion-jobs
-       Query: series_profile_id, status, limit, offset
+       Query: series_profile_id, intake_state, limit, offset
 
 GET    /v1/ingestion-jobs/{job_id}
 
@@ -229,6 +229,9 @@ POST   /v1/ingestion-jobs/{job_id}/sources
 GET    /v1/ingestion-jobs/{job_id}/sources
        Query: limit, offset
 ```
+
+The [proposed cursor mode](#proposed-cursor-mode) would cover the job list only
+after the generation-run pilot. Sources retain offset paging.
 
 ### Uploads
 
@@ -287,6 +290,9 @@ POST   /v1/generation-runs/{run_id}/checkpoint
        Body: checkpoint_id, action (approve | request_changes | edit),
        payload (notes, patch)
 ```
+
+The [proposed cursor mode](#proposed-cursor-mode) would pilot on episode run
+history. Events retain sequence replay.
 
 The ingestion-job route materializes an initial episode. The episode route
 requires a successful prior generation, uses its pinned source bundle and
@@ -506,8 +512,10 @@ codes._
 
 ## Pagination contract
 
-List endpoints accept `limit` and `offset` query parameters and return a
-consistent envelope:
+### Current offset mode
+
+List endpoints accept `limit` (default 20) and `offset` parameters and return a
+shared envelope:
 
 ```json
 {
@@ -520,6 +528,124 @@ consistent envelope:
 
 Constraints: `1 <= limit <= 100`, `offset >= 0`. Invalid values return
 `400 validation_error`.
+
+Generation events always add a fifth field, `after_seq`. It echoes the
+requested sequence or is `null` when omitted, including on offset pages.
+Clients resume from the last event sequence they processed.
+
+### Collection inventory
+
+The following lists use filtered totals and offset paging today. Orders are
+ascending unless stated otherwise. Volume estimates describe expected usage,
+not measured traffic. Falcon resource tests exercise these contracts. The
+proposed terminal user interface (TUI) is a prospective caller. No in-tree
+production client was found walking either target list.
+
+- Episode generation runs serve retry history. Filter by actor, episode and
+  optional `status`, ordered by `(created_at, id)`. Repeated regeneration can
+  grow one history indefinitely. Pilot here first.
+- Ingestion jobs serve the owner's queue across series. Filter by
+  `owner_principal_id`, optional `series_profile_id` and `intake_state`, with
+  the same order. Adopt second because jobs accumulate across episodes. Keep
+  job sources on offset for small per-job bundles in that order.
+- Series profiles and episode templates serve small configuration pickers.
+  Both use `(created_at, id)`, templates optionally by `series_profile_id`.
+  Their per-entity histories follow revision order. Keep offset for direct page
+  access and counts.
+- Reference editors list profile documents (optional `kind`), document
+  revisions and bindings by `target_kind` and `target_id`, each by `created_at`
+  alone. Profile resolved bindings for `episode_id` and optional `template_id`
+  slice the precedence result, series before template. Keep offset for small
+  editorial sets. Timestamp ties lack a stable seek key.
+- Episode quality assurance (QA) evaluations filter by `evaluator` and
+  `compliance_status`, newest `(evaluated_at, id)` first. Retain offset for
+  short review lists. The QA command-line client sends offsets and displays the
+  total.
+- Run events can dwarf run counts. REST polling and reconnect replay use
+  increasing per-run `seq`. Keep offset and the exclusive positive `after_seq`
+  watermark (zero offset only), with total over matching events. Retention
+  (2.6.8) and count optimization (2.6.9) remain separate. No general cursor
+  applies to replay or to routes still on the drawing board.
+
+### Proposed cursor mode
+
+Only the two target GET routes above would opt in. Without either selector,
+keep the current offset contract. Send `pagination=cursor` on every cursor
+request, optionally with decimal `limit` (default 20, range 1–100). Omit
+`cursor` to start at the oldest match. Then echo exactly one returned token as
+`cursor`, repeating the filters. The limit may change. Direction is in the
+token. Reject offset (even zero), client ordering or direction, repeated or
+unknown fields in cursor mode, unknown modes and a cursor without its mode with
+`400 validation_error`. Keep existing filter validation.
+
+For example, the following exchange abbreviates identifiers, tokens and item
+bodies. The full item schema stays identical to offset mode.
+
+```plaintext
+GET /v1/episodes/E/generation-runs?pagination=cursor&status=succeeded&limit=2
+200 {"items":[{"id":"A"},{"id":"B"}],"limit":2,"next_cursor":"N","previous_cursor":null}
+GET /v1/episodes/E/generation-runs?pagination=cursor&status=succeeded&limit=2&cursor=N
+200 {"items":[{"id":"C"}],"limit":2,"next_cursor":null,"previous_cursor":"P"}
+GET /v1/episodes/E/generation-runs?pagination=cursor&status=succeeded&limit=2&cursor=P
+200 {"items":[{"id":"A"},{"id":"B"}],"limit":2,"next_cursor":"N2","previous_cursor":null}
+GET /v1/ingestion-jobs?pagination=cursor&intake_state=cancelled
+200 {"items":[],"limit":20,"next_cursor":null,"previous_cursor":null}
+```
+
+Always return exactly these four envelope fields. Omit totals and offsets. Seek
+strictly after the last tuple or strictly before the first, taking the nearest
+matches and displaying both directions in ascending order. Emit each token only
+if a match exists beyond that edge in the page read. A full final page still
+has a null next token. Any empty page returns two nulls, even after concurrent
+removal. Restart to refresh.
+
+Use immutable, non-null creation instants at database precision (UTC integer
+microseconds, no float conversion) and unique UUIDs in database order. Exclude
+nullable or mutable sort columns from this design. In a fixed set, one
+uninterrupted traversal in either direction visits each match once. Across
+requests there is no shared snapshot. With immutable keys, a monotone walk
+cannot repeat a key. Deleted anchors still work by value. Inserts or rows
+entering a filter behind the boundary are missed, those ahead may appear, and
+deleted or newly excluded rows can disappear. Reversing can revisit rows. A
+point-in-time export needs separate snapshot or materialization support.
+
+Treat the application token as opaque. Never expose a library bookmark. Use
+`v1.<key-id>.<base64url-payload>.<base64url-tag>` without padding, bounded to
+1024 ASCII characters before decoding. Sign the first three dot-separated
+components with HMAC-SHA-256 using an active key dedicated to pagination,
+separate from authorization and idempotency secrets. The payload carries
+direction, boundary tuple, expiry and a domain-separated keyed digest of the
+canonical query. Bind route and API version, authenticated principal and
+actor/owner scope, episode where applicable, typed filter values (explicit
+absence, normalized UUIDs and enum values) and fixed order revision. Use a
+fixed field sequence with unambiguous lengths. Exclude limit and query
+parameter order. Issue fresh tokens per page with a 24-hour lifetime. Retain
+retiring verification keys for at least 24 hours after retirement. Signing
+leaves row IDs, times, expiry and direction readable. Exclude credentials,
+principal names and raw filters. Send `Cache-Control: private, no-store`.
+
+Authenticate and authorize each request before disclosing cursor errors. Keep
+existing access failures, including concealed resources. A token grants no
+access. Use the existing error envelope with HTTP 400. Selector errors identify
+the field and constraint. Never echo a token. Check tokens in order:
+
+- Return `invalid_cursor` for oversized or malformed framing, an unknown key
+  or a failed constant-time tag check.
+- Return `unsupported_cursor_version` for a verified unsupported version.
+- Return `invalid_cursor` for malformed claims or a context difference,
+  including another authorized resource, principal, order or filter. Never
+  identify the differing field.
+- Return `expired_cursor` at or beyond expiry for a matching version 1 token.
+
+For example, dropping the status filter from the earlier continuation fails:
+
+```plaintext
+GET /v1/episodes/E/generation-runs?pagination=cursor&cursor=N
+400 {"code":"invalid_cursor","message":"Invalid cursor.","details":{}}
+```
+
+Discard rejected tokens and restart with the intended filters. Never silently
+fall back to offset. See [ADR 038](adrs/adr-0038-cursor-contract.md).
 
 ## Rate limiting
 

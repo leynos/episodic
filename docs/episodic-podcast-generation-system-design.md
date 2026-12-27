@@ -238,6 +238,28 @@ Enforcement mechanisms:
 - Code review checklists enforce idempotency keys, single-responsibility task
   scope, and checkpoint payload audits for orchestration changes.
 
+#### Proposed cursor ports
+
+Follow the [API contract](episodic-tui-api-design.md#proposed-cursor-mode) and
+[ADR 038](adrs/adr-0038-cursor-contract.md). Falcon parses query fields,
+extracts the authenticated identity and serializes domain items, tokens and
+validation failures. The application repeats authorization on every read,
+including episode access through actor-owned runs regardless of status. Derive
+scope from the current identity. Never accept scope from the cursor.
+
+The domain owns immutable `PageBoundary` (instant and UUID), `PageRequest`
+(limit, direction and optional boundary), and `Page[T]` (ordered items and
+optional next and previous boundaries). Add explicit async seek operations to
+the existing run and job read ports. Each takes mandatory actor and episode or
+mandatory owner, typed collection filters and a page request, and returns a
+domain page. Keep existing offset operations independent.
+
+The application builds canonical context and asks a cursor codec port to verify
+a token against it or issue a token for a direction and boundary. The codec
+adapter owns key access, signing, time checks and typed failure mapping.
+Neither Falcon nor the core interprets database bookmarks. Apply authorization
+predicates again in storage even for a verified token.
+
 #### Orchestration guardrails
 
 The following rules are normative for LangGraph nodes and Celery tasks:
@@ -2177,6 +2199,33 @@ Reusable reference repositories are implemented through dedicated adapters for
 `ReferenceDocument`, `ReferenceDocumentRevision`, and `ReferenceBinding`,
 including target-kind enforcement and `effective_from_episode_id` applicability
 rules.
+
+#### Proposed keyset reads
+
+Under [ADR 037](adrs/adr-0037-async-keyset-adapter.md), only the outbound
+SQLAlchemy adapter imports `sqlakeyset`. Within one read unit of work, build a
+single-row-per-entity select with the existing ownership, parent and optional
+filter predicates before seeking on ascending `(created_at, id)`. Call
+`sqlakeyset.asyncio.select_page` with typed markers on the existing async
+session under `no_autoflush`. Map rows back to domain values before closing it.
+Never load a broad page and discard unauthorized rows.
+
+Use the extra row for the requested direction and a scoped existence probe
+across the opposite edge for non-empty continuation pages. Do not infer a
+reverse match from the incoming token. Use the same PostgreSQL repeatable read
+transaction for both statements and access checks. Close it before responding.
+There is no transaction spanning requests and no count query in cursor mode.
+
+In later Alembic migrations provide B-tree indexes on `generation_runs` with
+prefixes `(episode_id, actor)` and `(episode_id, actor, status)`, each ending in
+`(created_at, id)`. For `ingestion_jobs`, start with `owner_principal_id`,
+then each supported combination of equality columns (neither,
+`series_profile_id`, `intake_state`, or both in that order), then the same seek
+pair. A gap before the pair breaks ordered scans. Reuse equivalent indexes,
+verify reverse scans, measure storage and write costs and test downgrades.
+Match ORM metadata to migrations before enabling each route. The existing
+series/state/time index alone lacks owner and ID. Stage by route under
+[ADR 039](adrs/adr-0039-cursor-rollout.md).
 
 ### Authorization and adapter failure observability
 
