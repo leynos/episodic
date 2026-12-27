@@ -2,7 +2,8 @@
 
 These check the ordered ``source_intake.*`` spans for a ``POST /v1/uploads``
 that replays and then conflicts, for a duplicate sent while the first request is
-in flight, for a lost claim race, and for a cancelled object-store write. The
+in flight, for a lost claim race, and for a cancelled object-store write. They
+also check that the ingestion-job and source routes trace their requests. The
 replay test also checks that the route reports upload metrics to its configured
 sink. They use ``RecordingTracer`` on the py-pglite ``session_factory``
 (skipped under ``EPISODIC_TEST_DB=sqlite``). Every span must close and carry
@@ -33,7 +34,10 @@ from episodic.canonical.storage.uow import UnitOfWorkRuntime
 from episodic.generation.episode_run_commands import RunOfferRegistry
 from episodic.observability import RecordingTracer
 from tests.fixtures.api import api_async_client
-from tests.fixtures.source_intake_api import HeaderPrincipalAuthorization
+from tests.fixtures.source_intake_api import (
+    HeaderPrincipalAuthorization,
+    create_series_profile,
+)
 from tests.generation_run_claim_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
@@ -144,6 +148,50 @@ async def test_upload_and_replay_trace_decisions(
             "operation": span.name,
             "outcome": span.attributes["outcome"],
         }, f"{span.name} should carry only bounded attributes"
+
+
+@pytest.mark.asyncio
+async def test_job_and_source_routes_trace_their_requests(
+    session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> None:
+    """Both ingestion routes report a request span to the configured tracer."""
+    tracer = RecordingTracer()
+    dependencies = _traced_dependencies(
+        session_factory, FilesystemObjectStore(tmp_path), tracer, RecordingMetrics()
+    )
+    async with api_async_client(dependencies) as client:
+        client.headers["Authorization"] = "private-principal"
+        profile_id = await create_series_profile(client)
+        tracer.spans.clear()
+        job = await client.post(
+            "/v1/ingestion-jobs",
+            headers={"Idempotency-Key": "job-key"},
+            json={"series_profile_id": profile_id, "target_episode_id": None},
+        )
+        assert job.status_code == 201, job.text
+        job_spans = list(tracer.spans)
+        tracer.spans.clear()
+        source = await client.post(
+            f"/v1/ingestion-jobs/{job.json()['id']}/sources",
+            headers={"Idempotency-Key": "source-key"},
+            json={
+                "type": "source_uri",
+                "source_uri": "https://example.com/source",
+                "source_type": "research_paper",
+                "weight": 1.0,
+                "metadata": {},
+            },
+        )
+        assert source.status_code == 201, source.text
+
+    for route, spans in (("job", job_spans), ("source", tracer.spans)):
+        requests = [
+            span.attributes["outcome"]
+            for span in spans
+            if span.name == "source_intake.idempotency.request"
+        ]
+        assert requests == ["acquired"], f"expected one {route} request span"
+        assert all(span.is_completed for span in spans), f"expected closed {route}"
 
 
 class _DuplicatingObjectStore(FilesystemObjectStore):
