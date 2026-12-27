@@ -717,6 +717,98 @@ Completion enables stable API consumption by clients.
   - Document the operator-facing header contract and local debugging workflow
     in the users' guide and developers' guide.
 
+#### Qualify cursor reads
+
+- [ ] 4.1.4. Qualify cursor reads for episode generation runs and ingestion
+      jobs.
+  - Requires [2.6.3](#26-generation-runs-and-checkpoints) and acceptance of
+    the three decisions below.
+  - Pass the ADR 037 trial with a clean lock, asyncpg 0.31.0, migrated PGlite
+    and disposable PostgreSQL. Verify scalar mapping without autoflush. Enforce
+    adapter-only imports with a test and `make check-architecture`. Use pytest
+    and a controlled clock for signing, tampering, rotation, expiry at the
+    exact deadline, unsupported versions and mismatched context. Reject null
+    keys and preserve microsecond differences through codec round trips.
+  - Verify typed async reads on PGlite for both orders, ties, deleted anchors,
+    empty sets and limits 1, 20 and 100. Use Hypothesis to generate fixed
+    datasets, scopes, filters and page sizes. Compare concatenated forward
+    pages and backward pages in reversed page order to an independently
+    filtered and tuple-sorted Python list. Require termination, exact identity
+    sequence and correct links at every edge including exact multiples.
+  - Follow the [API](episodic-tui-api-design.md#proposed-cursor-mode),
+    [storage design](
+      episodic-podcast-generation-system-design.md#proposed-keyset-reads),
+    [ADR 037](adrs/adr-0037-async-keyset-adapter.md),
+    [ADR 038](adrs/adr-0038-cursor-contract.md) and
+    [ADR 039](adrs/adr-0039-cursor-rollout.md).
+
+#### Pilot run history
+
+- [ ] 4.1.5. Pilot cursors on `GET /v1/episodes/{episode_id}/generation-runs`.
+  - Requires [4.1.4](#qualify-cursor-reads) and
+    [2.6.3](#26-generation-runs-and-checkpoints).
+  - Deliver run indexes, scoped reads and Falcon handling. Pass pytest-bdd
+    HTTP walks in both directions, including another actor, another episode,
+    revoked access, status changes, changed page sizes, malformed tokens, mixed
+    modes and limits 0 and 101. Assert no foreign items or counts escape.
+    Snapshot offset and cursor envelopes, errors and empty edges with Syrupy
+    using deterministic test tokens. Preserve event replay and idempotency
+    tests. Pass the database checks below before release.
+  - Follow the [API](episodic-tui-api-design.md#proposed-cursor-mode),
+    [storage design](
+      episodic-podcast-generation-system-design.md#proposed-keyset-reads),
+    [ADR 037](adrs/adr-0037-async-keyset-adapter.md),
+    [ADR 038](adrs/adr-0038-cursor-contract.md) and
+    [ADR 039](adrs/adr-0039-cursor-rollout.md).
+
+#### Extend job paging
+
+- [ ] 4.1.6. Extend cursor mode to `GET /v1/ingestion-jobs`.
+  - Requires a verified [4.1.5](#pilot-run-history).
+  - Deliver owner indexes and repeat the pilot matrix and database checks
+    for every series and intake-state filter combination. Exercise cross-owner,
+    cross-route and changed-filter tokens, including omitted versus specified
+    filters. Verify unchanged source lists and offset totals end to end.
+  - Follow the [API](episodic-tui-api-design.md#proposed-cursor-mode),
+    [storage design](
+      episodic-podcast-generation-system-design.md#proposed-keyset-reads),
+    [ADR 037](adrs/adr-0037-async-keyset-adapter.md),
+    [ADR 038](adrs/adr-0038-cursor-contract.md) and
+    [ADR 039](adrs/adr-0039-cursor-rollout.md).
+
+#### Release verification
+
+- [ ] 4.1.7. Verify rollout for episode run history and owner ingestion jobs.
+  - Requires [4.1.5](#pilot-run-history) and [4.1.6](#extend-job-paging).
+  - Before promoting either route, run its published examples against the
+    release candidate. Update users' and developers' guides, publish a
+    version-specific migration guide and test offset restart on rollback.
+    Rehearse the two-route client flow and verify old clients still read totals.
+  - Record latency histograms and request counts by route template, mode,
+    direction and finite outcome only. Test logs, traces and proxy access
+    records for zero raw query strings, tokens, decoded positions, resource IDs,
+    credentials or identity labels.
+  - Follow the [API](episodic-tui-api-design.md#proposed-cursor-mode),
+    [storage design](
+      episodic-podcast-generation-system-design.md#proposed-keyset-reads),
+    [ADR 037](adrs/adr-0037-async-keyset-adapter.md),
+    [ADR 038](adrs/adr-0038-cursor-contract.md) and
+    [ADR 039](adrs/adr-0039-cursor-rollout.md).
+
+#### Database checks for each cursor route
+
+Use independent real PostgreSQL sessions to commit inserts on either side,
+anchor deletions, loss of access, removal of all matches on one side and filter
+transitions between requests and between page and probe. Assert the documented
+visibility rules and within-page agreement. PGlite covers persistence and
+migration round trips only. On 100,000 matching rows plus unrelated owners,
+capture `EXPLAIN (ANALYZE, BUFFERS)` for first, middle and final seeks in both
+directions for every filter shape against equivalent offset queries. Require
+scoped seek index conditions and ordered index scans without explicit sort,
+offset or count, at most two paging statements and fewer deep-page buffers than
+offset at 90,000. Record write cost and median and 95th percentile latency over
+30 repetitions.
+
 ### 4.2. Episode and approval workflow endpoints
 
 Implement episode lifecycle endpoints and the editorial approval state machine.
