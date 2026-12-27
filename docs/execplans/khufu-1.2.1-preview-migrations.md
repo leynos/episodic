@@ -1,131 +1,136 @@
-# Khufu 1.2.1. Migrate a fresh Episodic preview before serving requests
+# Khufu 1.2.1. Preserve pricing constraint validation across PostgreSQL drivers
 
-Status: APPROVED after peer review under the owner's implementation mandate.
+Status: APPROVED after renewed peer review. This revision supersedes the
+approved chart proposal at `a7b6d320393c63aeba3e178b0d80b60178b138ab`. No chart
+or runtime startup changes are planned.
 
 ## Purpose and conformance basis
 
-An empty preview must support creating and retrieving a series profile. Follow
-Khufu roadmap 1.2.1 and design sections 3.1 and 16, Episodic
-[preview design](../local-k3d-preview-design.md) sections on Helm and local
-Kubernetes, and the [developer guide](../developers-guide.md) sections on
-container previews and database migrations. Preserve ADR-033's single replica
-and Recreate strategy. Keep the existing HTTP and readiness contracts.
-
-## Context and orientation
-
-The witness used Episodic `93d0a3bfbb4b83967c4b21ed84f7fd47f3debb5c` and Khufu
-planning checkpoint `e601c878779f02b8105a1d91a4d7293c8b3b1d30`. The Dockerfile
-copies Alembic scripts to the builder. The final image contains the virtual
-environment and pricing data. Its installed migration check uses temporary
-PGlite. The preview orchestration in `scripts/local_k8s/orchestration.py`
-applies a Secret and an empty PostgreSQL dependency before Helm. The chart
-starts the API without applying revisions. The test helpers resolve paths from
-the checkout. The installed package needs an explicit, image-relative script
-location.
-
-The [migration tooling plan](2-2-2-migration-tooling-with-alembic.md) allowed
-12 files and 600 net lines of code. No repeated budget increase was identified.
-Here the chart contract tests already render Helm and snapshot local manifests.
-Reuse them and the deployed API case from
-`tests/steps/source_intake_api_helpers.py`.
-
-## Constraints and risks
-
-Only an explicit preview switch on a fresh, verified disposable cluster may
-enable migration. Leave default, shared and production deployments unchanged.
-Never migrate automatically on API startup. Never trust a hostname as proof of
-ownership. Do not expose credentials in argv, logs, traces or fixtures. Exclude
-production upgrades, new revisions, new dependencies and Khufu engine changes.
-A failed migration must prevent application startup. Restrict retries inside
-the entry point to transient connection failures before upgrade. Kubernetes
-retries failed init containers. Every attempt must repeat the guard and refuse
-an unsafe partial state before migration.
-
-## Tolerances (exception triggers)
-
-Use `git diff --numstat 93d0a3b` with new files staged. Count additions minus
-deletions independently. Allow 360 code lines for the guard, executable build
-steps, unit and behavioural tests and snapshots including 60 contingency, 120
-configuration lines for chart descriptors including 25 contingency and 90
-documentation lines for both guides and the design including 20 contingency.
-Exclude ExecPlans. Reassess before exceeding any category or altering scope.
-
-## Verification plan
-
-Model an authenticated, freshly provisioned preview with its dedicated Service,
-Secret and database. The allowed sequence is empty or previously migrated,
-upgrade, verified head, then API startup. Invalid input must produce zero
-connections. A failed upgrade must produce zero serving containers. Repeating a
-successful upgrade preserves data. Trust the checked Kubernetes identity,
-namespace isolation, the shipped Alembic graph and PostgreSQL transactions. Use
-generated malformed inputs and fault injection for the guard, rendered chart
-checks for wiring and a live run for persistence. These integration
-observations do not warrant a solver.
-
-## Plan of work and milestones
-
-### EP-M1. Make migration available only for an explicit local preview
-
-Start with failing tests in `tests/test_helm_chart_contract.py` and
-`tests/test_preview_migrations.py`. Add the revision tree and `alembic.ini` to
-the final image under `/app`. Use a small application-owned Python entry point
-to run Alembic upgrade to head against those assets. Check the installed
-revision against the packaged head before returning success.
-
-Validate the local environment and parse the SQLAlchemy URL before any I/O.
-Require the preview's asyncpg driver, postgres Service, port 5432, episodic
-database and user, and a non-empty password. Reject query overrides, fragments,
-alternate hosts, missing settings and malformed encodings. Construct the
-connection from validated components with fixed addressing. Pass the open
-connection via Alembic configuration attributes as supported by
-`alembic/env.py`. Disable SQL parameter logging and sanitize failures before
-output. Test generated credential canaries on success and failure. Generate
-valid URLs with escaped credentials and malformed variants using Hypothesis.
-Assert that valid inputs reach the intended connection and rejected inputs
-never reach it. After connecting, inspect the application schema. Refuse a
-non-empty unversioned schema, a missing or ambiguous version row on an existing
-version table, and any revision outside the packaged history. Exercise a
-recognized older revision, an empty schema and a current head.
-
-Add a boolean `localPreviewMigrations` to chart values and schema, default
-false. Require explicit opt-in alongside the local overlay. Fail rendering for
-non-local configuration, missing or optional database bindings, multiple
-replicas or a rolling strategy. Render a single init container reusing the
-application image, security posture and required database Secret key only. Do
-not pass unrelated credentials. Compare default and enabled renders. Test
-non-local settings, missing and optional bindings, two replicas and
-RollingUpdate independently and in combination. Require default renders to omit
-migration. Check the enabled init container receives no envFrom, bearer or
-provider key. Demonstrate failure when the key is perturbed, a second Secret is
-injected or the guard is removed. Document usage and the disposable-cluster
-precondition in both guides and the preview design. Include pytest-bdd cases
-covering refused and accepted targets.
-
-### EP-M2. Exercise an installed candidate on rootless kind
-
-Use the [Khufu baseline procedure][baseline] with the new Episodic revision, a
-fresh private kubeconfig and unique tag. Verify the node ID, API endpoint,
-public CA and authenticated kube-system UID before mutation and deletion. The
-caller must record the created namespace, Service and StatefulSet UIDs and
-recheck them before enabling migration. Require a ClusterIP Service without
-external addresses, matching the dedicated selector and port. Inspect every
-EndpointSlice for the Service and verify its Service owner UID. Require at
-least one ready endpoint. Every address must match the referenced local Pod IP,
-with matching namespace, Pod name and target reference UID. Require that Pod's
-controller owner UID to match the recorded StatefulSet. Reject mixed, external,
-missing or ambiguous endpoints. Repeat the checks before restart. A DNS name
-cannot establish ownership. Abort on any mismatch. Use generated credentials
-through stdin and keep only sanitized observations.
+Follow the [user guide](../users-guide.md) section on generating a no-QA draft.
+It explicitly requires a host-side Alembic upgrade over the local PostgreSQL
+port forward. Preserve that procedure, the developer guide's database migration
+rules and the [preview design](../local-k3d-preview-design.md). Khufu roadmap
+1.2.1 and design sections 3.1 and 16 need a working application operation. Use
+the [baseline procedure][baseline] to verify the consumer.
 
 [baseline]: https://github.com/leynos/khufu/blob/e601c878779f02b8105a1d91a4d7293c8b3b1d30/docs/execplans/roadmap-1.2.1.md
 
+## Context and orientation
+
+The witness used Episodic `93d0a3bfbb4b83967c4b21ed84f7fd47f3debb5c`. A fresh
+rootless kind preview passed both health checks but profile creation and
+listing returned 500 on the uninitialized schema. The documented host upgrade
+exited 255 at revision `20261010_000013`, rejecting a malformed content-hash
+constraint. The caller observed asyncpg return a one-byte value for
+PostgreSQL's internal catalogue character type. The validator compares the kind
+with a Python string. Confirm the exact affected row before repair.
+
+In `alembic/versions/20261010_000013_name_pricing_snapshot_constraint.py`, the
+shared catalogue query feeds online validation and the offline procedural
+block. The latter reads the result field by name. Both directions use the same
+rename helper. The preceding revision is `20260624_000012`. The unique head at
+this base is `20261123_000019`.
+
+Reuse `tests/test_pricing_snapshot_constraint_migration.py` for the existing
+PGlite checks, transaction tests and two offline syrupy snapshots. Reuse the
+disposable database guard in
+`tests/canonical_storage/_postgres_claim_race_support.py` for real drivers. The
+checkpoint submission harness forces psycopg and cannot prove asyncpg. The
+[original migration tooling plan](2-2-2-migration-tooling-with-alembic.md)
+allowed 12 files and 600 net code lines. No repeated increases were found. The
+nine open PRs checked on 27 December 2026 contained no overlapping fix.
+
+## Constraints and risks
+
+Do not change names, schema semantics, revision identifiers, migration order,
+transaction ownership, production deployment, chart, image, dependencies or the
+application. A later corrective revision cannot unblock databases that fail at
+this earlier step. Limit the historical edit to decoding catalogue data
+consistently. Existing databases beyond this revision need no replay. Never log
+URLs, credentials or raw database output. No shared server, borrowed schema,
+forced stamp, manual constraint edit or destructive production rollback.
+
+## Tolerances (exception triggers)
+
+Measure staged changes with `git diff --numstat 93d0a3b`. Count additions minus
+deletions independently. Allow 180 net code lines for the shared query, focused
+integration tests and snapshot updates including 35 contingency. Allow zero
+configuration changes and 45 net documentation lines for migration guidance
+including 10 contingency. Exclude ExecPlans. Reassess before exceeding any
+limit or if the new query does not resolve the observed rejection.
+
+## Verification plan
+
+Model the input as the named constraints on the resolved pricing table. Exactly
+one source or target must exist and must be unique on exactly content_hash.
+Source becomes target without changing the backing index or data. Target is a
+no-op. Missing, ambiguous, wrong-kind and wrong-column states fail before DDL
+without advancing the revision. Reversing direction exchanges the names. Trust
+PostgreSQL catalogue identity and transactional DDL. Exercise the finite cases
+on database engines and execute offline SQL. A solver cannot establish the
+driver's actual decoding.
+
+## Plan of work and milestones
+
+### EP-M1. Reproduce and correct the driver mismatch
+
+Add a focused real-server test in
+`tests/integration/test_pricing_constraint_drivers.py` parameterized over
+SQLAlchemy asyncpg and async psycopg. Validate the disposable server DSN before
+varying only the driver. Require a dedicated database ending in `_test` on a
+verified owned server. Never pass the preview application database to the test
+harness. Reuse unique database creation and cleanup. Run the original migration
+against each driver. Verify the actual driver, the table, expected constraint,
+column list and the raw versus text kind. Capture the expected asyncpg failure
+before editing the migration. Require the affected row to have the expected
+name and column list, raw asyncpg kind equal to the single byte for u and text
+projection equal to the string u. Removing the cast must specifically fail on
+the malformed constraint diagnostic at revision 20261010_000013. A connection
+error or fixture failure does not count.
+
+Project `CAST(c.contype AS text) AS contype` in the shared query, retaining the
+explicit field name for the offline record. Leave the strict string and column
+comparisons intact. Exercise the real upgrade and downgrade, preserved index
+identity, duplicate rejection and caller rollback. Keep the existing
+invalid-state tests. Execute emitted SQL in both directions against an isolated
+database, including a malformed case. Do not mix the emitted transaction
+boundaries into an unrelated caller transaction. Confirm the only snapshot
+difference is the named cast. Remove the cast temporarily and require the
+original failure again. Restore and rerun. Document the reason for the cast
+alongside the query.
+
+### EP-M2. Prove the documented host workflow
+
+The lead owns the live preview. Rebuild the candidate and follow the pinned
+baseline. Record image and commit identities. Verify the private context,
+endpoint, CA, node ID and authenticated cluster and namespace UIDs. Require the
+owned PostgreSQL Service, EndpointSlice owner, addresses, target Pod UID and
+StatefulSet controller UID to agree. Reject mixed or external targets. Check an
+empty database before migration. Use the exact same pinned source for Alembic
+and the application image.
+
 ## Concrete steps
 
-Run from the isolated Episodic checkout with managed CPython 3.14.
+Use managed CPython 3.14. For the deliberate real-driver gate, inject the
+guarded test DSN through the child process environment only. Require both
+drivers to run. Missing prerequisites or skips block acceptance.
 
 ```sh
-uv run --locked pytest -q tests/test_helm_chart_contract.py tests/test_preview_migrations.py
-helm lint charts/episodic -f charts/episodic/values.local.yaml --set localPreviewMigrations=true
+uv run --locked pytest -q tests/test_pricing_snapshot_constraint_migration.py
+test -n "${EPISODIC_TEST_POSTGRES_DSN:-}"
+uv run --locked pytest -q -rs -m slow tests/integration/test_pricing_constraint_drivers.py \
+  --junitxml="$run/drivers.xml"
+python3 - "$run/drivers.xml" <<'PYTEST'
+import sys
+import xml.etree.ElementTree as ET
+
+cases = ET.parse(sys.argv[1]).findall(".//testcase")
+assert all(not any(c.find(k) is not None for k in ("skipped", "failure", "error")) for c in cases)
+for driver in ("asyncpg", "psycopg"):
+    assert any(c.get("name") == f"test_pricing_constraint_driver[{driver}]" for c in cases)
+PYTEST
+uv run --locked pytest tests/test_pricing_snapshot_constraint_migration.py -k offline --snapshot-update
+git diff -- tests/__snapshots__/test_pricing_snapshot_constraint_migration.ambr
 make fmt
 make check-fmt
 make typecheck
@@ -137,99 +142,71 @@ make nixie
 git diff --check
 ```
 
-Use a clean candidate checkout and the baseline's private temporary directory,
-kubeconfig and verified cluster. Reject occupied tags and archives. Build, save
-and verify the image before loading. Verify the loaded image ID with the node
-runtime. Repeat the caller checks after PostgreSQL bootstrap before running
-Helm.
+Use a fresh private run directory, never a stale JUnit report. Name the
+parameterized test and IDs exactly as checked above. Require the actual
+connected dialect driver to equal its ID in each case.
+
+Start the forward in its own terminal. Construct the child-only DATABASE_URL in
+memory using the verified loopback port, asyncpg driver, generated credentials
+and fixed episodic database. Suppress raw output and inspect only exit status
+and sanitized revision evidence. Check each forward remains alive before use.
+Use the lead's private `$run/migrate.py` helper to launch
+`uv run --locked alembic upgrade head` from the candidate root. Keep the URL
+out of the parent environment and arguments. Require every kubectl invocation,
+including the helper's reads, to specify both the private kubeconfig and the
+verified context explicitly.
 
 ```sh
-set -eo pipefail
-export KIND_EXPERIMENTAL_PROVIDER=podman
-tag="khufu-$(git rev-parse --short=12 HEAD)-$cluster"
-image="localhost/episodic:$tag"
-archive="$TMPDIR/episodic-local-image.tar"
-if podman image exists "$image"; then exit 1; else test "$?" = 1; fi
-test ! -e "$archive"
-podman build --tag "$image" .
-podman save --output "$archive" "$image"
-id=$(podman image inspect --format '{{.Id}}' "$image")
-test "$(tar -xOf "$archive" manifest.json | jq -er '.[0].Config')" = "$id.json"
-kind load image-archive "$archive" --name "$cluster"
-podman exec "$cluster-control-plane" crictl images -o json | jq -e --arg id "sha256:$id" '.images | any(.id == $id)'
-```
-
-Deploy after the ownership check. Run the forward in its own terminal.
-
-```sh
-helm --kube-context "kind-$cluster" upgrade --install episodic charts/episodic -n episodic \
-  -f charts/episodic/values.local.yaml --set-string image.tag="$tag" \
-  --set localPreviewMigrations=true --wait --timeout 5m
-kubectl -n episodic exec postgres-0 -- psql -U episodic -d episodic -Atc 'select version_num from alembic_version'
-kubectl -n episodic port-forward --address 127.0.0.1 svc/episodic :80
-```
-
-Stop the first forward after the HTTP checks. Recheck ownership, then run the
-following commands and use the newly assigned loopback port.
-
-```sh
-kubectl -n episodic rollout restart deployment/episodic
-kubectl -n episodic rollout status deployment/episodic --timeout=5m
-kubectl -n episodic port-forward --address 127.0.0.1 svc/episodic :80
+kubectl --kubeconfig "$run/config" --context "kind-$cluster" -n episodic \
+  port-forward --address 127.0.0.1 svc/postgres :5432
+python3.14 "$run/migrate.py"
+kubectl --kubeconfig "$run/config" --context "kind-$cluster" -n episodic \
+  exec postgres-0 -- psql -U episodic -d episodic -Atc 'select version_num from alembic_version'
+kubectl --kubeconfig "$run/config" --context "kind-$cluster" -n episodic \
+  port-forward --address 127.0.0.1 svc/episodic :80
 ```
 
 ## Validation and acceptance
 
-Require zero gate exits. Compare the database revision with the candidate's
-Alembic head. Verify the writable temporary mount, both health checks and
-authenticated POST and GET on `/v1/series-profiles` with HTTPX over the actual
-loopback forward. Disable environment proxies and redirects. Read the bearer
-into memory without printing it. Require 201 then 200 and the created ID among
-the items. Restart the preview Deployment. Require a different application Pod
-UID and a new successful init container ID with exit zero. Map both init and
-API image references through the runtime to the loaded image ID before and
-after restart. Require the same PostgreSQL Pod UID, database OID, revision and
-profile ID afterwards. In a separate fresh run, disable migration and reproduce
-the missing table. In isolated runs, distinguish an invalid database URL
-rejected before connection from a real post-connection failure. For the latter,
-create a sentinel table on a fresh unversioned preview database before
-installation. Require the schema refusal and an unchanged sentinel. For both
-failures observe a failed init attempt and a subsequent retry. Require no API
-container ID, previous start or ready endpoint throughout the observation
-window. Inspect output for generated canaries in memory and retain no raw logs.
-Record image and revision identities, assertions and verified teardown.
+Require all gates and both upgrades to exit zero. Verify a single version row
+at head and the series_profiles relation. Use HTTPX over the loopback forward
+with proxies and redirects disabled. Follow the source intake BDD profile
+helper with a unique slug and idempotency key and an in-memory bearer. Require
+POST 201 and GET 200 on `/v1/series-profiles` with the created ID in the
+listing. Repeat the host upgrade and confirm the same ID remains. Record
+sanitized evidence and verified cleanup separately from PGlite results.
 
 ## Idempotence and recovery
 
-Stop the owned port forward and repeat identity checks before deleting the
-owned cluster. Verify absence. Leave ambiguous targets untouched. Revert the
-consumer change to withdraw the feature. Never downgrade a shared database.
+On failure inspect the version and constraint state after rollback. Stop on any
+unexpected state. Release only test-owned databases and forwards. Recheck
+identity before deleting the owned cluster and verify absence. Revert the
+source patch if necessary. Do not downgrade an existing estate database.
 
 ## Progress
 
-- [x] 27 December 2026. Reproduced the empty schema on the parent revision.
-- [ ] EP-M1. Package and protect local migrations.
-- [ ] EP-M2. Verify a new preview and a restart.
+- [x] 27 December 2026. Confirmed the documented host path and live failure.
+- [ ] EP-M1. Reproduce the mismatch, correct projection and validate both paths.
+- [ ] EP-M2. Verify a cold upgrade and repeat against the owned preview.
 
 ## Surprises & discoveries
 
-The rootless preview returned 200 from both health endpoints and 500 from both
-profile operations. PostgreSQL reported zero public tables, no Alembic version
-table and a missing series_profiles relation.
+The local guide supplies the migration step outside the application image. The
+initial diagnosis missed that procedure. The failure occurs after connection,
+inside a catalogue guard shared by upgrade and downgrade.
 
 ## Decision log
 
-Keep the migration under consumer control. An explicit switch separates the
-verified disposable run from any existing local overlay user.
+Withdraw the chart proposal. Retain the existing deployment boundary and
+normalize the catalogue representation at the shared SQL projection.
 
 ## Outcomes & retrospective
 
-Only the failure is demonstrated. The correction and parity remain unverified.
+The original host failure is demonstrated. Candidate parity is outstanding.
 
 ## Revision note
 
-Initial draft for review after the failed Khufu baseline.
-
-Peer review added endpoint ownership checks, a schema guard, independent
-failure cases, restart identity assertions and pinned reproduction steps.
-Approval covers the revised plan. Both implementation milestones remain open.
+Replaced the init container proposal with a historical migration compatibility
+repair after the host run identified the failing revision. Peer review added
+explicit target selection, credential isolation, JUnit driver checks and a
+specific red control. The revised scope is approved for implementation.
