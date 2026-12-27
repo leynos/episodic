@@ -22,8 +22,10 @@ depends_on = None
 
 _LEGACY_NAME = "pricing_snapshots_content_hash_key"
 _CURRENT_NAME = "uq_pricing_snapshots_content_hash"
+# asyncpg returns PostgreSQL internal "char" as bytes. Preserve the field name
+# used by the offline record while projecting text for both drivers.
 _CONSTRAINTS_SQL = """
-    SELECT c.conname, c.contype, ARRAY(
+    SELECT c.conname, CAST(c.contype AS text) AS contype, ARRAY(
         SELECT a.attname::text FROM pg_attribute AS a
         WHERE a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
         ORDER BY a.attnum

@@ -13,7 +13,7 @@
               is_valid boolean := true;
           BEGIN
               FOR constraint_record IN 
-      SELECT c.conname, c.contype, ARRAY(
+      SELECT c.conname, CAST(c.contype AS text) AS contype, ARRAY(
           SELECT a.attname::text FROM pg_attribute AS a
           WHERE a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
           ORDER BY a.attnum
@@ -66,7 +66,7 @@
               is_valid boolean := true;
           BEGIN
               FOR constraint_record IN 
-      SELECT c.conname, c.contype, ARRAY(
+      SELECT c.conname, CAST(c.contype AS text) AS contype, ARRAY(
           SELECT a.attname::text FROM pg_attribute AS a
           WHERE a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
           ORDER BY a.attnum

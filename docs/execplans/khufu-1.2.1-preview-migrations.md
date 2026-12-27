@@ -1,8 +1,9 @@
 # Khufu 1.2.1. Preserve pricing constraint validation across PostgreSQL drivers
 
-Status: APPROVED after renewed peer review. This revision supersedes the
-approved chart proposal at `a7b6d320393c63aeba3e178b0d80b60178b138ab`. No chart
-or runtime startup changes are planned.
+Status: IMPLEMENTED. Both milestones and local gates passed. This revision
+supersedes the approved chart proposal at
+`a7b6d320393c63aeba3e178b0d80b60178b138ab`. No chart or runtime startup changes
+are planned.
 
 ## Purpose and conformance basis
 
@@ -101,13 +102,14 @@ alongside the query.
 
 ### EP-M2. Prove the documented host workflow
 
-The lead owns the live preview. Rebuild the candidate and follow the pinned
-baseline. Record image and commit identities. Verify the private context,
-endpoint, CA, node ID and authenticated cluster and namespace UIDs. Require the
-owned PostgreSQL Service, EndpointSlice owner, addresses, target Pod UID and
-StatefulSet controller UID to agree. Reject mixed or external targets. Check an
-empty database before migration. Use the exact same pinned source for Alembic
-and the application image.
+The lead owns the live preview. Follow the pinned baseline with the original
+application image and the corrected host migration. Record image and commit
+identities. Verify the private context, endpoint, CA, node ID and authenticated
+cluster and namespace UIDs. Require the owned PostgreSQL Service, EndpointSlice
+owner, addresses, target Pod UID and StatefulSet controller UID to agree.
+Reject mixed or external targets. Check an empty database before migration.
+Hold the image constant to isolate the host change. This qualifies the
+migration, not a rebuilt application image.
 
 ## Concrete steps
 
@@ -150,8 +152,10 @@ Start the forward in its own terminal. Construct the child-only DATABASE_URL in
 memory using the verified loopback port, asyncpg driver, generated credentials
 and fixed episodic database. Suppress raw output and inspect only exit status
 and sanitized revision evidence. Check each forward remains alive before use.
-Use the lead's private `$run/migrate.py` helper to launch
-`uv run --locked alembic upgrade head` from the candidate root. Keep the URL
+Use the lead's private `$run/migrate.py` helper to launch the following
+commands from the candidate root. First run `.venv/bin/alembic upgrade head`
+twice. After creating and listing the profile, run
+`uv run --locked alembic upgrade head` and list the profile again. Keep the URL
 out of the parent environment and arguments. Require every kubectl invocation,
 including the helper's reads, to specify both the private kubeconfig and the
 verified context explicitly.
@@ -168,12 +172,12 @@ kubectl --kubeconfig "$run/config" --context "kind-$cluster" -n episodic \
 
 ## Validation and acceptance
 
-Require all gates and both upgrades to exit zero. Verify a single version row
-at head and the series_profiles relation. Use HTTPX over the loopback forward
-with proxies and redirects disabled. Follow the source intake BDD profile
-helper with a unique slug and idempotency key and an in-memory bearer. Require
-POST 201 and GET 200 on `/v1/series-profiles` with the created ID in the
-listing. Repeat the host upgrade and confirm the same ID remains. Record
+Require all gates and all three upgrades to exit zero. Verify a single version
+row at head and the series_profiles relation. Use HTTPX over the loopback
+forward with proxies and redirects disabled. Follow the source intake BDD
+profile helper with a unique slug and idempotency key and an in-memory bearer.
+Require POST 201 and GET 200 on `/v1/series-profiles` with the created ID in
+the listing. Repeat the host upgrade and confirm the same ID remains. Record
 sanitized evidence and verified cleanup separately from PGlite results.
 
 ## Idempotence and recovery
@@ -186,8 +190,11 @@ source patch if necessary. Do not downgrade an existing estate database.
 ## Progress
 
 - [x] 27 December 2026. Confirmed the documented host path and live failure.
-- [ ] EP-M1. Reproduce the mismatch, correct projection and validate both paths.
-- [ ] EP-M2. Verify a cold upgrade and repeat against the owned preview.
+- [x] 27 December 2026. EP-M1. Reproduced the driver mismatch, applied the
+  named cast and verified both paths with the focused suites.
+- [x] Run the full repository gates and review their evidence.
+- [x] 27 December 2026. EP-M2. Verified a cold upgrade, repeat runs, the
+  profile operation and teardown on the owned preview.
 
 ## Surprises & discoveries
 
@@ -202,7 +209,34 @@ normalize the catalogue representation at the shared SQL projection.
 
 ## Outcomes & retrospective
 
-The original host failure is demonstrated. Candidate parity is outstanding.
+At the unmodified migration, both PostgreSQL driver tests ran. The asyncpg case
+observed the expected byte value, projected string and content_hash key before
+failing on the malformed constraint diagnostic. The psycopg case passed. This
+control reached the precise rejection before the upgrade.
+
+With the named text cast, the same two driver cases passed without skips. Both
+preserved the unique index through upgrade, downgrade and re-upgrade. The
+asyncpg case also executed the emitted offline transactions separately, checked
+both revision transitions and verified that an incorrect column prevented
+downgrade. The only snapshot differences were the two projections. The focused
+PGlite and snapshot suite passed all 16 cases, including both snapshots and the
+rollback checks. Focused Ruff and ty checks passed.
+
+On the verified empty preview database, both direct Alembic runs exited zero.
+The sole version row was `20261123_000019` and the series_profiles relation
+existed. Helm succeeded with the unchanged Episodic image from `93d0a3b` (image
+ID `5f07476edf87cc59d68c461389ff03194e3bbea0f09d1205e95dfa4312deef83`). The
+application could write to `/tmp`. Liveness and readiness returned 200.
+
+HTTPX used the loopback forward with `trust_env=False` and redirects disabled.
+The authenticated POST returned 201. The GET returned 200 and contained the
+created profile ID. The locked uv upgrade exited zero. A second GET returned
+200 with the same ID.
+
+The lead closed both forwards, dropped the disposable test database and
+verified the cluster UID and database target before cluster deletion. Podman
+reported the original node absent with exit 1. The cluster was absent from the
+kind inventory.
 
 ## Revision note
 
@@ -210,3 +244,15 @@ Replaced the init container proposal with a historical migration compatibility
 repair after the host run identified the failing revision. Peer review added
 explicit target selection, credential isolation, JUnit driver checks and a
 specific red control. The revised scope is approved for implementation.
+
+Recorded EP-M1 results for the original migration and corrected candidate.
+Recorded EP-M2 with the unchanged image, actual host commands, application
+operation and teardown.
+
+The eight local gates passed. The ordinary suite reported 3,246 passed, 18
+skipped, one warning and 94 passing snapshots. The skipped set includes the two
+real pricing driver cases. Both ran and passed separately against the owned
+PostgreSQL server, with case identities and outcomes verified. The other skips
+cover separate concurrency, checkpoint and image tests. The HTTP scaffold
+scenario and `make check-migrations` passed. The live application operation
+above used the separately built preview image.
