@@ -77,9 +77,8 @@ expose.
    `Idempotency-Key` request header for run triggers, uploads, and export jobs.
    This aligns with the system design emphasis on idempotency in orchestration.
 5. **Pagination consistency.** See [pagination contract](#pagination-contract)
-   for proposed opt-in cursors. Use `{items, limit, offset, total}` for list
-   endpoints, consistent with the existing implementation where
-   `1 <= limit <= 100` and `offset >= 0`.
+   for proposed opt-in cursors. Only offset mode uses the envelope
+   `{items, limit, offset, total}`, with `1 <= limit <= 100` and `offset >= 0`.
 6. **Separation of concerns.** Keep voice preview synthesis separate
    from episode audio runs. Keep export job creation separate from download
    byte serving.
