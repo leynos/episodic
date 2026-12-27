@@ -77,7 +77,7 @@ expose.
    `Idempotency-Key` request header for run triggers, uploads, and export jobs.
    This aligns with the system design emphasis on idempotency in orchestration.
 5. **Pagination consistency.** See [pagination contract](#pagination-contract)
-   for proposed opt-in cursors. Only offset mode uses the envelope
+   for proposed opt-in cursors. Offset mode uses the shared fields
    `{items, limit, offset, total}`, with `1 <= limit <= 100` and `offset >= 0`.
 6. **Separation of concerns.** Keep voice preview synthesis separate
    from episode audio runs. Keep export job creation separate from download
@@ -515,7 +515,7 @@ codes._
 ### Current offset mode
 
 List endpoints accept `limit` (default 20) and `offset` parameters and return a
-consistent envelope:
+shared envelope:
 
 ```json
 {
@@ -528,6 +528,10 @@ consistent envelope:
 
 Constraints: `1 <= limit <= 100`, `offset >= 0`. Invalid values return
 `400 validation_error`.
+
+Generation events always add a fifth field, `after_seq`. It echoes the
+requested sequence or is `null` when omitted, including on offset pages.
+Clients resume from the last event sequence they processed.
 
 ### Collection inventory
 

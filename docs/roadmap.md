@@ -754,6 +754,9 @@ Completion enables stable API consumption by clients.
     Snapshot offset and cursor envelopes, errors and empty edges with Syrupy
     using deterministic test tokens. Preserve event replay and idempotency
     tests. Pass the database checks below before release.
+  - Before releasing run history, update the users' and developers'
+    guides and publish a version-specific migration guide. Run the examples
+    against the release candidate and test offset restart on rollback.
   - Follow the [API](episodic-tui-api-design.md#proposed-cursor-mode),
     [storage design](
       episodic-podcast-generation-system-design.md#proposed-keyset-reads),
@@ -769,6 +772,9 @@ Completion enables stable API consumption by clients.
     for every series and intake-state filter combination. Exercise cross-owner,
     cross-route and changed-filter tokens, including omitted versus specified
     filters. Verify unchanged source lists and offset totals end to end.
+  - Before releasing ingestion jobs, update the users' and developers'
+    guides and publish a version-specific migration guide. Run the examples
+    against the release candidate and test offset restart on rollback.
   - Follow the [API](episodic-tui-api-design.md#proposed-cursor-mode),
     [storage design](
       episodic-podcast-generation-system-design.md#proposed-keyset-reads),
@@ -780,9 +786,7 @@ Completion enables stable API consumption by clients.
 
 - [ ] 4.1.7. Verify rollout for episode run history and owner ingestion jobs.
   - Requires [4.1.5](#pilot-run-history) and [4.1.6](#extend-job-paging).
-  - Before promoting either route, run its published examples against the
-    release candidate. Update users' and developers' guides, publish a
-    version-specific migration guide and test offset restart on rollback.
+  - Check both releases for passing guide examples and rollback evidence.
     Rehearse the two-route client flow and verify old clients still read totals.
   - Record latency histograms and request counts by route template, mode,
     direction and finite outcome only. Test logs, traces and proxy access
