@@ -833,8 +833,8 @@ This hierarchy should align with the GIST framework:
   - Phases: 1, 2, 3, …
   - Steps: 1.1, 1.2, 1.3, …
   - Headline tasks: 1.1.1, 1.1.2, 1.1.3, …
-- **Checkboxes:** Precede task and sub-task items with a GitHub Flavored
-  Markdown (GFM) checkbox (`[ ]`) to track completion status.
+- **Checkboxes:** Use a GitHub task list checkbox (`[ ]`) before each task and
+  sub-task to track completion.
 - **Dependencies:** Note non-linear dependencies explicitly. Where a task
   depends on another task outside its immediate sequence, cite the dependency
   using dotted notation (e.g. “Requires 2.3.1”).
