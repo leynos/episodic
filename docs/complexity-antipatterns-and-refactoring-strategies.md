@@ -831,7 +831,7 @@ and efficient, but also a pleasure to evolve and maintain.
        <https://codescene.io/projects/64300/delta?repo-id=263464&review-id=3247&biomarker=Overall+Code+Complexity&filename=src%2Fsas%2Fsascalc%2Fporesize%2FmaxEnt_method.py&method=>
 [^18]: Separation of concerns — Wikipedia,
        <https://en.wikipedia.org/wiki/Separation_of_concerns>
-[^19]: CQRS Pattern — Azure Architecture Center | Microsoft Learn,
+[^19]: CQRS pattern — Microsoft Learn,
        <https://learn.microsoft.com/en-us/azure/architecture/patterns/cqrs>
 [^20]: Mastering CQRS: 7 Powerful Benefits of Command Query Responsibility
        Segregation,

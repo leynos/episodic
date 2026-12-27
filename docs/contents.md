@@ -109,6 +109,10 @@ or delivery planning.
   - source-intake upload storage and idempotency port decisions.
 - [ADR 034: Source-intake cancellation claim release](adrs/adr-0034-source-intake-cancellation-claim-release.md)
   - cancellation-release policy and at-least-once retry trade-off.
+- [ADR 037: Async keyset adapter](adrs/adr-0037-async-keyset-adapter.md)
+- [ADR 038: Public cursor and consistency contract](
+  adrs/adr-0038-cursor-contract.md)
+- [ADR 039: Opt-in cursor rollout](adrs/adr-0039-cursor-rollout.md)
 - [ADR 0031: Generation-run port split](adrs/adr-0031-generation-run-port-split.md)
   - generation-run port split decision.
 - [ADR 0032: Cost accounting ports and pricing engine](adrs/adr-0032-cost-accounting-ports-and-pricing-engine.md)
