@@ -10,6 +10,7 @@ without recording metrics.
 """
 
 import dataclasses as dc
+import datetime as dt  # ruff: ignore[typing-only-standard-library-import] - annotations are evaluated at runtime.
 import typing as typ
 
 import pytest
@@ -44,6 +45,15 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+
+
+def _draft_call_instant() -> dt.datetime:
+    """Return the fixture draft's captured provider call start instant."""
+    usage = result().provider_call_usage
+    assert usage is not None, "the draft fixture needs provider call usage"
+    instant = usage.started_at
+    assert instant is not None, "the draft fixture needs a call start"
+    return instant
 
 
 @pytest.mark.asyncio
@@ -122,8 +132,7 @@ async def test_persist_success_records_costs_and_terminal_metric() -> None:
 
     await run_persistence.persist_success(claimed_run_value(), result())
 
-    expected_instant = result().provider_call_usage.started_at
-    assert expected_instant is not None, "the draft fixture needs a call start"
+    expected_instant = _draft_call_instant()
     assert len(recorder.pins) == 1, recorder.pins
     pinned_run_id, providers, billing_period = recorder.pins[0]
     assert pinned_run_id == str(RUN_ID), recorder.pins

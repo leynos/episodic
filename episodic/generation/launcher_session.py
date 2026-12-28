@@ -210,6 +210,7 @@ class _LauncherRunSession:
         result = await self.claimer.generate(claimed, deadline=self.deadline)
 
         def hand_off(_result: DraftScriptResult, occurred_at: dt.datetime) -> None:
+            """Retain the committed draft and its event instant."""
             self.billable_draft = _result
             self.billable_captured_at = occurred_at
 

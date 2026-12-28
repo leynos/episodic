@@ -3890,6 +3890,7 @@ Usage and settings:
 relative paths resolve from the repository root at runtime, while the recovery
 CronJob requires an absolute path and canonicalizes it),
 `EPISODIC_ALERT_PROVIDER` (`log` default, or `sentry`), and
+`EPISODIC_ALERT_ENVIRONMENT` (default `production`). The CronJob also sets
 `GENERATION_RUN_RECOVERY_SCHEDULE` (default `*/5 * * * *`) so the heartbeat
 monitor matches its schedule. When the provider is `sentry`, `SENTRY_DSN` is
 required and parsed once without being logged. `alert-test` needs no database
