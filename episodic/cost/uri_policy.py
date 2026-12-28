@@ -55,7 +55,7 @@ def split_uri_text(
     ...     error=ValueError,
     ... ).hostname
     'api.example'
-    """  # ruff: ignore[docstring-extraneous-exception]  # Raises the caller's error type.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Raises the caller's error type.
     try:
         return urllib.parse.urlsplit(value)
     except ValueError as exc:
@@ -123,7 +123,7 @@ def reject_unsafe_uri_text(
     Examples
     --------
     >>> reject_unsafe_uri_text("plans.yaml", what="reference", error=ValueError)
-    """  # ruff: ignore[docstring-extraneous-exception]  # Raises the caller's error type.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Raises the caller's error type.
     text = _require_text(value, what, error)
     _reject_whitespace(text, what, error)
     _reject_control_characters(text, what, error)

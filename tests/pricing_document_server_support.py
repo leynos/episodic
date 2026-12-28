@@ -104,7 +104,7 @@ def create_document_server(
 @contextlib.contextmanager
 def serve_documents(
     routes: cabc.Mapping[str, tuple[int, str, bytes]],
-) -> cabc.Iterator[DocumentServer]:
+) -> cabc.Generator[DocumentServer]:
     """Run a loopback HTTP server and yield it with mutable routes."""
     server = create_document_server(routes)
     server.start()

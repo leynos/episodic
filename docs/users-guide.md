@@ -1615,6 +1615,8 @@ built only for the LLM-configured runtime.
 
 A schema-version-1 bindings file lists one or more evaluators:
 
+<!-- tested-example: users-guide-pricing-bindings -->
+
 ```yaml
 schema_version: 1
 evaluators:
@@ -1798,6 +1800,8 @@ volume and mount it at the path named by `PRICING_EVALUATOR_BINDINGS`. The
 chart's `volumes` and `volumeMounts` values are passed through verbatim, and
 the chart's `config` mapping renders environment variables into the ConfigMap.
 For example, attach a ConfigMap holding `bindings.yaml` read-only:
+
+<!-- tested-example: users-guide-pricing-helm-values -->
 
 ```yaml
 config:

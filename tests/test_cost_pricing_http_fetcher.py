@@ -241,7 +241,7 @@ async def test_response_cookies_are_not_replayed_on_redirects_or_later_fetches()
 async def test_error_statuses_classify_transience(
     status: int,
     error_type: type[PricingDocumentFetchError],
-    is_transient: bool,  # ruff: ignore[boolean-type-hint-positional-argument]  # Pytest parametrization makes the boolean dimension explicit.
+    is_transient: bool,  # ruff: ignore[boolean-annotated-positional-parameter]  # Pytest parametrization makes the boolean dimension explicit.
 ) -> None:
     """4xx refusals are permanent while 5xx and 429 are transient."""
 

@@ -274,7 +274,7 @@ def _runtime_config(context: PricingDiscoveryContext) -> RuntimeConfig:
         llm_api_key=None,
         draft_model="draft-model",
         pricing_snapshot_directory=context.directory,
-        authorization_bearer_token="test-token",  # ruff: ignore[hardcoded-password-func-arg]  # Local-only test token.
+        authorization_bearer_token="test-token",  # ruff: ignore[hardcoded-password-argument]  # Local-only test token.
         authorization_principal_id="test-principal",
         generation_source_limits=GenerationSourceLimits(),
         pricing_discovery=context.pricing_discovery,

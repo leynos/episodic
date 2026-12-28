@@ -52,7 +52,7 @@ class _ExclusiveFakeLedger(FakeLedger):
     async def subject_revisions(
         self,
         subject: PricingSubject,
-    ) -> cabc.AsyncIterator[SubjectRevisions]:
+    ) -> cabc.AsyncGenerator[SubjectRevisions]:
         """Hold one subject lease for the duration of the caller's block."""
         async with (
             self._subject_lock,

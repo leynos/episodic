@@ -295,7 +295,7 @@ def plan_rates(terms: EffectivePlanTerms) -> dict[str, MeteredRate]:
     ------
     Sla4OaiPricingError
         If any D4 condition fails.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Raised through _refuse.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Raised through _refuse.
     binding = terms.binding
     _reject_other_metrics(terms)
     if _OPERATION_METRIC not in terms.quotas:
@@ -356,7 +356,7 @@ def snapshot_from_plan(
     ------
     Sla4OaiPricingError
         If the plan cannot be priced under D4 and D5.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Raised through effective_plan_terms and plan_rates.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Raised through effective_plan_terms and plan_rates.
     terms = effective_plan_terms(document, binding)
     rates = plan_rates(terms)
     subject = provenance.subject

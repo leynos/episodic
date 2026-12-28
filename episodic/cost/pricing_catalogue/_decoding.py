@@ -150,7 +150,7 @@ def parse_media_type(media_type: str) -> tuple[str, bool]:
     ------
     PricingDocumentDecodeError
         If the media type or one of its parameters is unsupported.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Raised by helpers.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Raised by helpers.
     essence = _media_essence(_require_media_type_text(media_type))
     return _decoder_for_essence(essence)
 

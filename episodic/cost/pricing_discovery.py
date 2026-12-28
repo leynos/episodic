@@ -101,7 +101,7 @@ class Sla4OaiPricingSource:
         PricingDiscoveryRefusalError
             If the reference, dialect, document shape, or pricing rules refuse
             the published contract.
-        """  # ruff: ignore[docstring-extraneous-exception]  # PricingDocumentFetchError propagates from the fetcher.
+        """  # ruff: ignore[extraneous-docstring-exception]  # PricingDocumentFetchError propagates from the fetcher.
         binding = self._binding
         openapi = await self._fetch_document(
             binding.openapi_uri,

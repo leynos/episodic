@@ -243,7 +243,7 @@ class HttpPricingDocumentFetcher:
         PricingDocumentFetchError
             If the origin is disallowed, the request fails, the response is a
             redirect or error status, or the document cannot be decoded.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Raised through _transient_error and _refusal.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Raised through _transient_error and _refusal.
         try:
             async with asyncio.timeout(policy.timeout_seconds):
                 return await self._fetch_chain(uri, policy=policy)

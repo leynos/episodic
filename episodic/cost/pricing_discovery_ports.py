@@ -232,7 +232,7 @@ class PricingRevisionLedgerPort(typ.Protocol):
 
 
 @typ.runtime_checkable
-class RateCardCatalogue(typ.Protocol):
+class RateCardCatalogue(typ.Protocol):  # pragma: no mutate block
     """Rate-card resolution surface used by the discovering catalogue."""
 
     async def resolve(

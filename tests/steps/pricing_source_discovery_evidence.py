@@ -73,7 +73,7 @@ async def record_evaluator(
     record = ProviderCallRecord(
         idempotency_key=IdempotencyKey(f"run:{run_id}:call:{label}"),
         parent_cost_entry_id=None,
-        provider_type=PricedService.HELPER_SERVICE.value,
+        provider_type=PricedService.HELPER_SERVICE,
         provider_name="pedante-service",
         model="default",
         workflow_node="bdd",
@@ -85,7 +85,7 @@ async def record_evaluator(
         retry_attempt=0,
         billing_period_key=BILLING_PERIOD,
         workflow_run_id=run_id,
-        recorded_at=instant.isoformat(),
+        recorded_at=instant,
     )
     async with context.session_factory() as session:
         entry_id = await build_recorder(context, session).record_provider_call(record)

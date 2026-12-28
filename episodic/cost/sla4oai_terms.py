@@ -371,7 +371,7 @@ def effective_plan_terms(
     Sla4OaiPricingError
         If the plan is missing, its pricing is ambiguous or unsupported, or a
         globbed path or ambiguous method applies to the bound operation.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Raised through _refuse.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Raised through _refuse.
     plan = document.plans.get(binding.plan)
     if plan is None:
         _refuse(

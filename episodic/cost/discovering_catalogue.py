@@ -116,7 +116,7 @@ class DiscoveringPricingCatalogue:
         PricingBindingConflictError
             If two bindings or a binding and a loaded rate card claim one
             subject.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _validate_bindings.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Raised by _validate_bindings.
         self._rate_cards = rate_cards
         self._bindings = tuple(bindings)
         self._now = now
@@ -217,7 +217,7 @@ class DiscoveringPricingCatalogue:
             If no stored or rate-card snapshot applies.
         ValueError
             If the resolution instant is not timezone-aware.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Delegates to the shared selector.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Delegates to the shared selector.
         state = self._view.states.get(subject)
         if state is None:
             return await self._rate_cards.resolve(subject, at=at)

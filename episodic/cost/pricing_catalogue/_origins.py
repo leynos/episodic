@@ -184,7 +184,7 @@ def canonical_origin(uri: str) -> str:
     --------
     >>> canonical_origin("https://api.example/v1/openapi.yaml")
     'https://api.example:443'
-    """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _split_uri.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Raised by _split_uri.
     scheme, host, port, _ = _split_uri(uri)
     return _format_origin(scheme, host, port)
 

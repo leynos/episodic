@@ -124,7 +124,7 @@ class FilePricingCatalogue:
         constructed, so a resolution reads no files and raises no I/O or parse
         error. A card edited on disk after construction is not observed until
         the process builds a new catalogue.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Delegates to the shared selector.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Delegates to the shared selector.
         now = self._now() if at is None else at
         return select_effective_snapshot(
             (loaded.snapshot for loaded in self._cards),

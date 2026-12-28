@@ -224,7 +224,7 @@ class SqlAlchemyPricingRevisionLedger:
             cancels the read.
         PricingSnapshotIntegrityError
             If a stored row no longer matches its content hash.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _transaction and verification.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Raised by _transaction and verification.
         statement = _subject_revisions_statement(subject).order_by(
             PricingSnapshotRecord.effective_from.asc().nullsfirst(),
             PricingSnapshotRecord.retrieved_at.asc(),
@@ -268,7 +268,7 @@ class SqlAlchemyPricingRevisionLedger:
             cancels the transaction.
         PricingSnapshotIntegrityError
             If a stored row no longer matches its content hash.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _transaction and verification.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Raised by _transaction and verification.
         with self._telemetry.operation(SUBJECT_LOCK_OPERATION) as operation:
             async with self._transaction() as session:
                 await session.execute(
@@ -306,7 +306,7 @@ class SqlAlchemyPricingRevisionLedger:
             cancels the write.
         PricingSnapshotIntegrityError
             If the insert conflicts without a matching stored content hash.
-        """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _transaction and the snapshot store.
+        """  # ruff: ignore[extraneous-docstring-exception]  # Raised by _transaction and the snapshot store.
         async with self._transaction() as session:
             ensured = await self._record_in_session(session, snapshot)
             return ensured.outcome

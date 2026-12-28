@@ -167,7 +167,7 @@ def major_amount_rate(
     >>> currency = CurrencyCode("USD")
     >>> major_amount_rate(decimal.Decimal("0.01"), 1, UsageUnit.REQUEST, currency)
     MeteredRate(amount_minor=1, per_units=1, unit=<UsageUnit.REQUEST: 'request'>)
-    """  # ruff: ignore[docstring-extraneous-exception]  # Raised by helpers.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Raised by helpers.
     exponent = _currency_exponent(currency)
     _require_positive_count(n)
     amount = _require_non_negative_amount(value)

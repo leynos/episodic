@@ -245,7 +245,7 @@ def load_evaluator_bindings(
     ------
     PricingCatalogueError
         If the file cannot be read, decoded, or validated, naming the file.
-    """  # ruff: ignore[docstring-extraneous-exception]  # Raised by _fail helpers.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Raised by _fail helpers.
     try:
         raw = path.read_bytes()
     except OSError as exc:

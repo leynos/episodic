@@ -83,7 +83,7 @@ def _config(
         llm_api_key=None,
         draft_model="draft-model",
         pricing_snapshot_directory=tmp_path,
-        authorization_bearer_token="token",  # ruff: ignore[hardcoded-password-func-arg]  # Local-only test token.
+        authorization_bearer_token="token",  # ruff: ignore[hardcoded-password-argument]  # Local-only test token.
         authorization_principal_id="principal",
         generation_source_limits=GenerationSourceLimits(),
         pricing_discovery=settings or PricingDiscoverySettings(),

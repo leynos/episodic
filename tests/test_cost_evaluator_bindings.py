@@ -11,6 +11,7 @@ from episodic.cost.pricing_catalogue.evaluator_bindings import (
     load_evaluator_bindings,
 )
 from episodic.cost.pricing_discovery_ports import PricingBindingConflictError
+from tests.documented_examples import load_users_guide_examples
 
 if typ.TYPE_CHECKING:
     import pathlib
@@ -191,3 +192,27 @@ def test_binding_subject_conflicting_with_rate_card_is_refused(
         PricingBindingConflictError, match="already priced by a rate card"
     ):
         DiscoveringPricingCatalogue(FilePricingCatalogue(cards), bindings)
+
+
+def test_users_guide_bindings_example_loads(tmp_path: pathlib.Path) -> None:
+    """The published bindings example parses as one complete evaluator binding."""
+    example = load_users_guide_examples()["users-guide-pricing-bindings"]
+
+    bindings = load_evaluator_bindings(_write(tmp_path, example))
+
+    assert len(bindings) == 1, "the documented example must define one evaluator"
+    binding = bindings[0]
+    assert binding.name == "pedante", "the documented binding name must load"
+    assert binding.allowed_origins == frozenset({
+        "https://pedante.internal.example:443"
+    }), "the documented allowed origin must canonicalize with its default port"
+    assert binding.plan == "metered", "the documented plan name must load"
+    assert binding.subject.operation == "evaluate", (
+        "the documented subject operation must load"
+    )
+    assert binding.sla_operation.path == "/evaluations", (
+        "the documented operation path must load"
+    )
+    assert binding.sla_operation.method == "post", (
+        "the documented operation method must load"
+    )

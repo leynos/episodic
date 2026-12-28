@@ -79,7 +79,7 @@ def sla_reference_of(openapi: cabc.Mapping[str, object]) -> str:
     ...     "info": {"x-sla": {"$ref": "plans.yaml"}},
     ... })
     'plans.yaml'
-    """  # ruff: ignore[docstring-extraneous-exception]  # Raised by helpers.
+    """  # ruff: ignore[extraneous-docstring-exception]  # Raised by helpers.
     _openapi_version(openapi)
     _require_no_self_base(openapi)
     info = _info_mapping(openapi)

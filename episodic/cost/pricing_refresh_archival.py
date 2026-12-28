@@ -75,7 +75,7 @@ class RateCardArchiver:
                 len(pending) - index,
             )
             return False
-        except Exception:  # ruff: ignore[blind-except] - one bad snapshot must not stop the pass.
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception] - one bad snapshot must not stop the pass.
             log_error(
                 logger,
                 "pricing_snapshot archive failed for %s",

@@ -298,7 +298,7 @@ class PricingDiscoveryRefresher:
             await self.run_pass()
         except asyncio.CancelledError:
             raise
-        except Exception:  # ruff: ignore[blind-except] - supervision must keep the loop alive.
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception] - supervision must keep the loop alive.
             log_error(logger, "pricing_discovery pass crashed", exc_info=True)
             self._observer.record_crash()
             return True
