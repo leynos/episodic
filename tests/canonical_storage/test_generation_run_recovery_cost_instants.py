@@ -1,10 +1,10 @@
 """Storage tests for captured-instant pricing on the reclamation path."""
 
 import datetime as dt
-import pathlib
+import pathlib  # ruff: ignore[typing-only-standard-library-import] - pytest resolves annotations at collection.
 import textwrap
 import typing as typ
-import uuid
+import uuid  # ruff: ignore[typing-only-standard-library-import] - pytest resolves annotations at collection.
 
 import pytest
 import sqlalchemy as sa
@@ -260,6 +260,38 @@ def _assert_terminal_at_sweep_instant(
     assert draft_events == [draft_instant], draft_events
 
 
+def _draft_payload(
+    *,
+    started_at: dt.datetime | None,
+    response_id: str,
+    content_hash: str,
+) -> dict[str, object]:
+    """Build a draft.generated payload from provider usage details."""
+    detail = ProviderCallUsage(
+        usage_metrics={"input_tokens": 10, "output_tokens": 20},
+        usage_source=UsageSource.PROVIDER,
+        usage_complete=True,
+        provider_response_id=response_id,
+        finish_reason="stop",
+        started_at=started_at,
+        latency_ms=125,
+    )
+    result = DraftScriptResult(
+        tei_xml="<TEI/>",
+        content_hash=content_hash,
+        usage=LLMUsage(input_tokens=10, output_tokens=20, total_tokens=30),
+        model="gpt-4o-mini",
+        provider_response_id=detail.provider_response_id,
+        finish_reason=detail.finish_reason,
+        provider_call_usage=detail,
+    )
+    return draft_generated_payload(
+        result,
+        provider_name="openai",
+        provider_operation="chat_completions",
+    )
+
+
 @pytest.mark.asyncio
 async def test_reclamation_uses_captured_event_instant_across_rate_and_month_boundary(
     session_factory: async_sessionmaker[AsyncSession],
@@ -295,28 +327,10 @@ async def test_reclamation_prefers_provider_started_at_over_event_instant(
 ) -> None:
     """A provider call started before a rate change keeps the earlier card."""
     _write_two_rate_cards(tmp_path)
-    detail = ProviderCallUsage(
-        usage_metrics={"input_tokens": 10, "output_tokens": 20},
-        usage_source=UsageSource.PROVIDER,
-        usage_complete=True,
-        provider_response_id="resp-started-1",
-        finish_reason="stop",
+    payload = _draft_payload(
         started_at=_CAPTURED,
-        latency_ms=125,
-    )
-    result = DraftScriptResult(
-        tei_xml="<TEI/>",
+        response_id="resp-started-1",
         content_hash="sha256:captured",
-        usage=LLMUsage(input_tokens=10, output_tokens=20, total_tokens=30),
-        model="gpt-4o-mini",
-        provider_response_id=detail.provider_response_id,
-        finish_reason=detail.finish_reason,
-        provider_call_usage=detail,
-    )
-    payload = draft_generated_payload(
-        result,
-        provider_name="openai",
-        provider_operation="chat_completions",
     )
     event_instant = dt.datetime(2026, 6, 15, 12, 0, tzinfo=dt.UTC)
     run_id = await _seed_claimed_expired(
@@ -348,28 +362,10 @@ async def test_reclamation_falls_back_to_event_instant_without_call_start(
 ) -> None:
     """A provider usage object without a start falls back to event captured time."""
     _write_two_rate_cards(tmp_path)
-    detail = ProviderCallUsage(
-        usage_metrics={"input_tokens": 10, "output_tokens": 20},
-        usage_source=UsageSource.PROVIDER,
-        usage_complete=True,
-        provider_response_id="resp-no-start-1",
-        finish_reason="stop",
+    payload = _draft_payload(
         started_at=None,
-        latency_ms=125,
-    )
-    result = DraftScriptResult(
-        tei_xml="<TEI/>",
+        response_id="resp-no-start-1",
         content_hash="sha256:no-start",
-        usage=LLMUsage(input_tokens=10, output_tokens=20, total_tokens=30),
-        model="gpt-4o-mini",
-        provider_response_id=detail.provider_response_id,
-        finish_reason=detail.finish_reason,
-        provider_call_usage=detail,
-    )
-    payload = draft_generated_payload(
-        result,
-        provider_name="openai",
-        provider_operation="chat_completions",
     )
     captured = dt.datetime(2026, 5, 20, 9, 0, tzinfo=dt.UTC)
     run_id = await _seed_claimed_expired(

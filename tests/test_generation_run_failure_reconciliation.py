@@ -2,7 +2,6 @@
 
 import dataclasses as dc
 import datetime as dt
-import typing as typ
 
 import pytest
 
@@ -20,20 +19,17 @@ from tests.generation_run_persistence_support import (
     NOW,
     RUN_ID,
     RecordingCostRecorder,
+    RecordingUnitOfWork,
     persistence_context,
     result,
     unit_of_work,
 )
 
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
-
 _CAPTURED = dt.datetime(2026, 5, 31, 23, 30, tzinfo=dt.UTC)
 
 
 def _failure_persistence(
-    uow: typ.Any,
+    uow: RecordingUnitOfWork,
     recorder: RecordingCostRecorder,
 ) -> GenerationRunFailurePersistence:
     """Build a failure component whose costs reconcile committed events."""
