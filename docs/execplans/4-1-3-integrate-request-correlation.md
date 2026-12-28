@@ -1079,12 +1079,16 @@ four legacy suppression ids, so the affected tests now cite
 `Generator` to match the Ruff rule. Two Pylint assertions use truth tests for
 empty warning-call and log-field collections. A reasoned duplication exception
 covers the unrelated field-layout similarity between `_DispatchContext` and the
-`EpisodeTemplate`/`SeriesProfile` domain records.
+`EpisodeTemplate`/`SeriesProfile` domain records. The two Helm schema tests are
+parameterized as `test_schema_rejects_invalid_correlation_values` after
+CodeScene reported their duplicated structure.
 
-Local gates on this worktree (2026-12-28, based on `de0d6bc1`):
-`make check-fmt`, `make markdownlint`, `make nixie`, `make lint`, and
-`make typecheck` exited zero; `make test` reported 3499 passed, 16 skipped, 1
-warning, and 95 snapshots passed in 481.54 s.
+Local gates on this worktree (2026-12-28, after parameterizing the Helm schema
+rejection test): `make check-fmt`, `make markdownlint`, `make nixie`,
+`make lint`, and `make typecheck` exited zero; `make test` reported 3499
+passed, 16 skipped, 1 warning, and 95 snapshots passed in 479.90 s. The earlier
+commit `e2ff3c02` had the same gate results (3499 passed, 16 skipped, 1
+warning, 95 snapshots in 481.54 s).
 
 **Non-vacuity evidence (2026-12-19).** Both previously unrecorded seeds were
 run against temporary local mutations and reverted before committing:
