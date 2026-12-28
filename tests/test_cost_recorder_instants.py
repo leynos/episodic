@@ -7,12 +7,17 @@ billing period, and roll-up timestamps.
 """
 
 import datetime as dt
+import typing as typ
 import uuid
 
 import pytest
 
 from episodic.cost.engine import PricingEngine
-from episodic.cost.ports import BillingPeriodKey, PricingSnapshotId
+from episodic.cost.ports import (
+    BillingPeriodKey,
+    PricingSnapshotId,
+    TaskRollupLedgerEntry,
+)
 from episodic.cost.pricing_snapshot import PricedService
 from episodic.cost.primitives import billing_period_key_for
 from episodic.cost.recorder import CostProviderOperation, CostRecorder
@@ -29,6 +34,9 @@ from tests.fixtures.cost import (
 from tests.generation_run_persistence_support import RecordingCostRecorder
 from tests.test_cost_recorder import _DriftingCatalogue, _snapshot
 
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
 
 def _operation() -> CostProviderOperation:
     """Return the LLM operation paired with the test snapshot."""
@@ -38,6 +46,27 @@ def _operation() -> CostProviderOperation:
         model="gpt-4o-mini",
         operation="chat_completions",
     )
+
+
+def _recorder() -> tuple[CostRecorder, RecordingLedger]:
+    """Return a recorder and ledger wired to the fixed test snapshot."""
+    snapshot = _snapshot(input_token_rate=1_000_000)
+    ledger = RecordingLedger()
+    recorder = CostRecorder(
+        ledger=ledger,
+        snapshots=RecordingSnapshots(snapshot=snapshot),
+        pricing_catalogue=_DriftingCatalogue(latest_snapshot=snapshot),
+        pricing_engine=PricingEngine(),
+    )
+    return recorder, ledger
+
+
+async def _finalized_rollup(captured: dt.datetime) -> TaskRollupLedgerEntry:
+    """Finalize a draft at *captured* and return its recorded roll-up."""
+    recorder, ledger = _recorder()
+    await recorder.finalize_run("run-captured", "draft", recorded_at=captured)
+    assert ledger.recorded_rollup is not None, "Expected a recorded roll-up"
+    return ledger.recorded_rollup
 
 
 @pytest.mark.asyncio
@@ -75,61 +104,46 @@ async def test_pin_run_pricing_resolves_at_the_captured_instant() -> None:
 async def test_finalize_run_uses_captured_instant_for_rollup() -> None:
     """A late roll-up carries the captured call instant and billing period."""
     captured = dt.datetime(2026, 5, 31, 23, 30, tzinfo=dt.UTC)
-    snapshot = _snapshot(input_token_rate=1_000_000)
-    ledger = RecordingLedger()
-    recorder = CostRecorder(
-        ledger=ledger,
-        snapshots=RecordingSnapshots(snapshot=snapshot),
-        pricing_catalogue=_DriftingCatalogue(latest_snapshot=snapshot),
-        pricing_engine=PricingEngine(),
+    rollup = await _finalized_rollup(captured)
+
+    assert rollup.recorded_at == captured, rollup
+    assert rollup.billing_period_key == BillingPeriodKey("2026-05"), rollup
+
+
+async def _pin_with_naive(recorder: CostRecorder, naive: dt.datetime) -> None:
+    """Call pin_run_pricing with an intentionally naive instant."""
+    await recorder.pin_run_pricing(
+        "run-naive",
+        (_operation(),),
+        BillingPeriodKey("2026-05"),
+        at=naive,
     )
 
-    await recorder.finalize_run("run-captured", "draft", recorded_at=captured)
 
-    assert ledger.recorded_rollup is not None, "Expected a recorded roll-up"
-    assert ledger.recorded_rollup.recorded_at == captured, ledger.recorded_rollup
-    assert ledger.recorded_rollup.billing_period_key == BillingPeriodKey("2026-05"), (
-        ledger.recorded_rollup
-    )
+async def _finalize_with_naive(recorder: CostRecorder, naive: dt.datetime) -> None:
+    """Call finalize_run with an intentionally naive instant."""
+    await recorder.finalize_run("run-naive", "draft", recorded_at=naive)
 
 
 @pytest.mark.asyncio
-async def test_pin_run_pricing_rejects_naive_captured_instant() -> None:
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        (_pin_with_naive, "at must be timezone-aware"),
+        (_finalize_with_naive, "recorded_at must be timezone-aware"),
+    ],
+    ids=["pin", "finalize"],
+)
+async def test_naive_captured_instant_is_rejected(
+    call: cabc.Callable[[CostRecorder, dt.datetime], cabc.Awaitable[None]],
+    message: str,
+) -> None:
     """A naive captured instant must not select pricing or billing."""
-    snapshot = _snapshot(input_token_rate=1_000_000)
-    recorder = CostRecorder(
-        ledger=RecordingLedger(),
-        snapshots=RecordingSnapshots(snapshot=snapshot),
-        pricing_catalogue=_DriftingCatalogue(latest_snapshot=snapshot),
-        pricing_engine=PricingEngine(),
-    )
+    recorder, _ = _recorder()
+    naive = dt.datetime(2026, 5, 31, 23, 30)  # ruff: ignore[call-datetime-without-tzinfo] - naive on purpose.
 
-    with pytest.raises(ValueError, match="at must be timezone-aware"):
-        await recorder.pin_run_pricing(
-            "run-naive",
-            (_operation(),),
-            BillingPeriodKey("2026-05"),
-            at=dt.datetime(2026, 5, 31, 23, 30),  # ruff: ignore[call-datetime-without-tzinfo] - naive on purpose.
-        )
-
-
-@pytest.mark.asyncio
-async def test_finalize_run_rejects_naive_recorded_at() -> None:
-    """A naive roll-up instant must not be persisted."""
-    snapshot = _snapshot(input_token_rate=1_000_000)
-    recorder = CostRecorder(
-        ledger=RecordingLedger(),
-        snapshots=RecordingSnapshots(snapshot=snapshot),
-        pricing_catalogue=_DriftingCatalogue(latest_snapshot=snapshot),
-        pricing_engine=PricingEngine(),
-    )
-
-    with pytest.raises(ValueError, match="recorded_at must be timezone-aware"):
-        await recorder.finalize_run(
-            "run-naive",
-            "draft",
-            recorded_at=dt.datetime(2026, 5, 31, 23, 30),  # ruff: ignore[call-datetime-without-tzinfo] - naive on purpose.
-        )
+    with pytest.raises(ValueError, match=message):
+        await call(recorder, naive)
 
 
 @pytest.mark.parametrize(
@@ -162,22 +176,10 @@ async def test_finalize_run_uses_utc_month_for_offset_instant() -> None:
     captured = dt.datetime(
         2026, 5, 31, 23, 30, tzinfo=dt.timezone(dt.timedelta(hours=-2))
     )
-    snapshot = _snapshot(input_token_rate=1_000_000)
-    ledger = RecordingLedger()
-    recorder = CostRecorder(
-        ledger=ledger,
-        snapshots=RecordingSnapshots(snapshot=snapshot),
-        pricing_catalogue=_DriftingCatalogue(latest_snapshot=snapshot),
-        pricing_engine=PricingEngine(),
-    )
+    rollup = await _finalized_rollup(captured)
 
-    await recorder.finalize_run("run-offset", "draft", recorded_at=captured)
-
-    assert ledger.recorded_rollup is not None, "Expected a recorded roll-up"
-    assert ledger.recorded_rollup.recorded_at == captured, ledger.recorded_rollup
-    assert ledger.recorded_rollup.billing_period_key == BillingPeriodKey("2026-06"), (
-        ledger.recorded_rollup
-    )
+    assert rollup.recorded_at == captured, rollup
+    assert rollup.billing_period_key == BillingPeriodKey("2026-06"), rollup
 
 
 @pytest.mark.asyncio

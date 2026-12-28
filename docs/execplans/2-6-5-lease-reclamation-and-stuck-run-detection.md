@@ -378,12 +378,14 @@ deploying the deadline-bearing release before enabling the CronJob.
   (3) The Helm CronJob canonicalizes configured and mount paths, rejects
   relative paths while enabled, and renders cleaned mount paths. Tests cover
   cleanup cancellation and event-only reconciliation, a rate change and month
-  boundary, and equivalent non-canonical Helm paths. Code, tests, ADRs, guides,
-  chart README, values comments, design/migration docs, and this plan were
-  updated. Conformance check: the three findings are addressed within the
-  approved scope with no new milestone, dependency, or schema change; the
-  additive recorder parameters and public helper are recorded interface
-  exceptions.
+  boundary, and equivalent non-canonical Helm paths. The CodeScene delta also
+  flagged test duplication in `tests/test_cost_recorder_instants.py`; shared
+  recorder/roll-up helpers and one parameterized naive-instant rejection case
+  bring the module to 10.00 code health. Code, tests, ADRs, guides, chart
+  README, values comments, design/migration docs, and this plan were updated.
+  Conformance check: the three findings are addressed within the approved scope
+  with no new milestone, dependency, or schema change; the additive recorder
+  parameters and public helper are recorded interface exceptions.
 
 ## Surprises & discoveries
 
@@ -3070,7 +3072,10 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `billing_period_key_for`. (3) The recovery CronJob canonicalizes configured
   and mount paths with Helm `clean`, rejects relative paths while enabled, and
   emits canonical selected `mountPath` values; Helm contract tests cover
-  equivalent non-canonical paths and both relative-path refusals. D14,
+  equivalent non-canonical paths and both relative-path refusals. The
+  `tests/test_cost_recorder_instants.py` duplication reported by the CodeScene
+  delta was removed by sharing the recorder/roll-up helpers and parameterizing
+  the naive-instant rejection cases; `cs delta 314d6d2e` is clean. D14,
   `INV-COST`, `L-INSTANT`, the EP-M1/M5 conformance notes, interfaces,
   ADR-0032/ADR-0035, developer and user guides, chart README/values, and the
   infrastructure, preview, and migration docs were updated. Focused evidence:
