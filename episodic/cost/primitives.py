@@ -6,9 +6,12 @@ modules import them without importing the package facade, which composes
 application services and therefore must not sit inside the domain boundary.
 """
 
+import datetime as dt
 import enum
 import re
 import typing as typ
+
+from episodic.cost._time import require_aware
 
 _ISO_CURRENCY_CODE = re.compile(r"^[A-Z]{3}$")
 
@@ -26,6 +29,41 @@ IdempotencyKey = typ.NewType("IdempotencyKey", str)
 CurrencyCode = typ.NewType("CurrencyCode", str)
 BillingPeriodKey = typ.NewType("BillingPeriodKey", str)
 MeteringCounterKey = typ.NewType("MeteringCounterKey", str)
+
+
+def billing_period_key_for(instant: dt.datetime) -> BillingPeriodKey:
+    """Derive the UTC billing month key for one captured instant.
+
+    Parameters
+    ----------
+    instant : datetime.datetime
+        Timezone-aware instant whose UTC year and month select the billing
+        period. A non-UTC offset is converted to UTC first so two offsets for
+        the same instant always share one key.
+
+    Returns
+    -------
+    BillingPeriodKey
+        Billing period in ``YYYY-MM`` form.
+
+    Raises
+    ------
+    ValueError
+        If *instant* is naive.
+
+    Examples
+    --------
+    >>> instant = dt.datetime(
+    ...     2026, 5, 31, 23, 30, tzinfo=dt.timezone(dt.timedelta(hours=-2))
+    ... )
+    >>> billing_period_key_for(instant)
+    '2026-06'
+    """  # ruff: ignore[extraneous-docstring-exception]  # require_aware raises the documented ValueError.
+    require_aware(instant, field="instant")
+    # ``strftime("%Y")`` does not zero-pad years below 1000 on glibc, so pad
+    # the fields explicitly for platform-independent keys.
+    utc = instant.astimezone(dt.UTC)
+    return BillingPeriodKey(f"{utc.year:04d}-{utc.month:02d}")
 
 
 class CostAccountingError(Exception):

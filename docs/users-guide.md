@@ -1493,7 +1493,7 @@ the moment its cost is written, so a card that becomes effective while the call
 runs cannot reprice it. A generated draft resolves and bills its cost at the
 provider call's captured start instant when the provider recorded one, and at
 the `draft.generated` event instant otherwise, even when the run ends later, so
-a delayed failure or recovery reclamation does not apply a later card or
+a delayed failure or recovery reclamation does not apply a later card or UTC
 billing month.
 
 Cards written for the earlier `2.4.4` format are rejected at startup with an

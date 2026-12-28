@@ -1063,8 +1063,9 @@ alert. Each phase can fail without undoing an earlier one.
   success, escalation, failure, deadline, cancellation, and reclamation. The
   entries' pricing card selection, billing period, and `recorded_at` values use
   the captured call start instant when the provider recorded one and the event's
-  `occurred_at` otherwise; a delayed reclamation therefore does not reprice an
-  old draft with a later card or billing month.
+  `occurred_at` otherwise; the billing period is that instant's UTC calendar
+  month. A delayed reclamation therefore does not reprice an old draft with a
+  later card or billing month.
 - `INV-REVIEW`: a run with an open checkpoint is never reclaimed.
 - `INV-SKIP` (`GAP-blocked-sweep`): a candidate whose row another transaction
   has locked does not delay or prevent reclamation of the other candidates.
@@ -2220,14 +2221,18 @@ reconciliation is covered in
 `CostRecorderPort.pin_run_pricing` accepts a keyword-only `at` instant and
 `finalize_run` accepts `recorded_at`; `CostRecorder` validates both as aware
 datetimes, selects the pricing card and billing period at the captured instant,
-and keeps `pinned_at` as pin-creation metadata. `draft_captured_instant`
-chooses the provider call's `started_at` when present and otherwise the
-`draft.generated` event instant; reclamation no longer passes the sweep instant
-into pricing, while the terminal run and `run.failed` event keep the sweep
-instant (`L-INSTANT` narrowed accordingly). Recorder-level tests are in
-`tests/test_cost_recorder_instants.py`; the rate-change and month-boundary
-storage tests, including explicit provider-start preference and event-instant
-fallback, are in
+and keeps `pinned_at` as pin-creation metadata. `billing_period_key_for` in
+`episodic/cost/primitives.py` converts the captured instant to UTC before
+deriving its `YYYY-MM` key, so an instant supplied with a non-UTC offset cannot
+shift its billing month; the roll-up, planning, and draft paths all use this
+helper. `draft_captured_instant` chooses the provider call's `started_at` when
+present and otherwise the `draft.generated` event instant; reclamation no
+longer passes the sweep instant into pricing, while the terminal run and
+`run.failed` event keep the sweep instant (`L-INSTANT` narrowed accordingly).
+Recorder-level tests are in `tests/test_cost_recorder_instants.py`, including
+offset-instant UTC month cases and a draft-cost path check; the rate-change and
+month-boundary storage tests, including explicit provider-start preference and
+event-instant fallback, are in
 `tests/canonical_storage/test_generation_run_recovery_cost_instants.py`. The
 combined focused suite reported `64 passed, 9 snapshots passed` on 2026-12-28.
 Negative controls, each applied and reverted: reverting the failure writer to
@@ -2237,7 +2242,10 @@ pins; recording reclaimed costs at the current wall clock instead of the
 captured instant made
 `test_reclamation_uses_captured_event_instant_across_rate_and_month_boundary`
 fail; ignoring provider `started_at` made
-`test_reclamation_prefers_provider_started_at_over_event_instant` fail.
+`test_reclamation_prefers_provider_started_at_over_event_instant` fail; and
+formatting the captured offset instant without converting it to UTC made
+`test_billing_period_key_uses_utc_month_for_offset_instants` and
+`test_record_draft_cost_uses_utc_month_for_offset_instant` fail.
 
 ### `EP-M5` normalized pricing paths (2026-12-28)
 
@@ -2524,8 +2532,9 @@ the assessment repairs: `CostRecorderPort.pin_run_pricing` and
 `CostRecorderPort.finalize_run` gain optional keyword-only `at`/`recorded_at`
 instants so pricing card selection and billing use the captured draft instant,
 `draft_captured_instant` is a public helper in
-`episodic/generation/draft_cost_recording.py`, and the recovery CronJob rejects
-relative pricing paths when enabled. All existing callers remain valid.
+`episodic/generation/draft_cost_recording.py`, `billing_period_key_for` is a
+public helper in `episodic/cost/primitives.py`, and the recovery CronJob
+rejects relative pricing paths when enabled. All existing callers remain valid.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -3056,14 +3065,15 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `at`/`recorded_at` arguments on `CostRecorderPort` methods and the public
   `draft_captured_instant` helper; the terminal run and failure event retain
   the sweep instant, and `L-INSTANT` is narrowed to match. Tests cover a rate
-  change and month boundary, provider-start precedence, and event-instant
-  fallback. (3) The recovery CronJob canonicalizes configured and mount paths
-  with Helm `clean`, rejects relative paths while enabled, and emits canonical
-  selected `mountPath` values; Helm contract tests cover equivalent
-  non-canonical paths and both relative-path refusals. D14, `INV-COST`,
-  `L-INSTANT`, the EP-M1/M5 conformance notes, interfaces, ADR-0032/ADR-0035,
-  developer and user guides, chart README/values, and the infrastructure,
-  preview, and migration docs were updated. Focused evidence: the combined
-  recovery, cost, recorder, instant, reconciliation, and Helm suite reported
-  `64 passed, 9 snapshots passed`; the Helm path contract tests reported
-  `16 passed, 1 snapshot passed` in the Helm module.
+  change and month boundary, provider-start precedence, event-instant fallback,
+  and UTC billing months for offset-aware instants through
+  `billing_period_key_for`. (3) The recovery CronJob canonicalizes configured
+  and mount paths with Helm `clean`, rejects relative paths while enabled, and
+  emits canonical selected `mountPath` values; Helm contract tests cover
+  equivalent non-canonical paths and both relative-path refusals. D14,
+  `INV-COST`, `L-INSTANT`, the EP-M1/M5 conformance notes, interfaces,
+  ADR-0032/ADR-0035, developer and user guides, chart README/values, and the
+  infrastructure, preview, and migration docs were updated. Focused evidence:
+  the combined recovery, cost, recorder, instant, reconciliation, and Helm
+  suite reported `64 passed, 9 snapshots passed`; the Helm path contract tests
+  reported `16 passed, 1 snapshot passed` in the Helm module.

@@ -12,12 +12,12 @@ import typing as typ
 
 from episodic.cost._time import parse_instant
 from episodic.cost.ports import (
-    BillingPeriodKey,
     IdempotencyKey,
     PricingModel,
     UsageSource,
 )
 from episodic.cost.pricing_snapshot import PricedService
+from episodic.cost.primitives import billing_period_key_for
 from episodic.cost.recorder import (
     CostProviderOperation,
     ProviderCallRecord,
@@ -75,7 +75,7 @@ async def record_draft_cost(
         Draft cost facts to persist. Its ``recorded_at`` instant picks the
         effective pricing card and billing period and is written to the ledger.
     """
-    billing_period_key = BillingPeriodKey(record.recorded_at.strftime("%Y-%m"))
+    billing_period_key = billing_period_key_for(record.recorded_at)
     await recorder.pin_run_pricing(
         str(record.run_id),
         (

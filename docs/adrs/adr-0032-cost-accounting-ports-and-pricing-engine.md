@@ -275,13 +275,13 @@ keyword-only `at` instant and `finalize_run` gains an optional keyword-only
 recording path supplies the captured call instant: the provider call's
 `started_at` when present, otherwise the `draft.generated` event's
 `occurred_at`, exposed by `draft_captured_instant`. Card resolution, the
-billing period, and provider-call and roll-up `recorded_at` timestamps use that
-captured instant, so a sweep that reclaims a draft much later does not apply a
-newer rate card or a later billing month. `pinned_at` remains the wall-clock
-instant at which the pin row is created and is metadata, not the pricing
-instant. The terminal run status, `ended_at`, and `run.failed` event still use
-the reclaiming transaction's sweep or database instant under ADR-0035's
-`L-INSTANT`.
+billing period (the captured instant's UTC calendar month), and provider-call
+and roll-up `recorded_at` timestamps use that captured instant, so a sweep that
+reclaims a draft much later does not apply a newer rate card or a later billing
+month. `pinned_at` remains the wall-clock instant at which the pin row is
+created and is metadata, not the pricing instant. The terminal run status,
+`ended_at`, and `run.failed` event still use the reclaiming transaction's sweep
+or database instant under ADR-0035's `L-INSTANT`.
 
 ## References
 

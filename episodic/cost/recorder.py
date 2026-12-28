@@ -42,6 +42,7 @@ from episodic.cost.pricing_snapshot import (
     pricing_subject_of,
 )
 from episodic.cost.pricing_snapshot_ports import PricingSnapshotIntegrityError
+from episodic.cost.primitives import billing_period_key_for
 from episodic.logging import get_logger, log_warning
 
 _log = get_logger(__name__)
@@ -361,7 +362,7 @@ class CostRecorder:
             workflow_node=workflow_node,
             computed_cost_minor=total_cost_minor,
             currency=CurrencyCode("USD"),
-            billing_period_key=BillingPeriodKey(instant.strftime("%Y-%m")),
+            billing_period_key=billing_period_key_for(instant),
             recorded_at=instant,
         )
         return await self.record_task_rollup(rollup)

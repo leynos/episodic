@@ -3387,10 +3387,11 @@ preserves the same effective-date precedence the catalogue used to resolve it.
 validated as timezone-aware datetimes; a draft terminal write supplies the
 captured call start (`provider_call_usage.started_at`) when present or the
 `draft.generated` event's `occurred_at` otherwise through
-`draft_captured_instant`. Card resolution, the billing period, and ledger
-timestamps use that captured instant, while `pinned_at` remains the wall-clock
-pin-creation instant and the terminal run and failure event keep the terminal
-transaction instant. `PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
+`draft_captured_instant`. Card resolution, the billing period (the captured
+instant's UTC calendar month), and ledger timestamps use that captured instant,
+while `pinned_at` remains the wall-clock pin-creation instant and the terminal
+run and failure event keep the terminal transaction instant.
+`PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
 `config/pricing-snapshots`; a configured relative path is resolved from the
 repository root, and startup rejects a path that is not an existing directory.
 The runtime constructs `FilePricingCatalogue` from the validated directory, so
