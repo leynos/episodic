@@ -6,11 +6,13 @@ model, and priced operation, and provenance records the attempt and timestamps.
 """
 
 import dataclasses as dc
-import datetime as dt
 import typing as typ
 
 from episodic.cost.ports import UsageSource
 from episodic.speech.contracts import _validation
+
+if typ.TYPE_CHECKING:
+    import datetime as dt
 
 _METRIC_PAIR_LENGTH = 2
 
@@ -139,8 +141,8 @@ class SpeechProvenance:
         _validation.require_timezone_aware(self.completed_at, "completed_at")
         # Compare UTC instants so DST folds and differing zones do not make
         # wall-clock readings disagree with the actual ordering.
-        submitted = self.submitted_at.astimezone(dt.UTC)
-        completed = self.completed_at.astimezone(dt.UTC)
+        submitted = _validation.utc_instant_microseconds(self.submitted_at)
+        completed = _validation.utc_instant_microseconds(self.completed_at)
         if completed < submitted:
             msg = "completed_at must not be earlier than submitted_at."
             raise ValueError(msg)

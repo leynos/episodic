@@ -22,6 +22,10 @@ _IDEMPOTENCY_KEY_PATTERN = re.compile(r"[\x21-\x7e]{1,255}", re.ASCII)
 _FORBIDDEN_SAFE_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 _SCRIPT_TEXT_ALLOWED_CONTROLS = frozenset({"\t", "\n", "\r"})
 _MAX_REVISION = 2_147_483_647
+_SECONDS_PER_DAY = 86_400
+_SECONDS_PER_HOUR = 3_600
+_SECONDS_PER_MINUTE = 60
+_MICROSECONDS_PER_SECOND = 1_000_000
 
 
 def _raise_invalid(field: str, expectation: str) -> typ.NoReturn:
@@ -146,6 +150,62 @@ def require_timezone_aware(value: object, field: str) -> None:
         _raise_invalid(field, "a timezone-aware datetime")
     if value.tzinfo is None or value.utcoffset() is None:
         _raise_invalid(field, "a timezone-aware datetime")
+
+
+def utc_instant_microseconds(value: dt.datetime) -> int:
+    """Return *value*'s UTC instant as integer microseconds.
+
+    The key is computed from the proleptic Gregorian ordinal, the wall-clock
+    fields, and ``utcoffset()`` rather than by converting with
+    ``astimezone(dt.UTC)``. Python's datetime range stops one day short of
+    year 1 and year 9999, so a representation that normalizes an aware value
+    at either boundary overflows; subtracting the offset in integer seconds
+    keeps every representable boundary instant orderable. Reading
+    ``utcoffset()`` also honours ``fold`` when two readings in a DST fold share
+    the same tzinfo object, which direct datetime comparison ignores.
+
+    Parameters
+    ----------
+    value : dt.datetime
+        Timezone-aware datetime to encode as an instant.
+
+    Returns
+    -------
+    int
+        Microseconds from the proleptic epoch; orderable without overflow.
+
+    Raises
+    ------
+    ValueError
+        If *value* is naive and has no UTC offset.
+
+    Examples
+    --------
+    >>> value = dt.datetime(
+    ...     1, 1, 1, 0, 0, tzinfo=dt.timezone(dt.timedelta(hours=1))
+    ... )
+    >>> same = dt.datetime(
+    ...     1, 1, 1, 1, 0, tzinfo=dt.timezone(dt.timedelta(hours=2))
+    ... )
+    >>> utc_instant_microseconds(value) == utc_instant_microseconds(same)
+    True
+    """
+    offset = value.utcoffset()
+    if offset is None:
+        msg = "value must be a timezone-aware datetime."
+        raise ValueError(msg)
+    local_seconds = (
+        value.toordinal() * _SECONDS_PER_DAY
+        + value.hour * _SECONDS_PER_HOUR
+        + value.minute * _SECONDS_PER_MINUTE
+        + value.second
+    )
+    offset_seconds = offset.days * _SECONDS_PER_DAY + offset.seconds
+    return (
+        (local_seconds - offset_seconds) * _MICROSECONDS_PER_SECOND
+        + value.microsecond
+        - offset.microseconds
+    )
 
 
 def require_positive_int(value: object, field: str) -> None:

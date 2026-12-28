@@ -265,12 +265,14 @@ up to 3,293), 55.2 net configuration lines (120% of 46; round up to 56), and
 528 net documentation lines (120% of 440). The measured figures at
 authorization (75 files, 11,045 code, 2,744 production, 46 configuration, 440
 documentation) sit within every revised ceiling. Pre-merge test strengthening
-raised code lines to 11,233, the formal-review repairs took them to 11,720, and
-the serialization follow-up took the final counts to 76 files, 11,769 code
-lines (2,792 of them production), 46 configuration lines, and 440 documentation
-lines, still within 13,254, 3,293, 56, and 528 respectively. The exception
-clears the tolerance criterion for this item; the unrevised limits above remain
-recorded so the original breach and its cause stay visible.
+raised code lines to 11,233, the formal-review repairs took them to 11,720, the
+serialization follow-up took the counts to 76 files, 11,769 code lines (2,792
+production), and the seventh-assessment repairs took the final counts to 77
+files, 12,037 code lines (2,855 of them production), 46 configuration lines,
+and 440 documentation lines, still within 13,254, 3,293, 56, and 528
+respectively. The exception clears the tolerance criterion for this item; the
+unrevised limits above remain recorded so the original breach and its cause
+stay visible.
 
 ## Risks
 
@@ -494,6 +496,27 @@ recorded so the original breach and its cause stay visible.
   serialization boundary because this item persists no speech value
   (`Constraints`); the module docstring, the `INV-unicode-safe` obligation, and
   the PR body record that limitation instead of inventing a format.
+- [x] (2026-12-28) Seventh-assessment repairs. CodeRabbit's seventh ExecPlan
+  assessment on `f5a3db3a` (`8161969966`, reply `8162027460`) reported two
+  findings.
+  - `SpeechPending.__post_init__` and `SpeechProvenance.__post_init__`
+    compared `.astimezone(dt.UTC)` values, so valid aware datetimes at year 1
+    with a positive offset or year 9999 with a negative offset raised
+    `OverflowError`. Both now compare integer microsecond UTC instants from
+    `_validation.utc_instant_microseconds`, built from the proleptic ordinal,
+    wall-clock fields, and `utcoffset()`; the key is overflow-free and honours
+    DST folds. `tests/test_speech_timestamps.py` adds year-1 and year-9999
+    acceptance, rejection, equality, fold, and naive rejection tests.
+  - The plan's picklability requirement had only a deep-copy test.
+    `tests/test_speech_value_semantics.py` now reconstructs every registered
+    value from its `__reduce_ex__` reduction tuple for pickle protocols 0 to 5,
+    invoking the same callable and `__setstate__` hooks pickle uses without
+    importing the prohibited `pickle` module, and asserts reconstructed type,
+    equality, and hash. The `INV-immutable` invariant and method record this
+    evidence.
+  `make check-fmt`, `make typecheck`, `make lint`, `make markdownlint`,
+  `make nixie`, and `make test` (`3,684 passed, 16 skipped` in 854.76 seconds)
+  pass locally on the repaired tree, and `cs delta 314d6d2e` reports no issues.
 
 ## Surprises & discoveries
 
@@ -1109,19 +1132,19 @@ Measured against `Tolerances`, from the `origin/main` merge base `314d6d2e`
 (the counts were unchanged by the rebase from `e35f94f7`), with generated
 Syrupy snapshots excluded from line counts but counted as files:
 
-- Files: 76 non-ExecPlan files changed against the original limit of 46 (a
+- Files: 77 non-ExecPlan files changed against the original limit of 46 (a
   breach of about 1.7 times, matching the planning precedents recorded under
   `Tolerances`), within the maintainer-authorized ceiling of 90. The breach is
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
   probe support, conformance cases and format table, BDD steps, assertions, and
   wire payload are separate modules.
-- Code: 11,769 net lines including tests (11,045 when the exception was
+- Code: 12,037 net lines including tests (11,045 when the exception was
 authorized, plus 188 from the pre-merge test strengthening, 299 from the
-formal-review repairs, and 49 from the serialization follow-up), against the
-original limit of 4,700; 2,792 net lines under `episodic/`, against the
-original limit of 1,800 (a breach of about 1.6 times in the production package
-and 2.5 times including tests), within the authorized ceilings of 13,254 and
-3,293.
+formal-review repairs, 49 from the serialization follow-up, and 268 from the
+seventh-assessment repairs), against the original limit of 4,700; 2,855 net
+lines under `episodic/`, against the original limit of 1,800 (a breach of about
+1.6 times in the production package and 2.5 times including tests), within the
+authorized ceilings of 13,254 and 3,293.
 - Configuration: 46 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
@@ -1144,24 +1167,25 @@ every ceiling to 120% of the reported figures (D25): 90 files, 13,254 code
 lines, 3,293 production lines, 56 configuration lines, and 528 documentation
 lines. Every measured figure is inside those ceilings.
 
-How the budget was spent. Production code (2,792 net lines in 21 files under
+How the budget was spent. Production code (2,855 net lines in 21 files under
 `episodic/speech/contracts/`) follows the roadmap bullet's decomposition:
-`_validation.py` 268 lines holds the single string-rule set of D24;
-`results.py` 274, `failures.py` 261, `_violation_checks.py` 216, `requests.py`
-214, `digests.py` 209, `usage.py` 152, `__init__.py` 141, `conformance.py` 128,
-`timings.py` 115, `submission.py` 110, `voices.py` 104, `language.py` 95,
-`ports.py` 92, `audio.py` 88, `_deviation_checks.py` 82,
-`_conformance_helpers.py` 74, `provider_text.py` 68, `source.py` 66,
-`_conformance_enums.py` 34, and `episodic/speech/__init__.py` 1. Test and
-acceptance evidence (8,977 net lines in 43 files) is the larger half: the BDD
-feature and step modules plus the fake adapter and probe support (2,784), the
-shared scenarios, conformance cases, format table, mutations, strategies, and
-support modules (2,056), request, submission, validation, digest, artefact-key,
-audio, language, source, and voice tests (1,796), conformance, failure, usage,
-value, and rule-coverage tests (1,670), and the port-contract, probe-adapter,
-wire-snapshot, and enum-value tests (671). The three Syrupy snapshot files add
-457 generated lines and count only as files. Configuration (46 lines) and
-documentation (440 lines) stayed inside their original limits.
+`_validation.py` 328 lines holds the single string-rule set of D24 and the
+overflow-free instant key; `results.py` 275, `failures.py` 261,
+`_violation_checks.py` 216, `requests.py` 214, `digests.py` 209, `usage.py` 154,
+`__init__.py` 141, `conformance.py` 128, `timings.py` 115, `submission.py` 110,
+`voices.py` 104, `language.py` 95, `ports.py` 92, `audio.py` 88,
+`_deviation_checks.py` 82, `_conformance_helpers.py` 74, `provider_text.py` 68,
+`source.py` 66, `_conformance_enums.py` 34, and `episodic/speech/__init__.py`
+contributes 1. Test and acceptance evidence (9,182 net lines in 44 files) is
+the larger half: the BDD feature and step modules plus the fake adapter and
+probe support (2,784), the shared scenarios, conformance cases, format table,
+mutations, strategies, and support modules (2,056), request, submission,
+validation, digest, artefact-key, audio, language, source, and voice tests
+(1,796), conformance, failure, usage, timestamp, value, and rule-coverage tests
+(1,875), and the port-contract, probe-adapter, wire-snapshot, and enum-value
+tests (671). The three Syrupy snapshot files add 457 generated lines and count
+only as files. Configuration (46 lines) and documentation (440 lines) stayed
+inside their original limits.
 
 What was done to reduce duplication, NIH, and unnecessary code. The rules the
 plan stated once are implemented once: D24's string rules live only in
@@ -1440,7 +1464,8 @@ Malformed values never reach these functions, because construction raises
 - `INV-construct`: every value object either satisfies its field rules (listed
   in `Interfaces and dependencies`) or cannot be constructed.
 - `INV-immutable`: every value is frozen, hashable, equal to a deep-copy
-  round trip of itself, and holds no mutable collection.
+  round trip of itself, reconstructible from its `__reduce_ex__` reduction for
+  pickle protocols 0 to 5, and holds no mutable collection.
 - `INV-private-text`: the `repr` of any value, and the message of any
   exception raised by this package, never contains script or transcript text.
 - `INV-unicode-safe`: every string held by any value encodes as UTF-8, so
@@ -1530,13 +1555,15 @@ stated.
   `tests/test_speech_audio.py`, `tests/test_speech_request.py`,
   `tests/test_speech_results.py`, `tests/test_speech_usage.py`,
   `tests/test_speech_failures.py`, `tests/test_speech_submission.py`,
-  `tests/test_speech_validation.py`. Non-vacuity: every rejecting row asserts
-  the field name in the message; every table has a fully valid witness; named
-  rows cover the cases review found (`voice_id="Ashley"`,
-  `speaker_id="Ada Lovelace"`, a lone surrogate in `text`, in `speaker_id`, and
-  in a transcript, an identifier with a trailing newline, a 256-code-point
-  label, an object key containing a space, `attempt=10_000`, `provider_job_id`
-  containing `://`).
+  `tests/test_speech_validation.py`, `tests/test_speech_timestamps.py`.
+  Non-vacuity: every rejecting row asserts the field name in the message; every
+  table has a fully valid witness; named rows cover the cases review found
+  (`voice_id="Ashley"`, `speaker_id="Ada Lovelace"`, a lone surrogate in
+  `text`, in `speaker_id`, and in a transcript, an identifier with a trailing
+  newline, a 256-code-point label, an object key containing a space,
+  `attempt=10_000`, `provider_job_id` containing `://`). Timestamp boundary
+  tests cover year 1 and year 9999 with non-UTC offsets and DST folds, so
+  `SpeechPending` and `SpeechProvenance` order instants without `OverflowError`.
 - Obligation: `INV-unicode-safe`.
   Method: a Hypothesis property over the registry of value builders in
   `tests/speech_strategies.py`, drawing strings from all of Unicode including
@@ -1582,12 +1609,14 @@ stated.
 - Obligation: `INV-immutable`, `INV-private-text`.
   Method: one parameterized test over a registry of a valid instance of every
   public value type, asserting frozen assignment fails, `hash` works, deep-copy
-  round-trips, and `repr` omits a sentinel string placed in every text field;
-  plus a test that every validator's error for a text field omits the sentinel.
-  Artefact: `tests/test_speech_value_semantics.py`. Non-vacuity: a companion
-  assertion compares the registry with the classes exported by `__all__`, so a
-  new value type without an instance fails; the sentinel is asserted present in
-  the instance's fields.
+  round-trips, the `__reduce_ex__` reduction tuple reconstructs the same type,
+  equality, and hash for pickle protocols 0 to 5 without importing the
+  prohibited `pickle` module, and `repr` omits a sentinel string placed in
+  every text field; plus a test that every validator's error for a text field
+  omits the sentinel. Artefact: `tests/test_speech_value_semantics.py`.
+  Non-vacuity: a companion assertion compares the registry with the classes
+  exported by `__all__`, so a new value type without an instance fails; the
+  sentinel is asserted present in the instance's fields.
 - Obligation: `INV-digest-stable`, `INV-digest-sensitive`.
   Method: a parameterized test over `dataclasses.fields(SpeechRequest)`: for
   each field, `dataclasses.replace` with a different valid value, then assert
@@ -2870,3 +2899,11 @@ modules. No dependency is added or changed.
   format-matching truth-table, mutation, and exemption coverage. The
   serialization round-trip follow-up then added the payload round trip for
   request-side values and documented the result-side limitation.
+- 2026-12-28 (seventh-assessment repairs, before the eighth assessment):
+  CodeRabbit's seventh assessment on `f5a3db3a` found the datetime-boundary
+  `OverflowError` in `SpeechPending` and `SpeechProvenance` and missing
+  picklability evidence. Timestamp comparisons now use the overflow-free
+  integer key in `_validation.utc_instant_microseconds` with boundary tests in
+  `tests/test_speech_timestamps.py`; the value-semantics suite reconstructs
+  every value from its `__reduce_ex__` reduction for protocols 0 to 5 without
+  importing `pickle`. The plan requirement is unchanged and now discharged.

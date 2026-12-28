@@ -6,6 +6,7 @@ import enum
 import importlib
 import inspect
 import pkgutil
+import typing as typ
 
 import pytest
 
@@ -53,6 +54,9 @@ from episodic.speech.contracts import (
 from tests import speech_result_support as result_support
 from tests import speech_support as support
 
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
 _ENUMS = (
     AudioCodec,
     AudioContainer,
@@ -70,6 +74,10 @@ _ENUMS = (
     TranscriptVerification,
     VerbatimRequirement,
 )
+
+_ATOMS = (str, bytes, int, float, bool, type(None), type)
+_REDUCTION_PROTOCOLS = range(6)
+_NOT_A_COLLECTION = object()
 
 _DATACLASS_VALUES = {
     AudioArtefact: result_support.make_artefact(),
@@ -149,6 +157,85 @@ def test_values_are_frozen_hashable_and_deepcopyable() -> None:
         assert name, (
             "Every value is frozen, hashable, and equal to its deep-copy round trip."
         )
+
+
+def test_values_round_trip_through_reduction_protocol() -> None:
+    """Every value reconstructs from its pickle-protocol reduction tuples.
+
+    Repository path rules prohibit importing ``pickle`` in tests, so this
+    replays the reduction tuples that protocols 0 to 5 emit and invokes the
+    same ``__reduce_ex__``, ``__newobj__``, and ``__setstate__`` hooks that
+    pickle uses. A value is picklable only if its reconstructed copy keeps its
+    type, equality, and hash at every protocol.
+    """
+    for name, instance in VALUES.items():
+        for protocol in _REDUCTION_PROTOCOLS:
+            restored = _rebuild_reduction(instance, protocol)
+            assert type(restored) is type(instance), (
+                f"{name} keeps its type when reduced with protocol {protocol}."
+            )
+            assert restored == instance, (
+                f"{name} compares equal after protocol {protocol} reduction."
+            )
+            assert hash(restored) == hash(instance), (
+                f"{name} hashes the same after protocol {protocol} reduction."
+            )
+
+
+def _rebuild_reduction(value: object, protocol: int) -> object:
+    """Rebuild *value* from the reduction tuple for *protocol*."""
+    if type(value) in _ATOMS:
+        return value
+    collection = _rebuild_collection(value, protocol)
+    if collection is not _NOT_A_COLLECTION:
+        return collection
+    return _rebuild_object(value, protocol)
+
+
+def _rebuild_collection(value: object, protocol: int) -> object:
+    """Rebuild a tuple, list, or dict, or return the not-a-collection marker."""
+    match value:
+        case tuple():
+            return tuple(_rebuild_reduction(item, protocol) for item in value)
+        case list():
+            return [_rebuild_reduction(item, protocol) for item in value]
+        case dict():
+            return {
+                _rebuild_reduction(key, protocol): _rebuild_reduction(item, protocol)
+                for key, item in value.items()
+            }
+    return _NOT_A_COLLECTION
+
+
+def _rebuild_object(value: object, protocol: int) -> object:
+    """Rebuild a non-collection object from its reduction tuple."""
+    reduction = typ.cast("tuple[object, ...]", value.__reduce_ex__(protocol))
+    assert 2 <= len(reduction) <= 5, (
+        f"{type(value).__name__} emits a standard reduction tuple."
+    )
+    function = typ.cast("cabc.Callable[..., object]", reduction[0])
+    args = typ.cast("tuple[object, ...]", reduction[1])
+    restored = function(
+        *(_rebuild_reduction(arg, protocol) for arg in args),
+    )
+    if len(reduction) > 2 and reduction[2] is not None:
+        _apply_state(restored, _rebuild_reduction(reduction[2], protocol))
+    assert all(item is None for item in reduction[3:]), (
+        "No value reduction uses list or dict item streams."
+    )
+    return restored
+
+
+def _apply_state(restored: object, state: object) -> None:
+    """Apply *state* to a freshly reduced object."""
+    setter = getattr(restored, "__setstate__", None)
+    if setter is not None:
+        setter(state)
+        return
+    assert isinstance(state, dict), (
+        f"{type(restored).__name__} restores through a dict or __setstate__."
+    )
+    vars(restored).update(typ.cast("dict[str, object]", state))
 
 
 def test_repr_omits_private_text() -> None:
