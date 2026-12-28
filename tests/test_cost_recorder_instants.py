@@ -79,8 +79,10 @@ async def test_finalize_run_uses_captured_instant_for_rollup() -> None:
     await recorder.finalize_run("run-captured", "draft", recorded_at=captured)
 
     assert ledger.recorded_rollup is not None, "Expected a recorded roll-up"
-    assert ledger.recorded_rollup.recorded_at == captured
-    assert ledger.recorded_rollup.billing_period_key == BillingPeriodKey("2026-05")
+    assert ledger.recorded_rollup.recorded_at == captured, ledger.recorded_rollup
+    assert ledger.recorded_rollup.billing_period_key == BillingPeriodKey("2026-05"), (
+        ledger.recorded_rollup
+    )
 
 
 @pytest.mark.asyncio

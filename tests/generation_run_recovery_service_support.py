@@ -66,7 +66,6 @@ def generation_run(
     created_at: dt.datetime = NOW,
 ) -> GenerationRun:
     """Build a domain generation run for an in-memory store."""
-    terminal = status.is_terminal()
     return GenerationRun(
         id=run_id,
         episode_id=uuid.uuid7(),
@@ -79,7 +78,7 @@ def generation_run(
         created_at=created_at,
         updated_at=created_at,
         started_at=None if status is GenerationRunStatus.PENDING else created_at,
-        ended_at=created_at if terminal else None,
+        ended_at=created_at if status.is_terminal() else None,
         error_message=None,
         quality_mode=QualityMode.DRAFT_WITHOUT_QA,
         qa_status=QaStatus.SKIPPED,
@@ -142,9 +141,8 @@ class FakeGenerationRunStore:
         """Raise the configured failure when this call should fail."""
         if self.fail_error is None:
             return
-        if self.fail_on_call is not None and len(self.calls) != self.fail_on_call:
-            return
-        raise self.fail_error
+        if self.fail_on_call in {None, len(self.calls)}:
+            raise self.fail_error
 
     async def fail_expired_leases(
         self,
@@ -204,7 +202,9 @@ class FakeGenerationRunStore:
 
     async def get_run(self, run_id: uuid.UUID) -> GenerationRun | None:
         """Return a run by identifier."""
-        return self.runs.get(run_id)
+        if run_id in self.runs:
+            return self.runs[run_id]
+        return None
 
     async def claim_run_for_execution(
         self,
@@ -234,7 +234,9 @@ class FakeGenerationRunStore:
 
     async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
         """Return the stored claim token for a run."""
-        return self.claim_tokens.get(run_id)
+        if run_id in self.claim_tokens:
+            return self.claim_tokens[run_id]
+        return None
 
     def _require_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
         """Return a mutable run or raise its not-found or terminal error."""

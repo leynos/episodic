@@ -66,7 +66,7 @@ async def test_record_failure_reconciles_committed_draft_event_cost() -> None:
     assert written.written is True, written
     assert uow.generation_runs.status_updates[0][1].status is (
         GenerationRunStatus.FAILED
-    )
+    ), uow.generation_runs.status_updates
     assert len(recorder.pins) == 1, recorder.pins
     assert recorder.pins[0][2] == BillingPeriodKey("2026-05"), recorder.pins
     assert recorder.pin_instants == [_CAPTURED], recorder.pin_instants

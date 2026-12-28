@@ -386,5 +386,9 @@ async def test_reclamation_falls_back_to_event_instant_without_call_start(
     run, events = await _terminal_run(session_factory, run_id)
     assert run.status is GenerationRunStatus.FAILED, run
     assert run.ended_at == report.swept_at, (run.ended_at, report.swept_at)
-    assert [at for kind, at in events if kind == "run.failed"] == [report.swept_at]
-    assert [at for kind, at in events if kind == "draft.generated"] == [captured]
+    assert [at for kind, at in events if kind == "run.failed"] == [report.swept_at], (
+        events
+    )
+    assert [at for kind, at in events if kind == "draft.generated"] == [captured], (
+        events
+    )
