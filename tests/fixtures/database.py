@@ -221,8 +221,11 @@ async def _start_migrated_pglite(
         dependency_offline=True,
     )
     manager = PGliteManager(config)
-    await asyncio.to_thread(manager.start)
+    start_task = asyncio.create_task(asyncio.to_thread(manager.start))
     try:
+        # Cancellation must not let the thread publish a listener after this
+        # fixture has already finished its cleanup.
+        await asyncio.shield(start_task)
         database_url = config.get_connection_string()
         engine = _engine_for_socket(socket_dir)
         try:
@@ -231,7 +234,16 @@ async def _start_migrated_pglite(
         finally:
             await engine.dispose()
     except BaseException:
-        manager.stop()
+        try:
+            while not start_task.done():
+                try:
+                    await asyncio.shield(start_task)
+                except asyncio.CancelledError:
+                    continue
+                except RuntimeError, OSError, subprocess.SubprocessError:
+                    break
+        finally:
+            manager.stop()
         raise
     return manager, database_url
 
@@ -260,6 +272,7 @@ async def migrated_database_url(
     tmp_path: Path,
     pglite_dependency_cache: Path,
     pglite_node_modules: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> cabc.AsyncIterator[str]:
     """Yield a migrated URL served by a separate, short-lived process."""
     if not should_use_pglite():
@@ -280,6 +293,12 @@ async def migrated_database_url(
         shutil.rmtree(socket_dir, ignore_errors=True)
         raise
     try:
+        from episodic.api import runtime
+        from tests.fixtures.pglite_runtime import create_pglite_runtime_engine
+
+        monkeypatch.setattr(
+            runtime, "create_async_engine", create_pglite_runtime_engine
+        )
         yield database_url
     finally:
         if manager.is_running():

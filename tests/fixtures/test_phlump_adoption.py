@@ -1,20 +1,23 @@
 """Behavioural evidence for Episodic's shared Phlump test runtime."""
 
 import asyncio
+import builtins
 import functools
+import importlib.util
 import json
 import os
 import signal
+import threading
 import typing as typ
+from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 
 from tests.fixtures import database
 
 if typ.TYPE_CHECKING:
-    from pathlib import Path
-
     from py_pglite.worker import WorkerDatabase
 
 
@@ -108,6 +111,118 @@ def test_subprocess_runtime_has_its_own_listener(
         "runtime subprocess needs a separate listener"
     )
     assert endpoint.socket_path.is_socket(), "worker listener should be live"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_process_start_reaps_late_listener(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Cancellation waits for a threaded start before stopping its child."""
+    import py_pglite
+
+    started = threading.Event()
+    release = threading.Event()
+    stopped = threading.Event()
+
+    class FakeConfig:
+        """Accept the production config without provisioning Node packages."""
+
+        def __init__(self, **_kwargs: object) -> None:
+            """Allow the fixture to reach the threaded start."""
+
+    class FakeManager:
+        """Hold startup until cancellation has reached its awaiting task."""
+
+        def __init__(self, _config: FakeConfig) -> None:
+            """Keep the fake manager API aligned with the real manager."""
+
+        def start(self) -> None:
+            """Expose a late-starting child only after the test releases it."""
+            started.set()
+            assert release.wait(timeout=5), "test must release the start thread"
+
+        def stop(self) -> None:
+            """Record that the child was reaped."""
+            stopped.set()
+
+    monkeypatch.setattr(py_pglite, "PGliteConfig", FakeConfig)
+    monkeypatch.setattr(py_pglite, "PGliteManager", FakeManager)
+    task = asyncio.create_task(
+        database._start_migrated_pglite(tmp_path, tmp_path, tmp_path)
+    )
+    assert await asyncio.to_thread(started.wait, 5), "start thread did not run"
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert stopped.is_set(), "the late listener survived cancellation"
+
+
+@pytest.mark.asyncio
+async def test_runtime_connections_do_not_prepare_shared_statement_names(
+    migrated_database_url: str,
+) -> None:
+    """Two runtime engines may repeat SQL without colliding on prepared names."""
+    from episodic.api import runtime
+
+    engines = [
+        runtime.create_async_engine(make_url(migrated_database_url)) for _ in range(2)
+    ]
+    try:
+        for value in range(8):
+            for engine in engines:
+                async with engine.connect() as connection:
+                    raw = await connection.get_raw_connection()
+                    driver = raw.driver_connection
+                    assert driver is not None, "runtime engine needs a live driver"
+                    assert driver.prepare_threshold is None, (
+                        "runtime psycopg connections must not create named statements"
+                    )
+                    result = await connection.scalar(
+                        sa.text("SELECT CAST(:value AS integer)"), {"value": value}
+                    )
+                    assert result == value, "runtime engines must retain query results"
+    finally:
+        for engine in engines:
+            await engine.dispose()
+
+
+def test_legacy_node_environment_fixture_is_available(
+    pglite_node_environment: Path,
+) -> None:
+    """Keep the documented fixture name available to existing consumers."""
+    assert pglite_node_environment.is_dir(), "the session work root must exist"
+
+
+def test_wire_module_collects_without_optional_phlump(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SQLite test discovery must not import the optional bridge."""
+    original_import = builtins.__import__
+
+    def block_phlump(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # Match Python's import hook signature.
+        name: str,
+        globals_: dict[str, object] | None = None,
+        locals_: dict[str, object] | None = None,
+        fromlist: tuple[str, ...] = (),
+        level: int = 0,
+    ) -> object:
+        """Simulate an installation that omits the test-only dependency."""
+        if name == "py_pglite" or name.startswith("py_pglite."):
+            msg = "simulated optional py_pglite absence"
+            raise ModuleNotFoundError(msg)
+        return original_import(name, globals_, locals_, fromlist, level)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(builtins, "__import__", block_phlump)
+        source = Path(__file__).with_name("test_pglite_server.py")
+        spec = importlib.util.spec_from_file_location("__wire_probe__", source)
+        assert spec is not None, "the wire test module must exist"
+        assert spec.loader is not None, "the wire module needs a source loader"
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
 
 
 @pytest.mark.asyncio

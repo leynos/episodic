@@ -31,6 +31,9 @@ Database-backed tests should use these fixtures:
 - `pglite_node_modules` primes that cache once. Managers then use
   `dependency_offline=True`, so no server startup can silently fetch a
   different module tree.
+- `pglite_node_environment` remains a session-scoped temporary work root for
+  tests using the established fixture name. The verified package cache is
+  separate because parallel workers must share one receipt-checked install.
 - The Makefile passes an absolute `PY_PGLITE_CACHE_DIR` pointing to the same
   worktree cache for direct commands such as `make check-migrations`.
 - `pglite_sqlalchemy_manager` owns one session-scoped `WorkerDatabase` and a
@@ -49,7 +52,10 @@ Database-backed tests should use these fixtures:
 - `migrated_database_url` starts a separate short-lived listener for tests
   that launch Episodic as another process. It uses the same verified cache but
   a different socket, applies migrations, and retries startup only. An error
-  from the consuming test is never retried.
+  from the consuming test is never retried. The fixture also prepares
+  in-process runtime engines with `prepare_threshold=None`. The Granian
+  behaviour test uses `tests.fixtures.pglite_runtime_app:create_app_from_env`
+  to apply the same policy inside its child process at app creation.
 
 Prefer `session_factory` or `pglite_session` for storage tests. Use
 `pglite_engine` for low-level connectivity and `pglite_sqlalchemy_manager` only
@@ -65,10 +71,11 @@ module link to catch an old bridge or cache masking the candidate.
 PGlite still has one database backend. The socket bridge accepts multiple
 clients and queues transaction-aware work, but it does not provide independent
 PostgreSQL backend sessions. Named prepared statements can collide between
-clients, so the SQLAlchemy test engines pass `prepare_threshold=None` to
-psycopg. Session-local state such as temporary tables is unsuitable for
-simultaneous-client assertions. Run tests that require independent concurrent
-transactions against the opt-in live PostgreSQL tier below.
+clients, so both fixture and runtime test engines pass `prepare_threshold=None`
+to psycopg. Temporary tables are shared between clients, and isolation of
+session settings such as `SET` has not been established. Run tests that require
+independent concurrent transactions or session state against the opt-in live
+PostgreSQL tier below.
 
 The raw wire regressions in `tests/fixtures/test_pglite_server.py` exercise
 fragmented and coalesced messages, delayed readers, abandoned transactions, and

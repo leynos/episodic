@@ -217,7 +217,7 @@ def given_granian_service_running(
     http_service_scaffold_context.process = subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true]  # pylint: disable=consider-using-with  # The test executes a fixed argument vector with shell expansion disabled.
         [
             granian_path,
-            runtime.GRANIAN_FACTORY_TARGET,
+            "tests.fixtures.pglite_runtime_app:create_app_from_env",
             "--interface",
             runtime.GRANIAN_INTERFACE,
             "--factory",

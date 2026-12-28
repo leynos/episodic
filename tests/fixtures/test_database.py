@@ -9,6 +9,7 @@ from unittest import mock
 import pytest
 import sqlalchemy as sa
 
+from episodic.canonical.storage.alembic_helpers import apply_migrations
 from tests.fixtures import database
 
 if typ.TYPE_CHECKING:
@@ -136,3 +137,27 @@ async def test_reset_public_schema_serializes_concurrent_calls(
     assert counting_lock.enter_count == 2, "both resets must acquire the schema lock"
     assert counting_lock.exit_count == 2, "both resets must release the schema lock"
     assert counting_lock.max_active_count == 1, "schema resets must not overlap"
+
+
+@pytest.mark.asyncio
+async def test_next_setup_removes_committed_work(
+    pglite_engine: AsyncEngine,
+) -> None:
+    """A later fixture setup drops rows committed by the previous setup."""
+    await database._reset_public_schema(pglite_engine)
+    await apply_migrations(pglite_engine)
+    async with pglite_engine.begin() as connection:
+        await connection.execute(sa.text("CREATE TABLE prior_setup (value integer)"))
+        await connection.execute(sa.text("INSERT INTO prior_setup VALUES (42)"))
+    async with pglite_engine.connect() as connection:
+        assert (
+            await connection.scalar(sa.text("SELECT value FROM prior_setup")) == 42
+        ), "the first setup must commit its row before the next reset"
+
+    await database._reset_public_schema(pglite_engine)
+    await apply_migrations(pglite_engine)
+    async with pglite_engine.connect() as connection:
+        assert (
+            await connection.scalar(sa.text("SELECT to_regclass('prior_setup')"))
+            is None
+        ), "the next setup must remove committed tables"

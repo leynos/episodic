@@ -16,7 +16,6 @@ import typing as typ
 import hypothesis
 import hypothesis.strategies as st
 import pytest
-from py_pglite import PGliteConfig, PGliteManager
 
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -150,6 +149,8 @@ def test_unusable_socket_path_fails_startup(
     tmp_path: pathlib.Path,
 ) -> None:
     """The pinned production bridge reports an unusable socket path."""
+    from py_pglite import PGliteConfig, PGliteManager
+
     assert pglite_node_modules.is_dir(), "the runtime must be primed"
     socket_path = str(tmp_path / "missing" / ".s.PGSQL.5432")
     config = PGliteConfig(

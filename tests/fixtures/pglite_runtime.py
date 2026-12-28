@@ -9,9 +9,13 @@ import pathlib
 import typing as typ
 
 import pytest
+from sqlalchemy.ext.asyncio import create_async_engine
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
+
+    from sqlalchemy.engine import URL
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
 try:
     from py_pglite import provision_dependencies
@@ -56,6 +60,30 @@ def pglite_dependency_cache() -> Path:
 
 
 @pytest.fixture(scope="session")
+def pglite_node_environment(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Path:
+    """Preserve the session work-root fixture for existing test consumers."""
+    if not should_use_pglite():
+        pytest.skip("EPISODIC_TEST_DB=sqlite disables PGlite-backed fixtures.")
+    return tmp_path_factory.mktemp("pglite-node-env")
+
+
+def create_pglite_runtime_engine(
+    database_url: str | URL, **kwargs: object
+) -> AsyncEngine:
+    """Disable named prepares for test runtime engines sharing PGlite's backend."""
+    connect_args = kwargs.pop("connect_args", None)
+    driver_options = (
+        {}
+        if connect_args is None
+        else dict(typ.cast("dict[str, object]", connect_args))
+    )
+    driver_options["prepare_threshold"] = None
+    return create_async_engine(database_url, connect_args=driver_options, **kwargs)
+
+
+@pytest.fixture(scope="session")
 def pglite_node_modules(pglite_dependency_cache: Path) -> Path:
     """Prime the pinned runtime once before any private server starts."""
     if not should_use_pglite():
@@ -67,6 +95,7 @@ __all__ = [
     "PGLITE_AVAILABLE",
     "PGLITE_START_ATTEMPTS",
     "pglite_dependency_cache",
+    "pglite_node_environment",
     "pglite_node_modules",
     "should_use_pglite",
 ]
