@@ -265,12 +265,12 @@ up to 3,293), 55.2 net configuration lines (120% of 46; round up to 56), and
 528 net documentation lines (120% of 440). The measured figures at
 authorization (75 files, 11,045 code, 2,744 production, 46 configuration, 440
 documentation) sit within every revised ceiling. Pre-merge test strengthening
-raised code lines to 11,233, and the formal-review repairs took the final
-counts to 76 files, 11,720 code lines (2,792 of them production), 46
-configuration lines, and 440 documentation lines, still within 13,254, 3,293,
-56, and 528 respectively. The exception clears the tolerance criterion for this
-item; the unrevised limits above remain recorded so the original breach and its
-cause stay visible.
+raised code lines to 11,233, the formal-review repairs took them to 11,720, and
+the serialization follow-up took the final counts to 76 files, 11,769 code
+lines (2,792 of them production), 46 configuration lines, and 440 documentation
+lines, still within 13,254, 3,293, 56, and 528 respectively. The exception
+clears the tolerance criterion for this item; the unrevised limits above remain
+recorded so the original breach and its cause stay visible.
 
 ## Risks
 
@@ -484,6 +484,16 @@ cause stay visible.
   On the repaired tree, `make check-fmt`, `make typecheck`, `make lint`,
   `make markdownlint`, `make nixie`, and `make test` pass locally, and
   `cs delta 314d6d2e` reports no issues.
+- [x] (2026-12-28) Serialization round-trip follow-up. CodeRabbit's reply to
+  the formal-review finding on `pickle` in
+  `tests/test_speech_validation_properties.py` called the deep-copy replacement
+  partial and asked for an approved serialization boundary, or a documented
+  limitation where none exists. The property now round-trips every request-side
+  value through the canonical submission payload with the independent
+  `submission_from_payload` decoder. Result-side values have no production
+  serialization boundary because this item persists no speech value
+  (`Constraints`); the module docstring, the `INV-unicode-safe` obligation, and
+  the PR body record that limitation instead of inventing a format.
 
 ## Surprises & discoveries
 
@@ -1105,12 +1115,13 @@ Syrupy snapshots excluded from line counts but counted as files:
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
   probe support, conformance cases and format table, BDD steps, assertions, and
   wire payload are separate modules.
-- Code: 11,720 net lines including tests (11,045 when the exception was
-authorized, plus 188 from the pre-merge test strengthening and 299 from the
-formal-review repairs), against the original limit of 4,700; 2,792 net lines
-under `episodic/`, against the original limit of 1,800 (a breach of about 1.6
-times in the production package and 2.5 times including tests), within the
-authorized ceilings of 13,254 and 3,293.
+- Code: 11,769 net lines including tests (11,045 when the exception was
+authorized, plus 188 from the pre-merge test strengthening, 299 from the
+formal-review repairs, and 49 from the serialization follow-up), against the
+original limit of 4,700; 2,792 net lines under `episodic/`, against the
+original limit of 1,800 (a breach of about 1.6 times in the production package
+and 2.5 times including tests), within the authorized ceilings of 13,254 and
+3,293.
 - Configuration: 46 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
@@ -1142,13 +1153,13 @@ How the budget was spent. Production code (2,792 net lines in 21 files under
 `ports.py` 92, `audio.py` 88, `_deviation_checks.py` 82,
 `_conformance_helpers.py` 74, `provider_text.py` 68, `source.py` 66,
 `_conformance_enums.py` 34, and `episodic/speech/__init__.py` 1. Test and
-acceptance evidence (8,928 net lines in 43 files) is the larger half: the BDD
-feature and step modules plus the fake adapter and probe support (2,807), the
+acceptance evidence (8,977 net lines in 43 files) is the larger half: the BDD
+feature and step modules plus the fake adapter and probe support (2,784), the
 shared scenarios, conformance cases, format table, mutations, strategies, and
-support modules (2,357), request, submission, validation, digest, artefact-key,
-audio, language, source, and voice tests (1,747), conformance, failure, usage,
-value, and result tests (1,660), and the port-contract, probe-adapter,
-wire-snapshot, and enum-value tests (638). The three Syrupy snapshot files add
+support modules (2,056), request, submission, validation, digest, artefact-key,
+audio, language, source, and voice tests (1,796), conformance, failure, usage,
+value, and rule-coverage tests (1,670), and the port-contract, probe-adapter,
+wire-snapshot, and enum-value tests (671). The three Syrupy snapshot files add
 457 generated lines and count only as files. Configuration (46 lines) and
 documentation (440 lines) stayed inside their original limits.
 
@@ -1175,15 +1186,18 @@ allowed-substitution factory once, shared by the conformance truth table, the
 mutation table, and the direct tests, rather than repeating the five-field
 construction in each; moving annotation-only imports behind
 `typing.TYPE_CHECKING` added `conformance.py` to the existing annotation-only
-import-block exception. The remaining duplication-gate families are recorded as
-reasoned exceptions in `pyproject.toml` (four new speech allow entries, plus
-speech members added to two existing families: the annotation-only
-TYPE_CHECKING import block and the instance-of guard family), and no dependency
-was added. The dead-code gate has two grouped Skylos entry-point blocks
-covering seven symbols, and only one new Ruff per-file `assert` ignore was
-added. The duplication, NIH, and unnecessary-code reductions were done during
-implementation and review; the budget exception records the result rather than
-relaxing those rules.
+import-block exception. The serialization follow-up reused
+`submission_from_payload` from `tests/test_speech_digest_properties.py` instead
+of writing a second payload decoder, and recorded the result-side limitation
+rather than adding a new format. The remaining duplication-gate families are
+recorded as reasoned exceptions in `pyproject.toml` (four new speech allow
+entries, plus speech members added to two existing families: the
+annotation-only TYPE_CHECKING import block and the instance-of guard family),
+and no dependency was added. The dead-code gate has two grouped Skylos
+entry-point blocks covering seven symbols, and only one new Ruff per-file
+`assert` ignore was added. The duplication, NIH, and unnecessary-code
+reductions were done during implementation and review; the budget exception
+records the result rather than relaxing those rules.
 
 The scenarios forced no contract change to the values or conformance policy.
 One test-tooling finding was recorded: the wire snapshot and the behavioural
@@ -1528,8 +1542,14 @@ stated.
   `tests/speech_strategies.py`, drawing strings from all of Unicode including
   surrogates: every value that constructs must survive `repr`, a deep-copy
   round trip, and `str.encode("utf-8")` of each of its string fields. A table
-  tests the two provider-text helpers. Artefacts:
-  `tests/test_speech_validation.py`,
+  tests the two provider-text helpers. Request-side values also round-trip
+  through the production canonical submission payload, decoded independently by
+  `submission_from_payload`, so the payload boundary covers every request-side
+  builder in the registry. Result-side values have no production serialization
+  boundary in this item because nothing persists a speech value
+  (`Constraints`); the in-memory deep-copy round trip is the supported check
+  for them, and persistence ownership stays with the later roadmap items that
+  add it. Artefacts: `tests/test_speech_validation.py`,
   `tests/test_speech_validation_properties.py`. Non-vacuity: events label
   whether the drawn string held a surrogate, and a `hypothesis.find` companion
   shows both the accepting and the rejecting branch are reached.
@@ -2847,4 +2867,6 @@ modules. No dependency is added or changed.
   language event predicate, removal of `pickle` from tests (prohibited by
   repository path rules) in favour of deep-copy round trips, justified or moved
   typing-only imports, corrected field counts and hash example, and complete
-  format-matching truth-table, mutation, and exemption coverage.
+  format-matching truth-table, mutation, and exemption coverage. The
+  serialization round-trip follow-up then added the payload round trip for
+  request-side values and documented the result-side limitation.
