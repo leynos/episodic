@@ -162,7 +162,9 @@ def test_unusable_socket_path_fails_startup(
     )
     manager = PGliteManager(config)
     try:
-        with pytest.raises(RuntimeError, match=r"socket|process died") as error:
+        with pytest.raises(
+            RuntimeError, match=r"process died during startup.*listen"
+        ) as error:
             manager.start()
     finally:
         manager.stop()

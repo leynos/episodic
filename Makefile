@@ -13,7 +13,7 @@ UV ?= $(shell command -v uv 2>/dev/null || printf '%s/.local/bin/uv' "$$HOME")
 TOOLS =
 VENV_TOOLS = pytest
 UV_ENV = UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools \
-	PY_PGLITE_CACHE_DIR=$(CURDIR)/.uv-cache/phlump-runtime
+	PY_PGLITE_CACHE_DIR="$$PWD/.uv-cache/phlump-runtime"
 
 # The CV-005 CodeScene contracts live in shared-actions and run from a full
 # commit, so a fix is a pin bump. `.github/cv005.toml` holds this repository's

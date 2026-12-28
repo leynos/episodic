@@ -8,6 +8,8 @@ paths and invalidation keys the CI workflow depends on.
 
 import itertools
 import re
+import shutil
+import subprocess  # ruff: ignore[suspicious-subprocess-import]  # Probe the actual Make recipe environment.
 from pathlib import Path
 
 import pytest
@@ -169,3 +171,30 @@ class TestCiCacheContract:
             "the uv cache restore key must be scoped to runner.os so a cache "
             f"from another platform cannot be restored; got {keys!r}"
         )
+
+
+def test_make_preserves_the_cache_path_in_a_spaced_checkout(tmp_path: Path) -> None:
+    """The recipe shell must pass one absolute cache directory to uv."""
+    make = shutil.which("make")
+    assert make is not None, "the project requires GNU Make"
+    checkout = tmp_path / "episodic worktree"
+    checkout.mkdir()
+    probe = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]  # Fixed target only.
+        [
+            make,
+            "--no-print-directory",
+            "-sf",
+            str(MAKEFILE_PATH),
+            "-f",
+            "-",
+            "cache-path",
+        ],
+        cwd=checkout,
+        input="cache-path: ; @$(UV_ENV) printenv PY_PGLITE_CACHE_DIR\n",
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
+    expected = checkout / ".uv-cache" / "phlump-runtime"
+    assert probe.stdout.strip() == str(expected), "Make split or rewrote the cache path"

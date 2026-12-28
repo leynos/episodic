@@ -1,4 +1,8 @@
-"""Tests for Phlump-backed database fixtures."""
+"""Tests for Phlump-backed database fixtures.
+
+Exercise the SQLAlchemy fixture helpers in ``tests/fixtures/database.py``
+through bound values, concurrent clients, rollback, and schema recreation.
+"""
 
 import asyncio
 import os

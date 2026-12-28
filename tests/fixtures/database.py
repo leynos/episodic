@@ -155,7 +155,28 @@ async def pglite_sqlalchemy_manager(
     pglite_node_modules: Path,
     pglite_server_recycler: int,
 ) -> cabc.AsyncIterator[WorkerDatabase]:
-    """Yield the session's private, probed, bounded Phlump worker."""
+    """Yield a private Phlump worker for this pytest session.
+
+    Parameters
+    ----------
+    pglite_dependency_cache : Path
+        Worktree cache shared across workers.
+    pglite_node_modules : Path
+        Verified modules primed before the offline start.
+    pglite_server_recycler : int
+        Maximum number of setups before replacement between leases.
+
+    Yields
+    ------
+    WorkerDatabase
+        A probed listener owner closed at session teardown. Prefer
+        ``migrated_engine`` for consumers that only need the migrated schema.
+
+    Notes
+    -----
+    Setup propagates ``RuntimeError`` if PGlite is unavailable or the listener
+    exhausts its startup attempts. The consuming test body is never retried.
+    """
     if not should_use_pglite():
         pytest.skip("EPISODIC_TEST_DB=sqlite disables PGlite-backed fixtures.")
     # Requiring this fixture primes and verifies the shared cache first.
@@ -188,7 +209,18 @@ async def pglite_sqlalchemy_manager(
 async def pglite_engine(
     pglite_sqlalchemy_manager: WorkerDatabase,
 ) -> cabc.AsyncIterator[AsyncEngine]:
-    """Hold one private listener through the entire consuming test body."""
+    """Hold one listener through the entire consuming test body.
+
+    Parameters
+    ----------
+    pglite_sqlalchemy_manager : WorkerDatabase
+        Session worker supplying the exclusive lease.
+
+    Yields
+    ------
+    AsyncEngine
+        Event-loop-local engine disposed before the worker lease ends.
+    """
     async with pglite_sqlalchemy_manager.lease() as endpoint:
         engine = _engine_for_socket(endpoint.directory)
         try:
@@ -274,7 +306,29 @@ async def migrated_database_url(
     pglite_node_modules: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> cabc.AsyncIterator[str]:
-    """Yield a migrated URL served by a separate, short-lived process."""
+    """Yield a migrated URL served by a separate, short-lived process.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Per-test work directory for the private server.
+    pglite_dependency_cache : Path
+        Cache used for offline startup.
+    pglite_node_modules : Path
+        Verified modules required before creating the listener.
+    monkeypatch : pytest.MonkeyPatch
+        Restore the in-process runtime engine factory after the test.
+
+    Yields
+    ------
+    str
+        SQLAlchemy URL for the migrated database on its own Unix socket.
+
+    Notes
+    -----
+    Setup propagates ``RuntimeError`` if PGlite is unavailable or the listener
+    exhausts its startup attempts. The consuming test body is never retried.
+    """
     if not should_use_pglite():
         pytest.skip("EPISODIC_TEST_DB=sqlite disables PGlite-backed fixtures.")
     _ = pglite_node_modules
@@ -296,6 +350,8 @@ async def migrated_database_url(
         from episodic.api import runtime
         from tests.fixtures.pglite_runtime import create_pglite_runtime_engine
 
+        # Only in-process app construction needs this fixture-scoped patch.
+        # Granian imports the test factory in a separate interpreter.
         monkeypatch.setattr(
             runtime, "create_async_engine", create_pglite_runtime_engine
         )

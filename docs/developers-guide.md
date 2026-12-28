@@ -31,6 +31,8 @@ Accepted design decisions relevant to current implementation work:
 ## Local development
 
 - Use `uv` to manage the virtual environment and dependencies.
+- Install Node.js 22 or newer and npm for
+  [database testing with Phlump](#database-testing-with-phlump).
 - Run `make lint`, `make typecheck`, and `make test` before proposing changes.
 - Use the canonical content modules under `episodic/canonical` for schema and
   repository logic.
@@ -1494,9 +1496,26 @@ engine, per-test schema reset, and full Alembic migration. See the
 [database testing guide](testing-sqlalchemy-with-pytest-and-py-pglite.md) for
 the fixture contract and live PostgreSQL procedure.
 
-- `pglite_node_modules` primes the verified runtime under
-  `.uv-cache/phlump-runtime` inside the worktree. Subsequent managers start
-  offline from the same receipt-checked cache, including xdist workers.
+[ADR 0040](adrs/adr-0040-shared-phlump-test-runtime.md) explains why the shared
+runtime replaces the local Node.js bridge. The `dev` group under
+`[dependency-groups]` in `pyproject.toml` pins `py-pglite[async]` to
+[Phlump commit 22aa47d](https://github.com/leynos/phlump/commit/22aa47d51916cb952c24fae9819002f6441936af).
+Run `uv sync --frozen --group dev`, then compare `vcs_info.commit_id` in the
+installed distribution's `direct_url.json` with the full revision after `#` in
+the `py-pglite` source in `uv.lock`. The
+[qualification procedure](testing-sqlalchemy-with-pytest-and-py-pglite.md#reproducing-the-shared-bridge-qualification)
+gives the commands and the baseline comparison.
+
+- The runtime requires Node.js 22 or newer. Both
+  [CI](../.github/workflows/ci.yml) and
+  [coverage publishing](../.github/workflows/coverage-main.yml) install Node.js
+  22. A cold cache needs npm to install the locked packages.
+- The Makefile's `UV_ENV` sets `PY_PGLITE_CACHE_DIR` to the absolute path of
+  `.uv-cache/phlump-runtime` in the worktree. The `pglite_dependency_cache`
+  fixture returns that location. All xdist workers share it.
+  `pglite_node_modules` primes the cache and verifies the receipt before
+  offline listener startup. The `pglite_node_environment` fixture preserves a
+  separate writable session directory for existing consumers.
 - `pglite_sqlalchemy_manager` yields the session's `WorkerDatabase`. It probes
   each new listener and tests an existing listener before checkout. A crash or
   failed health probe before test setup causes one replacement; a failed test
@@ -1514,6 +1533,11 @@ the fixture contract and live PostgreSQL procedure.
 - `migrated_database_url` starts a separate, short-lived listener for tests
   that launch Episodic in another process. It applies migrations and retries
   startup only; it does not share the worker's socket or retry test bodies.
+- `create_pglite_runtime_engine` copies the driver options and sets
+  `prepare_threshold=None`. The URL fixture substitutes this engine factory for
+  in-process application startup. Granian uses
+  `tests.fixtures.pglite_runtime_app:create_app_from_env` to apply the same
+  test-only policy while constructing the application in a child process.
 - The fixture tests check the generated Phlump manifest and module link, 16 KB
   and 200,000-character bound values, fragmented messages, delayed readers, 20
   concurrent connections, abandoned transactions, and migration drift.

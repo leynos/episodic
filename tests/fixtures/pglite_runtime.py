@@ -29,7 +29,18 @@ PGLITE_START_ATTEMPTS = 3
 
 
 def should_use_pglite() -> bool:
-    """Return whether tests should use Phlump, failing on invalid setup."""
+    """Select the database test backend.
+
+    Returns
+    -------
+    bool
+        False only for explicit SQLite selection.
+
+    Raises
+    ------
+    RuntimeError
+        If the selector is invalid or the requested Phlump package is absent.
+    """
     allowed_values = {"sqlite", "pglite"}
     target = os.getenv("EPISODIC_TEST_DB", "pglite").lower()
     if target not in allowed_values:
@@ -54,7 +65,13 @@ def should_use_pglite() -> bool:
 
 @pytest.fixture(scope="session")
 def pglite_dependency_cache() -> Path:
-    """Keep the verified build cache in this worktree across xdist workers."""
+    """Locate the runtime cache shared by xdist workers.
+
+    Returns
+    -------
+    Path
+        Absolute path to ``.uv-cache/phlump-runtime`` in this worktree.
+    """
     worktree = pathlib.Path(__file__).resolve().parents[2]
     return worktree / ".uv-cache" / "phlump-runtime"
 
@@ -63,7 +80,18 @@ def pglite_dependency_cache() -> Path:
 def pglite_node_environment(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Path:
-    """Preserve the session work-root fixture for existing test consumers."""
+    """Provide a writable session root separate from the dependency cache.
+
+    Parameters
+    ----------
+    tmp_path_factory : pytest.TempPathFactory
+        Factory for the current pytest worker's temporary directories.
+
+    Returns
+    -------
+    Path
+        Private work directory for consumers of the legacy fixture name.
+    """
     if not should_use_pglite():
         pytest.skip("EPISODIC_TEST_DB=sqlite disables PGlite-backed fixtures.")
     return tmp_path_factory.mktemp("pglite-node-env")
@@ -72,7 +100,21 @@ def pglite_node_environment(
 def create_pglite_runtime_engine(
     database_url: str | URL, **kwargs: object
 ) -> AsyncEngine:
-    """Disable named prepares for test runtime engines sharing PGlite's backend."""
+    """Disable named prepares for engines sharing PGlite's backend.
+
+    Parameters
+    ----------
+    database_url : str or URL
+        SQLAlchemy connection URL for the private listener.
+    **kwargs : object
+        Engine options. The copied driver arguments always receive
+        ``prepare_threshold=None`` to avoid collisions across clients.
+
+    Returns
+    -------
+    AsyncEngine
+        Test runtime engine owned and disposed by the application.
+    """
     connect_args = kwargs.pop("connect_args", None)
     driver_options = (
         {}
@@ -85,7 +127,24 @@ def create_pglite_runtime_engine(
 
 @pytest.fixture(scope="session")
 def pglite_node_modules(pglite_dependency_cache: Path) -> Path:
-    """Prime the pinned runtime once before any private server starts."""
+    """Prime the pinned runtime once before any private server starts.
+
+    Parameters
+    ----------
+    pglite_dependency_cache : Path
+        Worktree location for verified runtime installations.
+
+    Returns
+    -------
+    Path
+        Verified Node modules used by offline listeners.
+
+    Notes
+    -----
+    Phlump propagates ``ProvisioningError`` when installation or verification
+    fails. An invalid selector or missing dependency raises ``RuntimeError``
+    before provisioning begins.
+    """
     if not should_use_pglite():
         pytest.skip("EPISODIC_TEST_DB=sqlite disables PGlite-backed fixtures.")
     return provision_dependencies(pglite_dependency_cache).node_modules

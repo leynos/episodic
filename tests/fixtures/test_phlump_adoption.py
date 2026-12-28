@@ -1,4 +1,8 @@
-"""Behavioural evidence for Episodic's shared Phlump test runtime."""
+"""Behavioural evidence for Episodic's shared Phlump test runtime.
+
+Exercise offline cache reuse, bounded process and worker startup retries,
+cancelled startup cleanup, worker recycling, and private listener ownership.
+"""
 
 import asyncio
 import builtins
@@ -10,6 +14,7 @@ import signal
 import threading
 import typing as typ
 from pathlib import Path
+from unittest import mock
 
 import pytest
 import sqlalchemy as sa
@@ -74,6 +79,54 @@ async def test_session_worker_reports_exhausted_starts() -> None:
     assert attempts == 3, "permanent starts should stop at the retry budget"
 
 
+@pytest.mark.asyncio
+async def test_process_listener_retries_a_transient_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Recover a migrated URL without changing the private socket or cache."""
+    inputs = (tmp_path / "work", tmp_path / "socket", tmp_path / "cache")
+    published = (mock.sentinel.manager, "postgresql+psycopg:///migrated")
+    start = mock.AsyncMock(side_effect=[OSError("not listening"), published])
+    monkeypatch.setattr(database, "_start_migrated_pglite", start)
+
+    result = await database._start_migrated_pglite_with_retries(*inputs)
+    assert result == published, "return the successfully migrated listener and URL"
+    assert start.await_args_list == [mock.call(*inputs)] * 2, (
+        "retry once with the same private directories"
+    )
+
+
+@pytest.mark.asyncio
+async def test_process_listener_reports_exhausted_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Exhaust the process-specific retry budget and retain the last cause."""
+    inputs = (tmp_path / "work", tmp_path / "socket", tmp_path / "cache")
+    failures = [RuntimeError(f"start {attempt}") for attempt in range(3)]
+    start = mock.AsyncMock(side_effect=failures)
+    monkeypatch.setattr(database, "_start_migrated_pglite", start)
+
+    message = "failed to serve a migrated database after 3 attempts"
+    with pytest.raises(RuntimeError, match=message) as error:
+        await database._start_migrated_pglite_with_retries(*inputs)
+    assert start.await_args_list == [mock.call(*inputs)] * 3, "bound startup attempts"
+    assert error.value.__cause__ is failures[-1], "surface the final startup failure"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("migrated_engine")
+async def test_survival_probe_reports_the_failure_category(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Log a failed probe without exposing the connection's sensitive details."""
+    engine = mock.Mock()
+    engine.connect.side_effect = OSError("private connection details")
+
+    assert not await database.server_is_serving(engine), "a failed probe rejects reuse"
+    assert "OSError" in caplog.text, "a failed health probe should identify its cause"
+    assert "private connection details" not in caplog.text, "hide driver details"
+
+
 def test_shared_worker_uses_the_verified_phlump_runtime(
     pglite_sqlalchemy_manager: WorkerDatabase,
     pglite_node_modules: Path,
@@ -125,7 +178,9 @@ async def test_cancelled_process_start_reaps_late_listener(
 
     started = threading.Event()
     release = threading.Event()
+    finished = threading.Event()
     stopped = threading.Event()
+    stop_observations: list[bool] = []
 
     class FakeConfig:
         """Accept the production config without provisioning Node packages."""
@@ -143,9 +198,11 @@ async def test_cancelled_process_start_reaps_late_listener(
             """Expose a late-starting child only after the test releases it."""
             started.set()
             assert release.wait(timeout=5), "test must release the start thread"
+            finished.set()
 
         def stop(self) -> None:
             """Record that the child was reaped."""
+            stop_observations.append(finished.is_set())
             stopped.set()
 
     monkeypatch.setattr(py_pglite, "PGliteConfig", FakeConfig)
@@ -160,6 +217,7 @@ async def test_cancelled_process_start_reaps_late_listener(
     with pytest.raises(asyncio.CancelledError):
         await task
     assert stopped.is_set(), "the late listener survived cancellation"
+    assert stop_observations == [True], "stop must run once after startup finishes"
 
 
 @pytest.mark.asyncio
@@ -193,9 +251,19 @@ async def test_runtime_connections_do_not_prepare_shared_statement_names(
 
 def test_legacy_node_environment_fixture_is_available(
     pglite_node_environment: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    pglite_dependency_cache: Path,
 ) -> None:
     """Keep the documented fixture name available to existing consumers."""
-    assert pglite_node_environment.is_dir(), "the session work root must exist"
+    assert pglite_node_environment.parent == tmp_path_factory.getbasetemp(), (
+        "the session root must belong to this pytest worker"
+    )
+    assert not pglite_node_environment.is_relative_to(pglite_dependency_cache), (
+        "test writes must stay outside the shared dependency cache"
+    )
+    marker = pglite_node_environment / "fixture-owner"
+    marker.touch(exist_ok=False)
+    assert marker.is_file(), "the session work root must accept private files"
 
 
 def test_wire_module_collects_without_optional_phlump(
