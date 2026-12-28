@@ -457,7 +457,7 @@ dev = [
     { name = "hecate", git = "https://github.com/leynos/hecate?rev=46f8c8798e7a80a3a1ab5a13c2a000a4423ffc12" },
     { name = "hypothesis", extras = ["asyncio"], specifier = ">=6.168.1,<7" },
     { name = "mypy", specifier = ">=2.3.1,<3" },
-    { name = "py-pglite", extras = ["async"], git = "https://github.com/leynos/phlump.git?rev=f23d35eb2a38f6a29eb482f2f1bd4e8a6316da38" },
+    { name = "py-pglite", extras = ["async"], git = "https://github.com/leynos/phlump.git?rev=6c7e3b4459c63c447247dab46899ed1aef739b02" },
     { name = "pyright" },
     { name = "pytest", specifier = ">=9.1.1,<11" },
     { name = "pytest-asyncio" },
@@ -1274,7 +1274,7 @@ wheels = [
 [[package]]
 name = "py-pglite"
 version = "0.5.3"
-source = { git = "https://github.com/leynos/phlump.git?rev=f23d35eb2a38f6a29eb482f2f1bd4e8a6316da38#f23d35eb2a38f6a29eb482f2f1bd4e8a6316da38" }
+source = { git = "https://github.com/leynos/phlump.git?rev=6c7e3b4459c63c447247dab46899ed1aef739b02#6c7e3b4459c63c447247dab46899ed1aef739b02" }
 dependencies = [
     { name = "psutil" },
     { name = "typing-extensions" },

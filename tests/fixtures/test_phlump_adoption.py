@@ -119,6 +119,8 @@ async def test_cancelled_process_start_reaps_late_listener(
     tmp_path: Path,
 ) -> None:
     """Cancellation waits for a threaded start before stopping its child."""
+    if not database.should_use_pglite():
+        pytest.skip("EPISODIC_TEST_DB=sqlite disables PGlite-backed fixtures.")
     import py_pglite
 
     started = threading.Event()

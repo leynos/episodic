@@ -83,6 +83,36 @@ clean session reuse. The driver tests in `test_database.py` cover 16,384- and
 200,000-character bound values and 20 concurrent connections. Phlump owns its
 broader Unix and TCP bridge conformance matrix.
 
+### Reproducing the shared bridge qualification
+
+The [issue 507](https://github.com/leynos/episodic/issues/507) candidate uses
+`py-pglite` 0.5.3 from
+[Phlump commit 6c7e3b4](https://github.com/leynos/phlump/commit/6c7e3b4459c63c447247dab46899ed1aef739b02).
+The verified cache contains PGlite 0.5.17, pglite-socket 0.2.20, and
+pglite-pgvector 0.0.18. Qualification used Python 3.14.10, psycopg 3.3.6 with
+its Python implementation, Node.js 26.13.0, and private Unix sockets.
+
+To check the installed revision and repeat the strict and two-worker runs, use
+a fresh worktree and run the following commands.
+
+```bash
+export UV_PYTHON=3.14.10 EPISODIC_TEST_DB=pglite
+export UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools
+uv sync --frozen --group dev
+cat .venv/lib/python3.14/site-packages/py_pglite-*.dist-info/direct_url.json
+PYTEST_XDIST_WORKERS=1 make test
+make check-migrations
+uv run pytest -n 2 tests/fixtures tests/test_migration_check.py
+```
+
+Compare the installed `vcs_info.commit_id` with the full revision in `uv.lock`.
+The previous staged bridge at Episodic commit `bcfd7816` ran the same
+delayed-reader, abrupt-disconnect, split-frame, and simultaneous reply
+workloads. The handshake now accepts the shared bridge's response. The
+unusable-socket check now starts Phlump's manager. The candidate retains the
+200,000-character bound value and adds a 16,384-character case. Keep those
+differences visible when comparing runs.
+
 ## 3. Writing asynchronous database tests
 
 Most asynchronous persistence tests should depend on `session_factory` and use
