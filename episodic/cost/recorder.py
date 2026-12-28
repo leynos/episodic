@@ -103,7 +103,7 @@ class CostProviderOperation:
 
 
 @typ.runtime_checkable
-class CostRecorderPort(typ.Protocol):
+class CostRecorderPort(typ.Protocol):  # pragma: no mutate block
     """Application port for recording the costs of one workflow run."""
 
     async def pin_run_pricing(

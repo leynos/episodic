@@ -93,9 +93,9 @@ async def test_record_failure_without_committed_draft_writes_no_cost() -> None:
     )
 
     assert written.written is True, written
-    assert recorder.pins == [], recorder.pins
-    assert recorder.provider_calls == [], recorder.provider_calls
-    assert recorder.finalized == [], recorder.finalized
+    assert not recorder.pins, recorder.pins
+    assert not recorder.provider_calls, recorder.provider_calls
+    assert not recorder.finalized, recorder.finalized
     status_update = uow.generation_runs.status_updates[0][1]
     assert status_update.status is GenerationRunStatus.FAILED, status_update
     assert status_update.ended_at == NOW, status_update

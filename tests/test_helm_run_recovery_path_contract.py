@@ -73,7 +73,8 @@ def _pricing_mount(
         mapping = _string_key_mapping(mount, "recovery volume mount")
         if mapping.get("name") == name:
             return mapping
-    pytest.fail(f"expected volume mount {name!r}; got {mounts!r}")
+    msg = f"expected volume mount {name!r}; got {mounts!r}"
+    raise AssertionError(msg)
 
 
 @pytest.mark.parametrize(
