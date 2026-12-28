@@ -873,6 +873,9 @@ full_name = [
     "episodic._logging_dispatch._BackendStrategy._event_accepts_extra",
     "episodic._logging_dispatch._BackendStrategy._emit_exception_with_extra",
     "episodic._logging_dispatch._BackendStrategy._generic_accepts",
+    "episodic._logging_dispatch._BackendStrategy._capability_for",
+    "episodic._logging_dispatch._BackendStrategy._convenience_kwargs",
+    "episodic._logging_dispatch._BackendStrategy._dispatch_convenience",
 ]
 reason = "LoggerHandle selects this strategy once at construction and episodic.logging._emit and _emit_structured_event invoke emit_convenience and emit_event through the handle's private strategy attribute; their private helpers are reached only from those entry points, which Skylos does not follow through the strategy object stored on LoggerHandle."
 
@@ -900,8 +903,12 @@ reason = "Falcon ASGI dispatches these hooks on middleware registered through fa
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
-full_name = ["episodic._request_correlation_settings._is_valid_identifier"]
-reason = "CorrelationSettings.__post_init__ binds _is_valid_identifier through functools.partial as the upstream CorrelationIDConfig validator; Skylos does not follow the dataclass __post_init__ hook."
+full_name = [
+    "episodic._request_correlation_settings._is_valid_identifier",
+    "episodic._request_correlation_settings._normalize_trusted_sources",
+    "episodic._request_correlation_settings._build_backend_config",
+]
+reason = "CorrelationSettings.__post_init__ reaches these helpers directly and binds _is_valid_identifier through functools.partial as the upstream CorrelationIDConfig validator; Skylos does not follow the dataclass __post_init__ hook."
 
 [tool.skylos.whitelist]
 names = []

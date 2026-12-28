@@ -141,6 +141,43 @@ def _is_valid_identifier(value: str, *, validate_incoming_ids: bool) -> bool:
     return not validate_incoming_ids or default_uuid_validator(value)
 
 
+def _normalize_trusted_sources(sources: tuple[str, ...]) -> tuple[str, ...]:
+    """Normalize trusted sources and reject a bare string."""
+    if isinstance(sources, str):
+        msg = (
+            "request correlation trusted_sources must be an iterable of "
+            "strings, not a bare string."
+        )
+        raise CorrelationConfigurationError(msg)
+    try:
+        return tuple(sources)
+    except TypeError as exc:
+        msg = "request correlation trusted_sources must be an iterable of strings."
+        raise CorrelationConfigurationError(msg) from exc
+
+
+def _build_backend_config(
+    header_name: str,
+    trusted_sources: tuple[str, ...],
+    *,
+    validate_incoming_ids: bool,
+    echo_response_header: bool,
+) -> CorrelationIDConfig:
+    """Construct the upstream configuration or raise a configuration error."""
+    try:
+        return CorrelationIDConfig(
+            header_name=header_name,
+            trusted_sources=trusted_sources,
+            validator=functools.partial(
+                _is_valid_identifier,
+                validate_incoming_ids=validate_incoming_ids,
+            ),
+            echo_header_in_response=echo_response_header,
+        )
+    except (TypeError, ValueError) as exc:
+        raise CorrelationConfigurationError(str(exc)) from exc
+
+
 @dc.dataclass(frozen=True, slots=True)
 class CorrelationSettings:
     """Validated request-correlation settings for the HTTP service.
@@ -185,31 +222,14 @@ class CorrelationSettings:
         """Validate settings and cache the upstream configuration once."""
         normalized_header = validate_correlation_header_name(self.header_name)
         object.__setattr__(self, "header_name", normalized_header)
-        sources = self.trusted_sources
-        if isinstance(sources, str):
-            msg = (
-                "request correlation trusted_sources must be an iterable of "
-                "strings, not a bare string."
-            )
-            raise CorrelationConfigurationError(msg)
-        try:
-            normalized_sources = tuple(sources)
-        except TypeError as exc:
-            msg = "request correlation trusted_sources must be an iterable of strings."
-            raise CorrelationConfigurationError(msg) from exc
+        normalized_sources = _normalize_trusted_sources(self.trusted_sources)
         object.__setattr__(self, "trusted_sources", normalized_sources)
-        try:
-            backend_config = CorrelationIDConfig(
-                header_name=normalized_header,
-                trusted_sources=normalized_sources,
-                validator=functools.partial(
-                    _is_valid_identifier,
-                    validate_incoming_ids=self.validate_incoming_ids,
-                ),
-                echo_header_in_response=self.echo_response_header,
-            )
-        except (TypeError, ValueError) as exc:
-            raise CorrelationConfigurationError(str(exc)) from exc
+        backend_config = _build_backend_config(
+            normalized_header,
+            normalized_sources,
+            validate_incoming_ids=self.validate_incoming_ids,
+            echo_response_header=self.echo_response_header,
+        )
         object.__setattr__(self, "_backend_config", backend_config)
 
     def build_backend_config(

@@ -1166,6 +1166,19 @@ Local gates on this repair candidate (2026-12-28, working tree on top of
 and `make typecheck` exited zero; the final full `make test` run reported 3507
 passed, 16 skipped, 1 warning, and 95 snapshots passed in 788.19 s.
 
+**CodeScene follow-up (2026-12-28).** The hosted CodeScene run on `7c5d562e`
+reported `Overall Code Complexity` in
+`episodic/_request_correlation_settings.py` and `Complex Method` in
+`_BackendStrategy.emit_convenience` (`episodic/_logging_dispatch.py`).
+`_normalize_trusted_sources` and `_build_backend_config` were extracted from
+`CorrelationSettings.__post_init__`; `emit_convenience` now delegates keyword
+construction and target/fallback selection to small helpers. Local `cs check`
+reports 10.00 for both files. Skylos entry points record the helpers reached
+through the dataclass hook and the strategy object. Gates on this candidate:
+`make check-fmt`, `make typecheck`, `make lint` (including Skylos, duplication,
+Hecate, Ruff, Pylint, and ambrleaks), and full `make test` (3507 passed, 16
+skipped, 1 warning, 95 snapshots in 585.12 s) exited zero.
+
 **Validation-branch mutation evidence (2026-12-28).** Re-run on the current
 repair candidate and reverted byte-for-byte after each probe:
 

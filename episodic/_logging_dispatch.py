@@ -101,36 +101,59 @@ class _BackendStrategy:
         level_name: str,
     ) -> None:
         """Dispatch one formatted record through the selected backend target."""
-        method_name = log_call.convenience_method
-        capability = self.methods.get(method_name)
-        if capability is None:
-            msg = f"unsupported logging method {method_name!r}"
-            raise AttributeError(msg)
-        if method_name == "exception" and extra is not None:
+        if log_call.convenience_method == "exception" and extra is not None:
             base_kwargs: _BackendLogKwargs = {
                 "exc_info": log_call.exc_info,
                 "stack_info": False,
             }
             self._emit_exception_with_extra(message, base_kwargs, extra)
             return
+        kwargs = self._convenience_kwargs(log_call.exc_info, extra)
+        self._dispatch_convenience(log_call, message, kwargs, level_name)
+
+    def _capability_for(self, method_name: str) -> _MethodCapability:
+        """Return the selected capability or reject an unsupported method."""
+        capability = self.methods.get(method_name)
+        if capability is None:
+            msg = f"unsupported logging method {method_name!r}"
+            raise AttributeError(msg)
+        return capability
+
+    @staticmethod
+    def _convenience_kwargs(
+        exc_info: object | None,
+        extra: cabc.Mapping[str, object] | None,
+    ) -> _BackendLogKwargs:
+        """Build backend keywords for one convenience logging call."""
         kwargs: _BackendLogKwargs = {
-            "exc_info": log_call.exc_info,
+            "exc_info": exc_info,
             "stack_info": False,
         }
         if extra is not None:
             kwargs["extra"] = extra
-        has_extra = extra is not None
+        return kwargs
+
+    def _dispatch_convenience(
+        self,
+        log_call: _LogCall,
+        message: str,
+        kwargs: _BackendLogKwargs,
+        level_name: str,
+    ) -> None:
+        """Call the selected target or generic fallback without retrying."""
+        capability = self._capability_for(log_call.convenience_method)
+        has_extra = "extra" in kwargs
         if capability.accepts(has_extra=has_extra):
             _invoke_method(capability.method, message, kwargs)
             return
         if capability.method is None:
             self._call_generic(log_call.level, message, kwargs)
             return
-        if self.generic_log is not None and self._generic_accepts(has_extra=has_extra):
-            generic_level: object = level_name if has_extra else log_call.level
-            self._call_generic(generic_level, message, kwargs)
+        if not self._generic_accepts(has_extra=has_extra):
+            _invoke_method(capability.method, message, kwargs)
             return
-        _invoke_method(capability.method, message, kwargs)
+        generic_level: object = level_name if has_extra else log_call.level
+        self._call_generic(generic_level, message, kwargs)
 
     def emit_event(
         self,
