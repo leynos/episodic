@@ -1852,7 +1852,7 @@ their shared helpers and rule tables. The package is in the Hecate
 
 ### Building a request and the keyword-only convention
 
-All speech contract dataclasses are frozen, slots, and `kw_only=True` so an
+All speech contract dataclasses are frozen, slots, and `kw_only=True` so a
 ten-field request stays readable at the call site (D12). Build a request with
 `SpeechRequest(...)` using a validated `TeiTurnSource`, voice reference,
 `OutputPreferences`, execution mode, normalization policy, verbatim
