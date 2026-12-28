@@ -128,7 +128,7 @@ def _parse_pool(
     try:
         return WorkerPool(raw)
     except ValueError as exc:
-        msg = f"{key} must be one of {' or '.join(WorkerPool)}."
+        msg = f"{key} must be {' or '.join(WorkerPool)}."
         raise RuntimeError(msg) from exc
 
 

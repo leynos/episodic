@@ -14,6 +14,14 @@ from episodic.request_correlation_http import (
     correlate_client,
 )
 
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+
+def _provider_returning(value: object) -> cabc.Callable[[], str | None]:
+    """Return a provider that yields the supplied value unchanged."""
+    return lambda: typ.cast("str | None", value)
+
 
 def _capture_transport() -> tuple[httpx.MockTransport, list[httpx.Request]]:
     """Return a mock transport and the requests it observes."""
@@ -239,4 +247,55 @@ def test_build_correlated_async_client_supports_timeout_and_base_url() -> None:
     )
     assert client.timeout.connect == pytest.approx(5.0), (
         "timeout must be forwarded to the client"
+    )
+
+
+_INVALID_IDENTIFIER_PROVIDER_VALUES = [
+    pytest.param("bad value", id="non-matching-string"),
+    pytest.param("a" * 65, id="overlong-string"),
+    pytest.param("abc\r\nX-Injected: 1", id="crlf-injection"),
+    pytest.param("", id="empty-string"),
+    pytest.param(123, id="integer"),
+    pytest.param(None, id="none"),
+    pytest.param(object(), id="object"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "client_kind",
+    [
+        pytest.param("factory", id="build-correlated-async-client"),
+        pytest.param("retrofit", id="correlate-client"),
+    ],
+)
+@pytest.mark.parametrize("invalid_value", _INVALID_IDENTIFIER_PROVIDER_VALUES)
+async def test_invalid_identifier_provider_sends_no_correlation_header(
+    client_kind: str,
+    invalid_value: object,
+) -> None:
+    """A provider outside the hard contract cannot write a correlation header."""
+    transport, seen = _capture_transport()
+    provider = _provider_returning(invalid_value)
+    if client_kind == "factory":
+        async with build_correlated_async_client(
+            CorrelatedClientConfig(
+                transport=transport,
+                identifier_provider=provider,
+            )
+        ) as client:
+            await client.post("http://provider.test/v1/chat/completions")
+    else:
+        client = correlate_client(
+            httpx.AsyncClient(transport=transport),
+            identifier_provider=provider,
+        )
+        try:
+            await client.post("http://provider.test/v1/chat/completions")
+        finally:
+            await client.aclose()
+
+    assert len(seen) == 1, "the client must send exactly one request"
+    assert "x-correlation-id" not in seen[0].headers, (
+        "an invalid provider value must not produce a correlation header"
     )

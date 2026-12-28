@@ -234,3 +234,33 @@ def test_middleware_accepts_case_insensitive_header_match(
     assert headers["customRequestHeaders"] == {middleware_header.strip(): ""}, (
         f"the middleware must strip the configured header: {middleware!r}"
     )
+
+
+def test_schema_rejects_empty_correlation_header_name(tmp_path: pl.Path) -> None:
+    """The values schema rejects an empty correlation middleware header name."""
+    result = _render(
+        tmp_path,
+        {"ingress": {"correlationMiddleware": {"headerName": ""}}},
+        expect_success=False,
+    )
+
+    assert result.returncode != 0, "an empty header name must fail rendering"
+    assert re.search(
+        r"/ingress/correlationMiddleware/headerName.*minLength",
+        result.stderr,
+    ), f"expected a header-name schema error, got {result.stderr!r}"
+
+
+def test_schema_rejects_non_boolean_correlation_enabled(tmp_path: pl.Path) -> None:
+    """The values schema rejects a non-boolean correlation enabled value."""
+    result = _render(
+        tmp_path,
+        {"ingress": {"correlationMiddleware": {"enabled": "yes"}}},
+        expect_success=False,
+    )
+
+    assert result.returncode != 0, "a non-boolean enabled value must fail rendering"
+    assert re.search(
+        r"/ingress/correlationMiddleware/enabled.*want boolean",
+        result.stderr,
+    ), f"expected an enabled schema error, got {result.stderr!r}"

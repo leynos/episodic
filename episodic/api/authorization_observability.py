@@ -14,11 +14,11 @@ the HTTP adapter.
 
 import enum
 import hashlib
-import sys
 import typing as typ
 
 from episodic.logging import LoggerHandle, log_warning
 from episodic.observability import MetricsPort, NoopMetrics
+from episodic.observability._warning_fallback import write_warning_fallback
 
 _AUTHORIZATION_ADAPTER_FAILURE_TOTAL = "authorization_adapter_failure_total"
 _AUTHORIZATION_WARNING_FALLBACK_MESSAGE = (
@@ -189,7 +189,7 @@ class AuthorizationObserver:
         try:
             log_warning(self._logger, template, *args)
         except _AUTHORIZATION_SINK_FAILURES:  # fmt: skip
-            _write_authorization_warning_fallback()
+            write_warning_fallback(_AUTHORIZATION_WARNING_FALLBACK_MESSAGE)
 
     def _record_adapter_failure_metric(self, failure_category: str) -> None:
         """Record the bounded adapter-failure category on the metrics port."""
@@ -219,19 +219,7 @@ def _record_authorization_outcome_best_effort(
             path=path,
         )
     except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # Observation cannot replace the canonical HTTP response.
-        _write_authorization_warning_fallback()
-
-
-def _write_authorization_warning_fallback() -> None:
-    """Write a fixed stderr marker when the central warning sink fails."""
-    stream = sys.stderr
-    if stream is None:
-        return
-    try:
-        stream.write(_AUTHORIZATION_WARNING_FALLBACK_MESSAGE)
-        stream.flush()
-    except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # The fallback must not replace the canonical HTTP response.
-        return
+        write_warning_fallback(_AUTHORIZATION_WARNING_FALLBACK_MESSAGE)
 
 
 def _authorization_failure_category(error: Exception) -> str:

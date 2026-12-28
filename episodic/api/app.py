@@ -99,6 +99,7 @@ def create_app(
         build_correlation_middleware(
             dependencies.correlation,
             metrics=dependencies.metrics,
+            logger=get_logger("episodic.api.request_correlation"),
         )
     )
     app.add_middleware(

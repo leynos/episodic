@@ -16,7 +16,9 @@ Examples
 Load settings and build the Falcon middleware:
 
 >>> settings = load_correlation_settings({})
->>> middleware = build_correlation_middleware(settings, metrics=metrics)
+>>> middleware = build_correlation_middleware(
+...     settings, metrics=metrics, logger=logger
+... )
 """
 
 from episodic._request_correlation_backend import (

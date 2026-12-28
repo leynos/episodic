@@ -144,8 +144,10 @@ retrofitted with `correlate_client` (D10). Selection events are buffered by a
 middleware wrapper and flushed only after the inner middleware installs the
 identifier, then forwarded to the bounded counter
 `http.request_correlation.selections` with `outcome`, `trust`, and `header`
-labels (D11); the recorder swallows sink failures, and the emitted metric log
-record carries the selected `request_correlation_id`.
+labels (D11); the recorder catches sink failures, logs one bounded warning
+through the injected logging port with the metric name and exception type,
+never the identifier, and does not alter the HTTP response; the emitted metric
+log record carries the selected `request_correlation_id`.
 
 The hard identifier contract (D9) is enforced at the seam: every identifier
 must match `^[A-Za-z0-9_-]{1,64}$`, and when `validate_incoming_ids` is enabled

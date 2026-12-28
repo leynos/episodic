@@ -951,8 +951,9 @@ Authorization scaffold:
   `AuthorizationObservabilityPort`; its `AuthorizationObserver` owns these
   bounded labels and best-effort sinks. The middleware also contains ordinary
   exceptions from custom observers at the HTTP boundary and attempts the same
-  fixed marker. Keep this observer scoped to authorization because it preserves
-  that boundary's response contract; shared logging helpers retain their normal
+  fixed marker through the shared `episodic.observability._warning_fallback`
+  helper. Keep this observer scoped to authorization because it preserves that
+  boundary's response contract; shared logging helpers retain their normal
   exception propagation for other callers. The system design records this
   metrics dependency and bounded diagnostic policy in
   [Authorization and adapter failure observability](episodic-podcast-generation-system-design.md#authorization-and-adapter-failure-observability).
@@ -999,7 +1000,11 @@ Helm conventions:
   `templates/configmap.yaml` so ConfigMap-backed environment changes roll pods.
 - Validate chart edits with
   `uv run pytest tests/test_helm_chart_contract.py tests/test_helm_chart_correlation_contract.py`.
-  CI installs Helm so the render and lint contract tests run rather than skip.
+  The chart contract tests need the Helm CLI on the local host and skip when
+  Helm is absent. CI installs Helm 4.3.3 through the pinned `azure/setup-helm`
+  action with `checksum-policy: 'required'` in `.github/workflows/ci.yml` and
+  `.github/workflows/coverage-main.yml`. Update this guide when the Helm pin
+  changes.
 - Update the syrupy snapshot when intentional local manifest output changes.
 - Preserve explicit `secretEnvFromKeys.*.optional: false`; do not use Helm's
   `default` function where a boolean `false` has semantic meaning.
@@ -1698,14 +1703,15 @@ The enforced groups are:
 - `external_workers`: Celery and Kombu, restricted to the `composition_root`,
   `orchestration_tasks`, and `inbound_adapter` groups. The latter includes
   Falcon API modules and worker topology.
-- `logging_internals`: private logger backend protocols
-  (`episodic._logging_types`) and the port-owned output formatter
+- `logging_internals`: private logger backend protocols and registry state
+  (`episodic._logging_types`), dispatch helpers (`episodic._logging_dispatch`),
+  and the port-owned output formatter and structured-event serializer
   (`episodic._logging_format`) used by the port. This group has no dependency
   on the femtologging backend.
 - `request_correlation`: the public request-correlation facade, outbound client
   factories, and private correlation modules; it may depend on
-  `request_correlation_backend`, external libraries and workers, and domain
-  ports.
+  `request_correlation_backend`, external libraries and workers, domain ports,
+  and the logging port for the bounded metrics-sink warning.
 - `request_correlation_backend`: the `falcon_correlate` dependency, which only
   the `request_correlation` group may import.
 - `domain_ports`: canonical domain types, canonical ports
@@ -4402,7 +4408,12 @@ buffers `CorrelationIDSelectionEvent` callbacks until the upstream
 `process_request` has stored the identifier, then flushes them to the bounded
 metrics port; a metric log record emitted for
 `http.request_correlation.selections` therefore carries
-`request_correlation_id`.
+`request_correlation_id`. The composition root injects a logging-port handle
+into `build_correlation_middleware`. If a metrics-sink increment raises, the
+recorder logs one warning containing the metric name and exception type through
+that handle, never the identifier, and the HTTP response is unchanged. If the
+warning sink also fails, the recorder writes a fixed marker to standard error
+through the shared `episodic.observability._warning_fallback` helper.
 
 **Header-name validation.** `_validate_header_name` requires an RFC token and
 rejects `traceparent`, `tracestate`, and standard transport, authentication,
@@ -4567,16 +4578,17 @@ Two private Protocol types define the backend logger surface wrapped by
   `level` accepts an `int | LogLevel` value.
 
 `episodic/_logging_types.py` also owns the public `LogLevel` enum, the private
-wrapper configuration, signature predicate, and dispatch helpers used by the
-port's DEBUG compatibility fallback and structured-event path, and the
-`_NamedLoggerRegistry` behind `_named_loggers`. `episodic/logging.py` supplies
-the resolved level name to those helpers, so `episodic/_logging_types.py` keeps
-no dependency on the stdlib `logging` module. `get_logger` registers each
-port-owned backend logger with the registry; `configure_logging` applies the
-normalized level to every registered logger, and a logger registered after
-configuration receives the stored level. Duplicate registrations are ignored.
-These internals exist only for backend dispatch and are not a second logging
-API.
+wrapper configuration, the `_NamedLoggerRegistry` behind `_named_loggers`, and
+the `_ContextFieldsRegistry` behind `_context_fields`. The signature predicate,
+dispatch helpers, and structured-event field split used by the port's DEBUG
+compatibility fallback and structured-event path live in
+`episodic/_logging_dispatch.py`. `episodic/logging.py` supplies the resolved
+level name to those helpers, so the private logging modules keep no dependency
+on the stdlib `logging` module. `get_logger` registers each port-owned backend
+logger with the registry; `configure_logging` applies the normalized level to
+every registered logger, and a logger registered after configuration receives
+the stored level. Duplicate registrations are ignored. These internals exist
+only for backend dispatch and are not a second logging API.
 
 In every signature, the message (and `level` plus message for `log`) are
 positional-only before `/`, and `exc_info` and `stack_info` are keyword-only

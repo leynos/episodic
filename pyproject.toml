@@ -1226,6 +1226,9 @@ reason = "Response parsers for different tools read different keys through share
 members = ["episodic/canonical/domain_templates.py::EpisodeTemplate", "episodic/canonical/domain_templates.py::SeriesProfile"]
 reason = "Two domain value objects with different fields and invariants."
 [[tool.duplication_gate.allow]]
+members = ["episodic/_logging_dispatch.py::_DispatchContext", "episodic/canonical/domain_templates.py::EpisodeTemplate", "episodic/canonical/domain_templates.py::SeriesProfile"]
+reason = "Co-located per-call dispatch state and two frozen domain value objects share only the dataclass-style field declaration layout; their fields and invariants are unrelated."
+[[tool.duplication_gate.allow]]
 members = ["episodic/generation/chapter_marker_models.py", "episodic/generation/show_notes_parsing.py"]
 reason = "Response parsers for different tools read different keys through shared helpers."
 [[tool.duplication_gate.allow]]
@@ -1368,7 +1371,11 @@ allowed = ["logging_port"]
 
 [[tool.hecate.groups]]
 name = "logging_internals"
-prefixes = ["episodic._logging_types", "episodic._logging_format"]
+prefixes = [
+    "episodic._logging_types",
+    "episodic._logging_dispatch",
+    "episodic._logging_format",
+]
 allowed = ["logging_internals"]
 
 [[tool.hecate.groups]]
@@ -1384,6 +1391,7 @@ allowed = [
     "external_libraries",
     "external_workers",
     "domain_ports",
+    "logging_port",
 ]
 
 [[tool.hecate.groups]]

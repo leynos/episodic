@@ -49,7 +49,7 @@ def test_default_header_matches_upstream() -> None:
 )
 def test_correlation_id_pattern_enforces_hard_contract(
     pattern_input: str,
-    expected: bool,  # ruff: ignore[boolean-type-hint-positional-argument]  # Pytest parametrization makes the boolean dimension explicit.
+    expected: bool,  # ruff: ignore[boolean-annotated-positional-parameter]  # Pytest parametrization makes the boolean dimension explicit.
 ) -> None:
     """The hard contract admits only bounded token characters."""
     assert bool(CORRELATION_ID_PATTERN.fullmatch(pattern_input)) is expected, (

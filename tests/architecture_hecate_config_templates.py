@@ -201,6 +201,7 @@ allowed = [
     "external_libraries",
     "external_workers",
     "domain_ports",
+    "logging_port",
 ]
 
 [[tool.hecate.groups]]

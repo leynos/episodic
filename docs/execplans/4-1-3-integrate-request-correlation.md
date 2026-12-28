@@ -356,7 +356,9 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
   forwards upstream's new `CorrelationIDSelectionEvent` to the existing
   `MetricsPort` as one bounded counter. R3's guard covers the second failure.
   Upstream logs a full traceback on every request while a recorder is failing,
-  which is why D11's recorder swallows its own sink failures; raised as
+  which is why D11's recorder catches its own sink failures and logs one
+  bounded warning through the injected logger without the identifier, leaving
+  the HTTP response unchanged; raised as
   [falcon-correlate#336](https://github.com/leynos/falcon-correlate/issues/336).
 
 - **Risk R10: `transport=` silently disables environment proxies and TLS
@@ -444,6 +446,18 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
       shared logging test helper and added direct coverage for
       `_flush_handlers_at_exit`, including root flush, error suppression, and
       single `atexit` registration at import.
+- [x] 2026-12-28 Pre-merge repair: injected the correlation logger from the
+      composition root, logged one bounded warning with metric name and
+      exception type on metrics-sink failure while preserving the response,
+      added invalid-provider and invalid-ambient-identifier tests, Helm schema
+      rejection tests, and Helm CLI documentation. Rebased onto `main` at
+      `314d6d2e` and restored the worker pool error message.
+- [x] 2026-12-28 Gate repair after the rebase: extracted the shared
+      stderr-warning fallback into `episodic/observability/_warning_fallback.py`,
+      split logging dispatch and structured-event serialization out of the
+      over-size `_logging_types.py`/`logging.py` modules, moved the structured
+      serializer into `_logging_format.py`, and filtered request-correlation
+      selection counters out of the source-intake tracing counter assertion.
 
 ## Surprises & discoveries
 
@@ -787,10 +801,11 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   canonical header name, so cardinality is at most 45. `untrusted` climbing to
   100% after a deploy is the signal that an ingress range stopped matching;
   `accepted` stuck at zero is the signal that a CIDR never matched. The
-  recorder must swallow its own sink failures, as
-  `AuthorizationObserver._log_warning` does, so a broken metrics sink cannot
-  fail a request. Upstream does isolate a raising recorder, but logs a full
-  traceback per request while doing so
+  recorder must catch its own sink failures, log one bounded warning through
+  the injected logger with the metric name and exception type, and keep the
+  identifier out of that warning while leaving the HTTP response unchanged.
+  Upstream does isolate a raising recorder, but logs a full traceback per
+  request while doing so
   ([falcon-correlate#336](https://github.com/leynos/falcon-correlate/issues/336)),
   so episodic's recorder must not rely on that path. Date/Author: 2026-08-23;
   revised 2026-12-17 (was a hand-rolled classifier); revised 2026-12-19: the
@@ -1043,6 +1058,33 @@ probe. Focused logging tests passed 84 tests, and a literal `make test` rerun on
 tree passed `make check-fmt`, `make markdownlint`, `make nixie`, `make lint`,
 `make typecheck`, and `make test` (3315 passed, 11 skipped, 3 warnings, 95
 snapshots in 588.76 s).
+
+**Pre-merge gate repair (2026-12-28).** After rebasing onto `main` at
+`314d6d2e`, the new correlation-sink warning handler duplicated the
+authorization observer's fixed stderr fallback; both now call
+`episodic.observability._warning_fallback.write_warning_fallback`, preserving
+their own fixed, credential-free markers. The rebased logging port also
+exceeded the 400-line ceiling once `flush_logging` and the named-logger flush
+support landed from `main`: structured-event formatting moved to
+`episodic._logging_format`, compatibility dispatch helpers moved to
+`episodic._logging_dispatch`, and both new private modules joined the
+`logging_internals` Hecate prefix list. `episodic/logging.py` is now 385 lines,
+`episodic/_logging_types.py` 217, `episodic/_logging_dispatch.py` 213, and
+`episodic/_logging_format.py` 378. The source-intake tracing counter assertion
+now ignores the additive `http.request_correlation.selections` counter so its
+upload and idempotency assertions remain order-exact. The rebased Ruff renamed
+four legacy suppression ids, so the affected tests now cite
+`boolean-annotated-positional-parameter`, `builtin-parameter-shadowing`, and
+`hardcoded-password-argument`; the HTTP proxy test's context manager returns
+`Generator` to match the Ruff rule. Two Pylint assertions use truth tests for
+empty warning-call and log-field collections. A reasoned duplication exception
+covers the unrelated field-layout similarity between `_DispatchContext` and the
+`EpisodeTemplate`/`SeriesProfile` domain records.
+
+Local gates on this worktree (2026-12-28, based on `de0d6bc1`):
+`make check-fmt`, `make markdownlint`, `make nixie`, `make lint`, and
+`make typecheck` exited zero; `make test` reported 3499 passed, 16 skipped, 1
+warning, and 95 snapshots passed in 481.54 s.
 
 **Non-vacuity evidence (2026-12-19).** Both previously unrecorded seeds were
 run against temporary local mutations and reverted before committing:
@@ -1617,6 +1659,7 @@ then run the whole gate suite once more.
       settings: CorrelationSettings,
       *,
       metrics: MetricsPort,
+      logger: LoggerHandle,
   ) -> CorrelationMiddleware: ...
 
 
@@ -1658,7 +1701,9 @@ then run the whole gate suite once more.
   - `build_correlation_middleware` returns the concrete ASGI
     `CorrelationMiddleware` wrapper, so `episodic/api/app.py` needs no cast;
     the `falcon_correlate` class remains confined to the private backend
-    adapter behind the seam.
+    adapter behind the seam. `episodic/api/app.py` obtains the logging-port
+    handle `get_logger("episodic.api.request_correlation")` and injects it as
+    the required `logger` keyword argument.
   - `__post_init__` builds and caches the upstream `CorrelationIDConfig` with
     `object.__setattr__`, so validation happens at construction (INV-6) and
     `create_app` cannot raise (C1). The `metrics_recorder` cannot be cached
@@ -1667,8 +1712,10 @@ then run the whole gate suite once more.
     fail on an already-validated config.
   - The validator always enforces `CORRELATION_ID_PATTERN`, and additionally
     `default_uuid_validator` when `validate_incoming_ids` is set (D9).
-  - The metrics recorder maps events to D11's counter and swallows the same
-    sink failures `AuthorizationObserver` swallows.
+  - The metrics recorder maps events to D11's counter. It catches a sink
+    failure, logs one bounded warning through the injected logger with the
+    metric name and exception type, and keeps the identifier out of the
+    warning message.
   - `request_correlation_log_fields` returns
     `{REQUEST_CORRELATION_LOG_FIELD: cid}` or an empty mapping; it is the
     provider passed to `configure_logging` (D5).
@@ -1710,8 +1757,9 @@ then run the whole gate suite once more.
   `request_correlation_backend` with prefixes `["falcon_correlate"]`. Allow
   `request_correlation` to import `request_correlation`,
   `request_correlation_backend`, `external_libraries` (for `httpx`),
-  `external_workers` (for the `Celery` annotation), and `domain_ports` (where
-  `episodic.observability` and its `MetricsPort` are grouped). Add
+  `external_workers` (for the `Celery` annotation), `domain_ports` (where
+  `episodic.observability` and its `MetricsPort` are grouped), and
+  `logging_port` (for the bounded sink-failure warning). Add
   `request_correlation` to the `allowed` lists of exactly three groups:
   `composition_root` (`episodic.api.runtime`, `episodic.worker.runtime`),
   `inbound_adapter` (`episodic.api.app`), and `outbound_adapter`
@@ -1755,7 +1803,11 @@ then run the whole gate suite once more.
     ```python
     # Authorization logs its outcomes, so the identifier must exist first.
     app.add_middleware(
-        build_correlation_middleware(dependencies.correlation, metrics=dependencies.metrics)
+        build_correlation_middleware(
+            dependencies.correlation,
+            metrics=dependencies.metrics,
+            logger=get_logger("episodic.api.request_correlation"),
+        )
     )
     ```
 

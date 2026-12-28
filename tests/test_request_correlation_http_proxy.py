@@ -45,7 +45,7 @@ def _recording_handler(
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, format: str, *args: object) -> None:  # ruff: ignore[builtin-argument-shadowing] - BaseHTTPRequestHandler hook name.
+        def log_message(self, format: str, *args: object) -> None:  # ruff: ignore[builtin-parameter-shadowing] - BaseHTTPRequestHandler hook name.
             """Suppress server log output during tests."""
             del format, args
 
@@ -55,7 +55,7 @@ def _recording_handler(
 @contextlib.contextmanager
 def _serve(
     captured: list[tuple[str, str | None]],
-) -> cabc.Iterator[http.server.ThreadingHTTPServer]:
+) -> cabc.Generator[http.server.ThreadingHTTPServer]:
     """Serve the recording handler on an ephemeral loopback port."""
     server = http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0),

@@ -4,9 +4,10 @@ The module wraps the upstream ``CorrelationIDMiddlewareASGI`` and
 ``CorrelationIDSelectionEvent`` types from
 :mod:`episodic._request_correlation_backend`. The wrapper buffers selection
 events until the upstream ``process_request`` has stored the identifier, then
-flushes them to the bounded metrics port; metric-sink failures are suppressed
-so observability cannot replace the HTTP response. The public facade
-:mod:`episodic.request_correlation` re-exports
+flushes them to the bounded metrics port. A metrics-sink failure is logged
+once through the injected logging port with the metric name and exception type;
+the warning never includes the identifier, and observability cannot replace the
+HTTP response. The public facade :mod:`episodic.request_correlation` re-exports
 :func:`build_correlation_middleware`.
 """
 
@@ -19,6 +20,8 @@ from episodic._request_correlation_backend import (
     CorrelationIDMiddlewareASGI,
     CorrelationIDSelectionEvent,
 )
+from episodic.logging import LoggerHandle, log_warning
+from episodic.observability._warning_fallback import write_warning_fallback
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -29,14 +32,19 @@ if typ.TYPE_CHECKING:
     from episodic.observability import MetricsPort
 
 _SELECTION_COUNTER_NAME = "http.request_correlation.selections"
+_WARNING_FALLBACK_MESSAGE = (
+    "Request correlation selection metric warning sink failed; "
+    "request details omitted.\n"
+)
 
 
 class _SelectionMetricsRecorder:
     """Buffer selection events until the middleware has installed the identifier."""
 
-    def __init__(self, metrics: MetricsPort) -> None:
-        """Store the bounded metrics sink and per-request buffer slot."""
+    def __init__(self, metrics: MetricsPort, logger: LoggerHandle) -> None:
+        """Store the bounded metrics sink, logger, and per-request buffer slot."""
         self._metrics = metrics
+        self._logger = logger
         self._pending: contextvars.ContextVar[
             list[CorrelationIDSelectionEvent] | None
         ] = contextvars.ContextVar(
@@ -53,15 +61,29 @@ class _SelectionMetricsRecorder:
             pending.append(event)
 
     def _emit(self, event: CorrelationIDSelectionEvent) -> None:
-        """Increment the selection counter, ignoring metric-sink failures."""
+        """Increment the selection counter and log bounded sink failures."""
         labels = {
             "outcome": event.outcome.value,
             "trust": event.trust.value,
             "header": event.header_name,
         }
         # A metrics sink must not replace the canonical HTTP response.
-        with contextlib.suppress(Exception):
+        try:
             self._metrics.increment_counter(_SELECTION_COUNTER_NAME, labels=labels)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]  # A metrics sink must not replace the canonical HTTP response.
+            self._warn_sink_failure(exc)
+
+    def _warn_sink_failure(self, error: Exception) -> None:
+        """Log one warning with the metric name and exception type."""
+        try:
+            log_warning(
+                self._logger,
+                "Request correlation selection metric %s could not be recorded (%s).",
+                _SELECTION_COUNTER_NAME,
+                type(error).__name__,
+            )
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # A warning sink must not replace the canonical HTTP response.
+            write_warning_fallback(_WARNING_FALLBACK_MESSAGE)
 
     def flush(self, pending: list[CorrelationIDSelectionEvent]) -> None:
         """Emit buffered events once the active identifier is installed."""
@@ -69,7 +91,7 @@ class _SelectionMetricsRecorder:
             self._emit(event)
 
     @contextlib.contextmanager
-    def deferred(self) -> cabc.Iterator[list[CorrelationIDSelectionEvent]]:
+    def deferred(self) -> cabc.Generator[list[CorrelationIDSelectionEvent]]:
         """Collect selection events for one request until explicitly flushed."""
         pending: list[CorrelationIDSelectionEvent] = []
         token = self._pending.set(pending)
@@ -107,7 +129,7 @@ class CorrelationMiddleware:
         req: asgi.Request,
         resp: asgi.Response,
         resource: object,
-        req_succeeded: bool,  # ruff: ignore[boolean-type-hint-positional-argument] - Falcon ASGI middleware interface requirement
+        req_succeeded: bool,  # ruff: ignore[boolean-annotated-positional-parameter] - Falcon ASGI middleware interface requirement
     ) -> None:
         """Delegate response echoing and request-context cleanup."""
         await self._inner.process_response(req, resp, resource, req_succeeded)
@@ -117,6 +139,7 @@ def build_correlation_middleware(
     settings: CorrelationSettings,
     *,
     metrics: MetricsPort,
+    logger: LoggerHandle,
 ) -> CorrelationMiddleware:
     """Build the Falcon ASGI middleware for request correlation.
 
@@ -126,6 +149,9 @@ def build_correlation_middleware(
         Validated correlation settings.
     metrics : MetricsPort
         Bounded metrics sink for selection events.
+    logger : LoggerHandle
+        Logging-port handle used for one bounded warning when the metrics sink
+        fails.
 
     Returns
     -------
@@ -134,9 +160,11 @@ def build_correlation_middleware(
 
     Examples
     --------
-    >>> middleware = build_correlation_middleware(settings, metrics=metrics)
+    >>> middleware = build_correlation_middleware(
+    ...     settings, metrics=metrics, logger=logger
+    ... )
     """
-    recorder = _SelectionMetricsRecorder(metrics)
+    recorder = _SelectionMetricsRecorder(metrics, logger)
     config = dc.replace(
         settings._backend_config,
         metrics_recorder=recorder,

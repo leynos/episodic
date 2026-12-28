@@ -13,9 +13,6 @@ Configure logging and emit a message:
 
 import atexit
 import contextlib
-import datetime as dt
-import enum
-import json
 import logging
 import typing as typ
 import warnings
@@ -24,21 +21,24 @@ from femtologging import StreamHandlerBuilder, basicConfig
 from femtologging import get_logger as _get_femtologger
 
 from episodic import _logging_format
-from episodic._logging_types import (
-    LogLevel,
+from episodic._logging_dispatch import (
     _append_extra_fields,
     _BackendLogKwargs,
     _call_exception_with_extra,
-    _context_fields,
     _ConvenienceDispatch,
     _dispatch_convenience,
     _emit_structured_exception,
     _EventFields,
     _format_message,
+    _split_event_fields,
+)
+from episodic._logging_format import format_log_event
+from episodic._logging_types import (
+    LogLevel,
+    _context_fields,
     _LogCall,
     _LogWrapperConfig,
     _named_loggers,
-    _split_event_fields,
     _SupportsConvenienceLog,
     _SupportsLogMethod,
 )
@@ -310,45 +310,6 @@ log_exception: _LogWrapper = _make_log_wrapper(
 # helper is itself part of the logging port and preserves the historical API.
 _event_log = typ.cast("_CompatibleLogger", _get_femtologger(__name__))
 _named_loggers.register(_event_log)
-
-
-def _serialize_log_field(value: object) -> object:
-    """Return a stable JSON-compatible representation for a log field."""
-    match value:
-        case enum.Enum():
-            return value.value
-        case dt.date() | dt.time():
-            return value.isoformat()
-        case _:
-            return str(value)
-
-
-def format_log_event(event_name: str, /, **fields: object) -> str:
-    """Serialize one structured event as stable JSON text.
-
-    The event name takes precedence over an ``event`` key in ``fields``.
-    Common non-JSON values, including enums and date/time objects, use the
-    same normalization as :func:`log_event`.
-
-    Parameters
-    ----------
-    event_name : str
-        Event name to store in the JSON ``"event"`` field.
-    **fields : object
-        Additional event fields to serialize.
-
-    Returns
-    -------
-    str
-        A sorted JSON object containing the event name and fields.
-
-    Examples
-    --------
-    >>> format_log_event("generation.started", workflow_id="workflow-42")
-    '{"event": "generation.started", "workflow_id": "workflow-42"}'
-    """
-    payload = {**fields, "event": event_name}
-    return json.dumps(payload, default=_serialize_log_field, sort_keys=True)
 
 
 def log_event(level: str, message: str, **fields: object) -> None:

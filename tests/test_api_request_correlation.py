@@ -156,9 +156,9 @@ async def test_trusted_hostile_identifier_is_rejected(hostile_value: str) -> Non
     ],
 )
 async def test_validate_incoming_ids_toggles_uuid_requirement(
-    validate_incoming: bool,  # ruff: ignore[boolean-type-hint-positional-argument]  # Pytest parametrization makes the boolean dimension explicit.
+    validate_incoming: bool,  # ruff: ignore[boolean-annotated-positional-parameter]  # Pytest parametrization makes the boolean dimension explicit.
     supplied: str,
-    expected_accepted: bool,  # ruff: ignore[boolean-type-hint-positional-argument]  # Pytest parametrization makes the boolean dimension explicit.
+    expected_accepted: bool,  # ruff: ignore[boolean-annotated-positional-parameter]  # Pytest parametrization makes the boolean dimension explicit.
 ) -> None:
     """Skipping UUID validation still leaves the hard contract enforced."""
     settings = CorrelationSettings(
@@ -238,7 +238,7 @@ async def test_custom_header_name_is_used_inbound_and_outbound() -> None:
 async def test_denied_request_echoes_header(
     authorization: AuthorizationPort,
     expected_status: int,
-    echo_header: bool,  # ruff: ignore[boolean-type-hint-positional-argument]  # Pytest parametrization makes the boolean dimension explicit.
+    echo_header: bool,  # ruff: ignore[boolean-annotated-positional-parameter]  # Pytest parametrization makes the boolean dimension explicit.
 ) -> None:
     """Denied requests carry the correlation header when echoing is enabled."""
     settings = CorrelationSettings(echo_response_header=echo_header)

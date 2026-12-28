@@ -65,8 +65,8 @@ from episodic.observability import (
     PerfCounterClock,
     TracerPort,
 )
-from episodic.request_correlation import (
-    DEFAULT_CORRELATION_HEADER_NAME,
+from episodic.request_correlation import DEFAULT_CORRELATION_HEADER_NAME
+from episodic.request_correlation_http import (
     CorrelatedClientConfig,
     build_correlated_async_client,
 )

@@ -176,7 +176,7 @@ def test_worker_restores_identifier_from_message(
 )
 def test_publish_backend_interaction(
     backend: str | None,
-    uses_active_identifier: bool,  # ruff: ignore[boolean-type-hint-positional-argument]  # Pytest parametrization makes the boolean dimension explicit.
+    uses_active_identifier: bool,  # ruff: ignore[boolean-annotated-positional-parameter]  # Pytest parametrization makes the boolean dimension explicit.
 ) -> None:
     """RPC backends preserve the task id while other backends correlate."""
     app = _configured_app(backend=backend)
@@ -328,7 +328,7 @@ def test_create_celery_app_warns_when_rpc_backend_acknowledged(
 )
 def test_load_runtime_config_parses_rpc_acknowledgement(
     raw_value: str,
-    expected: bool,  # ruff: ignore[boolean-type-hint-positional-argument]  # Pytest parametrization makes the boolean dimension explicit.
+    expected: bool,  # ruff: ignore[boolean-annotated-positional-parameter]  # Pytest parametrization makes the boolean dimension explicit.
 ) -> None:
     """The acknowledgement flag is parsed from the documented environment key."""
     runtime_module = importlib.import_module("episodic.worker.runtime")

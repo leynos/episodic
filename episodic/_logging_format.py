@@ -3,8 +3,9 @@
 The formatter reproduces femtologging's default rendering
 ``"{logger} [{level}] {message}"`` byte for byte, including stack and
 exception payloads, and appends ``request_correlation_id=<id>`` only when the
-record's structured fields carry it. Keeping the formatter in its own module
-holds :mod:`episodic.logging` inside the file-size ceiling.
+record's structured fields carry it. It also serializes structured JSON event
+payloads for :mod:`episodic.logging`. Keeping formatting in its own module
+holds the logging port inside the file-size ceiling.
 
 Examples
 --------
@@ -20,6 +21,9 @@ Format a record mapping without a correlation field:
 """
 
 import collections.abc as cabc
+import datetime as dt
+import enum
+import json
 import typing as typ
 
 _CORRELATION_FIELD = "request_correlation_id"
@@ -44,6 +48,45 @@ _CONTEXT_SEPARATOR = (
 _MAX_NESTING_DEPTH = 128
 _NESTING_TRUNCATED = "... exception nesting truncated ..."
 _MEMBER_PREFIX = "  |     "
+
+
+def _serialize_log_field(value: object) -> object:
+    """Return a stable JSON-compatible representation for a log field."""
+    match value:
+        case enum.Enum():
+            return value.value
+        case dt.date() | dt.time():
+            return value.isoformat()
+        case _:
+            return str(value)
+
+
+def format_log_event(event_name: str, /, **fields: object) -> str:
+    """Serialize one structured event as stable JSON text.
+
+    The event name takes precedence over an ``event`` key in ``fields``.
+    Common non-JSON values, including enums and date/time objects, use the
+    same normalization as :func:`log_event`.
+
+    Parameters
+    ----------
+    event_name : str
+        Event name to store in the JSON ``"event"`` field.
+    **fields : object
+        Additional event fields to serialize.
+
+    Returns
+    -------
+    str
+        A sorted JSON object containing the event name and fields.
+
+    Examples
+    --------
+    >>> format_log_event("generation.started", workflow_id="workflow-42")
+    '{"event": "generation.started", "workflow_id": "workflow-42"}'
+    """
+    payload = {**fields, "event": event_name}
+    return json.dumps(payload, default=_serialize_log_field, sort_keys=True)
 
 
 def format_record(record: cabc.Mapping[str, object]) -> str:

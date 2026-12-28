@@ -185,7 +185,7 @@ async def test_build_llm_port_forwards_correlation_header_name(
         llm_api_key="test-key",
         draft_model="draft-model",
         pricing_snapshot_directory=tmp_path,
-        authorization_bearer_token="test-token",  # ruff: ignore[hardcoded-password-func-arg] - local-only test token.
+        authorization_bearer_token="test-token",  # ruff: ignore[hardcoded-password-argument] - local-only test token.
         authorization_principal_id="runtime-test-principal",
         generation_source_limits=GenerationSourceLimits(),
         correlation=CorrelationSettings(header_name="X-Trace-ID"),
