@@ -127,10 +127,14 @@ def _allowed_scheme(raw_scheme: str) -> str:
 def _parsed_port(parts: urllib.parse.SplitResult) -> int | None:
     """Return the explicit port, translating malformed ports to OriginError."""
     try:
-        return parts.port
+        port = parts.port
     except ValueError as exc:
         msg = "URI port is invalid."
         raise OriginError(msg) from exc
+    if port == 0:
+        msg = "URI port must not be zero."
+        raise OriginError(msg)
+    return port
 
 
 def _split_uri(uri: str) -> tuple[str, str, int, bool]:

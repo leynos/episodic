@@ -158,6 +158,8 @@ bounded `origin_refused` and `redirect_refused` refusals; and invalid ports,
 non-encodable IDNA hosts, malformed redirects, invalid host spellings, and
 unsupported schemes use fixed diagnostics without raw parser or
 document-controlled text. Only allow-list refusals retain the canonical origin.
+An explicit port of zero is refused for configured origins, fetch URIs, and
+redirect targets; it is never treated as an absent port or the default port.
 
 ### D9: refresher and operations
 

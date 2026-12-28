@@ -1768,7 +1768,8 @@ bounded category (plus the canonical origin for allow-list refusals) but no
 document URI, path, query, reference, untrusted header value, document-supplied
 key or value (including currency, metric, schema-colliding, and parser pointer
 keys), decoder document key, document snippet, invalid port text, invalid host
-spelling or scheme text, or malformed redirect `Location` or URI text.
+spelling or scheme text, malformed redirect `Location` or URI text, or explicit
+port zero. An explicit port zero is refused rather than treated as absent.
 Revision-ledger storage steps also emit bounded `pricing_revision.*` spans and
 matching `.latency_ms` latency observations, and a ledger timeout during
 rate-card archival stops the pass and logs the count of deferred snapshots.

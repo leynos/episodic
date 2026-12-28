@@ -861,24 +861,25 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `::1`), enforced rather than documented; canonicalizes origins as
   `(scheme, IDNA-encoded lowercase host, explicit or default port)` and
   requires the requested URI and every redirect hop to match an allowed origin;
-  follows at most three redirects manually; sends `Accept-Encoding: identity`
-  and refuses any other `Content-Encoding`; refuses an oversized
-  `Content-Length` early and caps the streamed body (1 MiB for the OpenAPI
-  document, 262,144 bytes for the plans document, the source-document limit);
-  refuses a non-UTF-8 charset; and maps every failure to a typed
-  `PricingDocumentFetchError` subclass carrying `is_transient`. Refusal
-  messages keep bounded categories and origin context without echoing the
-  requested URI, untrusted `Content-Encoding` or `Content-Length` values,
-  decoder document keys or snippets, or raw transport exception text. Reference
-  resolution is pure domain code in `episodic/cost/sla4oai_reference.py`:
-  `sla_reference_of(openapi)` accepts `info.x-sla` as a string or
-  `{"$ref": string}` in OpenAPI 3.x and Swagger 2.0 documents and refuses an
-  OpenAPI 3.2 `$self` base; `resolve_sla_uri(retrieval_uri, reference)` rejects
-  references containing whitespace, control characters, or backslashes, and
-  same-scheme references that `urljoin`'s non-strict parsing would misread (for
-  example `https:evil/p`), then resolves against the final retrieval URI of the
-  OpenAPI document (RFC 3986 §5.1.3). The fetcher applies the origin check to
-  the resolved URI.
+  an explicit port zero is refused rather than treated as absent; follows at
+  most three redirects manually; sends `Accept-Encoding: identity` and refuses
+  any other `Content-Encoding`; refuses an oversized `Content-Length` early and
+  caps the streamed body (1 MiB for the OpenAPI document, 262,144 bytes for the
+  plans document, the source-document limit); refuses a non-UTF-8 charset; and
+  maps every failure to a typed `PricingDocumentFetchError` subclass carrying
+  `is_transient`. Refusal messages keep bounded categories and origin context
+  without echoing the requested URI, untrusted `Content-Encoding` or
+  `Content-Length` values, decoder document keys or snippets, or raw transport
+  exception text. Reference resolution is pure domain code in
+  `episodic/cost/sla4oai_reference.py`: `sla_reference_of(openapi)` accepts
+  `info.x-sla` as a string or `{"$ref": string}` in OpenAPI 3.x and Swagger 2.0
+  documents and refuses an OpenAPI 3.2 `$self` base;
+  `resolve_sla_uri(retrieval_uri, reference)` rejects references containing
+  whitespace, control characters, or backslashes, and same-scheme references
+  that `urljoin`'s non-strict parsing would misread (for example
+  `https:evil/p`), then resolves against the final retrieval URI of the OpenAPI
+  document (RFC 3986 §5.1.3). The fetcher applies the origin check to the
+  resolved URI.
 - D11. Decision: bindings come from an optional YAML file named by
   `PRICING_EVALUATOR_BINDINGS` (schema version 1, strict keys, unique names,
   unique subjects), loaded by
@@ -991,11 +992,11 @@ with `origin/main`, including the 2026-12-20 assessment repairs and the new
 test modules):
 
 - Files: 136 non-ExecPlan files, exceeding the 95-file limit by 41.
-- Code: 20,969 net lines, exceeding the 9,000-line limit by 11,969.
+- Code: 21,039 net lines, exceeding the 9,000-line limit by 12,039.
 - Configuration: 634 net lines, exceeding the 550-line limit by 84 (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 959 net lines, within the 1,200-line limit.
+- Documentation: 964 net lines, within the 1,200-line limit.
 
 Variance: `EP-M3` landed 6,546 code lines in one commit, above the 3,000-line
 per-milestone limit, and the cumulative file and code limits were already
@@ -1003,7 +1004,7 @@ exceeded before `EP-M7` began. The 2026-12-20 ExecPlan assessment recount (125
 files, 17,797 code lines, 618 configuration lines) showed that the earlier
 retrospective under-counted the change and incorrectly described configuration
 as within tolerance; this revision records the corrected final post-repair
-counts (136 files, 20,969 code lines, 634 configuration lines, 959
+counts (136 files, 21,039 code lines, 634 configuration lines, 964
 documentation lines). Retrieving the overrun would mean dropping substantive
 production or test coverage or rewriting already-pushed milestone history. The
 approved plan's `Tolerances` require escalation with a proposed split and make
@@ -2196,8 +2197,8 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   `_parsed_port` and `_idna_host` use fixed diagnostics without raw parser
   exception text. Direct, catalogue, and two-binding scheduling/archival tests
   in `tests/test_cost_pricing_uri_refusals.py` failed 4 cases before the repair
-  and pass afterwards. Counts updated to 136 files, 20,969 code lines, 634
-  configuration lines, and 959 documentation lines. The tolerance variance
+  and pass afterwards. Counts updated to 136 files, 21,039 code lines, 634
+  configuration lines, and 964 documentation lines. The tolerance variance
   remains escalated for a maintainer decision.
 - 2026-12-20 (malformed redirect and direct fetch URI repair):
   assessment reply `7883618088`, whole-plan assessment `7883690828`, and
@@ -2210,8 +2211,8 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   configured origins, and the CLI base URL shares the helper. Direct,
   catalogue, and parameterized two-binding scheduling/archival tests in
   `tests/test_cost_pricing_uri_refusals.py` fail 4 cases before the repair and
-  pass afterwards. Counts updated to 136 files, 20,969 code lines, 634
-  configuration lines, and 959 documentation lines. The tolerance variance
+  pass afterwards. Counts updated to 136 files, 21,039 code lines, 634
+  configuration lines, and 964 documentation lines. The tolerance variance
   remains escalated for a maintainer decision.
 
 - 2026-12-20 (origin refusal diagnostic sanitization, this revision): focused
@@ -2223,6 +2224,19 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   input; allow-list refusals retain only the canonical origin. Direct,
   catalogue, and redirect regressions in
   `tests/test_cost_pricing_origin_refusals.py` fail 6 cases before the repair
-  and pass afterwards. Counts updated to 136 files, 20,969 code lines, 634
-  configuration lines, and 959 documentation lines. The tolerance variance
+  and pass afterwards. Counts updated to 136 files, 21,039 code lines, 634
+  configuration lines, and 964 documentation lines. The tolerance variance
+  remains escalated for a maintainer decision.
+
+- 2026-12-28 (explicit port-zero refusal, this revision): whole-plan
+  assessment `8154254833`, focused reconciliation `8154306785`, and pre-merge
+  reconciliation `8154419023` found that `_split_uri` treated an explicit port
+  `0` as absent, so `https://api.example:0` canonicalized to the default HTTPS
+  port and could match an allow-list entry or redirect. `_parsed_port` now
+  refuses explicit port zero with the fixed `URI port must not be zero.`
+  diagnostic for configured origins, direct fetches, and redirect targets.
+  Configured-origin, direct-fetch, and redirect regressions in
+  `tests/test_cost_pricing_origin_refusals.py` fail 3 cases before the repair
+  and pass afterwards. Counts updated to 136 files, 21,039 code lines, 634
+  configuration lines, and 964 documentation lines. The tolerance variance
   remains escalated for a maintainer decision.

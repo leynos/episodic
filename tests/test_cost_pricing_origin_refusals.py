@@ -3,6 +3,10 @@
 import httpx
 import pytest
 
+from episodic.cost.pricing_catalogue._origins import (
+    OriginError,
+    canonicalize_configured_origin,
+)
 from episodic.cost.pricing_discovery_ports import PricingDocumentFetchRefusedError
 from tests.test_cost_pricing_refusal_messages import (
     _POLICY,
@@ -17,6 +21,9 @@ _OPENAPI_INVALID_PORT = (
     b'"info": {"x-sla": "https://api.example:top-secret/plans.yaml"}}'
 )
 _REDIRECT_PERCENT_HOST = "https://top-secret%2eexample.test/plan"
+_ZERO_PORT_URI = "https://api.example:0/openapi.json"
+_REDIRECT_ZERO_PORT = "https://api.example:0/plan"
+_ZERO_PORT_MESSAGE = "URI port must not be zero."
 _ORIGIN_REFUSAL_CASES = (
     (
         "https://top-secret%2eexample.test/plan",
@@ -176,4 +183,63 @@ async def test_catalogue_invalid_port_refusal_omits_port_text() -> None:
     )
     assert "pedante" in message, "the refusal must still name the binding"
     assert "top-secret" not in message, f"refusal echoed the port: {message}"
+    _assert_no_uri_disclosure(message)
+
+
+def test_configured_origin_rejects_explicit_zero_port() -> None:
+    """A configured origin cannot use explicit port zero as a default alias."""
+    with pytest.raises(OriginError) as exc_info:
+        canonicalize_configured_origin("https://api.example:0")
+
+    assert str(exc_info.value) == _ZERO_PORT_MESSAGE, (
+        "a configured zero port must use the fixed diagnostic"
+    )
+
+
+@pytest.mark.asyncio
+async def test_direct_fetch_rejects_explicit_zero_port_without_request() -> None:
+    """An explicit zero port is refused before reaching the transport."""
+    with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
+        await _fetcher(_unreachable_handler).fetch(_ZERO_PORT_URI, policy=_POLICY)
+
+    message = str(exc_info.value)
+    assert exc_info.value.category == "origin_refused", (
+        "an explicit zero port must keep origin_refused"
+    )
+    assert message == _ZERO_PORT_MESSAGE, (
+        "a direct zero port must use the fixed diagnostic"
+    )
+    _assert_no_uri_disclosure(message)
+
+
+@pytest.mark.asyncio
+async def test_redirect_to_explicit_zero_port_is_refused_without_request() -> None:
+    """A redirect to an explicit zero port is refused without being requested."""
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Record requests and redirect to an explicit zero port."""
+        requests.append(str(request.url))
+        if request.url.path == "/openapi.json":
+            return httpx.Response(302, headers={"Location": _REDIRECT_ZERO_PORT})
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            content=b"{}",
+        )
+
+    with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
+        await _fetcher(handler).fetch(
+            "https://api.example/openapi.json",
+            policy=_POLICY,
+        )
+
+    message = str(exc_info.value)
+    assert exc_info.value.category == "origin_refused", (
+        "a redirect zero port must keep origin_refused"
+    )
+    assert message == _ZERO_PORT_MESSAGE, (
+        "a redirect zero port must use the fixed diagnostic"
+    )
+    assert len(requests) == 1, "the zero-port redirect target must not be requested"
     _assert_no_uri_disclosure(message)

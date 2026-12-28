@@ -1706,7 +1706,8 @@ refusals also name the refused origin, but never include document URIs, paths,
 queries, references, untrusted header values, document-supplied keys or values
 (including currency, metric, schema-colliding, and parser pointer keys), or
 decoding details such as document keys, invalid port text, invalid host
-spellings, unsupported scheme names, or malformed redirect locations.
+spellings, unsupported scheme names, explicit port zero, or malformed redirect
+locations.
 
 Each API process runs one background refresher. A successful discovery
 schedules the next attempt after the refresh interval with up to 20 percent
