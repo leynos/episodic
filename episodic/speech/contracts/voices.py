@@ -96,9 +96,10 @@ def _require_voice_reference(value: object, field: str = "voice") -> None:
     TypeError
         If *value* is not a supported voice reference.
     """
-    if not isinstance(
-        value,
-        (ProviderVoiceRef, ManagedVoiceProfileRef, ReferenceAudioVoiceRef),
-    ):
+    if type(value) not in {
+        ProviderVoiceRef,
+        ManagedVoiceProfileRef,
+        ReferenceAudioVoiceRef,
+    }:
         msg = f"{field} must be a voice reference."
         raise TypeError(msg)

@@ -40,7 +40,7 @@ class TeiTurnSource:
 
     def __post_init__(self) -> None:
         """Validate every identifier and digest at construction time."""
-        if not isinstance(self.episode_id, uuid.UUID):
+        if type(self.episode_id) is not uuid.UUID:
             msg = "episode_id must be a UUID."
             raise TypeError(msg)
         _validation.require_revision(self.tei_revision, "tei_revision")
@@ -61,6 +61,6 @@ class TeiTurnSource:
 def _require_optional_token(value: object, field: str) -> None:
     """Require a token field value, rejecting a leading '#'."""
     _validation.require_token(value, field)
-    if isinstance(value, str) and value.startswith("#"):
+    if type(value) is str and value.startswith("#"):
         msg = f"{field} must not start with '#'."
         raise ValueError(msg)

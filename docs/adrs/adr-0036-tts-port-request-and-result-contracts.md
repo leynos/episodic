@@ -162,12 +162,17 @@ carriage return. Lengths are Unicode code points, and strings are never
 Unicode-normalized because the fingerprint records what was approved. The
 speech object-key rule is narrower than the canonical store rule. Adapters
 repair provider-supplied text with `repair_provider_text` and validate provider
-identifiers with `usable_provider_token` before building values (`D24`).
+identifiers with `usable_provider_token` before building values (`D24`). Every
+field accepts only exact standard scalar types (`str`, `int`, `bool`, `tuple`,
+`uuid.UUID`) and exact contract value or enum instances; subclasses are
+rejected so local or hidden type state cannot make a value unpicklable (`D27`).
 Timestamp fields accept only exact `datetime.datetime` values whose `tzinfo` is
 an exact `datetime.timezone` (including `datetime.UTC`) or a key-backed
 `zoneinfo.ZoneInfo`; custom or local timezone classes, `ZoneInfo` subclasses,
 file-backed `ZoneInfo` objects, and datetime subclasses are rejected so every
-accepted value stays picklable (`D26`).
+accepted value stays picklable (`D26`). Timestamp-bearing values encode the DST
+`fold` bit in their pickle state, preserving the accepted instant across
+protocols 0 to 5 (`D28`).
 
 ### Staged ownership
 

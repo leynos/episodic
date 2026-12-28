@@ -613,10 +613,13 @@ speech variation controls, and immutable managed voice-profile revisions keep
 their owning items (`3.2.2`, `3.2.4`, `3.1.3`, and `3.1.4`), and the
 fingerprint payload omits `None` fields so those additions are non-breaking.
 TEI and managed-profile revisions are bounded to 1 to 2,147,483,647 so every
-constructed value has a canonical JSON representation. Timestamp fields accept
-only exact `datetime.datetime` values with a fixed `datetime.timezone` or
-key-backed `zoneinfo.ZoneInfo`, so every accepted value is picklable; custom
+constructed value has a canonical JSON representation. Every field accepts only
+exact scalar and contract types, rejecting subclasses (D27). Timestamp fields
+accept only exact `datetime.datetime` values with a fixed `datetime.timezone`
+or key-backed `zoneinfo.ZoneInfo`, so every accepted value is picklable; custom
 timezones, `ZoneInfo.from_file`, and `datetime` subclasses are rejected (D26).
+Timestamp-bearing values encode the DST `fold` bit in their pickle state so
+protocols 0 to 5 preserve the instant (D28).
 
 The adapter returns outcomes unchecked and must attest in `SpeechFulfilment`
 what it did. The caller applies `require_conformant_outcome` to every outcome

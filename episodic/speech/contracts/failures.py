@@ -250,10 +250,10 @@ class SpeechContractViolationError(SpeechError):
             If *violations* is not a tuple or *outcome* is not a result or
             pending handle.
         """
-        if not isinstance(violations, tuple):
+        if type(violations) is not tuple:
             msg = "violations must be a tuple."
             raise TypeError(msg)
-        if not isinstance(outcome, SpeechResult | SpeechPending):
+        if type(outcome) not in {SpeechResult, SpeechPending}:
             msg = "outcome must be a SpeechResult or SpeechPending."
             raise TypeError(msg)
         super().__init__(message)

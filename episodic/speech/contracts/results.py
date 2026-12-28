@@ -9,7 +9,7 @@ import dataclasses as dc
 import enum
 import typing as typ
 
-from episodic.speech.contracts import _validation
+from episodic.speech.contracts import _reduction, _validation
 from episodic.speech.contracts.audio import AudioFormat
 from episodic.speech.contracts.requests import (
     SpeechExecutionMode,
@@ -262,10 +262,43 @@ class SpeechPending:
                 msg = "expires_at must be later than submitted_at."
                 raise ValueError(msg)
 
+    def __getstate__(self) -> tuple[object, ...]:
+        """Return pickle state with timestamp folds encoded explicitly."""
+        return (
+            self.submission,
+            self.route,
+            self.provider_job_id,
+            _reduction.encode_timestamp(self.submitted_at),
+            _reduction.encode_optional_timestamp(self.expires_at),
+        )
+
+    def __setstate__(self, state: object) -> None:
+        """Restore timestamp folds from :meth:`__getstate__` state."""
+        (
+            submission,
+            route,
+            job_id,
+            submitted,
+            expires,
+        ) = typ.cast("tuple[object, object, object, object, object]", state)
+        object.__setattr__(self, "submission", submission)
+        object.__setattr__(self, "route", route)
+        object.__setattr__(self, "provider_job_id", job_id)
+        object.__setattr__(
+            self,
+            "submitted_at",
+            _reduction.decode_timestamp(submitted),
+        )
+        object.__setattr__(
+            self,
+            "expires_at",
+            _reduction.decode_optional_timestamp(expires),
+        )
+
 
 def _require_warnings(value: object) -> None:
     """Require a tuple of speech warnings."""
-    if not isinstance(value, tuple):
+    if type(value) is not tuple:
         msg = "warnings must be a tuple."
         raise TypeError(msg)
     for warning in value:

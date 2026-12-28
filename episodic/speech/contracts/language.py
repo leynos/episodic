@@ -16,7 +16,7 @@ _LANGUAGE_TAG_PATTERN = re.compile(
 
 def _is_supported_tag(tag: object) -> bool:
     """Return whether *tag* matches the supported BCP 47 tag shape."""
-    if not isinstance(tag, str) or tag == "auto":
+    if type(tag) is not str or tag == "auto":
         return False
     return _LANGUAGE_TAG_PATTERN.fullmatch(tag) is not None
 

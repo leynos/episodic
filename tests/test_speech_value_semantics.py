@@ -7,8 +7,6 @@ import enum
 import importlib
 import inspect
 import pkgutil
-import types
-import typing as typ
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -54,11 +52,9 @@ from episodic.speech.contracts import (
     WordTiming,
     WordTimings,
 )
+from tests import speech_reduction_support as reduction_support
 from tests import speech_result_support as result_support
 from tests import speech_support as support
-
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
 
 _ENUMS = (
     AudioCodec,
@@ -77,11 +73,6 @@ _ENUMS = (
     TranscriptVerification,
     VerbatimRequirement,
 )
-
-_ATOMS = (str, bytes, int, float, bool, type(None))
-_REDUCTION_PROTOCOLS = range(6)
-_NOT_A_COLLECTION = object()
-_LOCAL_PART = "<locals>"
 
 _DATACLASS_VALUES = {
     AudioArtefact: result_support.make_artefact(),
@@ -175,8 +166,8 @@ def test_values_round_trip_through_reduction_protocol() -> None:
     keeps its type, equality, and hash at every protocol.
     """
     for name, instance in VALUES.items():
-        for protocol in _REDUCTION_PROTOCOLS:
-            restored = _rebuild_reduction(instance, protocol)
+        for protocol in reduction_support.REDUCTION_PROTOCOLS:
+            restored = reduction_support.rebuild_reduction(instance, protocol)
             assert type(restored) is type(instance), (
                 f"{name} keeps its type when reduced with protocol {protocol}."
             )
@@ -186,6 +177,15 @@ def test_values_round_trip_through_reduction_protocol() -> None:
             assert hash(restored) == hash(instance), (
                 f"{name} hashes the same after protocol {protocol} reduction."
             )
+
+
+def _assert_instant(original: dt.datetime, restored: dt.datetime) -> None:
+    """Assert *restored* keeps *original*'s wall time, fold, and offset."""
+    assert restored == original, "The restored instant equals the original."
+    assert restored.fold == original.fold, "The restored instant keeps its fold."
+    assert restored.utcoffset() == original.utcoffset(), (
+        "The restored instant keeps its UTC offset."
+    )
 
 
 def test_zoneinfo_timestamp_witnesses_reconstruct_across_protocols() -> None:
@@ -205,8 +205,8 @@ def test_zoneinfo_timestamp_witnesses_reconstruct_across_protocols() -> None:
     )
 
     for name, instance in (("pending", pending), ("provenance", provenance)):
-        for protocol in _REDUCTION_PROTOCOLS:
-            restored = _rebuild_reduction(instance, protocol)
+        for protocol in reduction_support.REDUCTION_PROTOCOLS:
+            restored = reduction_support.rebuild_reduction(instance, protocol)
             assert type(restored) is type(instance), (
                 f"{name} keeps its type for protocol {protocol}."
             )
@@ -216,92 +216,19 @@ def test_zoneinfo_timestamp_witnesses_reconstruct_across_protocols() -> None:
             assert hash(restored) == hash(instance), (
                 f"{name} hashes the same for protocol {protocol}."
             )
-
-
-def _rebuild_reduction(value: object, protocol: int) -> object:
-    """Rebuild *value* from the reduction tuple for *protocol*."""
-    if type(value) in _ATOMS:
-        return value
-    if isinstance(value, type):
-        return _resolve_reference(value)
-    collection = _rebuild_collection(value, protocol)
-    if collection is not _NOT_A_COLLECTION:
-        return collection
-    return _rebuild_object(value, protocol)
-
-
-def _resolve_reference(reference: object) -> object:
-    """Resolve *reference* through its importable module and qualname."""
-    match reference:
-        case types.BuiltinMethodType() | types.MethodType():
-            owner = reference.__self__
-            name = reference.__name__
-            assert isinstance(owner, type), f"{reference!r} is bound to a type."
-        case _:
-            owner = reference
-            name = None
-    qualname = getattr(owner, "__qualname__", "")
-    assert _LOCAL_PART not in qualname, f"{reference!r} is locally defined."
-    module_name = getattr(owner, "__module__", None)
-    assert isinstance(module_name, str), f"{owner!r} is not importably named."
-    resolved: object = importlib.import_module(module_name)
-    for part in qualname.split("."):
-        resolved = getattr(resolved, part)
-    if name is not None:
-        resolved = getattr(resolved, name)
-        assert resolved == reference, f"{reference!r} resolves to itself."
-    else:
-        assert resolved is reference, f"{reference!r} resolves to itself."
-    return reference
-
-
-def _rebuild_collection(value: object, protocol: int) -> object:
-    """Rebuild a tuple, list, or dict, or return the not-a-collection marker."""
-    match value:
-        case tuple():
-            return tuple(_rebuild_reduction(item, protocol) for item in value)
-        case list():
-            return [_rebuild_reduction(item, protocol) for item in value]
-        case dict():
-            return {
-                _rebuild_reduction(key, protocol): _rebuild_reduction(item, protocol)
-                for key, item in value.items()
-            }
-    return _NOT_A_COLLECTION
-
-
-def _rebuild_object(value: object, protocol: int) -> object:
-    """Rebuild a non-collection object from its reduction tuple."""
-    reduction = typ.cast("tuple[object, ...]", value.__reduce_ex__(protocol))
-    assert 2 <= len(reduction) <= 5, (
-        f"{type(value).__name__} emits a standard reduction tuple."
-    )
-    function = typ.cast(
-        "cabc.Callable[..., object]",
-        _resolve_reference(reduction[0]),
-    )
-    args = typ.cast("tuple[object, ...]", reduction[1])
-    restored = function(
-        *(_rebuild_reduction(arg, protocol) for arg in args),
-    )
-    if len(reduction) > 2 and reduction[2] is not None:
-        _apply_state(restored, _rebuild_reduction(reduction[2], protocol))
-    assert all(item is None for item in reduction[3:]), (
-        "No value reduction uses list or dict item streams."
-    )
-    return restored
-
-
-def _apply_state(restored: object, state: object) -> None:
-    """Apply *state* to a freshly reduced object."""
-    setter = getattr(restored, "__setstate__", None)
-    if setter is not None:
-        setter(state)
-        return
-    assert isinstance(state, dict), (
-        f"{type(restored).__name__} restores through a dict or __setstate__."
-    )
-    vars(restored).update(typ.cast("dict[str, object]", state))
+            assert isinstance(restored, SpeechPending | SpeechProvenance), (
+                f"{name} restores to a timestamp-bearing value at {protocol}."
+            )
+            _assert_instant(submitted, restored.submitted_at)
+            end = (
+                restored.expires_at
+                if isinstance(restored, SpeechPending)
+                else restored.completed_at
+            )
+            assert end is not None, (
+                f"{name} keeps its later timestamp at protocol {protocol}."
+            )
+            _assert_instant(later, end)
 
 
 def test_repr_omits_private_text() -> None:

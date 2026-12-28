@@ -174,12 +174,17 @@ decision is open.
   evidence captured so far.
 - Every contract value is a
   `@dc.dataclass(frozen=True, slots=True, kw_only=True)` or an `enum.StrEnum`,
-  hashable, and picklable. Collections inside values are tuples. A timestamp
-  field accepts only an exact `datetime.datetime` whose `tzinfo` is an exact
-  `datetime.timezone` (including `datetime.UTC`) or a key-backed
+  hashable, and picklable. Collections inside values are tuples. Every field
+  accepts only exact standard scalar types (`str`, `int`, `bool`, `tuple`,
+  `uuid.UUID`) and exact contract value or enum types; subclasses are rejected
+  so no local or hidden type state can make a value unpicklable (D27). A
+  timestamp field accepts only an exact `datetime.datetime` whose `tzinfo` is
+  an exact `datetime.timezone` (including `datetime.UTC`) or a key-backed
   `zoneinfo.ZoneInfo`; custom timezone classes, `ZoneInfo.from_file` objects,
   `ZoneInfo` subclasses, and `datetime` subclasses are rejected so every
-  accepted value remains picklable (D26).
+  accepted value remains picklable (D26). Timestamp-bearing values encode the
+  `fold` bit in their pickle state, so protocols 0 to 5 restore the same
+  instant rather than dropping the fold (D28).
 - No file under `episodic/` or `tests/` may exceed 400 lines (`AGENTS.md`,
   enforced by Pylint `max-module-lines`).
 - Ruff limits apply: at most four positional arguments, complexity at most
@@ -272,9 +277,12 @@ authorization (75 files, 11,045 code, 2,744 production, 46 configuration, 440
 documentation) sit within every revised ceiling. Pre-merge test strengthening
 raised code lines to 11,233, the formal-review repairs took them to 11,720, the
 serialization follow-up took the counts to 76 files, 11,769 code lines (2,792
-production), and the seventh-assessment repairs took the final counts to 77
-files, 12,037 code lines (2,855 of them production), 46 configuration lines,
-and 440 documentation lines, still within 13,254, 3,293, 56, and 528
+production), the seventh-assessment repairs took the counts to 77 files, 12,037
+code lines (2,855 of them production), the eighth-assessment repairs took them
+to 77 files, 12,249 code lines (2,874 production), 46 configuration lines, and
+455 documentation lines, and the ninth-assessment repairs took the final counts
+to 80 files, 12,790 code lines (2,977 of them production), 47 configuration
+lines, and 467 documentation lines, still within 13,254, 3,293, 56, and 528
 respectively. The exception clears the tolerance criterion for this item; the
 unrevised limits above remain recorded so the original breach and its cause
 stay visible.
@@ -545,6 +553,26 @@ stay visible.
   `make check-fmt`, `make typecheck`, `make lint`, `make markdownlint`,
   `make nixie`, and `make test` (`3,691 passed, 16 skipped` in 711.93 seconds;
   focused speech suites: 445 tests) pass locally on the repaired tree, and
+  `cs delta 314d6d2e` reports no issues.
+- [x] (2026-12-28) Ninth-assessment repairs. CodeRabbit's ninth ExecPlan
+  assessment on `0c49df58` (`8166204075`, reply `8166251934`) reported two
+  picklability findings.
+  - Projection fields could accept subclasses (`str`, `int`, `tuple`,
+    `uuid.UUID`, and nested contract classes), whose local class or hidden
+    state is not picklable. Every validator now accepts only exact standard
+    scalar types and exact contract or enum instances (D27);
+    `tests/test_speech_exact_types.py` covers subclass rejection across string,
+    integer, tuple, UUID, and nested-value fields.
+  - Python's datetime reduction drops the DST `fold` bit for pickle protocols
+    0 to 3, so the timestamp witness could compare equal and hash equal while
+    restoring a different instant. `SpeechPending` and `SpeechProvenance` now
+    encode each timestamp's fold bit in their pickle state through
+    `_reduction` helpers (D28), and the witness asserts the restored folds,
+    offsets, and instants at protocols 0 to 5.
+  `make check-fmt`, `make typecheck`, `make lint`, `make markdownlint`,
+  `make nixie`, and `make test` (`3,728 passed, 16 skipped` in 852.39 seconds;
+  focused speech suites: 482 tests) pass locally on the repaired tree,
+  `cs check` reports 10.00 for every changed production and test file, and
   `cs delta 314d6d2e` reports no issues.
 
 ## Surprises & discoveries
@@ -1158,6 +1186,22 @@ stay visible.
   `ZoneInfo` and fixed offsets reduce through importable standard-library
   references. Date/Author: 2026-12-28, implementation agent, from the eighth
   ExecPlan assessment.
+- D27. Decision: every field validator accepts only exact standard scalar types
+  (`str`, `int`, `bool`, `tuple`, `uuid.UUID`) and exact contract dataclass or
+  enum instances; subclasses are rejected. Rationale: the plan requires every
+  contract value to be picklable, and a local `str`, `int`, `tuple`, `UUID`, or
+  contract-class subclass can carry non-importable class or hidden state; this
+  extends D26's exactness from timestamps to every accepted nested type.
+  Date/Author: 2026-12-28, implementation agent, from the ninth ExecPlan
+  assessment.
+- D28. Decision: `SpeechPending` and `SpeechProvenance` implement
+  `__getstate__`/`__setstate__` through `_reduction` helpers that encode each
+  timestamp as a fold-zero datetime plus its original `fold` bit and restore
+  the bit after reduction. Rationale: Python's datetime reduction drops `fold`
+  for pickle protocols 0 to 3, which can move a restored expiry or completion
+  across submission; equality and hash alone do not expose the lost fold.
+  Date/Author: 2026-12-28, implementation agent, from the ninth ExecPlan
+  assessment.
 
 ## Outcomes & retrospective
 
@@ -1171,25 +1215,26 @@ Measured against `Tolerances`, from the `origin/main` merge base `314d6d2e`
 (the counts were unchanged by the rebase from `e35f94f7`), with generated
 Syrupy snapshots excluded from line counts but counted as files:
 
-- Files: 77 non-ExecPlan files changed against the original limit of 46 (a
+- Files: 80 non-ExecPlan files changed against the original limit of 46 (a
   breach of about 1.7 times, matching the planning precedents recorded under
   `Tolerances`), within the maintainer-authorized ceiling of 90. The breach is
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
   probe support, conformance cases and format table, BDD steps, assertions, and
   wire payload are separate modules.
-- Code: 12,249 net lines including tests (11,045 when the exception was
+- Code: 12,790 net lines including tests (11,045 when the exception was
   authorized, plus 188 from the pre-merge test strengthening, 487 from the
   formal-review repairs, 49 from the serialization follow-up, 268 from the
-  seventh-assessment repairs, and 212 from the eighth-assessment repairs),
-  against the original limit of 4,700; 2,874 net lines under `episodic/`,
-  against the original limit of 1,800 (a breach of about 1.6 times in the
-  production package and 2.5 times including tests), within the authorized
-  ceilings of 13,254 and 3,293.
-- Configuration: 46 net lines against the original limit of 60, within
+  seventh-assessment repairs, 212 from the eighth-assessment repairs, and 541
+  from the ninth-assessment repairs), against the original limit of 4,700;
+  2,977 net lines under `episodic/`, against the original limit of 1,800 (a
+  breach of about 1.7 times in the production package and 2.7 times including
+  tests), within the authorized ceilings of 13,254 and 3,293.
+- Configuration: 47 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
-  `tests/speech_port_contract_scenarios.py` Ruff per-file `assert` ignore.
-- Documentation: 455 net non-ExecPlan lines against the original limit of 750,
+  `tests/speech_port_contract_scenarios.py` and
+  `tests/speech_reduction_support.py` Ruff per-file `assert` ignores.
+- Documentation: 467 net non-ExecPlan lines against the original limit of 750,
   within tolerance (authorized ceiling 528).
 - Interface: no existing public symbol outside `episodic.speech` changed, and
   `TTSPort` has exactly `synthesize` and `resume`.
@@ -1207,26 +1252,27 @@ every ceiling to 120% of the reported figures (D25): 90 files, 13,254 code
 lines, 3,293 production lines, 56 configuration lines, and 528 documentation
 lines. Every measured figure is inside those ceilings.
 
-How the budget was spent. Production code (2,874 net lines in 21 files under
+How the budget was spent. Production code (2,977 net lines in 22 files under
 `episodic/speech/contracts/`) follows the roadmap bullet's decomposition:
-`_validation.py` 347 lines holds the single string-rule set of D24, the
-overflow-free instant key, and the D26 standard timezone guard; `results.py`
-275, `failures.py` 261, `_violation_checks.py` 216, `requests.py` 214,
-`digests.py` 209, `usage.py` 154, `__init__.py` 141, `conformance.py` 128,
-`timings.py` 115, `submission.py` 110, `voices.py` 104, `language.py` 95,
-`ports.py` 92, `audio.py` 88, `_deviation_checks.py` 82,
+`_validation.py` 345 lines holds the single string-rule set of D24, the
+overflow-free instant key, the D26 standard timezone guard, and the D27
+exact-type checks; `results.py` 308, `failures.py` 261, `_violation_checks.py`
+216, `requests.py` 214, `digests.py` 209, `usage.py` 190, `__init__.py` 141,
+`conformance.py` 128, `timings.py` 115, `submission.py` 110, `voices.py` 105,
+`language.py` 95, `ports.py` 92, `audio.py` 88, `_deviation_checks.py` 82,
 `_conformance_helpers.py` 74, `provider_text.py` 68, `source.py` 66,
-`_conformance_enums.py` 34, and `episodic/speech/__init__.py` contributes 1.
-Test and acceptance evidence (9,375 net lines in 44 files) is the larger half:
-the BDD feature and step modules plus the fake adapter and probe support
-(2,784), the shared scenarios, conformance cases, format table, mutations,
-strategies, and support modules (2,056), request, submission, validation,
-digest, artefact-key, audio, language, source, and voice tests (1,796),
-conformance, failure, usage, timestamp, value, and rule-coverage tests (2,068),
-and the port-contract, probe-adapter, wire-snapshot, and enum-value tests
-(671). The three Syrupy snapshot files add 457 generated lines and count only
-as files. Configuration (46 lines) and documentation (455 lines) stayed inside
-their original limits.
+`_reduction.py` 35, `_conformance_enums.py` 34, and
+`episodic/speech/__init__.py` contributes 1. Test and acceptance evidence
+(9,813 net lines in 46 files) is the larger half: the BDD feature and step
+modules plus the fake adapter and probe support (2,784), the shared scenarios,
+conformance cases, format table, mutations, strategies, reduction support, and
+support modules (2,168), request, submission, validation, digest, artefact-key,
+audio, language, source, and voice tests (1,796), conformance, failure, usage,
+timestamp, value, exact-type, and rule-coverage tests (2,258), and the
+port-contract, probe-adapter, wire-snapshot, and enum-value tests (671). The
+three Syrupy snapshot files add 457 generated lines and count only as files.
+Configuration (47 lines) and documentation (467 lines) stayed inside their
+original limits.
 
 What was done to reduce duplication, NIH, and unnecessary code. The rules the
 plan stated once are implemented once: D24's string rules live only in
@@ -1250,7 +1296,15 @@ timezone rule lives once in `_validation._is_picklable_timezone` for both
 timestamp-bearing values, `_resolve_reference` is the single importability
 check for every class and callable named by a reduction tuple, and the
 timestamp boundary tests were parameterized to clear hosted CodeScene
-duplication. The formal-review repairs added one new test-support module
+duplication. The ninth-assessment repair added one small production module
+(`episodic/speech/contracts/_reduction.py`) for the shared fold encode/decode
+helpers and extracted the reduction-protocol replay into
+`tests/speech_reduction_support.py`, shared by the value-semantics and
+exact-type tests, so `tests/test_speech_value_semantics.py` stays under the
+400-line ceiling without duplicating reconstruction logic; the only new
+configuration is one Ruff per-file `assert` ignore for that support module, and
+the exact-type cases were grouped by value family to keep CodeScene health at
+10.00. The formal-review repairs added one new test-support module
 (`tests/speech_conformance_formats.py`) holding every format-mismatch pair and
 allowed-substitution factory once, shared by the conformance truth table, the
 mutation table, and the direct tests, rather than repeating the five-field
@@ -1264,10 +1318,10 @@ recorded as reasoned exceptions in `pyproject.toml` (four new speech allow
 entries, plus speech members added to two existing families: the
 annotation-only TYPE_CHECKING import block and the instance-of guard family),
 and no dependency was added. The dead-code gate has two grouped Skylos
-entry-point blocks covering seven symbols, and only one new Ruff per-file
-`assert` ignore was added. The duplication, NIH, and unnecessary-code
-reductions were done during implementation and review; the budget exception
-records the result rather than relaxing those rules.
+entry-point blocks covering seven symbols, and two Ruff per-file `assert`
+ignores were added. The duplication, NIH, and unnecessary-code reductions were
+done during implementation and review; the budget exception records the result
+rather than relaxing those rules.
 
 The scenarios forced no contract change to the values or conformance policy.
 One test-tooling finding was recorded: the wire snapshot and the behavioural
@@ -1277,10 +1331,11 @@ tolerance; the contract itself did not grow beyond the roadmap bullet. The full
 in 705.60 seconds), and again on the rebased tree at `314d6d2e` after the
 pre-merge test strengthening (`3665 passed, 16 skipped` in 499.59 seconds),
 after the seventh-assessment repairs (`3,684 passed, 16 skipped` in 854.76
-seconds), and after the eighth-assessment repairs (`3,691 passed, 16 skipped`
-in 711.93 seconds); focused speech suites pass 445 tests, and all lint,
-typecheck, format, Markdown, spelling, and Mermaid gates passed.
-`docs/users-guide.md` needed no change because this item adds internal
+seconds), after the eighth-assessment repairs (`3,691 passed, 16 skipped` in
+711.93 seconds), and after the ninth-assessment repairs
+(`3,728 passed, 16 skipped` in 852.39 seconds); focused speech suites pass 482
+tests, and all lint, typecheck, format, Markdown, spelling, and Mermaid gates
+passed. `docs/users-guide.md` needed no change because this item adds internal
 contracts only and changes no user-visible behaviour.
 
 ## Context and orientation
@@ -1514,7 +1569,8 @@ Malformed values never reach these functions, because construction raises
 - `INV-immutable`: every value is frozen, hashable, equal to a deep-copy
   round trip of itself, reconstructible from its `__reduce_ex__` reduction for
   pickle protocols 0 to 5 with every referenced class or callable resolving to
-  its importable module, and holds no mutable collection.
+  its importable module, preserving timestamp folds and instants, and holds no
+  mutable collection.
 - `INV-private-text`: the `repr` of any value, and the message of any
   exception raised by this package, never contains script or transcript text.
 - `INV-unicode-safe`: every string held by any value encodes as UTF-8, so
@@ -1604,18 +1660,20 @@ stated.
   `tests/test_speech_audio.py`, `tests/test_speech_request.py`,
   `tests/test_speech_results.py`, `tests/test_speech_usage.py`,
   `tests/test_speech_failures.py`, `tests/test_speech_submission.py`,
-  `tests/test_speech_validation.py`, `tests/test_speech_timestamps.py`.
-  Non-vacuity: every rejecting row asserts the field name in the message; every
-  table has a fully valid witness; named rows cover the cases review found
-  (`voice_id="Ashley"`, `speaker_id="Ada Lovelace"`, a lone surrogate in
-  `text`, in `speaker_id`, and in a transcript, an identifier with a trailing
-  newline, a 256-code-point label, an object key containing a space,
-  `attempt=10_000`, `provider_job_id` containing `://`). Timestamp boundary
-  tests cover year 1 and year 9999 with non-UTC offsets and DST folds, so
-  `SpeechPending` and `SpeechProvenance` order instants without
-  `OverflowError`; acceptance tests cover named `ZoneInfo` and fixed offsets,
-  and rejection tests cover custom and local timezone classes, `ZoneInfo`
-  subclasses, file-backed `ZoneInfo`, and datetime subclasses (D26).
+  `tests/test_speech_validation.py`, `tests/test_speech_timestamps.py`,
+  `tests/test_speech_exact_types.py`. Non-vacuity: every rejecting row asserts
+  the field name in the message; every table has a fully valid witness; named
+  rows cover the cases review found (`voice_id="Ashley"`,
+  `speaker_id="Ada Lovelace"`, a lone surrogate in `text`, in `speaker_id`, and
+  in a transcript, an identifier with a trailing newline, a 256-code-point
+  label, an object key containing a space, `attempt=10_000`, `provider_job_id`
+  containing `://`). Timestamp boundary tests cover year 1 and year 9999 with
+  non-UTC offsets and DST folds, so `SpeechPending` and `SpeechProvenance`
+  order instants without `OverflowError`; acceptance tests cover named
+  `ZoneInfo` and fixed offsets, and rejection tests cover custom and local
+  timezone classes, `ZoneInfo` subclasses, file-backed `ZoneInfo`, and datetime
+  subclasses (D26). Exact-type tables reject `str`, `int`, `tuple`,
+  `uuid.UUID`, and nested contract subclasses in every field category (D27).
 - Obligation: `INV-unicode-safe`.
   Method: a Hypothesis property over the registry of value builders in
   `tests/speech_strategies.py`, drawing strings from all of Unicode including
@@ -1666,8 +1724,9 @@ stated.
   prohibited `pickle` module, every class and callable it references resolves
   to its importable module and qualname, and `repr` omits a sentinel string
   placed in every text field; plus a ZoneInfo timestamp witness covering both
-  timestamp-bearing values at every protocol; plus a test that every
-  validator's error for a text field omits the sentinel. Artefact:
+  timestamp-bearing values at every protocol and asserting the restored folds,
+  offsets, and instants (D28); plus a test that every validator's error for a
+  text field omits the sentinel. Artefact:
   `tests/test_speech_value_semantics.py`. Non-vacuity: a companion assertion
   compares the registry with the classes exported by `__all__`, so a new value
   type without an instance fails; the sentinel is asserted present in the
@@ -2337,11 +2396,12 @@ deleted and are not part of this branch.
 ## Interfaces and dependencies
 
 Everything below is exported from `episodic.speech.contracts`. All dataclasses
-are frozen, slotted, and keyword-only. Integer fields reject `bool`. The string
-terms used in the listings are defined here and nowhere else (D24). Lengths are
-in Unicode code points (`len`), white space means `str.isspace`, and every
-pattern is applied with `fullmatch`. No value applies or requires Unicode
-normalization.
+are frozen, slotted, and keyword-only. Integer fields reject `bool`. Subclasses
+of `str`, `int`, `bool`, `tuple`, `uuid.UUID`, contract dataclasses, and enums
+are rejected (D27). The string terms used in the listings are defined here and
+nowhere else (D24). Lengths are in Unicode code points (`len`), white space
+means `str.isspace`, and every pattern is applied with `fullmatch`. No value
+applies or requires Unicode normalization.
 
 - *Safe string*: encodes as UTF-8 (so it holds no lone surrogate) and holds no
   code point in the general categories `Cc`, `Zl`, or `Zp`.
@@ -2981,3 +3041,12 @@ modules. No dependency is added or changed.
   `make typecheck`, `make lint`, `make markdownlint`, `make nixie`, and
   `make test` (`3,691 passed, 16 skipped` in 711.93 seconds) pass locally, and
   `cs delta 314d6d2e` reports no issues.
+- 2026-12-28 (ninth-assessment repairs): CodeRabbit's ninth assessment on
+  `0c49df58` found that field validators accepted local scalar and nested
+  subclasses and that protocols 0 to 3 of datetime reduction dropped a DST
+  fold, allowing a restored expiry or completion to precede submission. Every
+  validator now requires exact scalar and contract types (D27), and
+  `SpeechPending` and `SpeechProvenance` encode timestamp fold bits in their
+  pickle state (D28). Exact-type tables and fold/instant witness assertions
+  cover both repairs; the plan's picklability requirement is satisfied without
+  narrowing the accepted protocols.

@@ -105,7 +105,7 @@ class WordTimings:
     def __post_init__(self) -> None:
         """Validate basis, collection type, count, and members."""
         _validation.require_instance(self.basis, TimingBasis, "basis")
-        if not isinstance(self.words, tuple):
+        if type(self.words) is not tuple:
             msg = "words must be a tuple."
             raise TypeError(msg)
         if not 1 <= len(self.words) <= _MAX_WORD_COUNT:

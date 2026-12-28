@@ -9,7 +9,7 @@ import dataclasses as dc
 import typing as typ
 
 from episodic.cost.ports import UsageSource
-from episodic.speech.contracts import _validation
+from episodic.speech.contracts import _reduction, _validation
 
 if typ.TYPE_CHECKING:
     import datetime as dt
@@ -51,7 +51,7 @@ class SpeechUsage:
 
 def _require_metric_pairs(value: object, field: str) -> None:
     """Require a sorted tuple of unique metric identifiers and values."""
-    if not isinstance(value, tuple):
+    if type(value) is not tuple:
         msg = f"{field} must be a tuple."
         raise TypeError(msg)
     previous = ""
@@ -65,7 +65,7 @@ def _require_metric_pairs(value: object, field: str) -> None:
 
 def _validated_metric_name(entry: object, field: str) -> str:
     """Validate one (name, value) metric pair and return its name."""
-    if not isinstance(entry, tuple) or len(entry) != _METRIC_PAIR_LENGTH:
+    if type(entry) is not tuple or len(entry) != _METRIC_PAIR_LENGTH:
         msg = f"{field} entries must be (name, value) tuples."
         raise TypeError(msg)
     name = typ.cast("str", entry[0])
@@ -146,6 +146,42 @@ class SpeechProvenance:
         if completed < submitted:
             msg = "completed_at must not be earlier than submitted_at."
             raise ValueError(msg)
+
+    def __getstate__(self) -> tuple[object, ...]:
+        """Return pickle state with timestamp folds encoded explicitly."""
+        return (
+            self.route,
+            self.model_revision,
+            self.attempt,
+            self.provider_request_id,
+            _reduction.encode_timestamp(self.submitted_at),
+            _reduction.encode_timestamp(self.completed_at),
+        )
+
+    def __setstate__(self, state: object) -> None:
+        """Restore timestamp folds from :meth:`__getstate__` state."""
+        (
+            route,
+            revision,
+            attempt,
+            request_id,
+            submitted,
+            completed,
+        ) = typ.cast("tuple[object, object, object, object, object, object]", state)
+        object.__setattr__(self, "route", route)
+        object.__setattr__(self, "model_revision", revision)
+        object.__setattr__(self, "attempt", attempt)
+        object.__setattr__(self, "provider_request_id", request_id)
+        object.__setattr__(
+            self,
+            "submitted_at",
+            _reduction.decode_timestamp(submitted),
+        )
+        object.__setattr__(
+            self,
+            "completed_at",
+            _reduction.decode_timestamp(completed),
+        )
 
 
 def _require_optional_token(value: object, field: str) -> None:

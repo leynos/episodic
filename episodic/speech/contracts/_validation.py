@@ -47,7 +47,7 @@ def is_utf8_encodable(value: str) -> bool:
 
 def is_safe_string(value: object) -> bool:
     """Return whether *value* is a UTF-8-safe string without Cc, Zl, or Zp."""
-    if not isinstance(value, str):
+    if type(value) is not str:
         return False
     if not is_utf8_encodable(value):
         return False
@@ -58,7 +58,7 @@ def is_safe_string(value: object) -> bool:
 
 def is_label(value: object, *, max_length: int = 255) -> bool:
     """Return whether *value* is a safe label of 1 to *max_length* code points."""
-    if not isinstance(value, str) or not is_safe_string(value):
+    if type(value) is not str or not is_safe_string(value):
         return False
     return (
         1 <= len(value) <= max_length
@@ -69,7 +69,7 @@ def is_label(value: object, *, max_length: int = 255) -> bool:
 
 def is_token(value: object, *, max_length: int = 255) -> bool:
     """Return whether *value* is a label containing no white space."""
-    if not isinstance(value, str):
+    if type(value) is not str:
         return False
     return is_label(value, max_length=max_length) and not any(
         char.isspace() for char in value
@@ -78,17 +78,17 @@ def is_token(value: object, *, max_length: int = 255) -> bool:
 
 def is_identifier(value: object) -> bool:
     """Return whether *value* matches the identifier pattern."""
-    return isinstance(value, str) and _IDENTIFIER_PATTERN.fullmatch(value) is not None
+    return type(value) is str and _IDENTIFIER_PATTERN.fullmatch(value) is not None
 
 
 def is_digest(value: object) -> bool:
     """Return whether *value* is a prefixed SHA-256 digest."""
-    return isinstance(value, str) and _DIGEST_PATTERN.fullmatch(value) is not None
+    return type(value) is str and _DIGEST_PATTERN.fullmatch(value) is not None
 
 
 def is_object_key(value: object) -> bool:
     """Return whether *value* satisfies the speech object-key rule."""
-    if not isinstance(value, str) or _OBJECT_KEY_PATTERN.fullmatch(value) is None:
+    if type(value) is not str or _OBJECT_KEY_PATTERN.fullmatch(value) is None:
         return False
     try:
         validate_object_key(value)
@@ -106,7 +106,7 @@ def is_script_code_point(char: str) -> bool:
 
 def is_script_text(value: object, *, min_length: int, max_length: int) -> bool:
     """Return whether *value* is UTF-8-safe script text of bounded length."""
-    if not isinstance(value, str) or not min_length <= len(value) <= max_length:
+    if type(value) is not str or not min_length <= len(value) <= max_length:
         return False
     if not is_utf8_encodable(value):
         return False
@@ -115,7 +115,7 @@ def is_script_text(value: object, *, min_length: int, max_length: int) -> bool:
 
 def is_bounded_int(value: object, *, minimum: int, maximum: int) -> bool:
     """Return whether *value* is a non-boolean integer in the given range."""
-    if not isinstance(value, int) or isinstance(value, bool):
+    if type(value) is not int:
         return False
     return minimum <= value <= maximum
 
@@ -127,20 +127,18 @@ def is_attempt(value: object) -> bool:
 
 def is_idempotency_key(value: object) -> bool:
     """Return whether *value* is a valid idempotency key."""
-    return (
-        isinstance(value, str) and _IDEMPOTENCY_KEY_PATTERN.fullmatch(value) is not None
-    )
+    return type(value) is str and _IDEMPOTENCY_KEY_PATTERN.fullmatch(value) is not None
 
 
 def require_bool(value: object, field: str) -> None:
     """Require *value* to be a boolean, naming *field*."""
-    if not isinstance(value, bool):
+    if type(value) is not bool:
         _raise_invalid(field, "a boolean")
 
 
 def require_non_negative_int(value: object, field: str) -> None:
     """Require *value* to be a non-negative integer, naming *field*."""
-    if not isinstance(value, int) or isinstance(value, bool):
+    if type(value) is not int:
         _raise_invalid(field, "a non-negative integer")
     if value < 0:
         _raise_invalid(field, "a non-negative integer")
@@ -229,7 +227,7 @@ def utc_instant_microseconds(value: dt.datetime) -> int:
 
 def require_positive_int(value: object, field: str) -> None:
     """Require *value* to be a positive integer, naming *field*."""
-    if not isinstance(value, int) or isinstance(value, bool):
+    if type(value) is not int:
         _raise_invalid(field, "a positive integer")
     if value < 1:
         _raise_invalid(field, "a positive integer")
@@ -242,8 +240,8 @@ def require_revision(value: object, field: str) -> None:
 
 
 def require_instance(value: object, expected: type, field: str) -> None:
-    """Require *value* to be an instance of *expected*, naming *field*."""
-    if not isinstance(value, expected):
+    """Require *value* to be an exact instance of *expected*, naming *field*."""
+    if type(value) is not expected:
         msg = f"{field} must be an instance of {expected.__name__}."
         raise TypeError(msg)
 
