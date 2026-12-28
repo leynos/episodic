@@ -18,6 +18,7 @@ from episodic.llm.openai_adapter import (
     OpenAICompatibleLLMAdapter,
     OpenAICompatibleLLMConfig,
 )
+from episodic.llm.openai_api.attempt import PROVIDER_START_HEADROOM_SECONDS
 from tests.steps.generation_orchestration_vidaimock import (
     write_provider_config,
     write_response_template,
@@ -56,7 +57,7 @@ def test_adapter_sends_exactly_the_admitted_attempts(
     now = 0.0
     expected_requests = 0
     for _ in range(max_attempts):
-        if expires_at - now >= timeout_seconds:
+        if expires_at - now >= timeout_seconds + PROVIDER_START_HEADROOM_SECONDS:
             expected_requests += 1
             now += advance_per_request
         else:

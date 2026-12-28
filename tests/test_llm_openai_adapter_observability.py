@@ -15,7 +15,7 @@ import typing as typ
 import httpx
 import pytest
 
-from episodic.llm import LLMTransientProviderError
+from episodic.llm import LLMDeadlineExceededError, LLMTransientProviderError
 from episodic.llm.ports import LLMProviderResponseError
 from episodic.observability import RecordingTracer
 from tests.llm_observability_support import RecordingMetrics, SteppingClock
@@ -32,9 +32,10 @@ if typ.TYPE_CHECKING:
     ("failure_type", "expected_labels"),
     [
         (RuntimeError, ("error", "provider.unexpected_error")),
+        (LLMDeadlineExceededError, ("error", "provider.deadline_exceeded")),
         (asyncio.CancelledError, ("cancelled", "provider.cancelled")),
     ],
-    ids=["unclassified-exception", "cancellation"],
+    ids=["unclassified-exception", "deadline-refusal", "cancellation"],
 )
 @pytest.mark.asyncio
 async def test_interrupted_request_never_emits_success(

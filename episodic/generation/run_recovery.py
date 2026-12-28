@@ -140,33 +140,33 @@ class RunRecoveryService:
             after each reclamation commit.
 
         The sweep's own operation timeout produces an ``interrupted`` outcome
-        on ``state``; any timeout raised outside that scope propagates to the
-        caller. Ordinary observation errors become an ``error`` outcome so the
-        coordinator can still report and alert them.
-
-        Raises
-        ------
-        TimeoutError
-            If a timeout raised inside the operation scope did not come from
-            this service's budget.
+        on ``state``. Any other failure, including a ``TimeoutError`` raised by
+        an observation or reclamation collaborator, becomes an ``error``
+        outcome so the coordinator can still report and alert it.
         """
         timeout_scope = asyncio.timeout(self.operation_timeout_seconds)
         try:
             async with timeout_scope:
                 await self._run_phases(state, on_reclaimed=on_reclaimed)
-        except TimeoutError:
-            if not timeout_scope.expired():
-                raise
-            state.outcome = RecoveryOutcome.INTERRUPTED
+        except TimeoutError as error:
+            if timeout_scope.expired():
+                state.outcome = RecoveryOutcome.INTERRUPTED
+            else:
+                self._record_sweep_failure(state, error)
         except asyncio.CancelledError:
             state.outcome = RecoveryOutcome.INTERRUPTED
         except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - observation failures become the error outcome.
-            log_event(
-                "error",
-                "generation_run_recovery.sweep_failed",
-                error_type=type(error).__name__,
-            )
-            state.outcome = RecoveryOutcome.ERROR
+            self._record_sweep_failure(state, error)
+
+    @staticmethod
+    def _record_sweep_failure(state: SweepState, error: BaseException) -> None:
+        """Log one sweep failure and mark the state with the error outcome."""
+        log_event(
+            "error",
+            "generation_run_recovery.sweep_failed",
+            error_type=type(error).__name__,
+        )
+        state.outcome = RecoveryOutcome.ERROR
 
     async def _run_phases(
         self,

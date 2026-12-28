@@ -7,8 +7,10 @@ run roll-up identical on every terminal path.
 
 import collections.abc as cabc
 import dataclasses as dc
+import datetime as dt  # ruff: ignore[typing-only-standard-library-import] - dataclass annotations are evaluated at runtime.
 import typing as typ
 
+from episodic.cost._time import parse_instant
 from episodic.cost.ports import (
     BillingPeriodKey,
     IdempotencyKey,
@@ -23,7 +25,6 @@ from episodic.cost.recorder import (
 from episodic.llm import LLMUsage, ProviderCallUsage
 
 if typ.TYPE_CHECKING:
-    import datetime as dt
     import uuid
 
     from episodic.cost.recorder import CostRecorderPort
@@ -105,7 +106,7 @@ async def record_draft_cost(
                 f"{record.provider_response_id}:attempt:0"
             ),
             parent_cost_entry_id=None,
-            provider_type="llm",
+            provider_type=PricedService.LLM,
             provider_name=record.provider_name,
             model=record.model,
             workflow_node="draft",
@@ -119,7 +120,7 @@ async def record_draft_cost(
             retry_attempt=0,
             billing_period_key=billing_period_key,
             workflow_run_id=str(record.run_id),
-            recorded_at=record.recorded_at.isoformat(),
+            recorded_at=record.recorded_at,
         )
     )
     await recorder.finalize_run(str(record.run_id), "draft")
@@ -132,7 +133,7 @@ class _ProviderUsageFields:
     usage_metrics: dict[str, int]
     usage_source: UsageSource
     usage_complete: bool
-    started_at: str
+    started_at: dt.datetime | None
     latency_ms: int
 
 
@@ -271,15 +272,30 @@ def _parse_usage_fields(
         return None
     if latency_ms is None or not isinstance(usage_complete, bool):
         return None
-    if not isinstance(started_at, str):
+    try:
+        parsed_started_at = _started_at_from_payload(started_at)
+    except TypeError, ValueError:
         return None
     return _ProviderUsageFields(
         usage_metrics=usage_metrics,
         usage_source=usage_source,
         usage_complete=usage_complete,
-        started_at=started_at,
+        started_at=parsed_started_at,
         latency_ms=latency_ms,
     )
+
+
+def _started_at_from_payload(value: object) -> dt.datetime | None:
+    """Decode an optional ISO-8601 provider-call start instant."""
+    if isinstance(value, str):
+        return parse_instant(
+            value,
+            error_message="started_at must be timezone-aware.",
+        )
+    if value is not None:
+        msg = "started_at must be an ISO-8601 string or null."
+        raise TypeError(msg)
+    return None
 
 
 def _usage_metrics_from_payload(value: object) -> dict[str, int] | None:

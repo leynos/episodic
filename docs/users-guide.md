@@ -413,17 +413,20 @@ within one lease plus one sweep interval, normally within 20 minutes of its
 claim. The default chart ships with the CronJob disabled and, when enabled,
 observe-only; observe-only reports reclaimable runs without failing them. When
 enabled, the chart's CronJob mounts only the `volumeMounts` that cover
-`config.PRICING_SNAPSHOT_DIRECTORY` (the same path or a parent directory) and
-the `volumes` they reference, so a volume-supplied pricing catalogue is
-readable without mounting unrelated volumes.
+`config.PRICING_SNAPSHOT_DIRECTORY` (the same path, a parent directory, or a
+child mount such as a `subPath` card) and the `volumes` they reference, so a
+volume-supplied pricing catalogue is readable without mounting unrelated
+volumes.
 
 Stuck detection is read-only. A run left `pending` for at least four hours is
 reported as `pending_unclaimed` and is never failed automatically, because it
 may still be claimable. After confirming that no launcher will claim it, an
 operator fails that one run by identifier:
 
+<!-- tested-example: users-guide-recovery-fail-pending -->
+
 ```shell
-episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]
+episodic-run-recovery fail-pending RUN_ID
 ```
 
 The command records `operator.abandoned` and refuses a run that is not pending
@@ -442,8 +445,9 @@ The command has three subcommands:
   3. A sweep that observes more reclaimable runs than `--max-reclaim` refuses
   to reclaim any of them and leaves the decision to the operator; rerun by hand
   with a higher limit only after confirming the cause. Ordinary observation
-  errors and reclamation errors both produce an `error` report, publish the
-  `sweep.failed` finding, and finish the heartbeat as failed.
+  errors, reclamation errors, and collaborator timeouts all produce an `error`
+  report, publish the `sweep.failed` finding, and finish the heartbeat as
+  failed; only expiry of the sweep's own operation timeout is `interrupted`.
 - `episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]`
   fails one abandoned pending run.
 - `episodic-run-recovery alert-test` sends a marked test finding and complete
@@ -474,15 +478,16 @@ The recovery command reads these environment settings:
 The HTTP runtime derives the execution deadline from
 `GENERATION_RUN_LEASE_SECONDS` (default 900) and
 `GENERATION_RUN_LEASE_MARGIN_SECONDS` (default 60). The margin must be positive
-and smaller than the lease. `OPENAI_TIMEOUT_SECONDS` must not exceed the
-execution window (`lease - margin`), or startup fails; it bounds each provider
-attempt in total, not just inactivity between chunks. A provider may still
-charge for a request that this system timed out or closed; because no usage
-response was received, that spend cannot appear in the cost ledger. A draft
-whose usage was received before failure is costed, and reclamation preserves
-the detailed provider usage recorded in the `draft.generated` event; a
-reclaimed draft whose event predates provider metadata is counted in the report
-as `unledgered_drafts` rather than guessed.
+and smaller than the lease. `OPENAI_TIMEOUT_SECONDS` plus the one-second
+provider start headroom must not exceed the execution window
+(`lease - margin`), or startup fails; it bounds each provider attempt in total,
+not just inactivity between chunks. A provider may still charge for a request
+that this system timed out or closed; because no usage response was received,
+that spend cannot appear in the cost ledger. A draft whose usage was received
+before failure is costed, and reclamation preserves the detailed provider usage
+recorded in the `draft.generated` event; a reclaimed draft whose event predates
+provider metadata is counted in the report as `unledgered_drafts` rather than
+guessed.
 
 #### Failure behaviour
 

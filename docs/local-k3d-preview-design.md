@@ -67,14 +67,15 @@ Values follow the Nile Valley example chart conventions:
 
 The chart accepts `volumes` and `volumeMounts` values and passes them through
 to the Deployment pod and container specifications; the recovery CronJob copies
-only the mounts covering `config.PRICING_SNAPSHOT_DIRECTORY` and their
-referenced volumes. Since the application container keeps
-`readOnlyRootFilesystem` enabled, deployments must mount writable storage at
-any path that needs writes. The local values mount an `emptyDir` at `/tmp` for
-the source-intake object store at `/tmp/episodic-object-store`. That storage
-belongs to the application pod; replacing the pod removes the uploaded blobs
-while their Postgres metadata remains, so the source documents need to be
-uploaded again before they are used by another generation run.
+only the mounts at, above, or below `config.PRICING_SNAPSHOT_DIRECTORY`
+(including a `subPath` card) and their referenced volumes. Since the
+application container keeps `readOnlyRootFilesystem` enabled, deployments must
+mount writable storage at any path that needs writes. The local values mount an
+`emptyDir` at `/tmp` for the source-intake object store at
+`/tmp/episodic-object-store`. That storage belongs to the application pod;
+replacing the pod removes the uploaded blobs while their Postgres metadata
+remains, so the source documents need to be uploaded again before they are used
+by another generation run.
 
 ## Local preview
 

@@ -27,6 +27,7 @@ HEARTBEAT_TEST_MONITOR_NAME = "generation-run-recovery-test"
 HEARTBEAT_GRACE_PERIOD = dt.timedelta(minutes=2)
 HEARTBEAT_MAX_RUNTIME = dt.timedelta(minutes=5)
 HEARTBEAT_START_TIMEOUT_SECONDS = 5.0
+HEARTBEAT_FINISH_TIMEOUT_SECONDS = 10.0
 ALERT_PHASE_TIMEOUT_SECONDS = 20.0
 
 
@@ -48,7 +49,19 @@ class HeartbeatStart:
 
 @dc.dataclass(frozen=True, slots=True)
 class PhasePorts:
-    """Alerting ports and shared delivery settings for one phase."""
+    """Alerting ports and delivery settings shared by one alert phase.
+
+    Attributes
+    ----------
+    alert_port : OperationalAlertPort
+        Port that publishes the finding snapshot.
+    heartbeat_port : HeartbeatPort
+        Port that sends the heartbeat check-ins.
+    provider : str
+        Configured provider name used for local failure receipts.
+    timeout_seconds : float
+        Total phase budget split into findings and heartbeat-finish budgets.
+    """
 
     alert_port: OperationalAlertPort
     heartbeat_port: HeartbeatPort
@@ -158,29 +171,36 @@ async def deliver_phase(
     token: HeartbeatToken | None,
     succeeded: bool,
 ) -> PhaseReceipts:
-    """Publish findings and finish the heartbeat inside one timeout."""
-    publish_receipt: DeliveryReceipt | None = None
-    finish_receipt: DeliveryReceipt | None = None
-    finish_attempted = False
-    try:
-        async with asyncio.timeout(ports.timeout_seconds):
-            publish_receipt = await _deliver_call(
-                ports.alert_port.publish(snapshot),
-                provider=ports.provider,
-            )
-            if token is not None:
-                finish_attempted = True
-                finish_receipt = await _deliver_call(
-                    ports.heartbeat_port.finish(token, succeeded=succeeded),
-                    provider=ports.provider,
-                )
-    except TimeoutError:
-        pass
-    if publish_receipt is None:
-        publish_receipt = failed_receipt(ports.provider, "timeout")
-    if finish_attempted and finish_receipt is None:
-        finish_receipt = failed_receipt(ports.provider, "timeout")
+    """Publish findings and finish the heartbeat within reserved phase budgets."""
+    publish_budget, finish_budget = _phase_budgets(
+        ports.timeout_seconds,
+        has_heartbeat=token is not None,
+    )
+    publish_receipt = await _deliver_call(
+        ports.alert_port.publish(snapshot),
+        provider=ports.provider,
+        timeout_seconds=publish_budget,
+    )
+    if token is None:
+        return PhaseReceipts(publish=publish_receipt, finish=None)
+    finish_receipt = await _deliver_call(
+        ports.heartbeat_port.finish(token, succeeded=succeeded),
+        provider=ports.provider,
+        timeout_seconds=finish_budget,
+    )
     return PhaseReceipts(publish=publish_receipt, finish=finish_receipt)
+
+
+def _phase_budgets(
+    timeout_seconds: float,
+    *,
+    has_heartbeat: bool,
+) -> tuple[float, float]:
+    """Split one alert phase timeout into findings and heartbeat-finish budgets."""
+    if not has_heartbeat:
+        return timeout_seconds, 0.0
+    finish_budget = min(HEARTBEAT_FINISH_TIMEOUT_SECONDS, timeout_seconds / 2)
+    return timeout_seconds - finish_budget, finish_budget
 
 
 def failed_receipt(provider: str, failure: str) -> DeliveryReceipt:
@@ -242,10 +262,12 @@ async def _deliver_call(
     request: cabc.Awaitable[DeliveryReceipt],
     *,
     provider: str,
+    timeout_seconds: float,
 ) -> DeliveryReceipt:
-    """Await an adapter call and convert exceptions to receipts."""
+    """Await an adapter call within its timeout and convert failures to receipts."""
     try:
-        return await request
+        async with asyncio.timeout(timeout_seconds):
+            return await request
     except TimeoutError:
         return failed_receipt(provider, "timeout")
     except Exception:  # ruff: ignore[catch-exception-or-base-exception] - adapter isolation requires every failure
@@ -254,6 +276,7 @@ async def _deliver_call(
 
 __all__ = [
     "ALERT_PHASE_TIMEOUT_SECONDS",
+    "HEARTBEAT_FINISH_TIMEOUT_SECONDS",
     "HEARTBEAT_GRACE_PERIOD",
     "HEARTBEAT_MAX_RUNTIME",
     "HEARTBEAT_MONITOR_NAME",

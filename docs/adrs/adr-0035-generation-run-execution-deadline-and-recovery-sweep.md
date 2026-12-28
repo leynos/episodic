@@ -51,21 +51,24 @@ a reclaimed run.
 deadline of `lease - margin`, defaulting to 900 seconds minus 60 seconds. The
 launcher enforces that deadline with `asyncio.timeout`, and every provider and
 evaluator request made for the run carries the same `ExecutionDeadline`. An
-adapter starts a request only when the remaining time admits its entire
-timeout; otherwise it raises `LLMDeadlineExceededError` before sending. Each
-adapter attempt is additionally wrapped in a total `asyncio.timeout` equal to
-its configured timeout, alongside HTTPX's per-operation timeouts, so a slowly
-progressing response cannot outlive the attempt budget. The completion path is
-therefore not the only protection: a task that ignores cancellation still
-cannot start new paid work after the deadline. A provider may continue
+adapter starts a request only when the remaining time admits its entire timeout
+plus the one-second start headroom; otherwise it raises
+`LLMDeadlineExceededError` before sending. Admission is checked again at the
+send boundary after instrumentation starts, so a delay between the retry check
+and the POST cannot let the enclosing deadline interrupt an admitted request.
+Each adapter attempt is additionally wrapped in a total `asyncio.timeout` equal
+to its configured timeout, alongside HTTPX's per-operation timeouts, so a
+slowly progressing response cannot outlive the attempt budget. The completion
+path is therefore not the only protection: a task that ignores cancellation
+still cannot start new paid work after the deadline. A provider may continue
 generating or charging after the client times out; that limit is recorded as an
 axiom and counted rather than claimed to be prevented (D13).
 
 **Configuration rule.** Start-up accepts a lease configuration only when one
-provider attempt fits: `provider timeout <= lease - margin`. A complete retry
-schedule that does not fit logs a warning, because the deadline rule will
-refuse its later attempts. The execution timeout maps to the stable
-`launcher.execution_timeout` category and the
+provider attempt fits: `provider timeout + start headroom <= lease - margin`. A
+retry schedule whose attempts plus headroom do not fit logs a warning, because
+the deadline rule will refuse its later attempts. The execution timeout maps to
+the stable `launcher.execution_timeout` category and the
 `generation_run_execution_timeouts_total{cause}` counter, with `cause` either
 `deadline` or `provider_start_refused`.
 
@@ -115,10 +118,11 @@ truncation.
 **Fail visibly, not with savepoints (D9).** Reclamation does not isolate
 candidates with savepoints. A failing batch fails the sweep with outcome
 `error`, preserving the committed prefix and making the fault visible rather
-than silently swallowing a broken invariant. An ordinary observation exception
-is also reported as outcome `error`, logged as
-`generation_run_recovery.sweep_failed`, and followed by the normal alert
-snapshot and a failed heartbeat finish.
+than silently swallowing a broken invariant. An ordinary observation or
+reclamation exception, including a `TimeoutError` raised by a collaborator, is
+reported as outcome `error`, logged as `generation_run_recovery.sweep_failed`,
+and followed by the normal alert snapshot and a failed heartbeat finish; only
+expiry of the sweep's own operation timeout produces `interrupted`.
 
 **Exit status and findings (D11).** Findings do not change the sweep's exit
 status: exit 0 means the sweep completed or refused, even if it found stuck

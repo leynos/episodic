@@ -174,11 +174,14 @@ git diff --numstat "$BASE" -- docs charts/episodic/README.md \
 - **Iterations:** a milestone's gates still fail after three focused attempts.
 - **Ambiguity:** an unsettled choice would change observable behaviour.
 
-The basis for these numbers is in `Context and orientation`. Deliver as three
-stacked pull requests: `EP-M0` to `EP-M2` (leases that mean something, costs
-that survive failure, and safe reclamation); `EP-M3` and `EP-M4` (detection,
-command, and alerting); then `EP-M5` and `EP-M6` (schedule, ownership, and
-documents). Each is coherent on its own.
+The basis for these numbers is in `Context and orientation`. The approved
+delivery shape was three stacked pull requests: `EP-M0` to `EP-M2` (leases that
+mean something, costs that survive failure, and safe reclamation); `EP-M3` and
+`EP-M4` (detection, command, and alerting); then `EP-M5` and `EP-M6` (schedule,
+ownership, and documents). For PR #480 the user assigned the completed ExecPlan
+as one reviewed pull request across `e35f94f7`; this disposition is recorded in
+the assessment repair note, and the rollout order below still requires
+deploying the deadline-bearing release before enabling the CronJob.
 
 ## Risks
 
@@ -344,6 +347,26 @@ documents). Each is coherent on its own.
   under `Amendments`; documentation gates pass; remaining external actions are
   the provider route acknowledgement and the independent alerts tracked by
   roadmap items 6.3.2 and 6.3.4.
+- [x] (2026-12-28) Assessment repair round for
+  `EP480-66e08baf-20261220T091900Z`. (1) Provider admission now reserves
+  `PROVIDER_START_HEADROOM_SECONDS` and rechecks at the send boundary after
+  instrumentation; start-up validation enforces the same headroom-inclusive
+  budget. (2) A collaborator `TimeoutError` in observation or reclamation
+  becomes an `error` report with `sweep.failed` alerting and a failed
+  heartbeat, while only the sweep's own timeout is `interrupted`. (3) Sentry
+  publishes all active envelopes concurrently; the alert phase reserves a
+  heartbeat-finish budget and bounds each delivery call. (4) The CronJob
+  includes pricing mounts below the configured directory, including `subPath`
+  cards. Code, tests, ADRs, guides, chart README, and this plan were updated;
+  deadline and cost negative controls are recorded in `Artefacts and notes`.
+  Delivery disposition: all milestones are delivered in PR #480 rather than
+  three stacked pull requests; this is a recorded deviation from the approved
+  delivery shape. Size against `314d6d2e`: 153 non-ExecPlan/non-snapshot files,
+  15,789 net code lines, and 1,370 net documentation lines (tolerances 95,
+  8,800, and 1,100). Conformance check: the four assessment findings are
+  addressed without a new milestone, dependency, or schema change; the recorded
+  interface exceptions remain the optional `run_ids` allow-list and the new
+  domain deadline constant.
 
 ## Surprises & discoveries
 
@@ -687,14 +710,23 @@ documents). Each is coherent on its own.
 
 ## Outcomes & retrospective
 
-Completed 2026-12-20. All milestones, EP-M0 to EP-M6, delivered the behaviour
-described in the purpose: runs execute under a lease-derived deadline enforced
-at the provider and evaluator boundary; expired leases are reclaimed once per
-run by the scheduled command; every non-terminal run is observed and stuck
-states are reported without mutation; draft costs survive every terminal path;
-findings and heartbeats reach the log and optional Sentry provider with
-receipts; and the Helm chart requires an owner before enabling the CronJob and
-an acknowledgement date before reclaiming.
+Completed 2026-12-20; assessment repairs completed 2026-12-28. All milestones,
+EP-M0 to EP-M6, delivered the behaviour described in the purpose: runs execute
+under a lease-derived deadline enforced at the provider and evaluator boundary;
+expired leases are reclaimed once per run by the scheduled command; every
+non-terminal run is observed and stuck states are reported without mutation;
+draft costs survive every terminal path; findings and heartbeats reach the log
+and optional Sentry provider with receipts; and the Helm chart requires an
+owner before enabling the CronJob and an acknowledgement date before
+reclaiming. The 2026-12-28 assessment repairs added a one-second provider start
+headroom with a send-boundary recheck shared with start-up validation; made a
+collaborator `TimeoutError` an error report while preserving `interrupted` for
+the sweep's own timeout; made Sentry envelope delivery concurrent and reserved
+a heartbeat-finish share of the alert phase; and included descendant and
+`subPath` pricing mounts in the CronJob. Lessons: admission before
+instrumentation needs a send-boundary recheck and explicit headroom; separate
+findings and heartbeat-finish phase budgets keep one slow delivery path from
+starving the other.
 
 What went well: one eligibility rule is shared between Python and SQL and
 checked by a property test; transactional batch reclamation kept stop and
@@ -987,9 +1019,12 @@ alert. Each phase can fail without undoing an earlier one.
   the stopping.
 - `INV-NOSTART` (`GAP-paid-overrun`): for a request that carries a deadline,
   the adapter begins an HTTP attempt only if the time remaining is at least its
-  per-attempt timeout, and each attempt is bounded in total by that timeout. So
-  no attempt begins after the deadline, and none is still awaited at it,
-  whether or not any task honours cancellation.
+  per-attempt timeout plus the one-second provider start headroom. Admission is
+  checked before retry scheduling and again at the send boundary after
+  instrumentation starts, so delay between admission and the POST cannot make
+  the enclosing deadline interrupt an admitted request. Each attempt is bounded
+  in total by that timeout, so no attempt begins after the deadline and none is
+  still awaited at it, whether or not any task honours cancellation.
 - `INV-COST` (`GAP-cost`): for each `draft.generated` event of a run that has
   reached a terminal status, the cost ledger holds exactly one set of entries,
   committed in the transaction that made the run terminal. This holds for
@@ -1012,7 +1047,10 @@ alert. Each phase can fail without undoing an earlier one.
   function of the sweep's report.
 - `INV-ALERT-ISOLATED` (`REQ-alert`): the rows a sweep commits, and the report
   it prints, are the same whether the alert and heartbeat adapters succeed,
-  fail, raise, or hang. Alerting takes at most its time budget.
+  fail, raise, or hang. Alerting takes at most its time budget. The findings
+  and heartbeat-finish delivery calls use separate reserved budgets within that
+  phase, and all active Sentry envelopes are dispatched concurrently so one
+  slow finding cannot starve a later occurrence or the heartbeat finish.
 - `INV-ALERT-CLOSED` (`REQ-alert`): a provider payload contains only keys from
   the adapter's allow-list and values drawn from the catalogue, from counts,
   from instants, or from deployment configuration. No run, episode, or tenant
@@ -1023,8 +1061,9 @@ alert. Each phase can fail without undoing an earlier one.
   `max_reclaim` runs, and reclaims none if more than that are reclaimable.
 - `L-INSTANT`: every timestamp one sweep writes equals that sweep's `now`.
 - `L-CONFIG`: start-up accepts a configuration only if one provider attempt
-  fits: `provider timeout <= lease - margin`. It logs a warning when the full
-  retry schedule does not fit, because `INV-NOSTART` will then decline a retry.
+  plus its start headroom fits: `provider timeout + 1s <= lease - margin`. It
+  logs a warning when the full retry schedule (each attempt plus headroom) does
+  not fit, because `INV-NOSTART` will then decline a retry.
 
 ### Axioms (trusted, not verified here)
 
@@ -1092,30 +1131,40 @@ alert. Each phase can fail without undoing an earlier one.
   clause; the first test must time out on the lock and the second must fail.
 - Obligation: `INV-BOUND`, `L-CONFIG`. Method: unit tests of the deadline
   wrapper with a short real deadline, a parameterized table for the
-  configuration rule, and a behavioural test with Vidai Mock latency. A fake
-  clock cannot drive `asyncio.timeout`, so tests use deadlines of tens of
-  milliseconds. Artefacts: `tests/test_generation_run_deadline.py` and
+  configuration rule (including the one-second provider start headroom), and a
+  behavioural test with Vidai Mock latency. A fake clock cannot drive
+  `asyncio.timeout`, so tests use deadlines of tens of milliseconds. Artefacts:
+  `tests/test_generation_run_deadline.py` and
   `tests/test_runtime_config_lease.py`. Cases: work finishes in time; deadline
   fires (category `launcher.execution_timeout`, run failed); shutdown
   cancellation arrives first (stays `launcher.shutdown`); inner `TimeoutError`
   from the work itself (not reclassified); deadline and shutdown coincide.
-  Negative controls: convert on `scope.expired()` alone instead of on a caught
-  `TimeoutError`; compute the deadline as the full lease.
+  Negative controls: convert every caught `TimeoutError` without the
+  `scope.expired()` guard; compute the deadline as the full lease. Both
+  controls were run and their failing assertions are recorded in the 2026-12-28
+  assessment repair note.
 - Obligation: `INV-NOSTART`. Method: unit tests of the adapter with an
   `httpx.MockTransport` that counts requests and a fake monotonic clock, plus a
   Hypothesis property over timeout, attempt count, and time already spent, and
-  one behavioural scenario with Vidai Mock. Artefact:
-  `tests/test_openai_adapter_deadline.py`. Oracle: the number of requests the
-  transport saw must equal the number of attempts whose start time satisfies
-  `remaining >= timeout`. Cases: no deadline (behaviour unchanged, the
-  characterization case); first attempt does not fit (zero requests); a retry
-  does not fit (one request, then `LLMDeadlineExceededError` chained from the
-  transient error); a slow stream whose per-chunk progress never trips HTTPX's
-  inactivity timeout but exceeds the total attempt timeout (failed as a
-  transient timeout after one request); the decisive case, a caller that
-  catches and ignores `CancelledError` and calls again after the deadline (zero
-  further requests). Negative controls: compare against zero instead of the
-  timeout; check once before the retry loop instead of before each attempt.
+  one behavioural scenario with Vidai Mock. Artefacts:
+  `tests/test_openai_adapter_deadline.py`, the Hypothesis and Vidai Mock cases
+  in `tests/test_openai_adapter_deadline_live.py`, and the
+  instrumentation-delay send-boundary case in
+  `tests/test_openai_adapter_send_boundary.py`. Oracle: the number of requests
+  the transport saw must equal the number of attempts whose start time satisfies
+  `remaining >= timeout + headroom`, and the send-boundary test must make zero
+  requests when instrumentation consumes the headroom. Cases: no deadline
+  (behaviour unchanged, the characterization case); first attempt does not fit
+  (zero requests); a retry does not fit (one request, then
+  `LLMDeadlineExceededError` chained from the transient error); a slow stream
+  whose per-chunk progress never trips HTTPX's inactivity timeout but exceeds
+  the total attempt timeout (failed as a transient timeout after one request);
+  the decisive case, a caller that catches and ignores `CancelledError` and
+  calls again after the deadline (zero further requests). Negative controls:
+  compare against zero instead of the timeout plus headroom; check once before
+  the retry loop instead of before each attempt. Both controls were run and
+  their failing assertions are recorded in the 2026-12-28 assessment repair
+  note.
 - Obligation: `INV-COST`. Method: a parameterized test over the six ways a run
   can end after a draft, each asserting the ledger rows for the run and that
   they share a transaction with the terminal status, by failing the status
@@ -1127,7 +1176,9 @@ alert. Each phase can fail without undoing an earlier one.
   run with no draft writes no entry; a second failure write after escalation
   writes nothing more; a reclaimed draft with cached and audio usage metrics is
   priced from the persisted `provider_call_usage` details. Negative control:
-  pass `session.draft` (set after validation) instead of the billable draft.
+  pass `session.draft` (set after validation) instead of the billable draft;
+  the mutation was run and its failing assertions are recorded in the
+  2026-12-28 assessment repair note.
 - Obligation: `INV-TOTAL`. Method: Hypothesis over observations, policies, and
   instants, with a parameterized table for each boundary (one second below, at,
   and above each threshold) and for each nullable field. Artefact:
@@ -1163,15 +1214,18 @@ alert. Each phase can fail without undoing an earlier one.
   one envelope and one check-in. Artefacts:
   `tests/test_operational_findings.py`, `tests/test_sentry_alert_adapter.py`,
   and `tests/test_sentry_envelope_batching.py`, which asserts one envelope
-  request per active finding with one event item in each. Negative control: add
+  request per active finding with one event item in each and dispatches active
+  envelopes concurrently, including occurrence findings. Negative control: add
   the sample run identifiers to the finding's attributes.
 - Obligation: `INV-ALERT-ISOLATED`. Method: a service test parameterized over
   alert and heartbeat adapters that succeed, return a failed receipt, raise,
   and never return. In every case the recording ports must show the same
   reclamation calls and commits, the report must be printed, and elapsed time
-  must stay within the budget; the exit status is 0 only in the first. Artefact:
-  `tests/test_generation_run_recovery_service.py`. Negative control: publish
-  before the reclamation commits.
+  must stay within the budget; the exit status is 0 only in the first.
+  Artefacts: `tests/test_generation_run_recovery_service.py` and
+  `tests/test_generation_run_recovery_alerting.py`, which also covers starving
+  or hanging findings while the reserved heartbeat-finish call completes.
+  Negative control: publish before the reclamation commits.
 - Obligation: `INV-STOP`. Method: an in-process test that cancels the sweep at
   each await of a recording unit of work and asserts no commit of a partial
   batch, and a subprocess test that sends `SIGTERM` during a batch held open by
@@ -1353,10 +1407,15 @@ value holding an expiry reading and the `MonotonicClockPort` it was read from.
 `ContentGenerationRequest`. Three consumers honour it:
 
 - `LLMRequest` gains an optional `deadline`. The claimer sets it on the draft
-  request. In the adapter, immediately before each attempt inside the retry
-  loop, a request with a deadline that does not admit `timeout_seconds` raises
+  request. In the adapter, a request with a deadline that does not admit
+  `timeout_seconds + PROVIDER_START_HEADROOM_SECONDS` raises
   `LLMDeadlineExceededError`, chained from the previous attempt's error if
-  there was one. Tenacity must not retry it. A request without a deadline
+  there was one. Admission is checked before each retry attempt and rechecked
+  at the send boundary after request instrumentation starts; the one-second
+  headroom (`PROVIDER_START_HEADROOM_SECONDS` in
+  `episodic/canonical/execution_deadline.py`) prevents instrumentation between
+  admission and the POST from letting the outer deadline interrupt an admitted
+  request. Tenacity must not retry that error. A request without a deadline
   behaves exactly as today.
 - `_invoke_evaluator` in `episodic/orchestration/_content_graph_nodes.py`
   starts an evaluator only if the deadline admits that evaluator's timeout;
@@ -1368,7 +1427,10 @@ value holding an expiry reading and the `MonotonicClockPort` it was read from.
 
 In `episodic/api/runtime_config.py`, read `GENERATION_RUN_LEASE_SECONDS`
 (default 900) and `GENERATION_RUN_LEASE_MARGIN_SECONDS` (default 60), and
-enforce `L-CONFIG`. Set `GENERATION_RUN_LEASE_SECONDS: "2100"` in
+enforce `L-CONFIG`: `OPENAI_TIMEOUT_SECONDS` plus
+`PROVIDER_START_HEADROOM_SECONDS` must fit inside the execution window, and a
+retry schedule whose attempts plus headroom exceed the window logs a warning.
+Set `GENERATION_RUN_LEASE_SECONDS: "2100"` in
 `charts/episodic/values.local.yaml`, so that the preview's three 600-second
 attempts still fit and its retries are not declined. Record
 `generation_run_execution_timeouts_total{cause}` with `cause` of `deadline` or
@@ -1468,10 +1530,12 @@ Add `episodic/generation/run_recovery.py` with `RunRecoveryService`:
      crash loses a metric and never double-counts.
   3. Report. Compute the backlog as reclaimable identifiers minus those
      failed. Build the report; if reclamation raised, build it from what
-     committed, with outcome `error`. An ordinary observation exception is
-     logged as `generation_run_recovery.sweep_failed` and sets outcome
-     `error`, so the coordinator still publishes the `sweep.failed` finding
-     and finishes the heartbeat as failed.
+     committed, with outcome `error`. An ordinary observation exception,
+     including a `TimeoutError` raised by an observation or reclamation
+     collaborator, is logged as `generation_run_recovery.sweep_failed` and sets
+     outcome `error`, so the coordinator still publishes the `sweep.failed`
+     finding and finishes the heartbeat as failed; only expiry of the sweep's
+     own operation timeout sets `interrupted`.
   4. Alert, described in `EP-M4`. In this milestone the phase is a call to a
      port whose only adapter logs.
 - `fail_pending_run(run_id, minimum_age)` claims the run without a lease,
@@ -1573,11 +1637,14 @@ sweep that never starts publishes nothing; the heartbeat covers that.
 
 Wire the fourth phase of `sweep()`. The command sends the heartbeat's start
 before observing, with a five-second budget. After the report is built, the
-service publishes the snapshot and finishes the heartbeat inside one
-`asyncio.timeout(20)`. Adapters catch their own transport errors and return a
-failed receipt; the service also catches anything an adapter raises and any
-timeout, and records it as a failed receipt. The report gains an `alerting`
-object and is then printed. Nothing in phases one to three reads a receipt.
+service publishes the snapshot and finishes the heartbeat inside one 20-second
+alert phase budget split into a findings publication budget and a reserved
+heartbeat-finish budget; the finish receives the smaller of ten seconds or half
+the phase budget, and each delivery call runs under its own `asyncio.timeout`.
+Adapters catch their own transport errors and return a failed receipt; the
+service also catches anything an adapter raises and any timeout, and records it
+as a failed receipt. The report gains an `alerting` object and is then printed.
+Nothing in phases one to three reads a receipt.
 
 The Sentry adapter:
 
@@ -1593,10 +1660,11 @@ The Sentry adapter:
   event has `fingerprint` set to the identity alone, `level` from the severity,
   the summary from the catalogue, and tags from the allow-list. An occurrence
   uses its occurrence identifier as the event identifier, so that a retried
-  request is not a second event. The adapter sends envelopes in order and stops
-  at the first failed receipt; `delivered` means every request was
-  acknowledged. Clear conditions send nothing, because a DSN cannot resolve an
-  issue; see `Sentry qualification`.
+  request is not a second event. The adapter dispatches all active envelopes
+  concurrently before inspecting receipts, so a slow request cannot starve
+  later occurrence findings such as `cost.unledgered_drafts`; `delivered` means
+  every request was acknowledged. Clear conditions send nothing, because a DSN
+  cannot resolve an issue; see `Sentry qualification`.
 - Delivery: a five-second timeout per request and at most two attempts, with
   a second attempt only on a transport error or a 5xx status. A 429 or other
   4xx is a failed receipt at once. The receipt records the status code and
@@ -1659,10 +1727,11 @@ Rendering rules, each asserted by a Helm contract test:
 - `schedule` is passed to the container as well, so that the heartbeat's
   monitor matches it.
 - The CronJob mounts only the chart `volumeMounts` entries whose `mountPath`
-  equals or is a parent of the configured `config.PRICING_SNAPSHOT_DIRECTORY`
-  (default `/app/config/pricing-snapshots`), along with the `volumes` entries
-  they reference. Unrelated volumes such as a `/tmp` workspace stay off the
-  CronJob pod.
+  equals, is a parent of, or lies below the configured
+  `config.PRICING_SNAPSHOT_DIRECTORY` (default
+  `/app/config/pricing-snapshots`), including a child `subPath` pricing-card
+  file, along with the `volumes` entries they reference. Unrelated volumes such
+  as a `/tmp` workspace stay off the CronJob pod.
 
 The local preview leaves the sweep disabled, because the preview applies
 migrations by hand; the existing exact-kind assertion is therefore unchanged,
@@ -2012,6 +2081,63 @@ Sources: <https://docs.sentry.io/product/crons/getting-started/http/>,
 <https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/>, and
 <https://github.com/kubernetes/kube-state-metrics/tree/main/docs/metrics/workload>.
 
+### `EP-M1` deadline, provider admission, and cost retention (2026-12-28)
+
+Implementation artefacts are `episodic/canonical/execution_deadline.py`,
+`episodic/generation/launcher_deadline.py`,
+`episodic/llm/openai_api/attempt.py`, the deadline admission in
+`episodic/llm/openai_api/adapter.py` and `telemetry.py`,
+`episodic/api/runtime_config.py`, and the billable-draft cost paths in
+`episodic/generation/launcher.py` and `launcher_session.py`. Focused deadline
+and configuration evidence after the start-headroom alignment:
+
+```text
+$ UV_PYTHON=3.14 uv run pytest -q tests/test_runtime_config_lease.py \
+  tests/test_openai_adapter_deadline.py tests/test_openai_adapter_deadline_live.py \
+  tests/test_openai_adapter_send_boundary.py
+23 passed, 1 warning in 2.70s
+```
+
+Negative controls, each applied, observed to fail named assertions, and
+reverted (all files verified restored):
+
+1. `L-CONFIG` deadline length: `LeaseSettings.execution_seconds` returned
+   `lease_seconds` (the full lease). Running
+   `tests/test_generation_run_deadline.py` and
+   `tests/test_runtime_config_lease.py` reported `5 failed, 20 passed`, naming
+   `test_lease_settings_execution_window_excludes_margin`,
+   `test_configured_lease_settings_are_loaded`,
+   `test_invalid_lease_configuration_is_rejected[provider-attempt-exceeds-window]`,
+   `test_invalid_lease_configuration_is_rejected[provider-attempt-leaves-no-headroom]`,
+   and `test_retry_schedule_that_does_not_fit_warns`.
+2. `INV-BOUND`: `run_within_lease` converted every caught `TimeoutError`
+   without checking `scope.expired()`. `tests/test_generation_run_deadline.py`
+   reported `2 failed, 9 passed`, naming
+   `test_run_within_lease_preserves_inner_timeout` and
+   `test_launcher_does_not_reclassify_inner_timeout`.
+3. `INV-NOSTART` timeout threshold: `_require_attempt_fits` compared remaining
+   time against zero instead of
+   `timeout_seconds + PROVIDER_START_HEADROOM_SECONDS`. Running the deadline,
+   property, and send-boundary suites reported `6 failed, 3 passed`, naming
+   `test_first_attempt_that_does_not_fit_sends_no_request`,
+   `test_retry_that_does_not_fit_is_refused_and_chained`,
+   `test_ignored_cancellation_does_not_restart_after_deadline`,
+   `test_adapter_sends_exactly_the_admitted_attempts`,
+   `test_adapter_deadline_against_vidai_mock_latency`, and
+   `test_delay_between_admission_and_send_refuses_before_post`.
+4. `INV-NOSTART` per-attempt check: admission ran once before the retry loop,
+   and the send-boundary recheck was removed. The same suites reported
+   `3 failed, 6 passed`, naming
+   `test_retry_that_does_not_fit_is_refused_and_chained`,
+   `test_adapter_sends_exactly_the_admitted_attempts`, and
+   `test_delay_between_admission_and_send_refuses_before_post`.
+5. `INV-COST`: the two `draft=session.billable_draft` call sites in
+   `episodic/generation/launcher.py` passed the post-validation `session.draft`
+   instead. `tests/test_generation_run_failure_costs.py` reported
+   `1 failed, 13 passed`, naming
+   `test_run_ending_after_draft_costs_the_provider_call[invalid-tei]` with
+   `AssertionError: ('invalid-tei', [])`.
+
 ### `EP-M2` reclamation contention (2026-12-19)
 
 Real-PostgreSQL transcript, run with CPython 3.14.7 against
@@ -2149,6 +2275,15 @@ reverted:
    `commits_at_publish == [1]` with `[0, 1]`; the empty and error sweeps also
    failed because a preliminary snapshot had been published
    (`3 failed, 7 passed`).
+3. `INV-ALERT-ISOLATED` (2026-12-28): the phase budget gave all 20 seconds to
+   findings and none to the heartbeat finish, and Sentry sent envelopes
+   serially. `test_slow_findings_timeout_reserves_heartbeat_finish` and
+   `test_hanging_findings_delivery_still_finishes_heartbeat` failed because
+   `heartbeat` stayed false; `test_slow_envelopes_are_dispatched_concurrently`
+   timed out waiting for all active envelopes. These controls are covered by
+   the repair tests in `tests/test_generation_run_recovery_alerting.py` and
+   `tests/test_sentry_envelope_batching.py`; the production code was restored
+   after each mutation.
 
 Test-isolation repairs found by the full suite: in-process command tests set
 `EPISODIC_LOG_LEVEL=ERROR` for the process-wide logging configuration, so
@@ -2177,6 +2312,12 @@ assertion cannot race the asynchronous handler worker; its focused suite still
 reports `15 passed`.
 
 ### `EP-M5` schedule, owner, and stop procedure (2026-12-20)
+
+The 2026-12-28 assessment repair extended the pricing-mount contract: a
+`volumeMount` whose `mountPath` lies below `config.PRICING_SNAPSHOT_DIRECTORY`,
+including a `subPath` file card, is now copied with its referenced volume while
+unrelated volumes remain excluded. `tests/test_helm_run_recovery_contract.py`
+and the Syrupy contract snapshot cover that child mount.
 
 Chart artefacts are `charts/episodic/templates/run-recovery-cronjob.yaml`, the
 `episodic.runRecoveryName` helper in `charts/episodic/templates/_helpers.tpl`,
@@ -2285,6 +2426,9 @@ async def run_within_lease[T](
 In `episodic/canonical/execution_deadline.py` (group `domain_ports`):
 
 ```python
+PROVIDER_START_HEADROOM_SECONDS = 1.0
+
+
 @dc.dataclass(frozen=True, slots=True)
 class ExecutionDeadline:
     """The instant by which work done for one run must have ended."""
@@ -2723,3 +2867,50 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   approved scope, adds no new feature area, and is recorded here rather than
   treated as a silent variance; the optional port parameter is the named
   interface exception.
+- 2026-12-28 (assessment repair): the follow-up ExecPlan completeness
+  assessment `EP480-66e08baf-20261220T091900Z` found four correctness gaps and
+  asked for recorded deadline and cost negative controls plus the delivery
+  disposition. All are addressed within the approved scope, with no new
+  milestone, dependency, or schema change. (1) Provider admission now includes
+  `PROVIDER_START_HEADROOM_SECONDS` (one second, owned by
+  `episodic/canonical/execution_deadline.py`), is checked before retry
+  scheduling and again at the send boundary after instrumentation, and is
+  shared with `L-CONFIG` and its retry-schedule warning;
+  `LLMDeadlineExceededError` telemetry maps to `outcome=error` and
+  `failure_category=provider.deadline_exceeded`. The instrumentation-delay
+  contract test is in `tests/test_openai_adapter_send_boundary.py`. (2) A
+  `TimeoutError` from an observation or reclamation collaborator is logged as
+  `generation_run_recovery.sweep_failed`, produces outcome `error`, publishes
+  `sweep.failed`, and finishes the heartbeat as failed; only expiry of the
+  sweep's own operation timeout produces `interrupted`. Observation and
+  reclamation timeout tests are in
+  `tests/test_generation_run_recovery_timeouts.py`. (3) Sentry publishes all
+  active envelopes concurrently before inspecting receipts, and the alert phase
+  splits its budget into findings publication and a reserved heartbeat-finish
+  budget (`min(10 seconds, half the phase budget)`), with each delivery call
+  bounded by its own `asyncio.timeout`. Tests cover slow concurrent envelopes
+  including occurrences and a hanging findings provider that still completes
+  the heartbeat. (4) The recovery CronJob mounts chart volume mounts whose path
+  equals, is a parent of, or lies below `config.PRICING_SNAPSHOT_DIRECTORY`,
+  including a child `subPath` pricing card; the Helm contract test and snapshot
+  include that case. Deadline and cost negative-control results are recorded
+  under `EP-M1 deadline, provider admission, and cost retention`, including the
+  full-lease, inner-timeout, admit-zero, check-once, and post-validation-draft
+  failures. Delivery disposition: PR #480 delivers all milestones in one pull
+  request rather than the three stacked pull requests described in the approved
+  plan; the milestone conformance notes and commit history preserve the
+  boundaries, and this deviation is recorded here rather than treated as a
+  silent variance. The assessment measured 147 files, 15,243 net code lines,
+  and 1,339 net documentation lines at `66e08baf`; at this repair head the
+  measured figures are 153 non-ExecPlan/non-snapshot files, 15,789 net code
+  lines, and 1,370 net documentation lines against tolerances of 95, 8,800, and
+  1,100. The branch was rebased onto `main` at `314d6d2e`; main's provider
+  telemetry, aware cost timestamps, and renamed Ruff rules were integrated, and
+  the measured figures above are against that new base. Post-rebase validation
+  also marked and exercised the users' guide `fail-pending` example in the
+  installed-command end-to-end test, captured module-level configuration
+  warnings through a current logger handle, and merged the two zero-reclaim
+  command tests into one parameterized case to keep CodeScene clean. The
+  overrun remains review-driven growth under the approved scope; the optional
+  `run_ids` port parameter and the new domain deadline constant are the named
+  interface exceptions.

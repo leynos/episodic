@@ -28,6 +28,7 @@ from episodic.llm.openai_adapter import (
     OpenAICompatibleLLMConfig,
     OpenAICompatibleLLMRuntime,
 )
+from episodic.llm.openai_api.attempt import PROVIDER_START_HEADROOM_SECONDS
 from episodic.observability import NoopValueMetrics, PerfCounterClock
 from episodic.orchestration.content_generation import (
     LangGraphContentGenerationGraph,
@@ -303,7 +304,7 @@ async def test_ignored_cancellation_does_not_restart_after_deadline() -> None:
     clock = _FakeClock()
     transport = _CountingTransport(clock, advance_on_request=10.0, cancel_on_first=True)
     deadline = ExecutionDeadline(
-        expires_at=clock.monotonic_seconds() + 10.0,
+        expires_at=(clock.monotonic_seconds() + 10.0 + PROVIDER_START_HEADROOM_SECONDS),
         clock=clock,
     )
     request = LLMRequest(

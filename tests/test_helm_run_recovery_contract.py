@@ -326,7 +326,7 @@ def test_cronjob_mounts_only_the_configured_pricing_volume(
     tmp_path: pathlib.Path,
     snapshot: SnapshotAssertion,
 ) -> None:
-    """The sweep mounts the pricing catalogue and excludes unrelated volumes."""
+    """The sweep mounts the catalogue and a subPath card, not unrelated volumes."""
     values = tmp_path / "values.yaml"
     values.write_text(
         """\
@@ -335,6 +335,10 @@ config:
 volumeMounts:
   - name: pricing
     mountPath: /srv/pricing
+    readOnly: true
+  - name: pricing-card
+    mountPath: /srv/pricing/custom.yaml
+    subPath: custom.yaml
     readOnly: true
   - name: parent
     mountPath: /srv
@@ -348,6 +352,9 @@ volumes:
   - name: pricing
     configMap:
       name: episodic-pricing
+  - name: pricing-card
+    configMap:
+      name: episodic-pricing-card
   - name: parent
     emptyDir: {}
   - name: pricing-old
@@ -366,7 +373,12 @@ volumes:
         "volumes": pod_spec["volumes"],
         "volumeMounts": container["volumeMounts"],
     }
+    mount_names = [
+        _string_key_mapping(mount, "recovery volume mount")["name"]
+        for mount in _object_list(container["volumeMounts"], "recovery volume mounts")
+    ]
 
+    assert mount_names == ["pricing", "pricing-card", "parent"], mount_names
     assert volume_contract == snapshot, (
         "the recovery CronJob pricing volume contract must match its snapshot"
     )

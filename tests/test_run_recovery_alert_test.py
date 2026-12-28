@@ -155,7 +155,7 @@ def test_alert_test_invalid_settings_exit_two(
 
 def test_sweep_with_unreachable_provider_exits_three_and_reclaims(
     session_factory: async_sessionmaker[AsyncSession],
-    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-param-without-value] - pytest fixture runner.
+    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-parameter-without-value] - pytest fixture runner.
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A sweep whose Sentry delivery fails still reclaims and exits 3."""

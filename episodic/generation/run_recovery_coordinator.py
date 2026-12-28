@@ -60,7 +60,8 @@ class RecoverySweepCoordinator:
     heartbeat_start_timeout_seconds : float
         Budget for the heartbeat start before observation begins.
     alert_phase_timeout_seconds : float
-        Shared budget for publishing findings and finishing the heartbeat.
+        Phase budget split between publishing findings and the reserved
+        heartbeat finish.
     """
 
     service: RunRecoveryService
@@ -95,7 +96,8 @@ class RecoverySweepCoordinator:
             outcomes.
 
         The sweep's own operation timeout produces an ``interrupted`` report;
-        any timeout raised outside that scope propagates to the caller.
+        a collaborator timeout or other failure becomes an ``error`` report so
+        alerting still runs for it.
         """
         state = SweepState(mode=self.service.mode, clock=self.service.clock)
         alerting = RecoveryAlerting(

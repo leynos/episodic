@@ -20,6 +20,11 @@ import typing as typ
 if typ.TYPE_CHECKING:
     from episodic.observability import MonotonicClockPort
 
+#: Calendar time reserved beyond an attempt timeout so instrumentation between
+#: admission and the HTTP send cannot let the enclosing deadline interrupt an
+#: admitted request.
+PROVIDER_START_HEADROOM_SECONDS = 1.0
+
 
 @dc.dataclass(frozen=True, slots=True)
 class ExecutionDeadline:

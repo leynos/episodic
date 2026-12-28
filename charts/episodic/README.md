@@ -69,13 +69,14 @@ one successful and three failed Jobs. Its Pod reuses the Deployment image, pull
 secrets, service account, and security contexts. It mounts `DATABASE_URL` from
 the resolved Secret, and mounts `SENTRY_DSN` only when `alerting.provider` is
 `sentry`; rendering fails if a needed key is missing from `secretEnvFromKeys`.
-It also copies only the chart `volumeMounts` whose `mountPath` equals or is a
-parent of `config.PRICING_SNAPSHOT_DIRECTORY` (default
-`/app/config/pricing-snapshots`), with the `volumes` they reference, so a
-volume-supplied pricing catalogue is readable without mounting unrelated
-volumes such as `/tmp`. The CronJob and its Job and Pod templates use the
-recovery-only `app.kubernetes.io/name` label, never the API selector labels, so
-deleting Jobs by that label does not select the API Deployment.
+It also copies only the chart `volumeMounts` whose `mountPath` equals, is a
+parent of, or is below `config.PRICING_SNAPSHOT_DIRECTORY` (default
+`/app/config/pricing-snapshots`, including a `subPath` file card), with the
+`volumes` they reference, so a volume-supplied pricing catalogue is readable
+without mounting unrelated volumes such as `/tmp`. The CronJob and its Job and
+Pod templates use the recovery-only `app.kubernetes.io/name` label, never the
+API selector labels, so deleting Jobs by that label does not select the API
+Deployment.
 
 ### Rollout order
 

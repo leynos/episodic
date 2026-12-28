@@ -1,6 +1,7 @@
 """Command-level tests for ``episodic-run-recovery``."""
 
 import asyncio  # ruff: ignore[typing-only-standard-library-import] - annotations are evaluated at runtime.
+import dataclasses as dc
 import datetime as dt
 import json
 import typing as typ
@@ -61,6 +62,15 @@ _BASE_ENV: dict[str, str] = {
 }
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _ZeroReclaimCase:
+    """Sweep arguments and report fields for one zero-reclaim scenario."""
+
+    argv: tuple[str, ...]
+    run_count: int
+    expected: dict[str, object]
+
+
 @pytest.fixture(autouse=True)
 def _restore_logging_levels() -> cabc.Iterator[None]:
     """Restore process-wide logging levels after each in-process command."""
@@ -94,7 +104,7 @@ def _run(
 
 def test_sweep_reclaims_abandoned_run_once(
     session_factory: async_sessionmaker[AsyncSession],
-    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-param-without-value] - pytest fixture runner.
+    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-parameter-without-value] - pytest fixture runner.
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The sweep command fails an orphan once and a second sweep is empty."""
@@ -126,43 +136,44 @@ def test_sweep_reclaims_abandoned_run_once(
     assert kinds_after.count("run.failed") == 1, kinds_after.count("run.failed")
 
 
-def test_observe_only_command_changes_nothing(
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            _ZeroReclaimCase(
+                argv=("sweep", "--observe-only"),
+                run_count=1,
+                expected={"mode": "observe_only", "reclaimable": 1},
+            ),
+            id="observe-only",
+        ),
+        pytest.param(
+            _ZeroReclaimCase(
+                argv=("sweep", "--max-reclaim", "1"),
+                run_count=2,
+                expected={"outcome": "refused"},
+            ),
+            id="max-reclaim-refusal",
+        ),
+    ],
+)
+def test_zero_reclaim_sweeps_report_without_changing_runs(
     session_factory: async_sessionmaker[AsyncSession],
-    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-param-without-value] - pytest fixture runner.
+    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-parameter-without-value] - pytest fixture runner.
     capsys: pytest.CaptureFixture[str],
+    case: _ZeroReclaimCase,
 ) -> None:
-    """Observe-only reports the run as reclaimable without failing it."""
-    run_id = _function_scoped_runner.run(seed_abandoned_run(session_factory))
-    exit_code, report = _run(
-        ["sweep", "--observe-only"],
-        capsys,
-        session_factory=session_factory,
-    )
+    """Observe-only and refusal sweeps report exit 0 and leave runs running."""
+    run_ids = [
+        _function_scoped_runner.run(seed_abandoned_run(session_factory))
+        for _ in range(case.run_count)
+    ]
+    exit_code, report = _run(list(case.argv), capsys, session_factory=session_factory)
     assert exit_code == 0, exit_code
-    assert report["mode"] == "observe_only", report["mode"]
-    assert report["reclaimable"] == 1, report["reclaimable"]
     assert report["reclaimed"] == 0, report["reclaimed"]
-    status, _, _ = _function_scoped_runner.run(load_run_state(session_factory, run_id))
-    assert status is GenerationRunStatus.RUNNING, status
-
-
-def test_refused_sweep_exits_zero_and_changes_nothing(
-    session_factory: async_sessionmaker[AsyncSession],
-    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-param-without-value] - pytest fixture runner.
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """A refusal is reported with exit 0 and leaves every run untouched."""
-    first = _function_scoped_runner.run(seed_abandoned_run(session_factory))
-    second = _function_scoped_runner.run(seed_abandoned_run(session_factory))
-    exit_code, report = _run(
-        ["sweep", "--max-reclaim", "1"],
-        capsys,
-        session_factory=session_factory,
-    )
-    assert exit_code == 0, exit_code
-    assert report["outcome"] == "refused", report["outcome"]
-    assert report["reclaimed"] == 0, report["reclaimed"]
-    for run_id in (first, second):
+    for key, value in case.expected.items():
+        assert report[key] == value, (key, report[key])
+    for run_id in run_ids:
         status, _, _ = _function_scoped_runner.run(
             load_run_state(session_factory, run_id)
         )
@@ -171,7 +182,7 @@ def test_refused_sweep_exits_zero_and_changes_nothing(
 
 def test_reclamation_error_exits_one_with_report(
     session_factory: async_sessionmaker[AsyncSession],
-    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-param-without-value] - pytest fixture runner.
+    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-parameter-without-value] - pytest fixture runner.
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """An unpriceable draft makes the sweep report error and exit 1."""
@@ -218,7 +229,7 @@ def test_reclamation_error_exits_one_with_report(
 
 def test_fail_pending_command_fails_old_pending_run(
     session_factory: async_sessionmaker[AsyncSession],
-    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-param-without-value] - pytest fixture runner.
+    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-parameter-without-value] - pytest fixture runner.
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The remedy claims and fails an old pending run with its category."""
@@ -245,7 +256,7 @@ def test_fail_pending_command_fails_old_pending_run(
 
 def test_fail_pending_refuses_young_and_running_runs(
     session_factory: async_sessionmaker[AsyncSession],
-    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-param-without-value] - pytest fixture runner.
+    _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-parameter-without-value] - pytest fixture runner.
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Refusals exit 1 with a message-free error object."""

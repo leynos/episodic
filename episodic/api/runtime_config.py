@@ -14,6 +14,9 @@ import pathlib
 import typing as typ
 
 from episodic.api.runtime_config_lease import lease_settings_from_environment
+from episodic.canonical.execution_deadline import (
+    PROVIDER_START_HEADROOM_SECONDS,
+)
 from episodic.generation import GenerationSourceLimits
 from episodic.generation.launcher_deadline import LeaseSettings
 from episodic.generation.pricing_snapshot_settings import resolve_pricing_directory
@@ -308,13 +311,18 @@ def _validate_lease_admits_provider(
     llm_timeout_seconds: float,
 ) -> None:
     """Enforce L-CONFIG and warn when the retry schedule will not fit."""
-    if llm_timeout_seconds > lease.execution_seconds:
+    attempt_budget_seconds = llm_timeout_seconds + PROVIDER_START_HEADROOM_SECONDS
+    if attempt_budget_seconds > lease.execution_seconds:
         msg = (
-            "OPENAI_TIMEOUT_SECONDS must not exceed "
-            "GENERATION_RUN_LEASE_SECONDS minus GENERATION_RUN_LEASE_MARGIN_SECONDS."
+            "OPENAI_TIMEOUT_SECONDS plus the provider start headroom must not "
+            "exceed GENERATION_RUN_LEASE_SECONDS minus "
+            "GENERATION_RUN_LEASE_MARGIN_SECONDS."
         )
         raise RuntimeConfigurationError(msg)
-    if llm_timeout_seconds * _DEFAULT_PROVIDER_MAX_ATTEMPTS > lease.execution_seconds:
+    if (
+        attempt_budget_seconds * _DEFAULT_PROVIDER_MAX_ATTEMPTS
+        > lease.execution_seconds
+    ):
         log_warning(
             logger,
             "runtime_config_provider_retry_schedule_exceeds_lease "

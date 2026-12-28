@@ -333,7 +333,7 @@ async def test_reclamation_preserves_provider_usage_details_in_cost(
         usage_complete=True,
         provider_response_id="resp-detailed-1",
         finish_reason="stop",
-        started_at=NOW.isoformat(),
+        started_at=NOW,
         latency_ms=125,
     )
     result = DraftScriptResult(

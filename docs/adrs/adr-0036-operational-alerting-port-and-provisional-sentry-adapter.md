@@ -101,8 +101,10 @@ carry.
 **Delivery isolation and the Sentry adapter (D17).** The sweep sends the
 heartbeat start before observation with a five-second budget. After the report
 is built, it publishes the snapshot and finishes the heartbeat inside one
-20-second budget. Adapter exceptions and timeouts become failed receipts, and
-nothing in observation, reclamation, or report building reads a receipt.
+20-second phase budget: findings receive the budget minus a reserved heartbeat
+finish, and the finish gets the smaller of ten seconds or half the budget.
+Adapter exceptions and timeouts become failed receipts, and nothing in
+observation, reclamation, or report building reads a receipt.
 `operational_alert_deliveries_total{provider,outcome}` counts delivered and
 failed receipts.
 
@@ -117,13 +119,14 @@ check-in carries the monitor configuration derived from
 active finding is sent as its own envelope request with one event item, because
 the Sentry envelope specification permits at most one `event` item per
 envelope. The event's fingerprint is made only from the identity. Envelopes are
-sent in order and the adapter stops at the first failed receipt, so a delivered
-receipt means every active finding was acknowledged. Clear state findings send
-nothing because a Sentry DSN cannot resolve an issue; the log report remains
-authoritative for cleared state. Each request has a five-second timeout and at
-most two attempts, with a retry only for a transport error or a 5xx status. A
-429 or other 4xx fails immediately. Receipts retain only a status code or fixed
-failure code, never a response body or the DSN.
+dispatched concurrently before any receipt is inspected, so a slow request
+cannot starve later occurrence findings; a delivered receipt means every active
+finding was acknowledged. Clear state findings send nothing because a Sentry
+DSN cannot resolve an issue; the log report remains authoritative for cleared
+state. Each request has a five-second timeout and at most two attempts, with a
+retry only for a transport error or a 5xx status. A 429 or other 4xx fails
+immediately. Receipts retain only a status code or fixed failure code, never a
+response body or the DSN.
 
 The Sentry event payload is a closed allow-list: `event_id`, `timestamp`,
 `level`, `message`, `fingerprint`, and `tags`. Tags are limited to `source`,

@@ -987,10 +987,10 @@ Helm conventions:
   to make a path writable under the chart's `readOnlyRootFilesystem` default,
   such as the source-intake object store root; `values.local.yaml` mounts an
   `emptyDir` at `/tmp` for that purpose. The recovery CronJob copies only the
-  `volumeMounts` whose `mountPath` equals or is a parent of
-  `config.PRICING_SNAPSHOT_DIRECTORY`, with the `volumes` they reference, so a
-  volume-supplied pricing catalogue is readable without exposing unrelated
-  volumes.
+  `volumeMounts` whose `mountPath` equals the pricing snapshot directory, is a
+  parent of it, or is below it (including a `subPath` file card), with the
+  `volumes` they reference, so a volume-supplied pricing catalogue is readable
+  without exposing unrelated volumes.
 - Keep the Deployment pod-template `checksum/config` annotation aligned with
   `templates/configmap.yaml` so ConfigMap-backed environment changes roll pods.
 - Validate chart edits with
@@ -3665,10 +3665,10 @@ execution deadline. `LeaseSettings`
 `lease_seconds - margin_seconds` (840 seconds by default). The HTTP runtime
 reads `GENERATION_RUN_LEASE_SECONDS` and `GENERATION_RUN_LEASE_MARGIN_SECONDS`,
 rejects a margin that leaves no positive window, and enforces `L-CONFIG`:
-`OPENAI_TIMEOUT_SECONDS` must not exceed the execution window. A retry schedule
-that needs more than the window logs a warning, because later attempts will be
-refused at the deadline rather than started. The execution claim writes the
-lease expiry that covers the run.
+`OPENAI_TIMEOUT_SECONDS` plus the one-second provider start headroom must not
+exceed the execution window. A retry schedule that needs more than the window
+logs a warning, because later attempts will be refused at the deadline rather
+than started. The execution claim writes the lease expiry that covers the run.
 
 `run_within_lease` awaits the content-generation graph inside
 `asyncio.timeout(execution_seconds)` and converts an expired scope into
@@ -3680,14 +3680,17 @@ deadline and attaches it to `ContentGenerationRequest`, the draft `LLMRequest`,
 and each evaluator's `EvaluationSubject`. Every provider and evaluator request
 made for a run must carry that deadline:
 
-- The OpenAI-compatible adapter checks `deadline.admits(timeout_seconds)`
-  immediately before every attempt, including retries. If the attempt cannot
-  finish before the deadline it raises `LLMDeadlineExceededError` without
-  sending the request; tenacity does not retry that error. Each attempt is also
-  wrapped in `asyncio.timeout(timeout_seconds)` as a total elapsed-time bound,
-  in addition to HTTPX's per-operation timeout, so a slowly progressing stream
-  cannot outlive the attempt budget. A request without a deadline behaves as
-  before.
+- The OpenAI-compatible adapter checks
+  `deadline.admits(timeout_seconds + PROVIDER_START_HEADROOM_SECONDS)`
+  immediately before every attempt, including retries, and again at the send
+  boundary after instrumentation starts. The one-second headroom keeps
+  instrumentation between admission and the POST from letting the enclosing
+  deadline interrupt an admitted request. If the attempt cannot finish before
+  the deadline it raises `LLMDeadlineExceededError` without sending the
+  request; tenacity does not retry that error. Each attempt is also wrapped in
+  `asyncio.timeout(timeout_seconds)` as a total elapsed-time bound, in addition
+  to HTTPX's per-operation timeout, so a slowly progressing stream cannot
+  outlive the attempt budget. A request without a deadline behaves as before.
 - `_invoke_evaluator` refuses to start an evaluator whose timeout does not fit
   before the deadline, raising the same error instead of returning a verdict.
 - `classify_failure` maps both timeout errors to the stable
@@ -3757,11 +3760,11 @@ four phases, with observation and reclamation inside a 120-second
 3. Report. Build the immutable `RecoveryReport` from whatever committed, with
    backlog computed as observed reclaimable identifiers minus those failed. A
    reclamation exception gives outcome `error`; an ordinary observation
-   exception is logged as `generation_run_recovery.sweep_failed` and also gives
-   outcome `error`, so the coordinator still publishes `sweep.failed` and
-   finishes the heartbeat as failed; an expired operation timeout or
-   cancellation gives `interrupted`; an incomplete observation gives
-   `incomplete`.
+   exception or a collaborator-raised `TimeoutError` is logged as
+   `generation_run_recovery.sweep_failed` and also gives outcome `error`, so
+   the coordinator still publishes `sweep.failed` and finishes the heartbeat as
+   failed; only an expired sweep operation timeout or cancellation gives
+   `interrupted`; an incomplete observation gives `incomplete`.
 4. Alert. Publish the finding snapshot and finish the heartbeat as described in
    [Operational alerting port](#operational-alerting-port). Nothing in phases
    one to three reads a delivery receipt.
@@ -4032,22 +4035,26 @@ once, its public key is excluded from representations, and it is never logged.
   `generation-run-recovery-test`.
 - **Findings.** The adapter sends one envelope request per active finding,
   each carrying one event item, because Sentry permits at most one `event` item
-  per envelope. It sends envelopes in order and stops at the first failed
-  receipt; `delivered` means every request was acknowledged. `fingerprint` is
-  `[source, condition, scope]`; `level` is `fatal` for `critical` and otherwise
-  the lowercase severity; `message` is the catalogue summary. An occurrence
-  uses its `occurrence_id` as `event_id`, so a retried request is not a second
-  event; a state finding uses a deterministic event identifier from its
-  identity and evaluation instant. Clear state findings send nothing, because a
-  DSN cannot resolve an issue; the log report remains the authoritative
-  statement of current state.
+  per envelope. It dispatches all active envelopes concurrently before
+  inspecting receipts, so a slow request cannot starve later findings such as
+  `cost.unledgered_drafts`; `delivered` means every request was acknowledged.
+  `fingerprint` is `[source, condition, scope]`; `level` is `fatal` for
+  `critical` and otherwise the lowercase severity; `message` is the catalogue
+  summary. An occurrence uses its `occurrence_id` as `event_id`, so a retried
+  request is not a second event; a state finding uses a deterministic event
+  identifier from its identity and evaluation instant. Clear state findings
+  send nothing, because a DSN cannot resolve an issue; the log report remains
+  the authoritative statement of current state.
 - **Delivery.** Each request has a five-second timeout and at most two
   attempts, with a second attempt only after a transport error or a 5xx status.
   A 429 or other 4xx fails at once. The receipt records the status code or a
   fixed failure code and never a response body or the DSN. The sweep gives the
-  heartbeat start five seconds before observation and shares twenty seconds
-  between the findings snapshot and the heartbeat finish. Adapter exceptions
-  and timeouts become failed receipts, so alerting never changes what a sweep
+  heartbeat start five seconds before observation. The twenty-second alert
+  phase budget is split: findings get the phase budget minus a reserved
+  heartbeat-finish budget, and the finish gets the smaller of ten seconds or
+  half the phase budget. Each delivery call has its own timeout, so a hanging
+  findings provider cannot consume the heartbeat finish. Adapter exceptions and
+  timeouts become failed receipts, so alerting never changes what a sweep
   reclaims.
 - **Payload allow-list.** An event contains only `event_id`, `timestamp`,
   `level`, `message`, `fingerprint`, and `tags`. Tags are limited to `source`,
@@ -4545,10 +4552,12 @@ including backoff. Each attempt opens its own `llm.provider_request` span and
 emits one counter of the same name and one `llm.provider_request.duration_ms`
 observation. An unexpected exception records `outcome=error` with
 `failure_category=provider.unexpected_error`. Cancellation records
-`outcome=cancelled` with `failure_category=provider.cancelled`. When retries
-run out, the outer span records `outcome=exhausted` and the last attempt's
-fixed failure category. The `openai_adapter.retries_exhausted` counter
-increments once with the operation and that category.
+`outcome=cancelled` with `failure_category=provider.cancelled`. A deadline
+refusal records `outcome=error` with
+`failure_category=provider.deadline_exceeded`. When retries run out, the outer
+span records `outcome=exhausted` and the last attempt's fixed failure category.
+The `openai_adapter.retries_exhausted` counter increments once with the
+operation and that category.
 
 The preflight and post-response checks each log the configured
 `chars_per_token` ratio on rejection. They increment
@@ -4579,6 +4588,13 @@ module remains responsible for HTTP lifecycle and retry orchestration.
 
 - `adapter.py` owns `OpenAICompatibleLLMConfig`,
   `OpenAICompatibleLLMAdapter`, HTTP client lifecycle, and the retry loop.
+- `attempt.py` owns the immutable `ProviderAttempt` request context and
+  `_require_attempt_fits`, which enforce deadline admission before retry
+  scheduling and again at the send boundary. It re-exports the domain-owned
+  `PROVIDER_START_HEADROOM_SECONDS`
+  (`episodic/canonical/execution_deadline.py`) so the adapter and runtime
+  configuration share the one-second start headroom; the adapter is the sole
+  production caller and tests import the constant to model the same boundary.
 - `request.py` coerces provider operations and builds the operation-specific
   endpoint path and JSON payload.
 - `response.py` classifies HTTP status codes, decodes JSON bodies, and

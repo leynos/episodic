@@ -5,12 +5,13 @@ import typing as typ
 
 import pytest
 
+import episodic.api.runtime_config as runtime_config_module
 from episodic.api.runtime_config import (
     RuntimeConfigurationError,
     _load_runtime_config,
 )
 from episodic.generation.launcher_deadline import LeaseSettings
-from tests.log_record_support import collect_log_records, wait_for_message
+from tests.log_record_support import collect_module_log_records, wait_for_message
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -109,8 +110,17 @@ def test_configured_lease_settings_are_loaded(tmp_path: Path) -> None:
                 "GENERATION_RUN_LEASE_MARGIN_SECONDS": "60",
                 "OPENAI_TIMEOUT_SECONDS": "841",
             },
-            "OPENAI_TIMEOUT_SECONDS must not exceed",
+            "OPENAI_TIMEOUT_SECONDS plus the provider start headroom",
             id="provider-attempt-exceeds-window",
+        ),
+        pytest.param(
+            {
+                "GENERATION_RUN_LEASE_SECONDS": "900",
+                "GENERATION_RUN_LEASE_MARGIN_SECONDS": "60",
+                "OPENAI_TIMEOUT_SECONDS": "840",
+            },
+            "OPENAI_TIMEOUT_SECONDS plus the provider start headroom",
+            id="provider-attempt-leaves-no-headroom",
         ),
     ],
 )
@@ -124,18 +134,18 @@ def test_invalid_lease_configuration_is_rejected(
         _load_runtime_config({**_base_environment(tmp_path), **overrides})
 
 
-def test_provider_attempt_equal_to_execution_window_is_accepted(
+def test_provider_attempt_with_start_headroom_filling_window_is_accepted(
     tmp_path: Path,
 ) -> None:
-    """A provider timeout equal to the execution window satisfies L-CONFIG."""
+    """A timeout plus the start headroom may equal the execution window."""
     config = _load_runtime_config({
         **_base_environment(tmp_path),
         "GENERATION_RUN_LEASE_SECONDS": "900",
         "GENERATION_RUN_LEASE_MARGIN_SECONDS": "60",
-        "OPENAI_TIMEOUT_SECONDS": "840",
+        "OPENAI_TIMEOUT_SECONDS": "839",
     })
 
-    assert math.isclose(config.llm_timeout_seconds, 840.0), config.llm_timeout_seconds
+    assert math.isclose(config.llm_timeout_seconds, 839.0), config.llm_timeout_seconds
 
 
 def test_short_retry_schedule_does_not_warn(
@@ -146,9 +156,9 @@ def test_short_retry_schedule_does_not_warn(
         **_base_environment(tmp_path),
         "GENERATION_RUN_LEASE_SECONDS": "900",
         "GENERATION_RUN_LEASE_MARGIN_SECONDS": "60",
-        "OPENAI_TIMEOUT_SECONDS": "280",
+        "OPENAI_TIMEOUT_SECONDS": "279",
     }
-    with collect_log_records("episodic.api.runtime_config") as collector:
+    with collect_module_log_records(runtime_config_module) as collector:
         _load_runtime_config(environment)
         matches = wait_for_message(
             collector,
@@ -167,9 +177,9 @@ def test_retry_schedule_that_does_not_fit_warns(
         **_base_environment(tmp_path),
         "GENERATION_RUN_LEASE_SECONDS": "900",
         "GENERATION_RUN_LEASE_MARGIN_SECONDS": "60",
-        "OPENAI_TIMEOUT_SECONDS": "281",
+        "OPENAI_TIMEOUT_SECONDS": "280",
     }
-    with collect_log_records("episodic.api.runtime_config") as collector:
+    with collect_module_log_records(runtime_config_module) as collector:
         config = _load_runtime_config(environment)
         matches = wait_for_message(
             collector,

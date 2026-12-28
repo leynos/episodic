@@ -63,7 +63,12 @@ class SentryAlertAdapter:
     check_in_id_factory: cabc.Callable[[], uuid.UUID] = uuid.uuid7
 
     async def publish(self, snapshot: FindingSnapshot) -> DeliveryReceipt:
-        """Send one envelope per active finding, one event item per envelope.
+        """Send one envelope per active finding concurrently.
+
+        Every envelope carries one event item, because Sentry permits at most
+        one ``event`` item per envelope. All active findings are dispatched
+        before any receipt is inspected, so a slow request cannot starve later
+        occurrence findings.
 
         Parameters
         ----------
@@ -78,17 +83,19 @@ class SentryAlertAdapter:
         active = active_findings(snapshot)
         if not active:
             return _delivered()
-        for finding in active:
-            receipt = await self._post(
-                _PostRequest(
-                    url=self.dsn.envelope_url(),
-                    content=envelope_body(snapshot, finding),
-                    headers={
-                        "Content-Type": "application/x-sentry-envelope",
-                        "X-Sentry-Auth": self.dsn.auth_header(),
-                    },
-                )
+        requests = [
+            _PostRequest(
+                url=self.dsn.envelope_url(),
+                content=envelope_body(snapshot, finding),
+                headers={
+                    "Content-Type": "application/x-sentry-envelope",
+                    "X-Sentry-Auth": self.dsn.auth_header(),
+                },
             )
+            for finding in active
+        ]
+        receipts = await asyncio.gather(*(self._post(request) for request in requests))
+        for receipt in receipts:
             if not receipt.delivered:
                 return receipt
         return _delivered()

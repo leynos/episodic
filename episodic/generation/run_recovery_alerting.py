@@ -1,10 +1,11 @@
 """Bounded heartbeat and finding delivery for recovery sweeps and tests.
 
 RecoveryAlerting sends the heartbeat start before observation and publishes the
-report's finding snapshot and heartbeat finish inside one shared budget. The
-delivery test sends one complete heartbeat and one marked occurrence through
-the same bounded helpers. Every adapter failure is converted to a failed
-receipt, so alerting never changes what a sweep reclaims.
+report's finding snapshot and heartbeat finish inside one phase budget, with
+part of that budget reserved for the heartbeat finish. The delivery test sends
+one complete heartbeat and one marked occurrence through the same bounded
+helpers. Every adapter failure is converted to a failed receipt, so alerting
+never changes what a sweep reclaims.
 """
 
 import dataclasses as dc
@@ -68,7 +69,8 @@ class RecoveryAlerting:
     heartbeat_start_timeout_seconds : float
         Budget for the heartbeat start before observation begins.
     alert_phase_timeout_seconds : float
-        Shared budget for publishing findings and finishing the heartbeat.
+        Phase budget split between publishing findings and the reserved
+        heartbeat finish.
     """
 
     alert_port: OperationalAlertPort
@@ -107,7 +109,7 @@ class RecoveryAlerting:
         log_begin_failure(start.receipt)
 
     async def finish(self, report: RecoveryReport) -> AlertingReport:
-        """Publish findings and finish the heartbeat inside one shared budget.
+        """Publish findings and finish the heartbeat within one phase budget.
 
         Parameters
         ----------
@@ -233,8 +235,8 @@ class DeliveryTestRequest:
     heartbeat_start_timeout_seconds : float | None
         Override for the heartbeat start budget; ``None`` uses the default.
     alert_phase_timeout_seconds : float | None
-        Override for the shared publish and finish budget; ``None`` uses the
-        default.
+        Override for the phase budget shared by findings publication and the
+        reserved heartbeat finish; ``None`` uses the default.
     """
 
     alert_port: OperationalAlertPort

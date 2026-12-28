@@ -7,6 +7,9 @@ values = [
   '^http://episodic\.localhost(?::[0-9]+)?$',
   '^http://episodic\.localhost(?::[0-9]+)?/health/live$',
   '^/(?:var/lib/apt/lists|app/\.venv/bin|usr/sbin/nologin)$',
+  # Helm recovery contract snapshots record deterministic container mount paths
+  # supplied by the test values, not host or production paths.
+  '^/srv(?:/pricing(?:/custom\.yaml)?)?$',
   # Sentry adapter snapshots pin the synthetic test project's fixed protocol
   # paths; the DSN host is example.invalid and the public key is a test value.
   '^/api/42/(?:cron/generation-run-recovery/public-key|envelope)$',

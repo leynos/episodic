@@ -169,7 +169,9 @@ def _provider_call_usage_payload(
         "usage_metrics": dict(usage.usage_metrics),
         "usage_source": usage.usage_source.value,
         "usage_complete": usage.usage_complete,
-        "started_at": usage.started_at,
+        "started_at": (
+            None if usage.started_at is None else usage.started_at.isoformat()
+        ),
         "latency_ms": usage.latency_ms,
     }
 

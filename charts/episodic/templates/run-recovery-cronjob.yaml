@@ -12,7 +12,9 @@
 {{- $requiredMounts := list -}}
 {{- range $mount := (.Values.volumeMounts | default list) -}}
 {{- $mountPath := trimSuffix "/" (index $mount "mountPath" | default "") -}}
-{{- if and $mountPath (or (eq $mountPath $normalizedPricingDirectory) (hasPrefix (printf "%s/" $mountPath) $normalizedPricingDirectory)) -}}
+{{- $coversPricing := or (eq $mountPath $normalizedPricingDirectory) (hasPrefix (printf "%s/" $mountPath) $normalizedPricingDirectory) -}}
+{{- $insidePricing := hasPrefix (printf "%s/" $normalizedPricingDirectory) $mountPath -}}
+{{- if and $mountPath (or $coversPricing $insidePricing) -}}
 {{- $requiredMounts = append $requiredMounts $mount -}}
 {{- end -}}
 {{- end -}}

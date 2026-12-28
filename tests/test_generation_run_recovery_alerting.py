@@ -27,6 +27,7 @@ from tests.generation_run_recovery_service_harness import (
     RecordingHeartbeatPort,
     RecordingMetrics,
     ScriptedLiveness,
+    ServiceHarness,
     page,
 )
 from tests.generation_run_recovery_service_support import (
@@ -196,7 +197,7 @@ async def test_alerting_outcome_never_changes_reclamation_or_report(
     assert store.commits == 1, store.commits
     assert report.alerting.provider == "sentry", report.alerting
     assert report.alerting.delivered is (alert_mode == "ok"), report.alerting
-    expected_heartbeat = heartbeat_mode == "ok" and alert_mode != "hang"
+    expected_heartbeat = heartbeat_mode == "ok"
     assert report.alerting.heartbeat is expected_heartbeat, report.alerting
     expected_exit = 0 if (alert_mode, heartbeat_mode) == ("ok", "ok") else 3
     assert sweep_exit_code(report) == expected_exit, sweep_exit_code(report)
@@ -235,6 +236,42 @@ async def test_default_log_adapters_deliver_findings_and_heartbeat() -> None:
     assert report.alerting.delivered is True, report.alerting
     assert report.alerting.heartbeat is True, report.alerting
     assert sweep_exit_code(report) == 0, sweep_exit_code(report)
+
+
+@pytest.mark.asyncio
+async def test_hanging_findings_delivery_still_finishes_heartbeat() -> None:
+    """A findings timeout still leaves the reserved budget for heartbeat finish."""
+    service, _store, _metrics, _alert = _make_harness("hang", "ok")
+    started = time.monotonic()
+    report = await asyncio.wait_for(service.sweep(), timeout=2.0)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < _BUDGET_SECONDS, elapsed
+    assert report.alerting.delivered is False, report.alerting
+    assert report.alerting.heartbeat is True, report.alerting
+
+
+@pytest.mark.asyncio
+async def test_slow_findings_timeout_reserves_heartbeat_finish() -> None:
+    """A slow findings call that exhausts its share still leaves the finish budget."""
+    run = generation_run(RUN_A)
+    store = FakeGenerationRunStore(eligible=[run], runs={RUN_A: run})
+    harness = ServiceHarness(
+        pages=[_one_page()],
+        store=store,
+        alert_port=RecordingAlertPort(provider="sentry", delay_seconds=0.03),
+        heartbeat_port=RecordingHeartbeatPort(provider="sentry"),
+        alert_provider="sentry",
+        heartbeat_start_timeout_seconds=0.01,
+        alert_phase_timeout_seconds=0.02,
+    )
+    started = time.monotonic()
+    report = await asyncio.wait_for(harness.service.sweep(), timeout=2.0)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < _BUDGET_SECONDS, elapsed
+    assert report.alerting.delivered is False, report.alerting
+    assert report.alerting.heartbeat is True, report.alerting
 
 
 @pytest.mark.asyncio

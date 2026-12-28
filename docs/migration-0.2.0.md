@@ -16,17 +16,15 @@ generation-run API, and for consumers of episode TEI.
 
 ## Impact at a glance
 
-| Priority           | Area               | What to do                                                                                                                                                                                                           |
-| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                                                                                                                                                |
-| Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                                                                             |
-| Required if set    | Celery workers     | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.                                                                                                    |
-| Review if called   | Source-intake API  | Retries after failure or cancellation may duplicate resources. Source-attachment keys are now bound to a job.                                                                                                        |
-| Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
-| Optional           | Generation metrics | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
-| Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
-| Optional            | Logging / ingress       | Configure the new `API_CORRELATION_*` variables and an edge middleware when trusted ingress identifiers are required; log lines may gain a trailing `request_correlation_id=` field.                                 |
-| Optional            | Celery workers          | An `rpc://` result backend now fails startup unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`.                                                                                                           |
+| Priority            | Area                    | What to do                                                                                                                                                                                                           |
+| ------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Required            | Database                | Apply the 0.2.0 migrations through `20261123_000019`.                                                                                                                                                                |
+| Required if called  | Generation-run API      | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                                                                             |
+| Required if set     | Celery workers          | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.                                                                                                    |
+| Review if called    | Source-intake API       | Retries after failure or cancellation may duplicate resources. Source-attachment keys are now bound to a job.                                                                                                        |
+| Review if enabled   | Observability           | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
+| Optional            | Generation metrics      | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
+| Optional            | Clients                 | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
 | Required if enabled | Generation-run recovery | Handle the new terminal error categories, keep `OPENAI_TIMEOUT_SECONDS` plus start headroom within the execution window, and configure the CronJob owner and alert route before enabling reclamation.                |
 
 *Table 1: Obligations when moving to 0.2.0.*
@@ -320,14 +318,15 @@ The HTTP runtime derives each run's execution deadline from
 `GENERATION_RUN_LEASE_SECONDS` (default `900`) and
 `GENERATION_RUN_LEASE_MARGIN_SECONDS` (default `60`). The margin must be
 positive and smaller than the lease. Startup refuses when
-`OPENAI_TIMEOUT_SECONDS` exceeds the execution window (`lease - margin`), so a
-provider timeout cannot outlive the lease. `OPENAI_TIMEOUT_SECONDS` bounds the
-total elapsed time of each provider attempt as well as HTTPX's per-operation
-timeouts, so a slowly progressing stream cannot exceed its attempt budget.
-Drafts persisted to the event log keep the provider call's detailed
-`provider_call_usage`, allowing the recovery sweep to price reclaimed drafts
-with the same cached and audio metrics as in-process paths; legacy events fall
-back to aggregate usage, and malformed usage is reported as unledgered.
+`OPENAI_TIMEOUT_SECONDS` plus the one-second provider start headroom exceeds
+the execution window (`lease - margin`), so a provider timeout cannot outlive
+the lease. `OPENAI_TIMEOUT_SECONDS` bounds the total elapsed time of each
+provider attempt as well as HTTPX's per-operation timeouts, so a slowly
+progressing stream cannot exceed its attempt budget. Drafts persisted to the
+event log keep the provider call's detailed `provider_call_usage`, allowing the
+recovery sweep to price reclaimed drafts with the same cached and audio metrics
+as in-process paths; legacy events fall back to aggregate usage, and malformed
+usage is reported as unledgered.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed
@@ -363,9 +362,10 @@ the `episodic.dev/operational-owner` annotation and passes as
 ISO `runRecovery.alertRouteVerifiedOn` date recording the owner's
 acknowledgement of a test alert; the chart renders it as the
 `episodic.dev/alert-route-verified-on` annotation. The CronJob copies only the
-chart `volumeMounts` covering `config.PRICING_SNAPSHOT_DIRECTORY` and the
-`volumes` they reference, so a volume-supplied pricing catalogue is readable by
-the sweep without mounting unrelated volumes. Configure the alert route, run
+chart `volumeMounts` covering `config.PRICING_SNAPSHOT_DIRECTORY` (including
+child and `subPath` mounts) and the `volumes` they reference, so a
+volume-supplied pricing catalogue is readable by the sweep without mounting
+unrelated volumes. Configure the alert route, run
 `episodic-run-recovery alert-test`, and record the acknowledgement date
 following the rollout order in `charts/episodic/README.md`.
 

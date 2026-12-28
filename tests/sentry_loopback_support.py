@@ -50,7 +50,7 @@ def _handler(
 
         def log_message(
             self,
-            format: str,  # ruff: ignore[builtin-argument-shadowing] - stdlib parameter name
+            format: str,  # ruff: ignore[builtin-parameter-shadowing] - stdlib parameter name
             *args: object,
         ) -> None:
             """Silence the server's own request log."""

@@ -25,6 +25,10 @@ from tenacity import (
     wait_random_exponential,
 )
 
+from episodic.llm.openai_api.attempt import (
+    ProviderAttempt,
+    _require_attempt_fits,
+)
 from episodic.llm.openai_api.request import (
     OpenAIPayloadOptions,
     _build_payload,
@@ -48,7 +52,6 @@ from episodic.llm.openai_api.utils import (
 )
 from episodic.llm.openai_api.utils_config import _BudgetEnforcement
 from episodic.llm.ports import (
-    LLMDeadlineExceededError,
     LLMPort,
     LLMRequest,
     LLMResponse,
@@ -72,7 +75,6 @@ if typ.TYPE_CHECKING:
     from types import TracebackType
 
     from episodic.canonical.execution_deadline import ExecutionDeadline
-
     from episodic.llm.openai_api.config import OpenAICompatibleLLMConfig
 
 
@@ -232,17 +234,6 @@ class OpenAICompatibleLLMAdapter(LLMPort):
             )
         return response
 
-    def _require_attempt_fits(
-        self,
-        deadline: ExecutionDeadline | None,
-        last_error: BaseException | None,
-    ) -> None:
-        """Refuse a provider attempt that cannot finish within the deadline."""
-        if deadline is None or deadline.admits(self._timeout_seconds):
-            return
-        msg = "Provider attempt cannot finish before the run's execution deadline."
-        raise LLMDeadlineExceededError(msg) from last_error
-
     async def _send_with_retries(
         self,
         *,
@@ -273,13 +264,19 @@ class OpenAICompatibleLLMAdapter(LLMPort):
                     reraise=False,
                 ):
                     with attempt:
-                        self._require_attempt_fits(deadline, last_error)
+                        provider_attempt = ProviderAttempt(
+                            path=path,
+                            payload=payload,
+                            operation_value=operation_value,
+                            deadline=deadline,
+                            last_error=last_error,
+                        )
+                        _require_attempt_fits(
+                            provider_attempt,
+                            timeout_seconds=self._timeout_seconds,
+                        )
                         try:
-                            return await self._send_once(
-                                path=path,
-                                payload=payload,
-                                operation_value=operation_value,
-                            )
+                            return await self._send_once(provider_attempt)
                         except (httpx.TransportError, LLMTransientProviderError) as exc:
                             last_error = exc
                             raise
@@ -292,35 +289,28 @@ class OpenAICompatibleLLMAdapter(LLMPort):
 
     async def _send_once(
         self,
-        *,
-        path: str,
-        payload: dict[str, object],
-        operation_value: str,
+        attempt: ProviderAttempt,
     ) -> dict[str, object]:
         """Send one instrumented provider request and decode its payload."""
         with _observe_provider_attempt(
-            self._tracer, self._metrics, self._clock, operation_value
+            self._tracer, self._metrics, self._clock, attempt.operation_value
         ):
-            response = await self._post_with_total_timeout(
-                path=path,
-                payload=payload,
-            )
+            response = await self._post_with_total_timeout(attempt)
             _check_http_status(response)
             return _decode_json_response(response)
 
     async def _post_with_total_timeout(
         self,
-        *,
-        path: str,
-        payload: dict[str, object],
+        attempt: ProviderAttempt,
     ) -> httpx.Response:
-        """POST one attempt under a total deadline, not only per-phase timeouts."""
+        """Recheck admission, then POST one attempt under a total timeout."""
+        _require_attempt_fits(attempt, timeout_seconds=self._timeout_seconds)
         timeout_scope = asyncio.timeout(self._timeout_seconds)
         try:
             async with timeout_scope:
                 return await self._client.post(
-                    f"{self._base_url}{path}",
-                    json=payload,
+                    f"{self._base_url}{attempt.path}",
+                    json=attempt.payload,
                     headers={
                         "authorization": f"Bearer {self._api_key}",
                         "content-type": "application/json",
