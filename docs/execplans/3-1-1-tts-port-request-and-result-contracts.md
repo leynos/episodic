@@ -262,10 +262,12 @@ exception raising each ceiling to 120% of the reported figures (D25). The
 revised ceilings are: 90 files (120% of 75), 13,254 net code lines (120% of
 11,045), 3,292.8 net production lines under `episodic/` (120% of 2,744; round
 up to 3,293), 55.2 net configuration lines (120% of 46; round up to 56), and
-528 net documentation lines (120% of 440). The measured figures sit within
-every revised ceiling, so the exception clears the tolerance criterion for this
-item; the unrevised limits above remain recorded so the original breach and its
-cause stay visible.
+528 net documentation lines (120% of 440). The measured figures at
+authorization (75 files, 11,045 code, 2,744 production, 46 configuration, 440
+documentation) sit within every revised ceiling; the later pre-merge test
+strengthening raised code lines to 11,233, still within 13,254. The exception
+clears the tolerance criterion for this item; the unrevised limits above remain
+recorded so the original breach and its cause stay visible.
 
 ## Risks
 
@@ -437,6 +439,20 @@ cause stay visible.
   (D25); the branch was rebased onto `origin/main` at `314d6d2e`. The full
   gates were re-run on the rebased tree and the ExecPlan assessment was
   refreshed against the new head.
+- [x] (2026-12-28) Pre-merge test-strengthening repairs. CodeRabbit's pre-merge
+  Testing (Overall) check on `b769936f` identified three policy branches no
+  test would fail without (`STREAMING` pending outcomes, `ALLOWED` format
+  substitution, and `BEST_EFFORT` exemptions) and two weak test areas. The
+  truth table, mutation table, and property suite now cover all three branches
+  and their expected deviations, the rule-coverage test compares the
+  classification table with the production check tuples and enums, and the
+  totality properties assert enum ordering and required mismatch codes instead
+  of types alone. Each new test was verified to fail when its guard in
+  `_violation_checks.py` is removed: `streaming-pending` and
+  `best-effort-exemption` each produced 2 failed tests, and
+  `allowed-substitution` produced 2 failed tests, before the guard was
+  restored. All local gates and the full `make test` suite pass on the repaired
+  tree.
 
 ## Surprises & discoveries
 
@@ -1058,10 +1074,12 @@ Syrupy snapshots excluded from line counts but counted as files:
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
   probe support, conformance cases, BDD steps, assertions, and wire payload are
   separate modules.
-- Code: about 11,045 net lines including tests, against the original limit of
-  4,700; about 2,744 net lines under `episodic/`, against the original limit of
-  1,800 (a breach of about 1.5 times in the production package and 2.3 times
-  including tests), within the authorized ceilings of 13,254 and 3,293.
+- Code: 11,233 net lines including tests (11,045 when the exception was
+authorized, plus 188 from the pre-merge test strengthening), against the
+original limit of 4,700; about 2,744 net lines under `episodic/`, against the
+original limit of 1,800 (a breach of about 1.5 times in the production package
+and 2.4 times including tests), within the authorized ceilings of 13,254 and
+3,293.
 - Configuration: 46 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
@@ -1093,12 +1111,12 @@ How the budget was spent. Production code (2,744 net lines in 21 files under
 `ports.py` 94, `audio.py` 88, `_deviation_checks.py` 82,
 `_conformance_helpers.py` 71, `provider_text.py` 68, `source.py` 66,
 `_conformance_enums.py` 34, and `episodic/speech/__init__.py` 1. Test and
-acceptance evidence (8,301 net lines in 42 files) is the larger half: the BDD
+acceptance evidence (8,489 net lines in 42 files) is the larger half: the BDD
 feature and step modules plus the fake adapter and probe support (2,807), the
 shared scenarios, conformance cases and mutations, strategies, and support
-modules (2,161), request, submission, validation, digest, artefact-key, audio,
+modules (2,231), request, submission, validation, digest, artefact-key, audio,
 language, source, and voice tests (1,747), conformance, failure, usage, value,
-and result tests (1,506), and the port-contract, probe-adapter, wire-snapshot,
+and result tests (1,624), and the port-contract, probe-adapter, wire-snapshot,
 and enum-value tests (638). The three Syrupy snapshot files add 457 generated
 lines and count only as files. Configuration (46 lines) and documentation (440
 lines) stayed inside their original limits.
@@ -1134,11 +1152,12 @@ One test-tooling finding was recorded: the wire snapshot and the behavioural
 step modules added 433 net test lines after EP-M2, pushing the code count above
 tolerance; the contract itself did not grow beyond the roadmap bullet. The full
 `make test` gate passed after the assessment repairs (`3502 passed, 11 skipped`
-in 705.60 seconds) and again on the rebased tree at `314d6d2e`
-(`3661 passed, 16 skipped` in 530.35 seconds); focused speech suites pass 415
-tests, and all lint, typecheck, format, Markdown, spelling, and Mermaid gates
-passed. `docs/users-guide.md` needed no change because this item adds internal
-contracts only and changes no user-visible behaviour.
+in 705.60 seconds) and again on the rebased tree at `314d6d2e` after the
+pre-merge test strengthening (`3665 passed, 16 skipped` in 499.59 seconds);
+focused speech suites pass 419 tests, and all lint, typecheck, format,
+Markdown, spelling, and Mermaid gates passed. `docs/users-guide.md` needed no
+change because this item adds internal contracts only and changes no
+user-visible behaviour.
 
 ## Context and orientation
 
@@ -2772,3 +2791,11 @@ modules. No dependency is added or changed.
   revised ceilings, budget-spending breakdown, and duplication/NIH reduction
   narrative are recorded under `Tolerances` and `Outcomes & retrospective`. Head
   `719e0fe0` plus this commit is the sixth assessment candidate.
+- 2026-12-28 (pre-merge test strengthening, before the sixth assessment):
+  CodeRabbit's pre-merge Testing (Overall) check on `b769936f` reported three
+  untested policy branches (`STREAMING` pending outcomes, `ALLOWED` format
+  substitution, and `BEST_EFFORT` exemptions) and two weak test areas. The
+  truth table, mutation table, and property suite now cover them, the
+  rule-coverage test derives expectations from the production check tuples and
+  enum members, and the totality properties assert ordering and mismatch codes.
+  Each new test was verified to fail with its guard removed.

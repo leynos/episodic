@@ -54,11 +54,12 @@ def _result(submission: SpeechSubmission | None = None) -> SpeechResult:
 
 
 def _pending_violation_cases() -> list[ViolationCase]:
-    """Return the three pending-outcome violation cases."""
+    """Return the four pending-outcome violation cases."""
     queued = _submission(execution_mode=SpeechExecutionMode.QUEUED)
     pending_for_other = support.make_pending(dc.replace(queued, attempt=1))
     other_route = dc.replace(result_support.make_route(), provider="fal")
     wrong_route_handle = dc.replace(support.make_pending(), route=other_route)
+    streaming = _submission(execution_mode=SpeechExecutionMode.STREAMING)
     return [
         (
             SpeechContractViolation.RESUME_ROUTE_MISMATCH,
@@ -76,6 +77,12 @@ def _pending_violation_cases() -> list[ViolationCase]:
             SpeechContractViolation.PENDING_NOT_PERMITTED,
             _submission(),
             support.make_pending(),
+            None,
+        ),
+        (
+            SpeechContractViolation.PENDING_NOT_PERMITTED,
+            streaming,
+            support.make_pending(streaming),
             None,
         ),
     ]

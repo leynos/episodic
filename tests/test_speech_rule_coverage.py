@@ -7,6 +7,8 @@ from episodic.speech.contracts import (
     SpeechDeviation,
     SpeechSubmission,
 )
+from episodic.speech.contracts._deviation_checks import DEVIATION_CHECKS
+from episodic.speech.contracts._violation_checks import VIOLATION_CHECKS
 from tests import speech_conformance_cases as conformance_cases
 
 _RULES: dict[str, tuple[tuple[str, str], ...]] = {
@@ -58,6 +60,24 @@ _RULES: dict[str, tuple[tuple[str, str], ...]] = {
 _KINDS = frozenset({"identity", "requirement", "preference", "bookkeeping"})
 
 
+def _named_rule_codes() -> set[str]:
+    """Return every rule code named by the handwritten classification."""
+    return {code for entries in _RULES.values() for _kind, code in entries}
+
+
+def _production_rule_codes() -> set[str]:
+    """Return every rule code present in the production policy checks."""
+    checks = (*VIOLATION_CHECKS, *DEVIATION_CHECKS)
+    return {code.name for code, _check in checks}
+
+
+def _enum_rule_codes() -> set[str]:
+    """Return every production violation and deviation code name."""
+    return {code.name for code in SpeechContractViolation} | {
+        code.name for code in SpeechDeviation
+    }
+
+
 def test_rule_table_covers_every_submission_field() -> None:
     """Every submission field is classified and mapped to rules."""
     fields = {field.name for field in dc.fields(SpeechSubmission)}
@@ -72,8 +92,20 @@ def test_rule_table_covers_every_submission_field() -> None:
             assert code, f"Field {field} names an empty rule code."
 
 
-def test_every_named_rule_code_is_triggered_by_a_truth_table_row() -> None:
-    """Every rule code named by the table is exercised by the policy tests."""
+def test_rule_table_matches_production_checks_and_enum_members() -> None:
+    """The rule table names every production check and enum member."""
+    named = _named_rule_codes()
+    production = _production_rule_codes()
+    enum_names = _enum_rule_codes()
+
+    assert named == production, "The rule table names every production policy check."
+    assert named == enum_names, (
+        "The rule table accounts for every policy violation and deviation."
+    )
+
+
+def test_every_production_rule_code_is_triggered_by_a_truth_table_row() -> None:
+    """Every production rule code is exercised by the policy tests."""
     violation_cases = conformance_cases.violation_cases()
     violation_codes = {expected for expected, *_rest in violation_cases}
     deviation_codes = {
@@ -81,25 +113,7 @@ def test_every_named_rule_code_is_triggered_by_a_truth_table_row() -> None:
         for expected, _submission, _result in conformance_cases.deviation_cases()
     }
     triggered = violation_codes | deviation_codes
-    known = {code.name: code for code in (*SpeechContractViolation, *SpeechDeviation)}
-    named = {code for entries in _RULES.values() for _kind, code in entries}
+    triggered_names = {code.name for code in triggered}
+    missing = _production_rule_codes() - triggered_names
 
-    assert named <= set(known), (
-        "Every rule code named by the table is exercised by the policy tests."
-    )
-    for code_name in named:
-        assert known[code_name] in triggered, (
-            f"Rule code {code_name} has no truth-table trigger."
-        )
-
-
-def test_rule_table_names_every_violation_and_deviation() -> None:
-    """The rule table accounts for every policy violation and deviation."""
-    named = {code for entries in _RULES.values() for _kind, code in entries}
-    expected = {code.name for code in SpeechContractViolation} | {
-        code.name for code in SpeechDeviation
-    }
-
-    assert named == expected, (
-        "The rule table accounts for every policy violation and deviation."
-    )
+    assert not missing, f"Rule codes without a truth-table trigger: {sorted(missing)}."

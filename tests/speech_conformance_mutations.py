@@ -11,6 +11,7 @@ from episodic.speech.contracts import (
     AudioFormat,
     FormatSubstitution,
     SpeechContractViolation,
+    SpeechDeviation,
     SpeechExecutionMode,
     SpeechOutcome,
     SpeechPending,
@@ -82,6 +83,12 @@ def _submission_mismatch(base: SpeechSubmission) -> MutationCase:
 def _pending_not_permitted(base: SpeechSubmission) -> MutationCase:
     """Return a pending handle for a blocking submission."""
     submission = dc.replace(base, execution_mode=SpeechExecutionMode.BLOCKING)
+    return submission, support.make_pending(submission), None
+
+
+def _pending_not_permitted_streaming(base: SpeechSubmission) -> MutationCase:
+    """Return a pending handle for a streaming submission."""
+    submission = dc.replace(base, execution_mode=SpeechExecutionMode.STREAMING)
     return submission, support.make_pending(submission), None
 
 
@@ -213,10 +220,66 @@ def _transcript_drifted(base: SpeechSubmission) -> MutationCase:
     return submission, result, None
 
 
+def _allowed_format_substitution(base: SpeechSubmission) -> MutationCase:
+    """Return an allowed MP3 substitution for a WAV request."""
+    submission = _with_output(
+        base,
+        audio_format=_WAV_FORMAT,
+        substitution=FormatSubstitution.ALLOWED,
+    )
+    result = support.make_result(submission)
+    artefact = dc.replace(result.artefact, audio_format=_MP3_FORMAT)
+    return submission, dc.replace(result, artefact=artefact), None
+
+
+def _best_effort_drifted_transcript(base: SpeechSubmission) -> MutationCase:
+    """Return a best-effort result whose transcript drifted."""
+    submission = dc.replace(base, verbatim=VerbatimRequirement.BEST_EFFORT)
+    result = dc.replace(support.make_result(submission), transcript=_DRIFTED)
+    return submission, result, None
+
+
+def _best_effort_non_verbatim_path(base: SpeechSubmission) -> MutationCase:
+    """Return a best-effort result without a verbatim path or transcript."""
+    submission = dc.replace(base, verbatim=VerbatimRequirement.BEST_EFFORT)
+    result = support.make_result(submission)
+    fulfilment = dc.replace(result.fulfilment, is_verbatim_path=False)
+    return submission, dc.replace(result, fulfilment=fulfilment, transcript=None), None
+
+
+type ExemptionMutation = tuple[
+    str,
+    MutationFactory,
+    tuple[SpeechDeviation, ...],
+]
+
+EXEMPTION_MUTATIONS: tuple[ExemptionMutation, ...] = (
+    (
+        "allowed-substitution",
+        _allowed_format_substitution,
+        (SpeechDeviation.OUTPUT_FORMAT_SUBSTITUTED,),
+    ),
+    (
+        "best-effort-drifted",
+        _best_effort_drifted_transcript,
+        (),
+    ),
+    (
+        "best-effort-non-verbatim",
+        _best_effort_non_verbatim_path,
+        (),
+    ),
+)
+
+
 MUTATIONS: tuple[tuple[SpeechContractViolation, MutationFactory], ...] = (
     (SpeechContractViolation.RESUME_ROUTE_MISMATCH, _resume_route_mismatch),
     (SpeechContractViolation.SUBMISSION_MISMATCH, _submission_mismatch),
     (SpeechContractViolation.PENDING_NOT_PERMITTED, _pending_not_permitted),
+    (
+        SpeechContractViolation.PENDING_NOT_PERMITTED,
+        _pending_not_permitted_streaming,
+    ),
     (
         SpeechContractViolation.IDEMPOTENCY_KEY_MISMATCH,
         _idempotency_key_mismatch,

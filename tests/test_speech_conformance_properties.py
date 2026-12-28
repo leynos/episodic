@@ -8,13 +8,15 @@ from hypothesis import strategies as st
 from episodic.speech.contracts import (
     SpeechContractViolation,
     SpeechDeviation,
-    SpeechOutcome,
+    SpeechExecutionMode,
     SpeechPending,
     SpeechResult,
     SpeechSubmission,
     SpeechWarning,
     SpeechWarningCode,
+    speech_artefact_object_key,
     speech_outcome_violations,
+    speech_request_fingerprint,
     speech_result_deviations,
 )
 from tests import speech_conformance_mutations as mutations
@@ -29,6 +31,55 @@ _WARNINGS = st.lists(
     ),
     max_size=3,
 ).map(tuple)
+
+
+def _assert_violations_ordered(
+    violations: tuple[SpeechContractViolation, ...],
+    message: str,
+) -> None:
+    """Assert violation codes are unique and in enum order."""
+    assert violations == tuple(
+        code for code in SpeechContractViolation if code in violations
+    ), message
+
+
+def _expected_result_mismatches(
+    submission: SpeechSubmission,
+    result: SpeechResult,
+    handle: SpeechPending,
+) -> set[SpeechContractViolation]:
+    """Return mismatch codes implied by unrelated result and handle inputs."""
+    expected = set()
+    if result.provenance.route != handle.route:
+        expected.add(SpeechContractViolation.RESUME_ROUTE_MISMATCH)
+    if result.idempotency_key != submission.idempotency_key:
+        expected.add(SpeechContractViolation.IDEMPOTENCY_KEY_MISMATCH)
+    if result.request_fingerprint != speech_request_fingerprint(submission):
+        expected.add(SpeechContractViolation.REQUEST_FINGERPRINT_MISMATCH)
+    if result.provenance.attempt != submission.attempt:
+        expected.add(SpeechContractViolation.ATTEMPT_MISMATCH)
+    if result.artefact.stored.object_key != speech_artefact_object_key(submission):
+        expected.add(SpeechContractViolation.ARTEFACT_KEY_MISMATCH)
+    return expected
+
+
+def _expected_pending_violations(
+    submission: SpeechSubmission,
+    pending: SpeechPending,
+    handle: SpeechPending,
+) -> set[SpeechContractViolation]:
+    """Return violation codes implied by unrelated pending and handle inputs."""
+    expected = set()
+    if pending.route != handle.route:
+        expected.add(SpeechContractViolation.RESUME_ROUTE_MISMATCH)
+    if pending.submission != submission:
+        expected.add(SpeechContractViolation.SUBMISSION_MISMATCH)
+    if submission.execution_mode in {
+        SpeechExecutionMode.BLOCKING,
+        SpeechExecutionMode.STREAMING,
+    }:
+        expected.add(SpeechContractViolation.PENDING_NOT_PERMITTED)
+    return expected
 
 
 def test_mutation_table_covers_every_violation() -> None:
@@ -78,6 +129,33 @@ def test_warnings_never_waive_a_violation(
 
 
 @given(
+    base=strategies.submissions(),
+    exemption=st.sampled_from(mutations.EXEMPTION_MUTATIONS),
+)
+@settings(max_examples=40)
+def test_exemption_mutations_never_produce_violations(
+    base: SpeechSubmission,
+    exemption: mutations.ExemptionMutation,
+) -> None:
+    """An exempted request change never triggers a contract violation."""
+    name, factory, expected_deviations = exemption
+    event(f"exemption={name}")
+    submission, outcome, resumed_from = factory(base)
+    violations = speech_outcome_violations(
+        submission,
+        outcome,
+        resumed_from=resumed_from,
+    )
+
+    assert not violations, f"Exemption {name} suppressed no expected violation."
+    if isinstance(outcome, SpeechResult):
+        deviations = speech_result_deviations(submission, outcome)
+        assert set(expected_deviations) <= set(deviations), (
+            f"Exemption {name} did not report its expected deviation."
+        )
+
+
+@given(
     submission=strategies.submissions(),
     outcome_submission=strategies.submissions(),
     handle_submission=strategies.submissions(),
@@ -88,7 +166,7 @@ def test_policy_is_total_on_independent_result_inputs(
     outcome_submission: SpeechSubmission,
     handle_submission: SpeechSubmission,
 ) -> None:
-    """Policy functions return enum tuples for unrelated inputs."""
+    """Policy functions return ordered enum tuples for unrelated inputs."""
     result = support.make_result(outcome_submission)
     handle = support.make_pending(handle_submission)
 
@@ -99,17 +177,15 @@ def test_policy_is_total_on_independent_result_inputs(
     )
     deviations = speech_result_deviations(submission, result)
 
-    assert isinstance(violations, tuple), (
-        "Policy functions return enum tuples for unrelated inputs."
+    _assert_violations_ordered(
+        violations,
+        "Policy functions return ordered enum tuples for unrelated inputs.",
     )
-    assert all(isinstance(code, SpeechContractViolation) for code in violations), (
-        "Policy functions return enum tuples for unrelated inputs."
-    )
-    assert isinstance(deviations, tuple), (
-        "Policy functions return enum tuples for unrelated inputs."
-    )
-    assert all(isinstance(code, SpeechDeviation) for code in deviations), (
-        "Policy functions return enum tuples for unrelated inputs."
+    assert deviations == tuple(
+        code for code in SpeechDeviation if code in deviations
+    ), "Policy functions return ordered enum tuples for unrelated inputs."
+    assert _expected_result_mismatches(submission, result, handle) <= set(violations), (
+        "Unrelated result inputs report their identity mismatches."
     )
 
 
@@ -124,22 +200,20 @@ def test_policy_is_total_on_independent_pending_inputs(
     outcome_submission: SpeechSubmission,
     handle_submission: SpeechSubmission,
 ) -> None:
-    """Violation policy returns enum tuples for unrelated pending handles."""
-    outcome: SpeechOutcome = support.make_pending(outcome_submission)
+    """Violation policy returns ordered enum tuples for unrelated pending handles."""
+    pending = support.make_pending(outcome_submission)
     handle = support.make_pending(handle_submission)
 
     violations = speech_outcome_violations(
         submission,
-        outcome,
+        pending,
         resumed_from=handle,
     )
 
-    assert isinstance(violations, tuple), (
-        "Violation policy returns enum tuples for unrelated pending handles."
+    _assert_violations_ordered(
+        violations,
+        "Violation policy returns ordered enum tuples for unrelated pending handles.",
     )
-    assert all(isinstance(code, SpeechContractViolation) for code in violations), (
-        "Violation policy returns enum tuples for unrelated pending handles."
-    )
-    assert isinstance(outcome, SpeechPending), (
-        "Violation policy returns enum tuples for unrelated pending handles."
-    )
+    assert _expected_pending_violations(submission, pending, handle) <= set(
+        violations
+    ), "Unrelated pending inputs report their shape mismatches."

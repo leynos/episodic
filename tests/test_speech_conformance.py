@@ -10,6 +10,7 @@ from episodic.speech.contracts import (
     SpeechContractViolationError,
     SpeechDeviation,
     SpeechExecutionMode,
+    SpeechResult,
     TimingBasis,
     WordTiming,
     WordTimings,
@@ -18,10 +19,16 @@ from episodic.speech.contracts import (
     speech_result_deviations,
 )
 from tests import speech_conformance_cases as cases
+from tests import speech_conformance_mutations as mutations
 from tests import speech_support as support
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+_EXEMPTION_PARAMS = [
+    pytest.param(factory, deviations, id=name)
+    for name, factory, deviations in mutations.EXEMPTION_MUTATIONS
+]
 
 
 def _assert_truth_table[T](
@@ -66,6 +73,29 @@ def test_deviation_truth_table_is_exact_and_complete() -> None:
         for expected, submission, result in cases.deviation_cases()
     ]
     _assert_truth_table(actuals, set(SpeechDeviation), message)
+
+
+@pytest.mark.parametrize(("factory", "expected_deviations"), _EXEMPTION_PARAMS)
+def test_exemption_cases_are_conformant(
+    factory: mutations.MutationFactory,
+    expected_deviations: tuple[SpeechDeviation, ...],
+) -> None:
+    """A request exemption suppresses its violation but keeps its deviation."""
+    submission, outcome, resumed_from = factory(cases.clean_submission())
+    violations = speech_outcome_violations(
+        submission,
+        outcome,
+        resumed_from=resumed_from,
+    )
+
+    assert not violations, "A request exemption suppresses its violation."
+    assert isinstance(outcome, SpeechResult), (
+        "A request exemption suppresses its violation."
+    )
+    deviations = speech_result_deviations(submission, outcome)
+    assert deviations == expected_deviations, (
+        "A request exemption suppresses its violation but keeps its deviation."
+    )
 
 
 def test_require_conformant_outcome_returns_same_object() -> None:
