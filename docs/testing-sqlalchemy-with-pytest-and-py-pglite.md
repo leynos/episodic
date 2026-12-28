@@ -87,7 +87,7 @@ broader Unix and TCP bridge conformance matrix.
 
 The [issue 507](https://github.com/leynos/episodic/issues/507) candidate uses
 `py-pglite` 0.5.3 from
-[Phlump commit 6c7e3b4](https://github.com/leynos/phlump/commit/6c7e3b4459c63c447247dab46899ed1aef739b02).
+[Phlump commit 22aa47d](https://github.com/leynos/phlump/commit/22aa47d51916cb952c24fae9819002f6441936af).
 The verified cache contains PGlite 0.5.17, pglite-socket 0.2.20, and
 pglite-pgvector 0.0.18. Qualification used Python 3.14.10, psycopg 3.3.6 with
 its Python implementation, Node.js 26.13.0, and private Unix sockets.
