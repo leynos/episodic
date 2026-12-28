@@ -43,7 +43,7 @@ dev = [
     "pytest-bdd>=9.0.1,<10",
     "pytest-asyncio",
     "pytest-xdist",
-    "py-pglite[async]>=0.5.3,<0.6.0",
+    "py-pglite[async] @ git+https://github.com/leynos/phlump.git@a09cb26e373ce48b54d0d23265f263b2a72ed46c",
     "ruff>=0.17.7",
     "pyright",
     "syrupy>=5.5.3,<6",

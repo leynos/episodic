@@ -457,7 +457,7 @@ dev = [
     { name = "hecate", git = "https://github.com/leynos/hecate?rev=46f8c8798e7a80a3a1ab5a13c2a000a4423ffc12" },
     { name = "hypothesis", extras = ["asyncio"], specifier = ">=6.168.1,<7" },
     { name = "mypy", specifier = ">=2.3.1,<3" },
-    { name = "py-pglite", extras = ["async"], specifier = ">=0.5.3,<0.6.0" },
+    { name = "py-pglite", extras = ["async"], git = "https://github.com/leynos/phlump.git?rev=a09cb26e373ce48b54d0d23265f263b2a72ed46c" },
     { name = "pyright" },
     { name = "pytest", specifier = ">=9.1.1,<11" },
     { name = "pytest-asyncio" },
@@ -1274,13 +1274,10 @@ wheels = [
 [[package]]
 name = "py-pglite"
 version = "0.5.3"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/leynos/phlump.git?rev=a09cb26e373ce48b54d0d23265f263b2a72ed46c#a09cb26e373ce48b54d0d23265f263b2a72ed46c" }
 dependencies = [
     { name = "psutil" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/2a/12/fb2a0b898f0f34b4e98ea2a2158c1e91afbdfb2b4717a77d7840ae44fb9d/py_pglite-0.5.3.tar.gz", hash = "sha256:58c694602b48fa0562588d7d7c70dd05cc75d048b365ddf3e34d76833598194d", size = 32903, upload-time = "2025-09-17T04:03:51.561Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/1b/e8/9265f8ffced326468dac06919a1ca1cc7cbf8c4267a4547cddf7ef887602/py_pglite-0.5.3-py3-none-any.whl", hash = "sha256:c0526d3f69de34bfab2073be43f83b5f023b1856af9623d491bda0de5bef3475", size = 42375, upload-time = "2025-09-17T04:03:49.892Z" },
+    { name = "typing-extensions" },
 ]
 
 [package.optional-dependencies]

@@ -1,100 +1,80 @@
 # Testing SQLAlchemy with pytest and py-pglite
 
 This guide documents the database-test approach used in this repository. The
-source of truth is `tests/conftest.py`; update this document whenever that
-fixture stack changes.
+fixtures live in `tests/fixtures/database.py` and
+`tests/fixtures/pglite_runtime.py`, registered by `tests/conftest.py`.
 
 ## 1. Overview
 
-Episodic tests SQLAlchemy against py-pglite rather than SQLite. That keeps the
-test suite aligned with PostgreSQL semantics while still using an ephemeral,
-in-process database.
+Episodic tests SQLAlchemy against a pinned Phlump commit. Phlump runs PGlite in
+a private Node.js process and exposes a PostgreSQL socket. This keeps database
+tests aligned with PostgreSQL semantics.
 
 The project depends on:
 
-- `py-pglite[async]` in the development dependency group.
+- `py-pglite[async]` from an immutable leynos/phlump commit in the
+  development dependency group.
 - `asyncpg` in the main dependency set.
 - `pytest-asyncio` for asynchronous tests.
 
-In this repository, tests do not normally construct their own async database
-URLs or start `PGliteManager` directly. The shared fixture stack in
-`tests/conftest.py` owns py-pglite startup, readiness checks, migrations, and
-session creation.
+Tests do not normally construct their own async database URLs or start
+`PGliteManager` directly. The fixture stack owns Phlump startup, readiness
+checks, migrations, and session creation.
 
 ## 2. Shared fixture stack
 
-Database-backed tests should build on these fixtures, in this order:
+Database-backed tests should use these fixtures:
 
-- `_pglite_sqlalchemy_manager(work_dir)` is an internal async context manager
-  that starts `SQLAlchemyAsyncPGliteManager`, waits for the engine to accept
-  connections, and stops the manager during session teardown.
-- `pglite_sqlalchemy_manager` is the public session-scoped manager fixture.
-- `pglite_engine` yields the helper-managed SQLAlchemy `AsyncEngine`.
-- `migrated_engine` resets the shared database's `public` schema and then runs
-  Alembic migrations by calling
-  `episodic.canonical.storage.alembic_helpers.apply_migrations(...)`.
-- `session_factory` returns `async_sessionmaker[AsyncSession]` with
-  `expire_on_commit=False`.
-- `pglite_session` yields an `AsyncSession` created from that migrated engine.
-- `canonical_api_client` builds a Falcon test client whose unit-of-work factory
-  uses the shared `session_factory`.
-- `pglite_node_environment` owns the session work root for py-pglite.
-- `pglite_node_modules` primes py-pglite's Node dependencies once for the
-  session. It starts one throwaway server in the work root, which is what makes
-  py-pglite run `npm install` on the staged `package.json`, and it retries up to
-  `PGLITE_START_ATTEMPTS` times, clearing a partial `node_modules` between
-  attempts.
-- `migrated_database_url` yields a migrated database URL for tests that drive
-  the application as a separate process. It starts its own short-lived server
-  per test, because those tests mutate process-global environment, and retries
-  startup up to `PGLITE_START_ATTEMPTS` times before yielding the URL. That
-  server is not shared with the session manager.
+- `pglite_dependency_cache` names `.uv-cache/phlump-runtime` inside the
+  worktree. Phlump verifies a manifest, lockfile, package versions, and a
+  receipt before using an entry. The directory is shared by xdist workers.
+- `pglite_node_modules` primes that cache once. Managers then use
+  `dependency_offline=True`, so no server startup can silently fetch a
+  different module tree.
+- The Makefile passes an absolute `PY_PGLITE_CACHE_DIR` pointing to the same
+  worktree cache for direct commands such as `make check-migrations`.
+- `pglite_sqlalchemy_manager` owns one session-scoped `WorkerDatabase` and a
+  private Unix socket. Its driver probe checks a new generation before use; its
+  survival probe checks the listener before each later setup. A failed pre-test
+  probe replaces the listener, without replaying a test body.
+- `pglite_server_recycler` supplies the setup interval, 400 by default.
+  Recycling bounds WebAssembly heap growth from repeated schema resets.
+- `pglite_engine` holds one exclusive worker lease through the consuming test.
+  It creates a fresh async SQLAlchemy engine with `NullPool` and disposes it
+  before releasing the lease. The engine uses psycopg with automatic named
+  statement preparation disabled.
+- `migrated_engine` drops and recreates `public`, then runs the full Alembic
+  migration set for each test. `session_factory` and `pglite_session` build
+  their sessions on that migrated engine.
+- `migrated_database_url` starts a separate short-lived listener for tests
+  that launch Episodic as another process. It uses the same verified cache but
+  a different socket, applies migrations, and retries startup only. An error
+  from the consuming test is never retried.
 
-The Node module tree installed by `pglite_node_modules` is shared session-wide:
-`migrated_database_url` symlinks it into each per-test work directory instead
-of reinstalling, and only that tree is shared. `stage_pglite_server` writes the
-server files into each work directory, because each server has its own socket
-path, and each work directory gets its own socket directory so concurrently
-running servers cannot collide. py-pglite runs `npm install` in every work
-directory it is handed under a fixed 60-second timeout it does not catch, so
-priming the module tree once per session limits that install, and its timeout
-risk, to one attempt.
+Prefer `session_factory` or `pglite_session` for storage tests. Use
+`pglite_engine` for low-level connectivity and `pglite_sqlalchemy_manager` only
+when a test needs worker identity or lifecycle information.
 
-Because `migrated_engine` drops and recreates the `public` schema before
-applying migrations, each database-backed test gets isolated schema state while
-the `pglite_sqlalchemy_manager` process is session-scoped for SQLAlchemy tests.
+### The pinned bridge and its limits
 
-### The pinned PGlite server
+The fixtures run the bridge generated by the pinned Phlump commit. They no
+longer stage `tests/fixtures/pglite_node/package.json` or `pglite_manager.js`.
+A fixture test checks the actual generated manifest, script, and resolved
+module link to catch an old bridge or cache masking the candidate.
 
-The fixtures run the server in `tests/fixtures/pglite_node`, not the one
-py-pglite 0.5.3 generates. `stage_pglite_server` copies its `package.json` and
-`pglite_manager.js` into the work directory before each start, and py-pglite
-keeps files that are already there. The staged server differs from the
-generated one in two ways:
+PGlite still has one database backend. The socket bridge accepts multiple
+clients and queues transaction-aware work, but it does not provide independent
+PostgreSQL backend sessions. Named prepared statements can collide between
+clients, so the SQLAlchemy test engines pass `prepare_threshold=None` to
+psycopg. Session-local state such as temporary tables is unsuitable for
+simultaneous-client assertions. Run tests that require independent concurrent
+transactions against the opt-in live PostgreSQL tier below.
 
-- It reassembles protocol messages. py-pglite uses `pglite-socket` 0.0.8, which
-  treats every socket read as a whole message. A bound value split across two
-  reads drops the connection, so tests that sent about 16 KB failed at random.
-- It rolls back after each connection, so a client that vanishes
-  mid-transaction leaves nothing for the next one.
-
-Like 0.0.8, it serves connections strictly in turn. Do not replace it with a
-newer `pglite-socket`. Releases that reassemble messages either refuse a second
-connection or, with `maxConnections` raised, interleave its messages with the
-first one's on PGlite's only session, which breaks tests that open two sessions
-at once.
-
-`package.json` pins the PGlite version, and the CI npm cache key hashes that
-file. Call `stage_pglite_server` in any new fixture that starts py-pglite.
-
-### Preferred fixture choices
-
-- Use `session_factory` for repository, service, and unit-of-work tests.
-- Use `pglite_session` for direct ORM-style assertions.
-- Use `pglite_engine` for low-level engine or connectivity checks.
-- Use `canonical_api_client` for synchronous Falcon endpoint tests.
-- Reach for `pglite_sqlalchemy_manager` only when a test genuinely needs the
-  py-pglite manager itself.
+The raw wire regressions in `tests/fixtures/test_pglite_server.py` exercise
+fragmented and coalesced messages, delayed readers, abandoned transactions, and
+clean session reuse. The driver tests in `test_database.py` cover 16,384- and
+200,000-character bound values and 20 concurrent connections. Phlump owns its
+broader Unix and TCP bridge conformance matrix.
 
 ## 3. Writing asynchronous database tests
 
@@ -211,34 +191,29 @@ through `tests/conftest.py`.
 
 ## 7. Operational rules
 
-- Node.js 18 or newer is required because py-pglite runs a WebAssembly-based
-  PostgreSQL runtime.
-- `make test` defaults `PYTEST_XDIST_WORKERS=1` and runs plain pytest in that
-  mode. Keep that default unless deliberately investigating worker-count
-  behaviour; setting a value above one adds `pytest -n <n>`, and higher worker
-  counts can trigger py-pglite cross-worker process termination.
-- Concurrent xdist workers share one py-pglite process. Schema resets must go
-  through `_schema_reset_lock` in `tests/fixtures/database.py` so one worker
-  cannot drop `public` while another worker is applying migrations.
-- The project-level pytest timeout is 180 seconds so function-scoped
-  py-pglite startup and Alembic migration application have room to complete on
-  shared hosts. Treat repeated near-timeout database tests as fixture or
-  migration performance bugs, not as an invitation to raise the timeout again.
-- `EPISODIC_TEST_DB=sqlite` disables the py-pglite-backed fixtures. Tests that
-  depend on those fixtures will be skipped.
-- If `EPISODIC_TEST_DB` requests a non-SQLite backend and py-pglite is not
-  available, the fixtures raise a clear error rather than silently skipping.
-- Do not add a parallel raw-`asyncpg` fixture stack or bespoke connection
-  bootstrap unless py-pglite compatibility has been re-verified for the current
-  dependency set.
+- Use Node.js 22 or newer for Phlump's pinned WebAssembly runtime.
+- `make test` defaults to `PYTEST_XDIST_WORKERS=1`. Values above one add
+  `pytest -n <n>`; retain one worker as the default until a full strict run
+  establishes safe performance at higher counts.
+- Each xdist worker owns a private listener and schema. The worktree cache
+  holds only verified, read-only Node dependencies and has a process lock for
+  concurrent cold provisioning.
+- The project-level pytest timeout is 180 seconds. Repeated near-timeout
+  database tests indicate a fixture or migration performance problem.
+- `EPISODIC_TEST_DB=sqlite` skips PGlite-backed fixtures. Any other invalid
+  selector, or an unavailable pinned Phlump dependency when PGlite is selected,
+  raises an error rather than falling back to SQLite.
+- `tests/conftest.py` selects psycopg's pure Python implementation because
+  the binary implementation previously crashed in this harness. Keep that
+  workaround until the candidate passes the same strict and live tiers.
 
 ### Real-PostgreSQL tests for multi-connection behaviour
 
-py-pglite serves one connection at a time: a second session fails to connect
-with `psycopg.errors.ConnectionTimeout` even while the first is idle. Any test
-that needs two concurrent transactions therefore has to run against a real
-server. `tests/canonical_storage/test_generation_run_claim_concurrency.py` is
-the worked example. It runs only when `EPISODIC_TEST_POSTGRES_DSN` names a
+Phlump can accept several socket clients, but PGlite still has one shared
+backend session. Tests that require independent concurrent transactions must
+run against a real server.
+`tests/canonical_storage/test_generation_run_claim_concurrency.py` is the
+worked example. It runs only when `EPISODIC_TEST_POSTGRES_DSN` names a
 disposable server whose base database ends in `_test`, and skips otherwise. The
 DSN must select the psycopg async driver, for example
 `postgresql+psycopg://user:secret@127.0.0.1:5432/episodic_test`.
@@ -279,6 +254,7 @@ podman run --rm -d --name episodic-pricing-postgres \
   docker.io/library/postgres:18
 timeout 60 sh -c \
   'until podman exec episodic-pricing-postgres pg_isready -h 127.0.0.1; do sleep 1; done' &&
+podman exec episodic-pricing-postgres createdb -U postgres episodic_test &&
 EPISODIC_TEST_POSTGRES_DSN=postgresql+psycopg://postgres:episodic@127.0.0.1:55432/episodic_test \
   uv run pytest tests/test_cost_snapshot_concurrency.py -k live_postgres
 podman stop episodic-pricing-postgres
