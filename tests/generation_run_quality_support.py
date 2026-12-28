@@ -139,9 +139,11 @@ class BlockingCostRecorder:
         workflow_run_id: str,
         providers: tuple[object, ...],
         billing_period_key: object,
+        *,
+        at: object = None,
     ) -> None:
         """Accept pricing pins without blocking."""
-        _ = (workflow_run_id, providers, billing_period_key)
+        _ = (workflow_run_id, providers, billing_period_key, at)
 
     async def record_provider_call(self, record: object) -> object:
         """Block on the first call until released; later calls pass through."""
@@ -152,9 +154,15 @@ class BlockingCostRecorder:
         self.provider_calls.append(record)
         return "entry:blocked"
 
-    async def finalize_run(self, workflow_run_id: str, workflow_node: str) -> object:
+    async def finalize_run(
+        self,
+        workflow_run_id: str,
+        workflow_node: str,
+        *,
+        recorded_at: object = None,
+    ) -> object:
         """Return a deterministic roll-up identifier."""
-        _ = (self, workflow_run_id, workflow_node)
+        _ = (self, workflow_run_id, workflow_node, recorded_at)
         return "entry:rollup"
 
 

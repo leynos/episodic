@@ -12,6 +12,7 @@ artefact.
 """
 
 import dataclasses as dc
+import datetime as dt  # ruff: ignore[typing-only-standard-library-import] - annotations are evaluated at runtime.
 import typing as typ
 
 from episodic.canonical.generation_graph_ports import (
@@ -86,8 +87,11 @@ class SessionPersistenceSteps(typ.Protocol):
         self,
         run_id: uuid.UUID,
         result: DraftScriptResult,
-    ) -> None:
-        """Record that generation returned a draft."""
+        *,
+        on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None]
+        | None = None,
+    ) -> dt.datetime:
+        """Record that generation returned a draft and return its instant."""
         ...
 
     async def record_evaluation_started(
@@ -106,6 +110,7 @@ class SessionPersistenceSteps(typ.Protocol):
         result: DraftScriptResult,
         *,
         qa: QaOutcome | None = None,
+        captured_at: dt.datetime | None = None,
     ) -> None:
         """Persist a successful run."""
         ...
@@ -149,6 +154,9 @@ class _LauncherRunSession:
         Draft whose provider call is billable, set as soon as the
         ``draft.generated`` event has committed and before TEI validation, so
         every later terminal path can record its cost.
+    billable_captured_at : dt.datetime | None
+        Instant captured in the committed ``draft.generated`` event, used to
+        price and bill the draft's cost.
     deadline : ExecutionDeadline | None
         Execution deadline enforced by the deadline scope and carried on
         provider and evaluator requests.
@@ -164,6 +172,7 @@ class _LauncherRunSession:
     claimed: ClaimedRun | None = None
     draft: DraftScriptResult | None = None
     billable_draft: DraftScriptResult | None = None
+    billable_captured_at: dt.datetime | None = None
     token: ClaimToken | None = None
     deadline: ExecutionDeadline | None = None
     observations: list[RunObservation] = dc.field(default_factory=list)
@@ -199,10 +208,22 @@ class _LauncherRunSession:
         """
         claimed = self._require_claimed()
         result = await self.claimer.generate(claimed, deadline=self.deadline)
-        await self.persistence.record_draft_generated(claimed.run.id, result)
+
+        def hand_off(_result: DraftScriptResult, occurred_at: dt.datetime) -> None:
+            self.billable_draft = _result
+            self.billable_captured_at = occurred_at
+
+        occurred_at = await self.persistence.record_draft_generated(
+            claimed.run.id,
+            result,
+            on_committed=hand_off,
+        )
         # The provider call is billable from this committed event onward,
-        # whatever ends the run before it can succeed.
+        # whatever ends the run before it can succeed. The callback above
+        # records it before unit-of-work cleanup, so cancellation during
+        # cleanup cannot leave a committed draft unbilled.
         self.billable_draft = result
+        self.billable_captured_at = occurred_at
         try:
             parse_tei_header(result.tei_xml)
         except (TypeError, ValueError) as exc:
@@ -242,6 +263,7 @@ class _LauncherRunSession:
             claimed,
             draft,
             qa=QaOutcome(qa_status, evaluations),
+            captured_at=self.billable_captured_at,
         )
         # Report the QA outcome only after the terminal write commits, so a
         # failed persistence cannot emit a passing verdict.

@@ -264,6 +264,25 @@ includes operations such as `messages` and `synthesize` that
 `LLMProviderOperation` does not name. `workflow_run_id` is not always a UUID:
 planning records costs under the request's correlation identifier.
 
+### Captured draft instant for pricing and billing (2026-12-28)
+
+Amended by
+[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+The decision above is unchanged; this amendment records how a delayed terminal
+write prices a draft. `CostRecorderPort.pin_run_pricing` gains an optional
+keyword-only `at` instant and `finalize_run` gains an optional keyword-only
+`recorded_at` instant, both validated as aware datetimes. The shared draft cost
+recording path supplies the captured call instant: the provider call's
+`started_at` when present, otherwise the `draft.generated` event's
+`occurred_at`, exposed by `draft_captured_instant`. Card resolution, the
+billing period, and provider-call and roll-up `recorded_at` timestamps use that
+captured instant, so a sweep that reclaims a draft much later does not apply a
+newer rate card or a later billing month. `pinned_at` remains the wall-clock
+instant at which the pin row is created and is metadata, not the pricing
+instant. The terminal run status, `ended_at`, and `run.failed` event still use
+the reclaiming transaction's sweep or database instant under ADR-0035's
+`L-INSTANT`.
+
 ## References
 
 Roadmap item `2.4.4` in `docs/roadmap.md`.[^1] ExecPlan:

@@ -107,7 +107,7 @@ async def test_reclaiming_sweep_fails_and_costs_draft(
     assert len(harness.cost_recorder.finalized) == 1, len(
         harness.cost_recorder.finalized
     )
-    assert harness.cost_recorder.finalized[0] == (str(RUN_A), "draft"), (
+    assert harness.cost_recorder.finalized[0] == (str(RUN_A), "draft", NOW), (
         harness.cost_recorder.finalized[0]
     )
     assert store.commits == 1, store.commits

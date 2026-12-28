@@ -166,9 +166,11 @@ class _FailingCostRecorder:
         workflow_run_id: str,
         providers: tuple[CostProviderOperation, ...],
         billing_period_key: BillingPeriodKey,
+        *,
+        at: dt.datetime | None = None,
     ) -> None:
         """Fail before any ledger write."""
-        _ = (workflow_run_id, providers, billing_period_key)
+        _ = (workflow_run_id, providers, billing_period_key, at)
         msg = "pricing unavailable"
         raise RuntimeError(msg)
 
@@ -185,9 +187,11 @@ class _FailingCostRecorder:
         self,
         workflow_run_id: str,
         workflow_node: str | None,
+        *,
+        recorded_at: dt.datetime | None = None,
     ) -> CostLedgerEntryId:
         """Fail if reached."""
-        _ = (workflow_run_id, workflow_node)
+        _ = (workflow_run_id, workflow_node, recorded_at)
         msg = "finalize_run must not be reached"
         raise AssertionError(msg)
 
@@ -215,17 +219,24 @@ async def test_reclaimed_run_with_draft_gets_cost_and_pin(
     assert provider.provider_name == "openai", provider.provider_name
     assert provider.operation == "chat_completions", provider.operation
     assert provider.usage == {"input_tokens": 10, "output_tokens": 20}, provider.usage
-    assert provider.recorded_at == report.swept_at, provider.recorded_at
-    assert provider.billing_period_key == report.swept_at.strftime("%Y-%m"), (
+    assert provider.recorded_at == NOW, provider.recorded_at
+    assert provider.billing_period_key == NOW.strftime("%Y-%m"), (
         provider.billing_period_key
     )
     assert rows[1].computed_cost_minor == provider.computed_cost_minor, rows[
         1
     ].computed_cost_minor
+    assert rows[1].recorded_at == NOW, rows[1].recorded_at
+    assert rows[1].billing_period_key == NOW.strftime("%Y-%m"), rows[
+        1
+    ].billing_period_key
     pins = await _pin_rows(session_factory, run_id)
     assert len(pins) == 1, len(pins)
     assert pins[0].model == "gpt-4o-mini", pins[0].model
     assert pins[0].provider_name == "openai", pins[0].provider_name
+    assert pins[0].billing_period_key == NOW.strftime("%Y-%m"), pins[
+        0
+    ].billing_period_key
 
 
 @pytest.mark.asyncio

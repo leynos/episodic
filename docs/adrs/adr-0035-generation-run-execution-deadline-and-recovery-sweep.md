@@ -72,18 +72,23 @@ the stable `launcher.execution_timeout` category and the
 `generation_run_execution_timeouts_total{cause}` counter, with `cause` either
 `deadline` or `provider_start_refused`.
 
-**Cost on every terminal path (D14).** The session remembers a draft as soon as
-its `draft.generated` event commits, before validation. Success, failure,
-cancellation, timeout, and escalation write the draft's cost entry in the
-transaction that applies the terminal transition. A reclaimed run has no
-session, so the sweep reads `draft.generated` events and records their costs
-inside the reclaiming transaction. The event persists the provider call's
-detailed `provider_call_usage` metrics so reclamation prices the draft with the
-same cached and audio details as the in-process path; legacy events fall back
-to aggregate usage, and a malformed usage object is counted as
-`unledgered_drafts` rather than invented. A missing or unpriceable legacy event
-is counted the same way. Each path is atomic with the one terminal transition a
-run can have.
+**Cost on every terminal path (D14).** The session remembers a draft and its
+captured event instant through a synchronous post-commit hand-off as soon as its
+`draft.generated` event commits, before validation and before unit-of-work
+cleanup can be cancelled. Success, failure, cancellation, timeout, and
+escalation write the draft's cost entry in the transaction that applies the
+terminal transition; the failure and cancellation writers reconcile committed
+`draft.generated` events so a lost hand-off cannot leave a committed draft
+unbilled. A reclaimed run has no session, so the sweep reads `draft.generated`
+events and records their costs inside the reclaiming transaction. Pricing and
+billing use the captured call start when the provider recorded one and the
+event's `occurred_at` otherwise, while the terminal run and failure event keep
+the sweep instant (`L-INSTANT`). The event persists the provider call's detailed
+`provider_call_usage` metrics so reclamation prices the draft with the same
+cached and audio details as the in-process path; legacy events fall back to
+aggregate usage, and a malformed usage object is counted as `unledgered_drafts`
+rather than invented. A missing or unpriceable legacy event is counted the same
+way. Each path is atomic with the one terminal transition a run can have.
 
 **Scheduling and at-most-once reclamation (D2, D4, D5).** The sweep is a
 one-shot application command run by a Kubernetes `CronJob`, not an API

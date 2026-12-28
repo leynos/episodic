@@ -34,24 +34,10 @@ if typ.TYPE_CHECKING:
 class DraftCostRecord:
     """Provider-call facts needed to cost one generated draft.
 
-    Attributes
-    ----------
-    run_id : uuid.UUID
-        Generation run whose cost ledger receives the entries.
-    model : str
-        Provider model identifier used for the draft.
-    usage : LLMUsage
-        Normalized token usage returned by the provider.
-    provider_name : str
-        Provider name recorded in the pricing pin and provider-call entry.
-    provider_operation : str
-        Provider operation recorded in the pricing pin and provider-call entry.
-    provider_response_id : str
-        Provider response identifier used in the idempotency key.
-    recorded_at : dt.datetime
-        Timezone-aware instant written to the provider-call entry.
-    provider_call_usage : ProviderCallUsage | None
-        Provider-specific usage details, when the provider supplied them.
+    ``recorded_at`` is the captured call or event instant used for pricing,
+    billing, and ledger timestamps, not the terminal transition's sweep
+    instant. ``provider_call_usage`` carries provider usage details when
+    supplied.
     """
 
     run_id: uuid.UUID
@@ -62,6 +48,17 @@ class DraftCostRecord:
     provider_response_id: str
     recorded_at: dt.datetime
     provider_call_usage: ProviderCallUsage | None = None
+
+
+def draft_captured_instant(
+    provider_call_usage: ProviderCallUsage | None,
+    *,
+    fallback: dt.datetime,
+) -> dt.datetime:
+    """Return the captured call start instant, or *fallback* when absent."""
+    if provider_call_usage is not None and provider_call_usage.started_at is not None:
+        return provider_call_usage.started_at
+    return fallback
 
 
 async def record_draft_cost(
@@ -75,7 +72,8 @@ async def record_draft_cost(
     recorder : CostRecorderPort
         Cost recorder bound to the transaction that ends the run.
     record : DraftCostRecord
-        Draft cost facts to persist.
+        Draft cost facts to persist. Its ``recorded_at`` instant picks the
+        effective pricing card and billing period and is written to the ledger.
     """
     billing_period_key = BillingPeriodKey(record.recorded_at.strftime("%Y-%m"))
     await recorder.pin_run_pricing(
@@ -89,6 +87,7 @@ async def record_draft_cost(
             ),
         ),
         billing_period_key,
+        at=record.recorded_at,
     )
     usage = record.provider_call_usage
     usage_metrics = (
@@ -123,7 +122,11 @@ async def record_draft_cost(
             recorded_at=record.recorded_at,
         )
     )
-    await recorder.finalize_run(str(record.run_id), "draft")
+    await recorder.finalize_run(
+        str(record.run_id),
+        "draft",
+        recorded_at=record.recorded_at,
+    )
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -144,7 +147,7 @@ def draft_cost_from_event(
     run_id: uuid.UUID,
     payload: cabc.Mapping[str, object],
     *,
-    recorded_at: dt.datetime,
+    event_occurred_at: dt.datetime,
 ) -> DraftCostRecord | None:
     """Build a draft cost record from a ``draft.generated`` event payload.
 
@@ -158,8 +161,9 @@ def draft_cost_from_event(
         Generation run whose event carries the draft facts.
     payload : collections.abc.Mapping[str, object]
         Decoded ``draft.generated`` event payload.
-    recorded_at : dt.datetime
-        Instant the reclaiming transaction records the cost at.
+    event_occurred_at : dt.datetime
+        Captured event instant, used for pricing when the provider did not
+        capture a call start.
 
     Returns
     -------
@@ -183,7 +187,10 @@ def draft_cost_from_event(
         provider_name=provider_name,
         provider_operation=provider_operation,
         provider_response_id=provider_response_id,
-        recorded_at=recorded_at,
+        recorded_at=draft_captured_instant(
+            provider_call_usage,
+            fallback=event_occurred_at,
+        ),
         provider_call_usage=provider_call_usage,
     )
 
@@ -383,6 +390,7 @@ def _usage_from_payload(value: object) -> LLMUsage | None:
 
 __all__ = [
     "DraftCostRecord",
+    "draft_captured_instant",
     "draft_cost_from_event",
     "record_draft_cost",
 ]

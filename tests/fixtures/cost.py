@@ -151,6 +151,7 @@ class RecordingLedger:
 
     pinned_snapshot_id: PricingSnapshotId | None = None
     recorded_call: ProviderCallLedgerEntry | None = None
+    recorded_rollup: TaskRollupLedgerEntry | None = None
     calls: list[tuple[str, PricingSnapshotId]] = dc.field(default_factory=list)
 
     async def pin_run_pricing(
@@ -183,6 +184,6 @@ class RecordingLedger:
         self,
         rollup: TaskRollupLedgerEntry,
     ) -> CostLedgerEntryId:
-        """Accept a roll-up entry."""
-        _ = rollup
+        """Capture a roll-up entry."""
+        self.recorded_rollup = rollup
         return CostLedgerEntryId("entry:rollup")

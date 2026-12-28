@@ -57,9 +57,11 @@ class RecordingCostRecorder:
         workflow_run_id: str,
         providers: tuple[CostProviderOperation, ...],
         billing_period_key: BillingPeriodKey,
+        *,
+        at: object = None,
     ) -> None:
         """Capture pricing pins selected for this workflow."""
-        _ = workflow_run_id
+        _ = (workflow_run_id, at)
         self.pinned_providers = providers
         self.pinned_billing_period_key = billing_period_key
 
@@ -75,8 +77,10 @@ class RecordingCostRecorder:
         self,
         workflow_run_id: str,
         workflow_node: str | None,
+        *,
+        recorded_at: object = None,
     ) -> CostLedgerEntryId:
         """Capture the final run-level roll-up request."""
-        _ = workflow_node
+        _ = (workflow_node, recorded_at)
         self.finalized_workflow_run_id = workflow_run_id
         return CostLedgerEntryId(f"bdd:run:{workflow_run_id}:rollup")

@@ -990,7 +990,12 @@ Helm conventions:
   `volumeMounts` whose `mountPath` equals the pricing snapshot directory, is a
   parent of it, or is below it (including a `subPath` file card), with the
   `volumes` they reference, so a volume-supplied pricing catalogue is readable
-  without exposing unrelated volumes.
+  without exposing unrelated volumes. Both the configured
+  `config.PRICING_SNAPSHOT_DIRECTORY` and each `mountPath` are normalized with
+  Helm `clean` before comparison; an enabled CronJob rejects a relative
+  configured path or relative `mountPath` and renders canonical selected mount
+  paths and environment values, so equivalent paths such as `/srv/./pricing/`
+  and `/srv/pricing` select the same directory.
 - Keep the Deployment pod-template `checksum/config` annotation aligned with
   `templates/configmap.yaml` so ConfigMap-backed environment changes roll pods.
 - Validate chart edits with
@@ -3377,11 +3382,21 @@ the resolved catalogue snapshot through to the persisted row without parsing
 it; when the catalogue entry has none, the stored value remains unset. This
 preserves the same effective-date precedence the catalogue used to resolve it.
 `CostRecorder` then records usage with a run-scoped idempotency key.
-`PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
+`pin_run_pricing` accepts an optional keyword-only `at` instant and
+`finalize_run` accepts an optional keyword-only `recorded_at` instant, both
+validated as timezone-aware datetimes; a draft terminal write supplies the
+captured call start (`provider_call_usage.started_at`) when present or the
+`draft.generated` event's `occurred_at` otherwise through
+`draft_captured_instant`. Card resolution, the billing period, and ledger
+timestamps use that captured instant, while `pinned_at` remains the wall-clock
+pin-creation instant and the terminal run and failure event keep the terminal
+transaction instant. `PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
 `config/pricing-snapshots`; a configured relative path is resolved from the
 repository root, and startup rejects a path that is not an existing directory.
 The runtime constructs `FilePricingCatalogue` from the validated directory, so
-the same pricing source is used when costs are recorded.
+the same pricing source is used when costs are recorded. The Helm recovery
+CronJob is stricter: when enabled it requires an absolute configured path and
+absolute mount paths, normalizing both before deciding which volumes to copy.
 
 Generation input is bounded before it reaches the draft provider. The optional
 `GENERATION_MAX_SOURCE_COUNT`, `GENERATION_MAX_SOURCE_BYTES`,
@@ -3705,19 +3720,24 @@ in the ledger.
 
 #### Cost recording on every terminal path
 
-`_LauncherRunSession` remembers `billable_draft` as soon as the
-`draft.generated` event commits, before TEI validation, while `draft` keeps its
-validation meaning. The event payload includes `provider_name`,
-`provider_operation`, and the provider call's detailed `provider_call_usage`
-facts (`usage_metrics`, `usage_source`, `usage_complete`, `started_at`, and
-`latency_ms`), so the event alone is enough to cost a later reclamation with
-the same cached, audio, and other metrics as the in-process path. Success
-records costs through `GenerationRunPersistence`; escalation, failure,
-cancellation, and execution timeout record `billable_draft` in their terminal
-transaction, so the cost ledger entry commits with the terminal status.
-`episodic/generation/draft_cost_recording.py` holds the shared
-`DraftCostRecord`, `record_draft_cost`, and `draft_cost_from_event` used by the
-launcher and the sweep. A reclaimed run has no session, so the sweep reads its
+`_LauncherRunSession` remembers `billable_draft` and its captured event instant
+through a synchronous post-commit callback passed to `record_draft_generated`,
+before unit-of-work cleanup can be cancelled and before TEI validation, while
+`draft` keeps its validation meaning. The event payload includes
+`provider_name`, `provider_operation`, and the provider call's detailed
+`provider_call_usage` facts (`usage_metrics`, `usage_source`, `usage_complete`,
+`started_at`, and `latency_ms`), so the event alone is enough to cost a later
+reclamation with the same cached, audio, and other metrics as the in-process
+path. Success records costs through `GenerationRunPersistence`; escalation,
+failure, cancellation, and execution timeout write costs in their terminal
+transaction, and the failure and cancellation writers reconcile committed
+`draft.generated` events when no in-memory draft was handed off, so a cancelled
+cleanup after commit cannot leave a draft unbilled. Captured call or event
+instants drive pricing and billing, while terminal run timestamps keep the
+terminal transaction instant. `episodic/generation/draft_cost_recording.py`
+holds the shared `DraftCostRecord`, `record_draft_cost`,
+`draft_captured_instant`, and `draft_cost_from_event` used by the launcher and
+the sweep. A reclaimed run has no session, so the sweep reads its
 `draft.generated` events and records each cost inside the reclaiming
 transaction. An event that lacks the provider fields, or a draft that cannot be
 costed, increments `unledgered_drafts` rather than guessing a price; events
@@ -3866,9 +3886,10 @@ Usage and settings:
 
 `sweep` and `fail-pending` read `DATABASE_URL`, `EPISODIC_LOG_LEVEL` (default
 `INFO`), `GENERATION_RUN_RECOVERY_OWNER` (optional, reported as `null`),
-`PRICING_SNAPSHOT_DIRECTORY` (default `config/pricing-snapshots`, must exist),
+`PRICING_SNAPSHOT_DIRECTORY` (default `config/pricing-snapshots`, must exist;
+relative paths resolve from the repository root at runtime, while the recovery
+CronJob requires an absolute path and canonicalizes it),
 `EPISODIC_ALERT_PROVIDER` (`log` default, or `sentry`), and
-`EPISODIC_ALERT_ENVIRONMENT` (default `production`). The CronJob also sets
 `GENERATION_RUN_RECOVERY_SCHEDULE` (default `*/5 * * * *`) so the heartbeat
 monitor matches its schedule. When the provider is `sentry`, `SENTRY_DSN` is
 required and parsed once without being logged. `alert-test` needs no database
@@ -4490,9 +4511,13 @@ Each type checks its instants at construction with `require_aware` from
 `episodic.cost._time`, which raises `ValueError` for a value without a UTC
 offset and `TypeError` for a value that is not a `datetime`.
 `SqlAlchemyCostLedgerStore.pin_run_pricing` applies the same check to
-`pinned_at`. ISO-8601 strings are parsed only at the pricing-catalogue file
-boundary, where `parse_instant` reads rate cards and the loader names the
-offending file.
+`pinned_at`. `CostRecorder.pin_run_pricing(at=...)` and
+`CostRecorder.finalize_run(recorded_at=...)` validate their optional captured
+instants the same way; draft cost paths pass the captured provider call start or
+`draft.generated` event instant, while terminal run and failure-event
+timestamps keep the terminal transaction or sweep instant. ISO-8601 strings are
+parsed only at the pricing-catalogue file boundary, where `parse_instant` reads
+rate cards and the loader names the offending file.
 
 `ProviderCallRecord.provider_type` and `ProviderCallLedgerEntry.provider_type`
 are `PricedService` members. Construction raises `ValueError` for a plain

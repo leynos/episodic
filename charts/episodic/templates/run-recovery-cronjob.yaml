@@ -7,15 +7,23 @@
 {{- $secretKeys := .Values.secretEnvFromKeys | default dict -}}
 {{- $databaseSecret := index $secretKeys "DATABASE_URL" | default dict -}}
 {{- $sentrySecret := index $secretKeys "SENTRY_DSN" | default dict -}}
-{{- $pricingDirectory := .Values.config.PRICING_SNAPSHOT_DIRECTORY | default "/app/config/pricing-snapshots" -}}
-{{- $normalizedPricingDirectory := trimSuffix "/" $pricingDirectory -}}
+{{- $pricingDirectory := clean (.Values.config.PRICING_SNAPSHOT_DIRECTORY | default "/app/config/pricing-snapshots") -}}
+{{- if not (isAbs $pricingDirectory) -}}
+{{- fail (printf "config.PRICING_SNAPSHOT_DIRECTORY must be an absolute path when runRecovery.enabled is true: %q" .Values.config.PRICING_SNAPSHOT_DIRECTORY) -}}
+{{- end -}}
 {{- $requiredMounts := list -}}
 {{- range $mount := (.Values.volumeMounts | default list) -}}
-{{- $mountPath := trimSuffix "/" (index $mount "mountPath" | default "") -}}
-{{- $coversPricing := or (eq $mountPath $normalizedPricingDirectory) (hasPrefix (printf "%s/" $mountPath) $normalizedPricingDirectory) -}}
-{{- $insidePricing := hasPrefix (printf "%s/" $normalizedPricingDirectory) $mountPath -}}
-{{- if and $mountPath (or $coversPricing $insidePricing) -}}
-{{- $requiredMounts = append $requiredMounts $mount -}}
+{{- $rawMountPath := index $mount "mountPath" | default "" -}}
+{{- if $rawMountPath -}}
+{{- $mountPath := clean $rawMountPath -}}
+{{- if not (isAbs $mountPath) -}}
+{{- fail (printf "volumeMounts mountPath must be an absolute path when runRecovery.enabled is true: %q" $rawMountPath) -}}
+{{- end -}}
+{{- $coversPricing := or (eq $mountPath "/") (eq $mountPath $pricingDirectory) (hasPrefix (printf "%s/" $mountPath) $pricingDirectory) -}}
+{{- $insidePricing := or (eq $pricingDirectory "/") (hasPrefix (printf "%s/" $pricingDirectory) $mountPath) -}}
+{{- if or $coversPricing $insidePricing -}}
+{{- $requiredMounts = append $requiredMounts (mergeOverwrite (dict) $mount (dict "mountPath" $mountPath)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $requiredVolumeNames := list -}}

@@ -416,7 +416,13 @@ enabled, the chart's CronJob mounts only the `volumeMounts` that cover
 `config.PRICING_SNAPSHOT_DIRECTORY` (the same path, a parent directory, or a
 child mount such as a `subPath` card) and the `volumes` they reference, so a
 volume-supplied pricing catalogue is readable without mounting unrelated
-volumes.
+volumes. Both paths are normalized before comparison, so equivalent forms such
+as `/srv/./pricing/` and `/srv/pricing` match; an enabled CronJob rejects a
+relative pricing directory or relative `mountPath`, and renders the selected
+mount path in canonical form. A reclaimed draft is priced and billed at its
+captured provider call start or `draft.generated` event instant, not at the
+later sweep instant, so a rate change or billing-month boundary after the call
+cannot reprice it.
 
 Stuck detection is read-only. A run left `pending` for at least four hours is
 reported as `pending_unclaimed` and is never failed automatically, because it
@@ -464,8 +470,10 @@ The recovery command reads these environment settings:
   `CronJob` requires it.
 - `PRICING_SNAPSHOT_DIRECTORY` names an existing pricing-snapshot directory,
   defaults to `config/pricing-snapshots`, and is validated for `sweep` and
-  `fail-pending`; the sweep uses it to cost reclaimed drafts. The recovery
-  CronJob mounts matching chart volumes covering this path.
+  `fail-pending`; the sweep uses it to cost reclaimed drafts at the draft's
+  captured call or event instant. The recovery CronJob mounts matching chart
+  volumes covering this path, requires an absolute path, and normalizes both
+  configured and mount paths before rendering.
 - `EPISODIC_ALERT_PROVIDER` selects `log` (the default) or `sentry`.
 - `EPISODIC_ALERT_ENVIRONMENT` sets the finding and heartbeat scope and
   defaults to `production`.
@@ -864,7 +872,9 @@ the Deployment pod template and container spec, so any writable path needed
 under the chart's default `readOnlyRootFilesystem` (such as the source-intake
 object store root) must be declared there. The recovery CronJob copies only the
 mounts covering `config.PRICING_SNAPSHOT_DIRECTORY` and their referenced
-volumes. `charts/episodic/values.local.yaml` sets both to mount the `emptyDir`
+volumes; when enabled it requires absolute pricing and mount paths,
+canonicalizes both for comparison, and renders the selected mount's canonical
+path. `charts/episodic/values.local.yaml` sets both to mount the `emptyDir`
 described above at `/tmp`.
 
 If a cluster with the configured name already exists, `local-k8s-up` reuses it
@@ -1480,7 +1490,11 @@ corrected rate only when the corrected card is the applicable card for its
 subject, meaning it has the latest `effective_from` that is not in the future.
 An unpinned call resolves its card at the instant the call was recorded, not at
 the moment its cost is written, so a card that becomes effective while the call
-runs cannot reprice it.
+runs cannot reprice it. A generated draft resolves and bills its cost at the
+provider call's captured start instant when the provider recorded one, and at
+the `draft.generated` event instant otherwise, even when the run ends later, so
+a delayed failure or recovery reclamation does not apply a later card or
+billing month.
 
 Cards written for the earlier `2.4.4` format are rejected at startup with an
 error naming the file and the legacy fields it found (`pricing_snapshot_id`,

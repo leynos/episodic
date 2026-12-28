@@ -60,8 +60,11 @@ class _RecordingCostRecorder:
         workflow_run_id: str,
         providers: object,
         billing_period_key: object,
+        *,
+        at: object = None,
     ) -> None:
         """Record a run-pricing pin request."""
+        _ = at
         self.pinned_runs.append((workflow_run_id, providers, billing_period_key))
 
     async def record_provider_call(
@@ -76,8 +79,11 @@ class _RecordingCostRecorder:
         self,
         workflow_run_id: str,
         workflow_node: str | None,
+        *,
+        recorded_at: object = None,
     ) -> CostLedgerEntryId:
         """Record one run-finalization request."""
+        _ = recorded_at
         self.finalized_runs.append((workflow_run_id, workflow_node))
         return CostLedgerEntryId("rollup-entry")
 

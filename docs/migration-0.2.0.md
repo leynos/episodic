@@ -325,8 +325,10 @@ provider attempt as well as HTTPX's per-operation timeouts, so a slowly
 progressing stream cannot exceed its attempt budget. Drafts persisted to the
 event log keep the provider call's detailed `provider_call_usage`, allowing the
 recovery sweep to price reclaimed drafts with the same cached and audio metrics
-as in-process paths; legacy events fall back to aggregate usage, and malformed
-usage is reported as unledgered.
+as in-process paths; pricing and billing use the captured call start or event
+instant rather than the later sweep instant, while the terminal run and failure
+event use the sweep instant. Legacy events fall back to aggregate usage, and
+malformed usage is reported as unledgered.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed
@@ -365,8 +367,10 @@ acknowledgement of a test alert; the chart renders it as the
 chart `volumeMounts` covering `config.PRICING_SNAPSHOT_DIRECTORY` (including
 child and `subPath` mounts) and the `volumes` they reference, so a
 volume-supplied pricing catalogue is readable by the sweep without mounting
-unrelated volumes. Configure the alert route, run
-`episodic-run-recovery alert-test`, and record the acknowledgement date
+unrelated volumes. While the CronJob is enabled, both the configured pricing
+directory and every `mountPath` are normalized and must be absolute, and the
+selected mount path is rendered in canonical form. Configure the alert route,
+run `episodic-run-recovery alert-test`, and record the acknowledgement date
 following the rollout order in `charts/episodic/README.md`.
 
 ## Authorization logging and adapter failures

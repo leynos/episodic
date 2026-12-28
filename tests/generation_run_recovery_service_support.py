@@ -204,9 +204,7 @@ class FakeGenerationRunStore:
 
     async def get_run(self, run_id: uuid.UUID) -> GenerationRun | None:
         """Return a run by identifier."""
-        if run_id in self.runs:
-            return self.runs[run_id]
-        return None
+        return self.runs.get(run_id)
 
     async def claim_run_for_execution(
         self,
@@ -236,9 +234,7 @@ class FakeGenerationRunStore:
 
     async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
         """Return the stored claim token for a run."""
-        if run_id in self.claim_tokens:
-            return self.claim_tokens[run_id]
-        return None
+        return self.claim_tokens.get(run_id)
 
     def _require_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
         """Return a mutable run or raise its not-found or terminal error."""
@@ -363,9 +359,9 @@ class FakeUnitOfWork:
 class RecordingCostRecorder:
     """Cost recorder fake capturing pin, provider-call, and roll-up writes."""
 
-    pins: list[tuple[str, object, object]] = dc.field(default_factory=list)
+    pins: list[tuple[str, object, object, object]] = dc.field(default_factory=list)
     provider_calls: list[object] = dc.field(default_factory=list)
-    finalized: list[tuple[str, str | None]] = dc.field(default_factory=list)
+    finalized: list[tuple[str, str | None, object]] = dc.field(default_factory=list)
     cancel_stage: str | None = None
 
     async def pin_run_pricing(
@@ -373,11 +369,13 @@ class RecordingCostRecorder:
         workflow_run_id: str,
         providers: object,
         billing_period_key: object,
+        *,
+        at: object = None,
     ) -> None:
         """Capture one pricing pin."""
         if self.cancel_stage == "pin_run_pricing":
             raise asyncio.CancelledError
-        self.pins.append((workflow_run_id, providers, billing_period_key))
+        self.pins.append((workflow_run_id, providers, billing_period_key, at))
 
     async def record_provider_call(self, record: object) -> CostLedgerEntryId:
         """Capture one provider-call record."""
@@ -390,9 +388,11 @@ class RecordingCostRecorder:
         self,
         workflow_run_id: str,
         workflow_node: str | None,
+        *,
+        recorded_at: object = None,
     ) -> CostLedgerEntryId:
         """Capture one run roll-up."""
         if self.cancel_stage == "finalize_run":
             raise asyncio.CancelledError
-        self.finalized.append((workflow_run_id, workflow_node))
+        self.finalized.append((workflow_run_id, workflow_node, recorded_at))
         return CostLedgerEntryId("entry:rollup")

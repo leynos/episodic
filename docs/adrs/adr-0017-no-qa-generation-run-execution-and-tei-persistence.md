@@ -156,7 +156,11 @@ only is superseded.
 Cost accounting changed on every terminal path. Success, failure, cancellation,
 timeout, and reclamation after a `draft.generated` event now write the draft's
 cost-ledger entries in the transaction that applies the terminal transition;
-previously only success and escalation recorded them.
+previously only success and escalation recorded them. Pricing and billing use
+the captured provider call start or event instant, while the terminal run and
+failure event keep the terminal transaction or sweep instant, and committed
+draft events are reconciled on failure even if the in-memory hand-off was
+cancelled.
 
 ## Addendum: partial supersession by ADR 0029 (2026-11-22)
 

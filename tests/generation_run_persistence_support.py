@@ -8,6 +8,7 @@ import uuid
 from episodic.canonical.domain import (
     CanonicalEpisode,
     EpisodeTeiUpdate,
+    GenerationEvent,
     GenerationRun,
     GenerationRunStatus,
 )
@@ -144,6 +145,32 @@ class RecordingGenerationRuns:
         self.events.append((run_id, kind, dict(payload), occurred_at))
         return object()
 
+    async def list_events(
+        self,
+        run_id: uuid.UUID,
+        *,
+        after_seq: int | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[GenerationEvent, ...]:
+        """Return recorded events for one run with simple pagination."""
+        run_events = [event for event in self.events if event[0] == run_id]
+        events = tuple(
+            GenerationEvent(
+                id=uuid.uuid4(),
+                generation_run_id=run_id,
+                seq=seq,
+                kind=kind,
+                payload=payload,
+                created_at=occurred_at,
+                occurred_at=occurred_at,
+            )
+            for seq, (_run_id, kind, payload, occurred_at) in enumerate(run_events, 1)
+        )
+        if after_seq is not None:
+            events = tuple(event for event in events if event.seq > after_seq)
+        return events[offset : offset + limit]
+
     async def update_run_status(
         self,
         run_id: uuid.UUID,
@@ -196,17 +223,22 @@ class RecordingCostRecorder:
     pins: list[tuple[str, tuple[CostProviderOperation, ...], BillingPeriodKey]] = (
         dc.field(default_factory=list)
     )
+    pin_instants: list[dt.datetime | None] = dc.field(default_factory=list)
     provider_calls: list[ProviderCallRecord] = dc.field(default_factory=list)
     finalized: list[tuple[str, str | None]] = dc.field(default_factory=list)
+    finalized_instants: list[dt.datetime | None] = dc.field(default_factory=list)
 
     async def pin_run_pricing(
         self,
         workflow_run_id: str,
         providers: tuple[CostProviderOperation, ...],
         billing_period_key: BillingPeriodKey,
+        *,
+        at: dt.datetime | None = None,
     ) -> None:
         """Capture one pricing pin."""
         self.pins.append((workflow_run_id, providers, billing_period_key))
+        self.pin_instants.append(at)
 
     async def record_provider_call(
         self,
@@ -220,9 +252,12 @@ class RecordingCostRecorder:
         self,
         workflow_run_id: str,
         workflow_node: str | None,
+        *,
+        recorded_at: dt.datetime | None = None,
     ) -> CostLedgerEntryId:
         """Capture one final roll-up request."""
         self.finalized.append((workflow_run_id, workflow_node))
+        self.finalized_instants.append(recorded_at)
         return CostLedgerEntryId("entry:rollup")
 
 

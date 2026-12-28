@@ -1649,7 +1649,10 @@ snapshot pinning strategy, and deterministic pricing rules for this design.
   stored row, so historical pricing stays reproducible after a card is edited
   or deleted. `CostRecorder` persists a snapshot before creating its run pin or
   recording an unpinned provider call, so those foreign keys reference an
-  existing row; a call with an existing pin relies on the pin's foreign key.
+  existing row; a call with an existing pin relies on the pin's foreign key. A
+  draft's pricing and billing timestamps use the captured provider call start or
+  `draft.generated` event instant, not a later terminal or sweep instant, so
+  delayed reclamation does not reprice it with a newer card or billing period.
 - `PricingEngine` computes the cost of an individual call deterministically
   from the pricing snapshot's provider, model, operation, and exact rates, plus
   the call's usage metrics and operation. The billing period is not an input:

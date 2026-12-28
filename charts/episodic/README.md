@@ -73,10 +73,14 @@ It also copies only the chart `volumeMounts` whose `mountPath` equals, is a
 parent of, or is below `config.PRICING_SNAPSHOT_DIRECTORY` (default
 `/app/config/pricing-snapshots`, including a `subPath` file card), with the
 `volumes` they reference, so a volume-supplied pricing catalogue is readable
-without mounting unrelated volumes such as `/tmp`. The CronJob and its Job and
-Pod templates use the recovery-only `app.kubernetes.io/name` label, never the
-API selector labels, so deleting Jobs by that label does not select the API
-Deployment.
+without mounting unrelated volumes such as `/tmp`. When the CronJob is enabled,
+`config.PRICING_SNAPSHOT_DIRECTORY` and every `mountPath` are normalized with
+Helm's canonical path cleaning, both must be absolute paths, and the rendered
+environment value and selected `mountPath` use the normalized form so
+equivalent paths such as `/srv/./pricing/` and `/srv/pricing` match. The
+CronJob and its Job and Pod templates use the recovery-only
+`app.kubernetes.io/name` label, never the API selector labels, so deleting Jobs
+by that label does not select the API Deployment.
 
 ### Rollout order
 

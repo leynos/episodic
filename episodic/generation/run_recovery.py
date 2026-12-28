@@ -287,7 +287,6 @@ class RunRecoveryService:
                     uow,
                     recorder,
                     run.id,
-                    recorded_at=now,
                 )
             await uow.commit()
             state.record_committed(failed, unledgered)
@@ -298,8 +297,6 @@ class RunRecoveryService:
         uow: CanonicalUnitOfWork,
         recorder: CostRecorderPort | None,
         run_id: uuid.UUID,
-        *,
-        recorded_at: dt.datetime,
     ) -> int:
         """Cost a reclaimed run's draft events and count unledgered ones."""
         unledgered = 0
@@ -307,7 +304,7 @@ class RunRecoveryService:
             record = draft_cost_from_event(
                 run_id,
                 event.payload,
-                recorded_at=recorded_at,
+                event_occurred_at=event.occurred_at,
             )
             if record is None or recorder is None:
                 unledgered += 1

@@ -160,9 +160,11 @@ class RecordingCostRecorder:
         workflow_run_id: str,
         providers: tuple[CostProviderOperation, ...],
         billing_period_key: BillingPeriodKey,
+        *,
+        at: dt.datetime | None = None,
     ) -> None:
         """Accept pricing pins for the fake recorder."""
-        _ = (workflow_run_id, providers, billing_period_key)
+        _ = (workflow_run_id, providers, billing_period_key, at)
 
     async def record_provider_call(
         self,
@@ -176,8 +178,11 @@ class RecordingCostRecorder:
         self,
         workflow_run_id: str,
         workflow_node: str | None,
+        *,
+        recorded_at: dt.datetime | None = None,
     ) -> CostLedgerEntryId:
         """Capture final run roll-up requests."""
+        _ = recorded_at
         self.finalized_runs.append((workflow_run_id, workflow_node))
         return CostLedgerEntryId("entry:rollup")
 

@@ -49,7 +49,7 @@ type ClaimAuthority = cabc.Callable[
     cabc.Awaitable[ClaimToken | None],
 ]
 type RecordCostsAuthority = cabc.Callable[
-    [CanonicalUnitOfWork, uuid.UUID, DraftScriptResult],
+    [CanonicalUnitOfWork, uuid.UUID, DraftScriptResult | None],
     cabc.Awaitable[None],
 ]
 
@@ -157,11 +157,15 @@ class GenerationRunFailurePersistence:
                 if token is None:
                     return None
                 await self._append_failure_events(uow, run_id, failure)
-                if draft is not None:
-                    if self.record_costs is None:
-                        msg = "failure costs require a cost-recording authority"
-                        raise RuntimeError(msg)
-                    await self.record_costs(uow, run_id, draft)
+                if self.record_costs is not None:
+                    # Reconcile committed draft events inside this terminal
+                    # transaction so in-process and reclaimed drafts are priced
+                    # from the same captured event facts, including a draft
+                    # whose hand-off was interrupted during cleanup.
+                    await self.record_costs(uow, run_id, None)
+                elif draft is not None:
+                    msg = "failure costs require a cost-recording authority"
+                    raise RuntimeError(msg)
                 await uow.generation_runs.update_run_status(
                     run_id,
                     update=GenerationRunStatusUpdate(

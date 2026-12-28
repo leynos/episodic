@@ -111,8 +111,14 @@ class CostRecorderPort(typ.Protocol):
         workflow_run_id: str,
         providers: tuple[CostProviderOperation, ...],
         billing_period_key: BillingPeriodKey,
+        *,
+        at: dt.datetime | None = None,
     ) -> None:
-        """Pin pricing snapshots before recording provider calls."""
+        """Pin pricing snapshots before recording provider calls.
+
+        ``at`` is the captured call instant used to select each card; ``None``
+        resolves at the current time for a run pinned before its calls.
+        """
         raise NotImplementedError
 
     async def record_provider_call(
@@ -126,8 +132,14 @@ class CostRecorderPort(typ.Protocol):
         self,
         workflow_run_id: str,
         workflow_node: str | None,
+        *,
+        recorded_at: dt.datetime | None = None,
     ) -> CostLedgerEntryId:
-        """Write the final run roll-up and return its ledger entry id."""
+        """Write the final run roll-up and return its ledger entry id.
+
+        ``recorded_at`` is the captured call instant used for the roll-up
+        timestamp and billing period; ``None`` uses the current time.
+        """
         raise NotImplementedError
 
 
@@ -146,21 +158,7 @@ class CostRecorder:
         *,
         at: dt.datetime | None = None,
     ) -> PricingSnapshot:
-        """Resolve the snapshot that a run should use for this subject.
-
-        Parameters
-        ----------
-        subject : PricingSubject
-            Service kind, provider, model, and operation to price.
-        at : datetime.datetime or None, optional
-            Timezone-aware instant the call was captured at. Defaults to now,
-            which is correct when pinning a run before its calls are made.
-
-        Returns
-        -------
-        PricingSnapshot
-            Immutable snapshot that should be pinned for the run.
-        """
+        """Resolve the pricing snapshot effective for *subject* at *at*."""
         return await self.pricing_catalogue.resolve(subject, at=at)
 
     async def pin_run_pricing(
@@ -168,6 +166,8 @@ class CostRecorder:
         workflow_run_id: str,
         providers: tuple[CostProviderOperation, ...],
         billing_period_key: BillingPeriodKey,
+        *,
+        at: dt.datetime | None = None,
     ) -> None:
         """Resolve and persist pricing pins for one workflow run.
 
@@ -178,6 +178,8 @@ class CostRecorder:
         CostAccountingError
             If pricing or ledger validation fails.
         """  # ruff: ignore[extraneous-docstring-exception]  # Collaborating ports propagate these domain exceptions.
+        if at is not None:
+            require_aware(at, field="at")
         pinned_at = dt.datetime.now(dt.UTC)
         for provider in providers:
             key = RunPricingKey(
@@ -190,7 +192,7 @@ class CostRecorder:
             existing_pin = await self.ledger.get_run_pricing_pin(key)
             if existing_pin is not None:
                 continue
-            snapshot = await self._resolve_pricing_snapshot(provider.subject)
+            snapshot = await self._resolve_pricing_snapshot(provider.subject, at=at)
             ensured = await self.snapshots.ensure(snapshot)
             await self.ledger.pin_run_pricing(
                 key,
@@ -346,18 +348,21 @@ class CostRecorder:
         self,
         workflow_run_id: str,
         workflow_node: str | None,
+        *,
+        recorded_at: dt.datetime | None = None,
     ) -> CostLedgerEntryId:
         """Record the final run roll-up from persisted provider-call costs."""
+        instant = dt.datetime.now(dt.UTC) if recorded_at is None else recorded_at
+        require_aware(instant, field="recorded_at")
         total_cost_minor = await self.ledger.sum_provider_call_costs(workflow_run_id)
-        recorded_at = dt.datetime.now(dt.UTC)
         rollup = TaskRollupLedgerEntry(
             idempotency_key=IdempotencyKey(f"run:{workflow_run_id}:rollup"),
             workflow_run_id=workflow_run_id,
             workflow_node=workflow_node,
             computed_cost_minor=total_cost_minor,
             currency=CurrencyCode("USD"),
-            billing_period_key=BillingPeriodKey(recorded_at.strftime("%Y-%m")),
-            recorded_at=recorded_at,
+            billing_period_key=BillingPeriodKey(instant.strftime("%Y-%m")),
+            recorded_at=instant,
         )
         return await self.record_task_rollup(rollup)
 

@@ -24,6 +24,8 @@ from episodic.canonical.generation_run_ports import (
 )
 from episodic.generation.draft_cost_recording import (
     DraftCostRecord,
+    draft_captured_instant,
+    draft_cost_from_event,
     record_draft_cost,
 )
 from episodic.generation.launcher_quality import QaOutcome, qa_result_payload
@@ -33,11 +35,13 @@ from episodic.generation.launcher_support import (
     PersistedTei,
     draft_generated_payload,
 )
+from episodic.generation.run_recovery_events import draft_generated_events
 from episodic.logging import get_logger, log_info
 from episodic.observability import NoopValueMetrics, ValueMetricsPort
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import datetime as dt
     import uuid
 
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
@@ -135,22 +139,25 @@ class GenerationRunPersistence:
         self,
         run_id: uuid.UUID,
         result: DraftScriptResult,
-    ) -> None:
+        *,
+        on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None]
+        | None = None,
+    ) -> dt.datetime:
         """Record that draft generation returned a provider response.
 
         The method opens its own unit of work through ``uow_factory``, appends
         the ``draft.generated`` event with the injected clock's timestamp, and
-        commits it. Unit-of-work, repository, or commit failures propagate to
-        the caller.
+        commits it. ``on_committed`` runs synchronously immediately after the
+        commit returns, before unit-of-work cleanup awaits, so a caller can
+        retain a billable draft even if cleanup is cancelled. Unit-of-work,
+        repository, or commit failures propagate to the caller.
 
-        Parameters
-        ----------
-        run_id : uuid.UUID
-            Identifier of the run that produced the draft.
-        result : DraftScriptResult
-            Generated draft whose provider metadata and usage form the event
-            payload.
+        Returns
+        -------
+        dt.datetime
+            The captured event instant written to ``draft.generated``.
         """
+        occurred_at = self.runtime.clock()
         async with self.runtime.uow_factory() as uow:
             await uow.generation_runs.append_event(
                 run_id,
@@ -160,9 +167,12 @@ class GenerationRunPersistence:
                     provider_name=self.runtime.provider_name,
                     provider_operation=self.runtime.provider_operation,
                 ),
-                occurred_at=self.runtime.clock(),
+                occurred_at=occurred_at,
             )
             await uow.commit()
+            if on_committed is not None:
+                on_committed(result, occurred_at)
+        return occurred_at
 
     async def record_evaluation_started(
         self,
@@ -212,6 +222,7 @@ class GenerationRunPersistence:
         result: DraftScriptResult,
         *,
         qa: QaOutcome | None = None,
+        captured_at: dt.datetime | None = None,
     ) -> None:
         """Persist generated TEI, cost records, and terminal success.
 
@@ -231,6 +242,9 @@ class GenerationRunPersistence:
         qa : QaOutcome | None
             QA status and evaluations to record; ``None`` records a skipped
             no-QA draft.
+        captured_at : dt.datetime | None
+            Captured draft instant used for pricing and billing when the
+            provider usage carries no call start.
         """
         outcome = qa or QaOutcome(QaStatus.SKIPPED, ())
         async with self.runtime.uow_factory() as uow:
@@ -256,6 +270,7 @@ class GenerationRunPersistence:
                     ),
                     qa=outcome,
                 ),
+                captured_at=captured_at,
             )
             await uow.commit()
         self._record_terminal_metric(GenerationRunStatus.SUCCEEDED, "none")
@@ -270,6 +285,8 @@ class GenerationRunPersistence:
         uow: CanonicalUnitOfWork,
         claimed: ClaimedRun,
         outcome: _SuccessOutcome,
+        *,
+        captured_at: dt.datetime | None = None,
     ) -> None:
         """Record success-side events, costs, and terminal status."""
         result = outcome.result
@@ -292,7 +309,12 @@ class GenerationRunPersistence:
             },
             occurred_at=self.runtime.clock(),
         )
-        await self.record_costs(uow, claimed.run.id, result)
+        await self.record_costs(
+            uow,
+            claimed.run.id,
+            result,
+            captured_at=captured_at,
+        )
         await uow.generation_runs.append_event(
             claimed.run.id,
             kind="run.succeeded",
@@ -314,13 +336,28 @@ class GenerationRunPersistence:
         self,
         uow: CanonicalUnitOfWork,
         run_id: uuid.UUID,
-        result: DraftScriptResult,
+        result: DraftScriptResult | None,
+        captured_at: dt.datetime | None = None,
     ) -> None:
-        """Record provider-call and roll-up cost entries when configured."""
+        """Record provider-call and roll-up cost entries when configured.
+
+        With a result, records it at ``captured_at``. Without one, reconciles
+        committed ``draft.generated`` events in the terminal transaction.
+        """
         if self.runtime.cost_recorder_factory is None:
             return
         recorder = self.runtime.cost_recorder_factory(uow)
         if recorder is None:
+            return
+        if result is None:
+            for event in await draft_generated_events(uow, run_id):
+                record = draft_cost_from_event(
+                    run_id,
+                    event.payload,
+                    event_occurred_at=event.occurred_at,
+                )
+                if record is not None:
+                    await record_draft_cost(recorder, record)
             return
         await record_draft_cost(
             recorder,
@@ -331,7 +368,10 @@ class GenerationRunPersistence:
                 provider_name=self.runtime.provider_name,
                 provider_operation=self.runtime.provider_operation,
                 provider_response_id=result.provider_response_id,
-                recorded_at=self.runtime.clock(),
+                recorded_at=draft_captured_instant(
+                    result.provider_call_usage,
+                    fallback=captured_at or self.runtime.clock(),
+                ),
                 provider_call_usage=result.provider_call_usage,
             ),
         )

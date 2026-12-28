@@ -224,3 +224,90 @@ class CommitFaultUnitOfWork(SqlAlchemyUnitOfWork):
         if self._fault.lose_ack:
             self._fault.lose_ack = False
             raise asyncio.CancelledError
+
+
+@dc.dataclass(slots=True)
+class DraftExitFault:
+    """Fault the unit of work's exit once, after a draft event committed."""
+
+    mode: str = "error"
+    appended: bool = False
+    failed: bool = False
+    closing: asyncio.Event = dc.field(default_factory=asyncio.Event)
+    release: asyncio.Event = dc.field(default_factory=asyncio.Event)
+
+
+class DraftExitFaultStore:
+    """Run-store proxy that flags a ``draft.generated`` append."""
+
+    def __init__(self, inner: GenerationRunPort, fault: DraftExitFault) -> None:
+        """Wrap the store whose draft append is observed."""
+        self._inner = inner
+        self._fault = fault
+
+    def __getattr__(self, name: str) -> object:
+        """Delegate every other attribute to the inner store."""
+        return getattr(self._inner, name)
+
+    async def append_event(
+        self,
+        run_id: uuid.UUID,
+        *,
+        kind: str,
+        payload: object,
+        occurred_at: object = None,
+    ) -> object:
+        """Delegate the append and record that a draft event was written."""
+        delegate = typ.cast(
+            "cabc.Callable[..., cabc.Awaitable[object]]",
+            self._inner.append_event,
+        )
+        event = await delegate(
+            run_id,
+            kind=kind,
+            payload=payload,
+            occurred_at=occurred_at,
+        )
+        if kind == "draft.generated":
+            self._fault.appended = True
+        return event
+
+
+class DraftExitFaultUnitOfWork(SqlAlchemyUnitOfWork):
+    """Unit of work that faults while closing a session after a draft commit."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        fault: DraftExitFault,
+    ) -> None:
+        """Open the real unit of work with the supplied draft exit fault."""
+        super().__init__(session_factory)
+        self._fault = fault
+
+    async def __aenter__(self) -> SqlAlchemyUnitOfWork:
+        """Open the real unit of work and wrap only the draft append."""
+        uow = await super().__aenter__()
+        uow.generation_runs = typ.cast(
+            "GenerationRunPort",
+            DraftExitFaultStore(uow.generation_runs, self._fault),
+        )
+        return uow
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Block or raise once while closing, after the draft was committed."""
+        await super().__aexit__(exc_type, exc, traceback)
+        if not self._fault.appended or self._fault.failed:
+            return
+        self._fault.failed = True
+        if self._fault.mode == "cancel":
+            self._fault.closing.set()
+            await self._fault.release.wait()
+            return
+        msg = "session close fault after draft commit"
+        raise RuntimeError(msg)

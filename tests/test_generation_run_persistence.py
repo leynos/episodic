@@ -122,27 +122,35 @@ async def test_persist_success_records_costs_and_terminal_metric() -> None:
 
     await run_persistence.persist_success(claimed_run_value(), result())
 
+    expected_instant = result().provider_call_usage.started_at
+    assert expected_instant is not None, "the draft fixture needs a call start"
     assert len(recorder.pins) == 1, recorder.pins
     pinned_run_id, providers, billing_period = recorder.pins[0]
     assert pinned_run_id == str(RUN_ID), recorder.pins
-    assert billing_period == BillingPeriodKey("2026-09"), recorder.pins
+    assert billing_period == BillingPeriodKey(expected_instant.strftime("%Y-%m")), (
+        recorder.pins
+    )
     assert len(providers) == 1, providers
     operation = providers[0]
     assert operation.service_kind is PricedService.LLM, operation
     assert operation.provider_name == "openai", operation
     assert operation.model == "gpt-4o-mini", operation
     assert operation.operation == "chat_completions", operation
+    assert recorder.pin_instants == [expected_instant], recorder.pin_instants
     assert len(recorder.provider_calls) == 1, recorder.provider_calls
     provider_call = recorder.provider_calls[0]
     assert provider_call.workflow_run_id == str(RUN_ID), provider_call
     assert provider_call.provider_name == "openai", provider_call
     assert provider_call.operation == "chat_completions", provider_call
     assert provider_call.model == "gpt-4o-mini", provider_call
-    assert provider_call.billing_period_key == BillingPeriodKey("2026-09"), (
-        provider_call
-    )
-    assert provider_call.recorded_at == NOW, provider_call
+    assert provider_call.billing_period_key == BillingPeriodKey(
+        expected_instant.strftime("%Y-%m")
+    ), provider_call
+    assert provider_call.recorded_at == expected_instant, provider_call
     assert recorder.finalized == [(str(RUN_ID), "draft")], recorder.finalized
+    assert recorder.finalized_instants == [expected_instant], (
+        recorder.finalized_instants
+    )
     assert metrics.counters == [
         (
             "generation_run_terminal_total",

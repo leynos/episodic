@@ -367,6 +367,23 @@ deploying the deadline-bearing release before enabling the CronJob.
   addressed without a new milestone, dependency, or schema change; the recorded
   interface exceptions remain the optional `run_ids` allow-list and the new
   domain deadline constant.
+- [x] (2026-12-28) Assessment repair round for
+  `EP480-06fdf9f7-20261228T170234Z`. (1) Draft cost hand-off is protected: the
+  event commit invokes a synchronous callback before unit-of-work cleanup, and
+  failure/cancellation reconciliation scans committed `draft.generated` events,
+  so a cancelled cleanup cannot leave a committed draft unbilled. (2) Delayed
+  reclamation prices and bills the draft from the captured provider call start
+  or event instant, through additive keyword-only `at`/`recorded_at` recorder
+  arguments, while the terminal run and failure event keep the sweep instant.
+  (3) The Helm CronJob canonicalizes configured and mount paths, rejects
+  relative paths while enabled, and renders cleaned mount paths. Tests cover
+  cleanup cancellation and event-only reconciliation, a rate change and month
+  boundary, and equivalent non-canonical Helm paths. Code, tests, ADRs, guides,
+  chart README, values comments, design/migration docs, and this plan were
+  updated. Conformance check: the three findings are addressed within the
+  approved scope with no new milestone, dependency, or schema change; the
+  additive recorder parameters and public helper are recorded interface
+  exceptions.
 
 ## Surprises & discoveries
 
@@ -614,21 +631,28 @@ deploying the deadline-bearing release before enabling the CronJob.
   `Surprises`.
 - D14. Decision: record a draft's cost in the transaction that ends its run,
   on every path. Rationale: the ledger is written today only on success and on
-  escalation. A session will remember the draft from the moment its usage is
-  durable in `draft.generated`, before validation, and the failure and
-  cancellation writers will take it. A reclaimed run has no session, so the
-  sweep reads the usage back from the run's `draft.generated` events and
-  records it in the reclaiming transaction. The event payload stores the
-  provider call's detailed usage as `provider_call_usage` (metrics such as
-  cached and audio tokens, source, completeness, start instant, and latency),
-  so a reclaimed draft is priced from the same facts as an in-process path.
-  Events written before that field fall back to the aggregate `usage` tokens; a
-  malformed usage object is counted as unledgered rather than guessed. Each
-  path is atomic with the one terminal transition a run can have, so the cost
-  is recorded exactly once. Writing the ledger immediately after the provider
-  call was rejected: it would split cost from outcome across two transactions
-  and need its own idempotency. Date/Author: 2026-12-18, planning agent, on the
-  user's review.
+  escalation. A session remembers the draft and its captured event instant
+  through a synchronous post-commit hand-off when `draft.generated` becomes
+  durable, before validation and before unit-of-work cleanup can be cancelled.
+  The failure and cancellation writers reconcile committed `draft.generated`
+  events inside their terminal transaction, so a committed draft is billed even
+  when the in-memory hand-off is missing. A reclaimed run has no session, so
+  the sweep reads the usage back from the run's `draft.generated` events and
+  records it in the reclaiming transaction. Pricing and billing use the
+  captured call start when the provider recorded one and the event's
+  `occurred_at` otherwise; only the terminal run and event transition uses the
+  reclaiming sweep's instant. The event payload stores the provider call's
+  detailed usage as `provider_call_usage` (metrics such as cached and audio
+  tokens, source, completeness, start instant, and latency), so a reclaimed
+  draft is priced from the same facts as an in-process path. Events written
+  before that field fall back to the aggregate `usage` tokens; a malformed
+  usage object is counted as unledgered rather than guessed. Each path is
+  atomic with the one terminal transition a run can have, so the cost is
+  recorded exactly once. Writing the ledger immediately after the provider call
+  was rejected: it would split cost from outcome across two transactions and
+  need its own idempotency. Date/Author: 2026-12-18, planning agent, on the
+  user's review; amended 2026-12-28 after assessment
+  `EP480-06fdf9f7-20261228T170234Z`.
 - D15. Decision: define reclaimability once, in the domain, and test the SQL
   against it. Rationale: two statements of one rule had already drifted (see
   `Surprises`). `is_reclaimable` states the rule: status `running`, a lease
@@ -718,15 +742,22 @@ non-terminal run is observed and stuck states are reported without mutation;
 draft costs survive every terminal path; findings and heartbeats reach the log
 and optional Sentry provider with receipts; and the Helm chart requires an
 owner before enabling the CronJob and an acknowledgement date before
-reclaiming. The 2026-12-28 assessment repairs added a one-second provider start
-headroom with a send-boundary recheck shared with start-up validation; made a
-collaborator `TimeoutError` an error report while preserving `interrupted` for
-the sweep's own timeout; made Sentry envelope delivery concurrent and reserved
-a heartbeat-finish share of the alert phase; and included descendant and
-`subPath` pricing mounts in the CronJob. Lessons: admission before
+reclaiming. The first 2026-12-28 assessment repairs added a one-second provider
+start headroom with a send-boundary recheck shared with start-up validation;
+made a collaborator `TimeoutError` an error report while preserving
+`interrupted` for the sweep's own timeout; made Sentry envelope delivery
+concurrent and reserved a heartbeat-finish share of the alert phase; and
+included descendant and `subPath` pricing mounts in the CronJob. The follow-up
+assessment repairs protected the draft cost hand-off with a synchronous
+post-commit callback and committed-event reconciliation, preserved the captured
+call or event instant for pricing and billing during delayed reclamation while
+keeping the sweep instant for the terminal transition, and normalized and
+validated Helm pricing paths so equivalent non-canonical paths mount the same
+directory and relative paths are rejected. Lessons: admission before
 instrumentation needs a send-boundary recheck and explicit headroom; separate
 findings and heartbeat-finish phase budgets keep one slow delivery path from
-starving the other.
+starving the other; cost chronology must follow the captured call instant, not
+the delayed terminal transaction.
 
 What went well: one eligibility rule is shared between Python and SQL and
 checked by a property test; transactional batch reclamation kept stop and
@@ -773,7 +804,8 @@ retried by tenacity on transport and transient provider errors. The session
 then commits a `draft.generated` event whose payload holds the model and token
 usage (`draft_generated_payload` in `launcher_support_events.py`). Cost-ledger
 entries are written by `record_costs` in `launcher_persistence.py`, inside the
-terminal transaction, and only on success or escalation.
+terminal transaction; the failure and cancellation writers reconcile committed
+draft events and use the captured call or event instant for pricing and billing.
 
 If the process stops gracefully, the launcher fails outstanding runs with
 `launcher.shutdown`. If it does not, the run is orphaned.
@@ -1028,7 +1060,11 @@ alert. Each phase can fail without undoing an earlier one.
 - `INV-COST` (`GAP-cost`): for each `draft.generated` event of a run that has
   reached a terminal status, the cost ledger holds exactly one set of entries,
   committed in the transaction that made the run terminal. This holds for
-  success, escalation, failure, deadline, cancellation, and reclamation.
+  success, escalation, failure, deadline, cancellation, and reclamation. The
+  entries' pricing card selection, billing period, and `recorded_at` values use
+  the captured call start instant when the provider recorded one and the event's
+  `occurred_at` otherwise; a delayed reclamation therefore does not reprice an
+  old draft with a later card or billing month.
 - `INV-REVIEW`: a run with an open checkpoint is never reclaimed.
 - `INV-SKIP` (`GAP-blocked-sweep`): a candidate whose row another transaction
   has locked does not delay or prevent reclamation of the other candidates.
@@ -1059,7 +1095,9 @@ alert. Each phase can fail without undoing an earlier one.
   run either reclaimed in full, with its event and cost, or untouched.
 - `L-BOUND`: a sweep issues at most 200 observation queries, reclaims at most
   `max_reclaim` runs, and reclaims none if more than that are reclaimable.
-- `L-INSTANT`: every timestamp one sweep writes equals that sweep's `now`.
+- `L-INSTANT`: every terminal run and event timestamp one sweep writes equals
+  that sweep's `now`; cost-ledger, provider-call, and pricing-pin timestamps
+  use the draft's captured call or event instant instead.
 - `L-CONFIG`: start-up accepts a configuration only if one provider attempt
   plus its start headroom fits: `provider timeout + 1s <= lease - margin`. It
   logs a warning when the full retry schedule (each attempt plus headroom) does
@@ -1123,6 +1161,10 @@ alert. Each phase can fail without undoing an earlier one.
   reverted: remove the terminal guard in `_require_mutable_run`; remove the
   checkpoint predicate; write the status before the event. The real-server
   module adds one three-way race of worker failure, shutdown write, and sweep.
+  `L-INSTANT` is also checked by
+  `tests/canonical_storage/test_generation_run_recovery_cost_instants.py`,
+  which asserts the terminal run and failure event carry the sweep instant
+  while captured-instant cost rows carry the draft's call or event instant.
 - Obligation: `INV-SKIP`. Method: a real-PostgreSQL test in which a second
   connection holds the oldest candidate's lock, and a compiled-SQL assertion,
   run everywhere, that the candidate statement ends in
@@ -1175,10 +1217,19 @@ alert. Each phase can fail without undoing an earlier one.
   evidence that the gap is real. Also: an invalid-TEI draft is still costed; a
   run with no draft writes no entry; a second failure write after escalation
   writes nothing more; a reclaimed draft with cached and audio usage metrics is
-  priced from the persisted `provider_call_usage` details. Negative control:
-  pass `session.draft` (set after validation) instead of the billable draft;
-  the mutation was run and its failing assertions are recorded in the
-  2026-12-28 assessment repair note.
+  priced from the persisted `provider_call_usage` details. Additional
+  assessment-repair coverage:
+  `tests/test_generation_run_launcher_quality_ownership.py` cancels or fails
+  the unit of work after the draft commit and still observes the cost;
+  `tests/test_generation_run_failure_reconciliation.py` verifies that a
+  terminal failure reconciles a committed `draft.generated` event when no
+  in-memory draft is supplied; `tests/test_cost_recorder_instants.py` verifies
+  the recorder's explicit pricing and roll-up instants;
+  `tests/canonical_storage/test_generation_run_recovery_cost_instants.py`
+  exercises a rate change and month boundary during delayed reclamation.
+  Negative control: pass `session.draft` (set after validation) instead of the
+  billable draft; the mutation was run and its failing assertions are recorded
+  in the 2026-12-28 assessment repair note.
 - Obligation: `INV-TOTAL`. Method: Hypothesis over observations, policies, and
   instants, with a parameterized table for each boundary (one second below, at,
   and above each threshold) and for each nullable field. Artefact:
@@ -1437,15 +1488,17 @@ attempts still fit and its retries are not declined. Record
 `provider_start_refused`.
 
 **Costs on every in-process path (D14).** In
-`episodic/generation/launcher_session.py`, set a new attribute `billable_draft`
-as soon as `record_draft_generated` has committed, before TEI validation;
-`draft` keeps its present meaning. Add `provider_name`, `provider_operation`,
-and the provider call's detailed `provider_call_usage` facts to
+`episodic/generation/launcher_session.py`, keep `billable_draft` set by a
+synchronous post-commit hand-off from `record_draft_generated`, before
+unit-of-work cleanup can be cancelled and before TEI validation; `draft` keeps
+its present meaning. Add `provider_name`, `provider_operation`, and the
+provider call's detailed `provider_call_usage` facts to
 `draft_generated_payload`, so that the event alone is enough to reconstruct the
-call's pricing inputs later. In `_execute_run`, pass
-`draft=session.billable_draft` to `record_failure`. Extend the cancellation
-writer reached through `record_cancellation_owned` to take the same draft and
-call `record_costs` in its transaction. `_write_failure` already refuses to
+call's pricing inputs later. The failure and cancellation writers reconcile
+committed `draft.generated` events in their terminal transaction, so a draft is
+billed even if the hand-off was lost. Record the cost at the captured call
+start, falling back to the event instant, and use the terminal sweep's instant
+only for the run and event transition. `_write_failure` already refuses to
 write twice for one run, so a failure raised after an escalation adds nothing.
 
 Green, then refactor. Run the gates. This milestone changes no scheduling and
@@ -1731,7 +1784,12 @@ Rendering rules, each asserted by a Helm contract test:
   `config.PRICING_SNAPSHOT_DIRECTORY` (default
   `/app/config/pricing-snapshots`), including a child `subPath` pricing-card
   file, along with the `volumes` entries they reference. Unrelated volumes such
-  as a `/tmp` workspace stay off the CronJob pod.
+  as a `/tmp` workspace stay off the CronJob pod. Paths are normalized with
+  Helm's canonical path cleaning before comparison and rendering; an enabled
+  CronJob rejects a relative configured directory or relative `mountPath`, and
+  emits both the environment value and each selected `mountPath` in canonical
+  form so equivalent paths such as `/srv/./pricing/` and `/srv/pricing` cannot
+  diverge.
 
 The local preview leaves the sweep disabled, because the preview applies
 migrations by hand; the existing exact-kind assertion is therefore unchanged,
@@ -1798,8 +1856,10 @@ grep -rniE "no automatic reaper|nothing (schedules|renews)|failed manually" docs
   `GAP-cost`. Evidence: deadline, adapter, configuration, and cost tests;
   scenarios 3 to 5. Conformance: `LLMRequest`, `ContentGenerationRequest`, and
   `EvaluationSubject` gain one optional field each, and one event payload gains
-  two keys; no HTTP, schema, or trust-boundary change; the ADR-0029 constraint
-  on stale leases is discharged. Recovery: revert. Remaining: no schedule.
+  two keys; the cost recorder port gains additive keyword-only `at` and
+  `recorded_at` instants and `draft_captured_instant` is a public helper; no
+  HTTP, schema, or trust-boundary change; the ADR-0029 constraint on stale
+  leases is discharged. Recovery: revert. Remaining: no schedule.
   Compatibility: additive; ledger entries appear where none did.
 - `EP-M2`. Outcome: reclamation tolerates contention. Requirements: `REQ-once`,
   `GAP-blocked-sweep`. Evidence: sequence property, SQL assertion, recorded
@@ -1825,7 +1885,8 @@ grep -rniE "no automatic reaper|nothing (schedules|renews)|failed manually" docs
   `REQ-schedule`, `GAP-no-timer`, `REQ-owner`, `GAP-unrouted`,
   `GAP-running-job`. Evidence: feature, end-to-end test, Helm contracts.
   Conformance: least-privilege Secret exposure; chart disabled and observe-only
-  by default. Recovery: the stop procedure in `Idempotence and recovery`.
+  by default; pricing paths normalized with absolute-path validation for the
+  recovery CronJob. Recovery: the stop procedure in `Idempotence and recovery`.
   Remaining: documents; the route from provider to person; the independent
   alerts.
 - `EP-M6`. Outcome: documents match the system. Evidence: documentation gates.
@@ -1861,6 +1922,8 @@ uv run pytest tests/test_generation_run_deadline.py \
   tests/test_runtime_config_lease.py \
   tests/test_openai_adapter_deadline.py \
   tests/test_generation_run_failure_costs.py \
+  tests/test_generation_run_failure_reconciliation.py \
+  tests/test_cost_recorder_instants.py \
   tests/steps/test_generation_run_recovery_steps.py                # EP-M1
 uv run pytest \
   tests/canonical_storage/test_generation_run_recovery_sequences.py # EP-M2
@@ -1868,12 +1931,14 @@ uv run pytest tests/test_generation_run_liveness.py \
   tests/canonical_storage/test_generation_run_liveness_reader.py \
   tests/canonical_storage/test_generation_run_eligibility_agreement.py \
   tests/canonical_storage/test_generation_run_recovery_costs.py \
+  tests/canonical_storage/test_generation_run_recovery_cost_instants.py \
   tests/test_generation_run_recovery_service.py \
   tests/test_run_recovery_command.py                                # EP-M3
 uv run pytest tests/test_operational_findings.py \
   tests/test_sentry_alert_adapter.py                                # EP-M4
 uv run pytest tests/steps/test_generation_run_recovery_steps.py \
-  tests/test_helm_chart_contract.py                                 # EP-M5
+  tests/test_helm_chart_contract.py \
+  tests/test_helm_run_recovery_path_contract.py                     # EP-M5
 ```
 
 Real PostgreSQL, for `EP-M2` onwards:
@@ -2138,6 +2203,58 @@ reverted (all files verified restored):
    `test_run_ending_after_draft_costs_the_provider_call[invalid-tei]` with
    `AssertionError: ('invalid-tei', [])`.
 
+### `EP-M1` and `EP-M3` captured-instant cost and hand-off repair (2026-12-28)
+
+The follow-up assessment `EP480-06fdf9f7-20261228T170234Z` found two cost gaps.
+(1) `launcher_session.py` now passes a synchronous `on_committed` callback to
+`record_draft_generated`; the callback stores `billable_draft` and the captured
+event instant before unit-of-work cleanup awaits, and `persist_success`/
+`record_costs` propagate that captured instant. Failure and cancellation
+reconciliation now calls `record_costs(uow, run_id, None)` and scans committed
+`draft.generated` events, billing a draft even when the in-memory hand-off was
+lost. The cancellation-after-commit cases live in
+`tests/test_generation_run_launcher_quality_ownership.py`
+(`test_draft_exit_fault_still_costs_the_committed_draft`); event-only failure
+reconciliation is covered in
+`tests/test_generation_run_failure_reconciliation.py`. (2)
+`CostRecorderPort.pin_run_pricing` accepts a keyword-only `at` instant and
+`finalize_run` accepts `recorded_at`; `CostRecorder` validates both as aware
+datetimes, selects the pricing card and billing period at the captured instant,
+and keeps `pinned_at` as pin-creation metadata. `draft_captured_instant`
+chooses the provider call's `started_at` when present and otherwise the
+`draft.generated` event instant; reclamation no longer passes the sweep instant
+into pricing, while the terminal run and `run.failed` event keep the sweep
+instant (`L-INSTANT` narrowed accordingly). Recorder-level tests are in
+`tests/test_cost_recorder_instants.py`; the rate-change and month-boundary
+storage tests, including explicit provider-start preference and event-instant
+fallback, are in
+`tests/canonical_storage/test_generation_run_recovery_cost_instants.py`. The
+combined focused suite reported `64 passed, 9 snapshots passed` on 2026-12-28.
+Negative controls, each applied and reverted: reverting the failure writer to
+accept only the in-memory draft made
+`test_record_failure_reconciles_committed_draft_event_cost` fail with empty
+pins; recording reclaimed costs at the current wall clock instead of the
+captured instant made
+`test_reclamation_uses_captured_event_instant_across_rate_and_month_boundary`
+fail; ignoring provider `started_at` made
+`test_reclamation_prefers_provider_started_at_over_event_instant` fail.
+
+### `EP-M5` normalized pricing paths (2026-12-28)
+
+The follow-up assessment also found that `/srv/./pricing` and `/srv/pricing`
+were treated as different directories by the CronJob mount comparison. The
+template now normalizes both sides with Sprig `clean`, fails rendering when the
+configured directory or a `mountPath` is relative while recovery is enabled,
+and renders each selected mount with its canonical `mountPath`; the environment
+value is normalized too. `tests/test_helm_run_recovery_path_contract.py` covers
+equivalent configured/mount paths (`/srv/./pricing/`, `/srv//pricing/`) and
+both relative-path refusals. The runtime's existing relative-path resolution
+against the repository root is unchanged; the chart restriction applies only
+when the recovery CronJob is enabled. Negative control: restoring the previous
+trailing-slash-only comparison and verbatim mount copy made
+`test_cronjob_normalizes_equivalent_noncanonical_pricing_paths[configured-path]`
+fail because the pricing mount was omitted.
+
 ### `EP-M2` reclamation contention (2026-12-19)
 
 Real-PostgreSQL transcript, run with CPython 3.14.7 against
@@ -2316,8 +2433,13 @@ reports `15 passed`.
 The 2026-12-28 assessment repair extended the pricing-mount contract: a
 `volumeMount` whose `mountPath` lies below `config.PRICING_SNAPSHOT_DIRECTORY`,
 including a `subPath` file card, is now copied with its referenced volume while
-unrelated volumes remain excluded. `tests/test_helm_run_recovery_contract.py`
-and the Syrupy contract snapshot cover that child mount.
+unrelated volumes remain excluded. Follow-up repair canonicalizes both the
+configured directory and every `mountPath` with Helm `clean`, rejects relative
+paths while the CronJob is enabled, and emits the normalized `mountPath` for
+each selected mount alongside the normalized environment value.
+`tests/test_helm_run_recovery_contract.py` and the Syrupy contract snapshot
+cover the child mount; `tests/test_helm_run_recovery_path_contract.py` covers
+equivalent non-canonical configured and mount paths and relative-path refusal.
 
 Chart artefacts are `charts/episodic/templates/run-recovery-cronjob.yaml`, the
 `episodic.runRecoveryName` helper in `charts/episodic/templates/_helpers.tpl`,
@@ -2397,7 +2519,13 @@ ADR-0036.
 ## Interfaces and dependencies
 
 No dependency is added. Three existing request types gain one optional field
-each, and one event payload gains two keys; no port method changes signature.
+each, and one event payload gains two keys. Additional additive interfaces from
+the assessment repairs: `CostRecorderPort.pin_run_pricing` and
+`CostRecorderPort.finalize_run` gain optional keyword-only `at`/`recorded_at`
+instants so pricing card selection and billing use the captured draft instant,
+`draft_captured_instant` is a public helper in
+`episodic/generation/draft_cost_recording.py`, and the recovery CronJob rejects
+relative pricing paths when enabled. All existing callers remain valid.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -2914,3 +3042,28 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   overrun remains review-driven growth under the approved scope; the optional
   `run_ids` port parameter and the new domain deadline constant are the named
   interface exceptions.
+- 2026-12-28 (second assessment repair): the ExecPlan completeness assessment
+  `EP480-06fdf9f7-20261228T170234Z` found three correctness gaps and all are
+  repaired within the approved scope, with no new milestone, dependency, or
+  schema change. (1) A draft committed to `draft.generated` is handed off
+  synchronously before unit-of-work cleanup can be cancelled, and
+  failure/cancellation reconciliation scans committed draft events, so
+  cancellation after commit cannot lose its cost; tests cover both cleanup
+  failure and cleanup cancellation
+  (`test_draft_exit_fault_still_costs_the_committed_draft`) and event-only
+  failure reconciliation. (2) Delayed reclamation prices and bills the draft at
+  the captured provider call start or event instant, with additive keyword-only
+  `at`/`recorded_at` arguments on `CostRecorderPort` methods and the public
+  `draft_captured_instant` helper; the terminal run and failure event retain
+  the sweep instant, and `L-INSTANT` is narrowed to match. Tests cover a rate
+  change and month boundary, provider-start precedence, and event-instant
+  fallback. (3) The recovery CronJob canonicalizes configured and mount paths
+  with Helm `clean`, rejects relative paths while enabled, and emits canonical
+  selected `mountPath` values; Helm contract tests cover equivalent
+  non-canonical paths and both relative-path refusals. D14, `INV-COST`,
+  `L-INSTANT`, the EP-M1/M5 conformance notes, interfaces, ADR-0032/ADR-0035,
+  developer and user guides, chart README/values, and the infrastructure,
+  preview, and migration docs were updated. Focused evidence: the combined
+  recovery, cost, recorder, instant, reconciliation, and Helm suite reported
+  `64 passed, 9 snapshots passed`; the Helm path contract tests reported
+  `16 passed, 1 snapshot passed` in the Helm module.
