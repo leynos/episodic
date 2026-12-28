@@ -1778,19 +1778,19 @@ The enforced groups are:
   `sla4oai_reference`, `sla4oai_terms`, and `uri_policy` modules.
   `episodic.cost.recorder_types` holds the recorder value objects and ports and
   belongs to the `application` group beside `episodic.cost.recorder`.
-  `discovering_catalogue`, `pricing_discovery`,
-  `pricing_discovery_observation`, `pricing_refresh_state`,
-  `pricing_refresh_ledger`, `pricing_refresh_archival`, `pricing_refresher`, and `recorder` are in
+  `discovering_catalogue`, `pricing_discovery`, `pricing_discovery_observation`,
+  `pricing_refresh_state`, `pricing_refresh_ledger`,
+  `pricing_refresh_archival`, `pricing_refresher`, and `recorder` are in
   `application`; `pricing_catalogue` (including `http_fetcher`,
   `evaluator_bindings`, `_decoding`, `_origins`, `_errors`, and `_document`) and
   `storage` are in `outbound_adapter`; and `episodic.api.pricing_runtime` is in
-  `composition_root`.
-  `tests/test_production_hecate_cost_config.py` is the regression guard: it
-  asserts each of those modules is still grouped as intended, that the
-  `domain_ports` group may depend only on itself and `logging_port`, that it is
-  matched before `outbound_adapter`, and that every cost module — adapters and
-  the catalogue included — keeps its intended group. Keep the production
-  cost-config expectation map in step with those registrations.
+  `composition_root`. `tests/test_production_hecate_cost_config.py` is the
+  regression guard: it asserts each of those modules is still grouped as
+  intended, that the `domain_ports` group may depend only on itself and
+  `logging_port`, that it is matched before `outbound_adapter`, and that every
+  cost module — adapters and the catalogue included — keeps its intended group.
+  Keep the production cost-config expectation map in step with those
+  registrations.
 - `application`: canonical services, profile/template workflows,
   reference-document workflows, generation services, and the QA evaluator
   runtimes (`episodic.qa.chrono` with its LangGraph adapters), which adapt

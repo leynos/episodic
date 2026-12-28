@@ -2249,8 +2249,8 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   refreshed the duplication allowlist for the merged families, marked and
   tested the two published pricing YAML examples, and added the
   runtime-checkable port mutation pragma. `make fmt`, `make check-fmt`,
-  `make typecheck`, `make lint`, `make markdownlint`, `make nixie
-  --no-sandbox`, `make check-migrations`, and full `make test` pass on the
-  rebased tree. Counts updated to 137 files, 21,142 code lines, 637
-  configuration lines, and 966 documentation lines. The tolerance variance
-  remains escalated for a maintainer decision.
+  `make typecheck`, `make lint`, `make markdownlint`, `make nixie --no-sandbox`,
+  `make check-migrations`, and full `make test` pass on the rebased tree.
+  Counts updated to 137 files, 21,142 code lines, 637 configuration lines, and
+  966 documentation lines. The tolerance variance remains escalated for a
+  maintainer decision.
