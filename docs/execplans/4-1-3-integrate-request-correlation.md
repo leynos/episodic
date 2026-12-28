@@ -1179,6 +1179,20 @@ through the dataclass hook and the strategy object. Gates on this candidate:
 Hecate, Ruff, Pylint, and ambrleaks), and full `make test` (3507 passed, 16
 skipped, 1 warning, 95 snapshots in 585.12 s) exited zero.
 
+**Logger-handle retention repair (2026-12-28).** CodeRabbit's review of
+`7cb6cff5` found that `_NamedLoggerRegistry.handles` strongly retained every
+handle created by `get_logger`, so repeated `build_task_creator` calls retained
+a handle each time. The registry now keeps handles in a `weakref.WeakSet` and
+reconfiguration still reaches live handles. `tests/test_logging_registry.py`
+adds `test_unreferenced_logger_handles_are_reclaimed`, which performs repeated
+logger lookups and asserts the handles are collected and the registry empties.
+The developers' guide records the weak tracking contract, and follow-up tests
+cover duplicate weak registration, live-handle reconfiguration, and registry
+equality. Local gates on the final candidate: `make check-fmt`,
+`make markdownlint`, `make nixie`, `make typecheck`, `make lint`, and full
+`make test` (3511 passed, 16 skipped, 1 warning, 95 snapshots in 736.33 s)
+exited zero.
+
 **Validation-branch mutation evidence (2026-12-28).** Re-run on the current
 repair candidate and reverted byte-for-byte after each probe:
 

@@ -10,6 +10,7 @@ import collections.abc as cabc  # Runtime alias evaluation.
 import dataclasses as dc
 import enum
 import typing as typ
+import weakref
 
 
 class LogLevel(enum.StrEnum):
@@ -167,21 +168,26 @@ class _ConfigurableHandle(typ.Protocol):
         """Apply the configured ambient-fields provider."""
 
 
-@dc.dataclass(slots=True)
+@dc.dataclass(slots=True, eq=False)
 class _NamedLoggerRegistry:
-    """Track port-owned loggers and handles so configuration reaches them.
+    """Track port-owned loggers and live handles so configuration reaches them.
 
     femtologging's ``basicConfig`` configures the root logger, but named
     loggers keep their default ``INFO`` level. Handles also hold the explicit
     ambient-fields provider chosen by ``configure_logging`` so emission reads
-    state from the handle instead of a separate provider singleton.
+    state from the handle instead of a separate provider singleton. Handles
+    are weakly referenced so repeated ``get_logger`` calls do not retain them
+    after their caller releases them, while live handles still follow later
+    reconfiguration.
     """
 
     level: str | None = None
     context_fields: AmbientContextProvider | None = None
     is_configured: bool = False
     loggers: list[object] = dc.field(default_factory=list)
-    handles: list[_ConfigurableHandle] = dc.field(default_factory=list)
+    handles: weakref.WeakSet[_ConfigurableHandle] = dc.field(
+        default_factory=weakref.WeakSet
+    )
 
     def register(self, logger: object) -> None:
         """Track one backend logger and apply an already configured level."""
@@ -192,10 +198,10 @@ class _NamedLoggerRegistry:
             typ.cast("_SettableLevelLogger", logger).set_level(self.level)
 
     def register_handle(self, handle: _ConfigurableHandle) -> None:
-        """Track one port handle and apply the active logging configuration."""
-        if any(existing is handle for existing in self.handles):
+        """Track one live port handle and apply the active logging configuration."""
+        if handle in self.handles:
             return
-        self.handles.append(handle)
+        self.handles.add(handle)
         if self.is_configured:
             handle.configure(context_fields=self.context_fields)
 

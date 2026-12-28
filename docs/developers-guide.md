@@ -4602,11 +4602,12 @@ strategy, and its explicit ambient-fields provider;
 helpers, and structured-event field split. `episodic/logging.py` supplies the
 resolved level name to those helpers, so the private logging modules keep no
 dependency on the stdlib `logging` module. `get_logger` registers each
-port-owned backend logger and handle with the registry; `configure_logging`
-applies the normalized level and provider to every registered logger and
-handle, and registrations after configuration receive the stored level and
-provider. Duplicate registrations are ignored. These internals exist only for
-backend dispatch and are not a second logging API.
+port-owned backend logger and weakly tracks each handle with the registry;
+`configure_logging` applies the normalized level and provider to every
+registered logger and live handle, and registrations after configuration
+receive the stored level and provider. Released handles are therefore
+reclaimable, while live handles still observe reconfiguration. Duplicate
+registrations are ignored.
 
 In every signature, the message (and `level` plus message for `log`) are
 positional-only before `/`, and `exc_info` and `stack_info` are keyword-only
