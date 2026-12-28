@@ -255,6 +255,18 @@ and their tests; that is a planning-time correction with a stated cause. During
 implementation a breach means the contract has grown beyond the roadmap bullet
 and must be cut or split, not that the limit should move.
 
+Authorized exception (2026-12-28). After the implementation measured at 75
+files, 11,045 code lines (2,744 of them production), 46 configuration lines,
+and 440 documentation lines, the maintainer authorized an explicit budget
+exception raising each ceiling to 120% of the reported figures (D25). The
+revised ceilings are: 90 files (120% of 75), 13,254 net code lines (120% of
+11,045), 3,292.8 net production lines under `episodic/` (120% of 2,744; round
+up to 3,293), 55.2 net configuration lines (120% of 46; round up to 56), and
+528 net documentation lines (120% of 440). The measured figures sit within
+every revised ceiling, so the exception clears the tolerance criterion for this
+item; the unrevised limits above remain recorded so the original breach and its
+cause stay visible.
+
 ## Risks
 
 - Risk: a provider bills a render that the caller then rejects or loses, and
@@ -389,14 +401,14 @@ and must be cut or split, not that the limit should move.
   assessment on `26e03ffe` reported six code, test, and documentation defects
   and flagged the recorded size breach; the six defects are repaired and
   covered by tests; all local gates and the full test suite pass on the
-  repaired tree, while the size breach remains recorded under
-  `Outcomes & retrospective` for the maintainer's decision.
+  repaired tree, while the size breach remained for the maintainer's decision;
+  it is resolved by the authorized exception in D25.
 - [x] (2026-12-19) Second assessment repairs. CodeRabbit's follow-up assessment
   on `7936e9a4` confirmed the six repairs and reported two remaining defects:
   ambiguous HTTP transport and 5xx failures in the probe lacked unknown-billing
   evidence, and adapter coroutine checks were missing. Both are repaired and
-  covered by tests; the recorded size breach remains for the maintainer's
-  decision.
+  covered by tests; the recorded size breach remained for the maintainer's
+  decision until D25.
 - [x] (2026-12-19) Third assessment repairs. CodeRabbit's third assessment on
   `8c7ae23d` confirmed those repairs and reported two further probe defects:
   JSON decoder recursion errors escaped without evidence, and the probe read
@@ -406,20 +418,25 @@ and must be cut or split, not that the limit should move.
   and after the provider exchange; regression tests cover both, and outbound
   payload encoding moved to `tests/steps/speech_probe_payload.py` to keep
   `speech_probe_support.py` within the 400-line ceiling. The size breach
-  remains for the maintainer's decision.
+  remained for the maintainer's decision until D25.
 - [x] (2026-12-20) Fourth assessment repairs. CodeRabbit's fourth assessment on
   `4bc9ce0d` confirmed the recursion and clock repairs and reported that a
   failure of the completion clock escaped the D22 failure wrappers. The probe
   now wraps completion clock failures as `post_render` failures with response
   evidence when the body decodes and unknown billing when it does not; two
-  regression tests cover both paths. The size breach remains for the
-  maintainer's decision.
+  regression tests cover both paths. The size breach remained for the
+  maintainer's decision until D25.
 - [x] (2026-12-20) Fifth assessment. CodeRabbit's fifth assessment on
   `aa3f3a8e` found no additional correctness defects and asked for the
   `speech_artefact_object_key` docstring to state that non-overwrite depends on
   caller discipline until roadmap item `3.5.1` supplies a create-only write or
-  equivalent guard. The docstring is clarified; the recorded size breach
-  remains the only open acceptance item for the maintainer's decision.
+  equivalent guard. The docstring is clarified; the recorded size breach was
+  the only open acceptance item until D25.
+- [x] (2026-12-28) Budget exception and rebase. The maintainer authorized an
+  exception raising every tolerance ceiling to 120% of the reported figures
+  (D25); the branch was rebased onto `origin/main` at `314d6d2e`. The full
+  gates were re-run on the rebased tree and the ExecPlan assessment was
+  refreshed against the new head.
 
 ## Surprises & discoveries
 
@@ -579,7 +596,7 @@ and must be cut or split, not that the limit should move.
   duration; revisions are bounded to 1 to 2,147,483,647; the two missing probe
   scenarios, and timing cases plus mutation factories are added; and ADR-035
   now names the caller. The same assessment flagged the recorded tolerance
-  breach for maintainer decision.
+  breach for maintainer decision; it is resolved by D25.
 - Observation: CodeRabbit's follow-up assessment on `7936e9a4` confirmed those
   six repairs and reported two further defects: probe transport and 5xx
   failures were not wrapped with unknown-billing evidence, and the adapters
@@ -587,7 +604,7 @@ and must be cut or split, not that the limit should move.
   `7875157702`. Impact: probe transport failures now raise transient
   `transport` failures and 5xx responses report `unknown` billing, both with
   echoed call evidence; both adapters assert coroutine methods; the size breach
-  remains recorded for maintainer decision.
+  was recorded for maintainer decision until D25.
 - Observation: CodeRabbit's third assessment on `8c7ae23d` confirmed the
   second-round repairs and reported two further probe defects plus a saved Unit
   Architecture clock finding: nested JSON could raise `RecursionError` outside
@@ -595,20 +612,27 @@ and must be cut or split, not that the limit should move.
   Evidence: issue comment `7875925114`. Impact: JSON decoding now maps
   recursion failures to malformed-response evidence, the probe accepts an
   injected clock used for both provenance timestamps, and tests cover both
-  paths; the size breach remains recorded for maintainer decision.
+  paths; the size breach was recorded for maintainer decision until D25.
 - Observation: CodeRabbit's fourth assessment on `4bc9ce0d` confirmed those
   repairs and reported that a raising completion clock could still escape the
   D22 wrappers after a provider response. Evidence: issue comment `7876629851`.
   Impact: a completion clock failure is now a post-render failure carrying
   decoded provider evidence, or unknown billing when the body cannot be
-  decoded; regression tests cover both paths. The size breach remains recorded
-  for maintainer decision.
+  decoded; regression tests cover both paths. The size breach was recorded for
+  maintainer decision until D25.
 - Observation: CodeRabbit's fifth assessment on `aa3f3a8e` found no additional
   correctness defects and asked for a `speech_artefact_object_key` docstring
   clarification about caller-disciplined non-overwrite until item `3.5.1`.
   Evidence: issue comment `7877105605`. Impact: the docstring now states the
-  limitation; the size breach remains the only open acceptance item for the
-  maintainer's decision.
+  limitation; the size breach was the only open acceptance item until D25.
+
+- Observation: the rebase onto `origin/main` at `314d6d2e` conflicted in
+  `pyproject.toml` (main renamed Ruff rules and removed stale Skylos and
+  duplication entries) and `docs/contents.md` (main added ADR-037 to ADR-039).
+  Evidence: rebase conflict markers. Impact: the branch's speech entries were
+  reapplied on top of main's side and both ADR entries were kept; the ExecPlan
+  records the maintainer-authorized budget exception (D25) raising every
+  ceiling to 120% of the reported figures.
 
 ## Decision log
 
@@ -1000,6 +1024,21 @@ and must be cut or split, not that the limit should move.
   whose membership does not change between Unicode versions, so validation does
   not depend on the interpreter's Unicode tables. Date/Author: 2026-12-17,
   planning agent, from review.
+- D25. Decision: record the maintainer-authorized budget exception of
+  2026-12-28 raising every tolerance ceiling to 120% of the reported figures
+  (D1-D24 use the numbering in `Decision log`; see `Tolerances` for the revised
+  ceilings). Rationale: implementation measured 75 files, 11,045 code lines
+  (2,744 production), 46 configuration lines, and 440 documentation lines
+  against limits of 46 files, 4,700 code, 1,800 production, 60 configuration,
+  and 750 documentation. The overshoot came from breadth the roadmap bullet
+  names but the estimates undercounted: the in-memory fake, HTTP probe, Vidai
+  Mock wire slice, shared contract scenarios, and BDD step modules are all
+  acceptance evidence the item requires, and the 400-line file ceiling split
+  them into more files. Rather than cut required evidence, the maintainer chose
+  to authorize the exception and record how the budget was spent and what was
+  done to limit duplication, avoid reinventing existing helpers, and drop
+  unneeded code (see `Outcomes & retrospective`). Date/Author: 2026-12-28,
+  implementation agent, recording the maintainer's decision.
 
 ## Outcomes & retrospective
 
@@ -1009,23 +1048,26 @@ artefact key, failure evidence, two-method port, caller-side conformance
 policy, shared contract scenarios, the in-memory fake, the Vidai Mock wire
 fixture, and the HTTP probe.
 
-Measured against `Tolerances`, from the `origin/main` merge base `e35f94f7`
-with generated Syrupy snapshots excluded from line counts but counted as files:
+Measured against `Tolerances`, from the `origin/main` merge base `314d6d2e`
+(the counts were unchanged by the rebase from `e35f94f7`), with generated
+Syrupy snapshots excluded from line counts but counted as files:
 
-- Files: 75 non-ExecPlan files changed against a limit of 46 (a breach of
-  about 1.6 times, matching the planning precedents recorded under
-  `Tolerances`). The breach is mostly the module splits forced by the 400-line
-  ceiling: the fake adapter, probe support, conformance cases, BDD steps,
-  assertions, and wire payload are separate modules.
-- Code: about 11,045 net lines including tests, against a limit of 4,700; about
-  2,744 net lines under `episodic/`, against a limit of 1,800 (a breach of
-  about 1.5 times in the production package and 2.3 times including tests).
-- Configuration: 46 net lines against a limit of 60, within tolerance. The
-  configuration changes are the Hecate prefix, the speech Skylos rules, the
-  duplication exceptions, and the `tests/speech_port_contract_scenarios.py`
-  Ruff per-file `assert` ignore.
-- Documentation: 440 net non-ExecPlan lines against a limit of 750, within
-  tolerance.
+- Files: 75 non-ExecPlan files changed against the original limit of 46 (a
+  breach of about 1.6 times, matching the planning precedents recorded under
+  `Tolerances`), within the maintainer-authorized ceiling of 90. The breach is
+  mostly the module splits forced by the 400-line ceiling: the fake adapter,
+  probe support, conformance cases, BDD steps, assertions, and wire payload are
+  separate modules.
+- Code: about 11,045 net lines including tests, against the original limit of
+  4,700; about 2,744 net lines under `episodic/`, against the original limit of
+  1,800 (a breach of about 1.5 times in the production package and 2.3 times
+  including tests), within the authorized ceilings of 13,254 and 3,293.
+- Configuration: 46 net lines against the original limit of 60, within
+  tolerance (authorized ceiling 56). The configuration changes are the Hecate
+  prefix, the speech Skylos rules, the duplication exceptions, and the
+  `tests/speech_port_contract_scenarios.py` Ruff per-file `assert` ignore.
+- Documentation: 440 net non-ExecPlan lines against the original limit of 750,
+  within tolerance (authorized ceiling 528).
 - Interface: no existing public symbol outside `episodic.speech` changed, and
   `TTSPort` has exactly `synthesize` and `resume`.
 - Dependencies: none added.
@@ -1037,14 +1079,65 @@ with generated Syrupy snapshots excluded from line counts but counted as files:
   six-entry tolerance (the planning probe needed two).
 - Iterations: no gate remained failing after three fix attempts.
 
+Authorized budget exception (2026-12-28). On 2026-12-28 the maintainer raised
+every ceiling to 120% of the reported figures (D25): 90 files, 13,254 code
+lines, 3,293 production lines, 56 configuration lines, and 528 documentation
+lines. Every measured figure is inside those ceilings.
+
+How the budget was spent. Production code (2,744 net lines in 21 files under
+`episodic/speech/contracts/`) follows the roadmap bullet's decomposition:
+`_validation.py` 268 lines holds the single string-rule set of D24;
+`results.py` 267, `failures.py` 235, `requests.py` 214, `_violation_checks.py`
+213, `digests.py` 207, `usage.py` 148, `__init__.py` 141, `conformance.py` 126,
+`timings.py` 115, `submission.py` 107, `voices.py` 104, `language.py` 95,
+`ports.py` 94, `audio.py` 88, `_deviation_checks.py` 82,
+`_conformance_helpers.py` 71, `provider_text.py` 68, `source.py` 66,
+`_conformance_enums.py` 34, and `episodic/speech/__init__.py` 1. Test and
+acceptance evidence (8,301 net lines in 42 files) is the larger half: the BDD
+feature and step modules plus the fake adapter and probe support (2,807), the
+shared scenarios, conformance cases and mutations, strategies, and support
+modules (2,161), request, submission, validation, digest, artefact-key, audio,
+language, source, and voice tests (1,747), conformance, failure, usage, value,
+and result tests (1,506), and the port-contract, probe-adapter, wire-snapshot,
+and enum-value tests (638). The three Syrupy snapshot files add 457 generated
+lines and count only as files. Configuration (46 lines) and documentation (440
+lines) stayed inside their original limits.
+
+What was done to reduce duplication, NIH, and unnecessary code. The rules the
+plan stated once are implemented once: D24's string rules live only in
+`_validation.py`, D23's `SpeechRoute` is the one provider-identity vocabulary
+shared by provenance, handle, and failure, the conformance violation and
+deviation checks are table-driven in `_violation_checks.py` and
+`_deviation_checks.py`, and both the in-memory fake and the HTTP probe run the
+same shared scenarios in `tests/speech_port_contract_scenarios.py` and the same
+conformance cases in `tests/speech_conformance_cases.py`, so there is no second
+copy of the contract tests per adapter. Shared test support (`speech_support`,
+`speech_result_support`, `speech_conformance_mutations`, `speech_strategies`,
+`speech_in_memory_adapter_support`) and the probe payload split
+(`speech_probe_payload.py`) keep each file within the 400-line ceiling without
+copying fixtures. Existing repository helpers were reused rather than rewritten:
+`canonical_json_bytes`, `sha256_text`, `validate_object_key`, `IdempotencyKey`,
+`UsageSource`, `Clock`/`utc_now`, the Vidai Mock harness, and
+`httpx.MockTransport`. The expert review cut speculative vocabulary (D17), and
+modules that crossed the 400-line ceiling were split rather than duplicated.
+The remaining duplication-gate families are recorded as reasoned exceptions in
+`pyproject.toml` (four new speech allow entries, plus speech members added to
+two existing families: the annotation-only TYPE_CHECKING import block and the
+instance-of guard family), and no dependency was added. The dead-code gate has
+two grouped Skylos entry-point blocks covering seven symbols, and only one new
+Ruff per-file `assert` ignore was added. The duplication, NIH, and
+unnecessary-code reductions were done during implementation and review; the
+budget exception records the result rather than relaxing those rules.
+
 The scenarios forced no contract change to the values or conformance policy.
 One test-tooling finding was recorded: the wire snapshot and the behavioural
 step modules added 433 net test lines after EP-M2, pushing the code count above
 tolerance; the contract itself did not grow beyond the roadmap bullet. The full
 `make test` gate passed after the assessment repairs (`3502 passed, 11 skipped`
-in 705.60 seconds); focused speech suites pass 415 tests, and all lint,
-typecheck, format, Markdown, spelling, and Mermaid gates passed.
-`docs/users-guide.md` needed no change because this item adds internal
+in 705.60 seconds) and again on the rebased tree at `314d6d2e`
+(`3661 passed, 16 skipped` in 530.35 seconds); focused speech suites pass 415
+tests, and all lint, typecheck, format, Markdown, spelling, and Mermaid gates
+passed. `docs/users-guide.md` needed no change because this item adds internal
 contracts only and changes no user-visible behaviour.
 
 ## Context and orientation
@@ -2645,31 +2738,37 @@ modules. No dependency is added or changed.
   2,147,483,647, the probe runs the independent-call and attempt scenarios,
   timing cases and mutation factories cover reversed offsets, decreasing
   starts, and the exact boundary, and ADR-035 assigns conformance to the
-  caller. The recorded tolerance breach remains under
-  `Outcomes & retrospective`.
+  caller. The recorded tolerance breach was resolved by D25.
 - 2026-12-19 (second assessment repair): CodeRabbit's follow-up assessment on
   `7936e9a4` reported ambiguous HTTP failure evidence in the test probe and
   missing adapter coroutine checks. Probe transport failures now raise transient
   `transport` failures with `unknown` billing, 5xx responses report `unknown`
   billing, and both adapters assert `inspect.iscoroutinefunction` for
-  `synthesize` and `resume`. The recorded tolerance breach remains under
-  `Outcomes & retrospective` for the maintainer's decision.
+  `synthesize` and `resume`. The recorded tolerance breach remained open until
+  the maintainer-authorized exception recorded under `Outcomes & retrospective`
+  and D25.
 - 2026-12-20 (fourth assessment repair): CodeRabbit's fourth assessment on
   `4bc9ce0d` reported a raising completion clock escaping the D22 wrappers.
   Completion clock failures now raise a post-render failure with decoded
   provider evidence, or unknown billing when the body cannot be decoded, with
-  regression tests for both paths. The recorded tolerance breach remains under
-  `Outcomes & retrospective` for the maintainer's decision.
+  regression tests for both paths. The recorded tolerance breach remained open
+  until D25.
 - 2026-12-20 (fifth assessment): CodeRabbit's fifth assessment on `aa3f3a8e`
   found no additional correctness defects and requested a docstring
   clarification for `speech_artefact_object_key`; the docstring now records
   caller-disciplined non-overwrite until roadmap item `3.5.1`. The recorded
-  tolerance breach remains the only open acceptance item for the maintainer's
-  decision.
+  tolerance breach remained the only open acceptance item until D25.
 - 2026-12-19 (third assessment repair): CodeRabbit's third assessment on
   `8c7ae23d` reported JSON decoder recursion errors escaping without evidence
   and a wall-clock read in the probe. The probe now maps JSON decoding
   recursion failures to malformed-response failures with unknown billing, and
   provenance timestamps come from an injected `Clock` read before and after the
   provider call with regression tests for both paths. The recorded tolerance
-  breach remains under `Outcomes & retrospective` for the maintainer's decision.
+  breach remained open until D25.
+- 2026-12-28 (budget exception, rebase, and sixth assessment): the branch
+  was rebased onto `origin/main` at `314d6d2e`, resolving conflicts in
+  `pyproject.toml` and `docs/contents.md`. The maintainer authorized a budget
+  exception raising every ceiling to 120% of the reported figures (D25); the
+  revised ceilings, budget-spending breakdown, and duplication/NIH reduction
+  narrative are recorded under `Tolerances` and `Outcomes & retrospective`. Head
+  `719e0fe0` plus this commit is the sixth assessment candidate.
