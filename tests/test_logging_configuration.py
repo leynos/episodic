@@ -38,12 +38,19 @@ class _RecordingRegistry:
     """Record the levels forwarded to the logging port registry."""
 
     def __init__(self) -> None:
-        """Start with no recorded levels."""
+        """Start with no recorded levels or providers."""
         self.levels: list[str] = []
+        self.providers: list[object] = []
 
-    def configure(self, level: str) -> None:
-        """Record one configured level."""
+    def configure(
+        self,
+        level: str,
+        *,
+        context_fields: object = None,
+    ) -> None:
+        """Record one configured level and ambient-fields provider."""
         self.levels += [level]
+        self.providers.append(context_fields)
 
 
 @pytest.mark.parametrize(

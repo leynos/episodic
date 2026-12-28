@@ -1705,8 +1705,10 @@ The enforced groups are:
   Falcon API modules and worker topology.
 - `logging_internals`: private logger backend protocols and registry state
   (`episodic._logging_types`), dispatch helpers (`episodic._logging_dispatch`),
-  and the port-owned output formatter and structured-event serializer
-  (`episodic._logging_format`) used by the port. This group has no dependency
+  the port-owned output formatter and structured-event serializer
+  (`episodic._logging_format`), the opaque handle implementation
+  (`episodic._logging_handle`), and the level-wrapper factory
+  (`episodic._logging_wrappers`) used by the port. This group has no dependency
   on the femtologging backend.
 - `request_correlation`: the public request-correlation facade, outbound client
   factories, and private correlation modules; it may depend on
@@ -4270,10 +4272,12 @@ the flush. That depends on the port's stream handler having its own queue: a
 handler that can block a femtologging logger's worker would remove the bound.
 
 The wrappers fall back to the backend's generic `log` method when a level
-method is absent. If a DEBUG call raises `TypeError` and signature inspection
-shows that its method rejects the helper's keyword arguments, `log_debug`
-retries through `log()`. A `TypeError` from a compatible DEBUG method and
-errors from other emission methods propagate without a retry.
+method is absent or its explicit signature capability rejects the helper's
+keyword arguments. `LoggerHandle` inspects each backend once at construction
+and selects its call strategy from that capability check. Backend errors,
+including `TypeError`, propagate without a retry. For bounded diagnostics that
+must omit ambient context fields, call `log_warning_without_context`; it leaves
+the configured provider and the caller's ambient context unchanged.
 
 Use `log_event(...)` for structured event fields on the port's configured
 logger. When an event must use a caller's `LoggerHandle`, use
@@ -4311,9 +4315,8 @@ combined with it in a JSON object and serialized as one message; enum values
 are normalized to their underlying values, dates and times to ISO 8601 strings,
 and other non-JSON values to strings. `exc_info` and `stack_info` are forwarded
 to the logger and excluded from the JSON fields. With no structured fields, the
-message passes through unchanged. If this plain-message call raises
-`TypeError`, the helper retries with a JSON object containing only the `event`
-field.
+message passes through unchanged. Backend errors propagate unchanged; the
+helper does not retry with a different message shape.
 
 ```python
 from episodic.logging import log_event
@@ -4362,7 +4365,9 @@ or unrecognized. The first element is always a `LogLevel` member; because
 The `force` parameter is forwarded directly to `femtologging.basicConfig`.
 `context_fields` is an optional provider of ambient structured fields, called
 on the producer thread for each emitted record; `None` disables ambient fields.
-Composition roots pass
+Each `LoggerHandle` owns its provider explicitly; `configure_logging` applies
+the configured provider to every registered handle, and a handle created after
+configuration receives it on registration. Composition roots pass
 `episodic.request_correlation.request_correlation_log_fields`, which returns
 `{"request_correlation_id": <id>}` inside a request and an empty mapping
 otherwise. The port never imports the correlation seam: the provider is
@@ -4372,6 +4377,9 @@ injected so the logging port's dependency direction stays one-way.
 the field reaches femtologging's `key_values`. A port-owned callable formatter
 renders `request_correlation_id=<id>` as a trailing suffix only when the field
 is present, leaving records emitted outside a request unchanged.
+`log_warning_without_context` emits a warning through the same strategy without
+consulting the handle's provider, without changing the provider or the caller's
+ambient context.
 
 ### Request correlation
 
@@ -4382,9 +4390,12 @@ Its implementation is split by responsibility across private modules:
   `falcon_correlate` and re-exports the upstream middleware, identifier
   variable, validator, and Celery hook functions.
 - `episodic._request_correlation_settings` owns
-  `load_correlation_settings`, `CorrelationSettings`, the hard identifier
-  contract (`CORRELATION_ID_PATTERN`, `^[A-Za-z0-9_-]{1,64}$`), and header-name
-  validation.
+  `load_correlation_settings`, `CorrelationSettings`, the public
+  `validate_correlation_header_name`, and the hard identifier contract
+  (`CORRELATION_ID_PATTERN`, `^[A-Za-z0-9_-]{1,64}$`). `CorrelationSettings`
+  keeps its cached upstream config private and exposes
+  `build_backend_config(metrics_recorder=...)` for building the configured
+  upstream object.
 - `episodic._request_correlation_logging` owns the ambient read
   (`current_request_correlation_id`) and the logging provider
   (`request_correlation_log_fields`).
@@ -4404,27 +4415,29 @@ build or retrofit its client; no domain or application module may import it.
 
 The Falcon middleware is registered first in `episodic/api/app.py`, ahead of
 authorization, so the identifier exists when a denial is logged. The wrapper
-buffers `CorrelationIDSelectionEvent` callbacks until the upstream
-`process_request` has stored the identifier, then flushes them to the bounded
-metrics port; a metric log record emitted for
-`http.request_correlation.selections` therefore carries
-`request_correlation_id`. The composition root injects a logging-port handle
-into `build_correlation_middleware`. If a metrics-sink increment raises, the
-recorder logs one warning containing the metric name and exception type through
-that handle, never the identifier, and the HTTP response is unchanged. Because
-the configured logging provider attaches `request_correlation_id` to every
-request record, the recorder temporarily clears the correlation-id context
-variable around that warning and restores it immediately afterwards. If the
-warning sink also fails, the recorder writes a fixed marker to standard error
-through the shared `episodic.observability._warning_fallback` helper.
+buffers `CorrelationIDSelectionEvent` callbacks in a module-level per-request
+`ContextVar` until the upstream `process_request` has stored the identifier,
+then flushes them to a metrics emitter backed by the bounded metrics port; a
+metric log record emitted for `http.request_correlation.selections` therefore
+carries `request_correlation_id`. The composition root injects a logging-port
+handle into `build_correlation_middleware`. If a metrics-sink increment raises,
+the metrics emitter delegates to a dedicated warning emitter, which logs one
+warning containing the metric name and exception type through
+`log_warning_without_context`, never the identifier, and the HTTP response is
+unchanged. The no-context warning helper omits the handle's provider without
+setting or resetting the correlation-id context variable, so the caller's
+ambient value is unchanged; the metrics emitter, warning emitter, and
+per-request buffer are separate units. If the warning sink also fails, the
+warning emitter writes a fixed marker to standard error through the shared
+`episodic.observability._warning_fallback` helper.
 
-**Header-name validation.** `_validate_header_name` requires an RFC token and
-rejects `traceparent`, `tracestate`, and standard transport, authentication,
-content-negotiation, caching, or provider headers (including `Authorization`,
-`Content-Type`, `Host`, `Cookie`, and `X-Forwarded-For`). The same validation
-runs for `API_CORRELATION_HEADER_NAME`, `OpenAICompatibleLLMConfig`, and
-`CorrelatedClientConfig`, so a collision fails at construction rather than at
-request time.
+**Header-name validation.** `validate_correlation_header_name` requires an RFC
+token and rejects `traceparent`, `tracestate`, and standard transport,
+authentication, content-negotiation, caching, or provider headers (including
+`Authorization`, `Content-Type`, `Host`, `Cookie`, and `X-Forwarded-For`). The
+same validation runs for `API_CORRELATION_HEADER_NAME`,
+`OpenAICompatibleLLMConfig`, and `CorrelatedClientConfig`, so a collision fails
+at construction rather than at request time.
 
 **Outbound client construction.** `build_correlated_async_client` constructs a
 native `httpx.AsyncClient` instead of supplying an explicit transport unless
@@ -4580,18 +4593,20 @@ Two private Protocol types define the backend logger surface wrapped by
 
   `level` accepts an `int | LogLevel` value.
 
-`episodic/_logging_types.py` also owns the public `LogLevel` enum, the private
-wrapper configuration, the `_NamedLoggerRegistry` behind `_named_loggers`, and
-the `_ContextFieldsRegistry` behind `_context_fields`. The signature predicate,
-dispatch helpers, and structured-event field split used by the port's DEBUG
-compatibility fallback and structured-event path live in
-`episodic/_logging_dispatch.py`. `episodic/logging.py` supplies the resolved
-level name to those helpers, so the private logging modules keep no dependency
-on the stdlib `logging` module. `get_logger` registers each port-owned backend
-logger with the registry; `configure_logging` applies the normalized level to
-every registered logger, and a logger registered after configuration receives
-the stored level. Duplicate registrations are ignored. These internals exist
-only for backend dispatch and are not a second logging API.
+`episodic/_logging_types.py` owns the public `LogLevel` enum, the private
+wrapper configuration, and the `_NamedLoggerRegistry` behind `_named_loggers`.
+`episodic/_logging_handle.py` owns `LoggerHandle`, its pre-selected dispatch
+strategy, and its explicit ambient-fields provider;
+`episodic/_logging_wrappers.py` builds the public level wrappers;
+`episodic/_logging_dispatch.py` owns the signature capability check, dispatch
+helpers, and structured-event field split. `episodic/logging.py` supplies the
+resolved level name to those helpers, so the private logging modules keep no
+dependency on the stdlib `logging` module. `get_logger` registers each
+port-owned backend logger and handle with the registry; `configure_logging`
+applies the normalized level and provider to every registered logger and
+handle, and registrations after configuration receive the stored level and
+provider. Duplicate registrations are ignored. These internals exist only for
+backend dispatch and are not a second logging API.
 
 In every signature, the message (and `level` plus message for `log`) are
 positional-only before `/`, and `exc_info` and `stack_info` are keyword-only

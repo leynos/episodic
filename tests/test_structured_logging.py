@@ -3,13 +3,12 @@
 import datetime as dt
 import enum
 import json
-import typing as typ
 import uuid
 
-from episodic import logging as episodic_logging
+import pytest
 
-if typ.TYPE_CHECKING:
-    import pytest
+from episodic import logging as episodic_logging
+from tests.logging_support import handle
 
 
 class _EventSpyLogger:
@@ -25,11 +24,11 @@ class _EventSpyLogger:
         self.messages.append(message)
 
 
-class _JsonFallbackLogger:
-    """Reject plain messages and record JSON messages accepted on retry."""
+class _JsonOnlyLogger:
+    """Record structured JSON messages and reject anything else."""
 
     def __init__(self) -> None:
-        """Initialize the logger's attempted and accepted messages."""
+        """Initialize the attempted and accepted messages."""
         self.attempted_messages: list[str] = []
         self.accepted_messages: list[str] = []
 
@@ -55,7 +54,7 @@ def test_log_event_emits_plain_message_without_structured_fields(
 ) -> None:
     """Without structured fields, the original message is logged once."""
     logger = _EventSpyLogger()
-    monkeypatch.setattr(episodic_logging, "_event_log", logger)
+    monkeypatch.setattr(episodic_logging, "_event_handle", handle(logger))
 
     episodic_logging.log_event("info", "generation.started")
 
@@ -64,22 +63,19 @@ def test_log_event_emits_plain_message_without_structured_fields(
     )
 
 
-def test_log_event_retries_plain_message_as_json_after_type_error(
+def test_log_event_lets_backend_type_error_surface(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Retry a logger's rejected plain message as an event JSON object."""
-    logger = _JsonFallbackLogger()
-    monkeypatch.setattr(episodic_logging, "_event_log", logger)
+    """A backend rejecting the structured event raises without a hidden retry."""
+    logger = _JsonOnlyLogger()
+    monkeypatch.setattr(episodic_logging, "_event_handle", handle(logger))
 
-    episodic_logging.log_event("info", "generation.started")
+    with pytest.raises(TypeError, match="plain messages are unsupported"):
+        episodic_logging.log_event("info", "generation.started")
 
-    assert logger.attempted_messages == [
-        "generation.started",
-        '{"event": "generation.started"}',
-    ], "TypeError should trigger one JSON event retry"
-    assert [json.loads(message) for message in logger.accepted_messages] == [
-        {"event": "generation.started"}
-    ], "the logger should accept the JSON event retry"
+    assert logger.attempted_messages == ["generation.started"], (
+        "log_event must try the plain message once and not retry"
+    )
 
 
 def test_log_event_preserves_message_when_event_field_conflicts(
@@ -87,7 +83,7 @@ def test_log_event_preserves_message_when_event_field_conflicts(
 ) -> None:
     """The explicit event message wins over a conflicting structured field."""
     logger = _EventSpyLogger()
-    monkeypatch.setattr(episodic_logging, "_event_log", logger)
+    monkeypatch.setattr(episodic_logging, "_event_handle", handle(logger))
 
     episodic_logging.log_event(
         "info", "generation.original", event="generation.conflicting"
@@ -103,7 +99,7 @@ def test_log_event_normalizes_non_json_structured_fields(
 ) -> None:
     """Structured logging normalizes common non-JSON field values."""
     logger = _EventSpyLogger()
-    monkeypatch.setattr(episodic_logging, "_event_log", logger)
+    monkeypatch.setattr(episodic_logging, "_event_handle", handle(logger))
     event_id = uuid.UUID("12345678-1234-5678-1234-567812345678")
     occurred_at = dt.datetime(2026, 8, 3, 12, 30, tzinfo=dt.UTC)
 

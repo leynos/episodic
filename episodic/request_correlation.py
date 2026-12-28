@@ -39,9 +39,7 @@ from episodic._request_correlation_settings import (
     CorrelationConfigurationError,
     CorrelationSettings,
     load_correlation_settings,
-)
-from episodic._request_correlation_settings import (
-    _validate_header_name as _validate_header_name,
+    validate_correlation_header_name,
 )
 
 __all__ = (
@@ -58,4 +56,5 @@ __all__ = (
     "load_correlation_settings",
     "request_correlation_log_fields",
     "setup_correlation_id_in_worker",
+    "validate_correlation_header_name",
 )

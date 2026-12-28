@@ -2,16 +2,14 @@
 
 ``episodic.logging`` is the public port; this module holds the parts it does not
 expose. They describe the few backend methods the port relies on and track named
-loggers so that a level change or a flush reaches all of them. Dispatch helpers
-live in :mod:`episodic._logging_dispatch`.
+loggers and handles so that configuration reaches every one of them. Dispatch
+helpers live in :mod:`episodic._logging_dispatch`.
 """
 
+import collections.abc as cabc  # Runtime alias evaluation.
 import dataclasses as dc
 import enum
 import typing as typ
-
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
 
 
 class LogLevel(enum.StrEnum):
@@ -155,18 +153,35 @@ class _FlushableLogger(typ.Protocol):
         """Drain queued records and report whether that finished in time."""
 
 
+type AmbientContextProvider = cabc.Callable[[], cabc.Mapping[str, str]]
+
+
+class _ConfigurableHandle(typ.Protocol):
+    """Handle state the registry updates when logging is configured."""
+
+    def configure(
+        self,
+        *,
+        context_fields: AmbientContextProvider | None,
+    ) -> None:
+        """Apply the configured ambient-fields provider."""
+
+
 @dc.dataclass(slots=True)
 class _NamedLoggerRegistry:
-    """Track port-owned loggers so configuration reaches every named logger.
+    """Track port-owned loggers and handles so configuration reaches them.
 
     femtologging's ``basicConfig`` configures the root logger, but named
-    loggers keep their default ``INFO`` level. Without this registry a
-    configured ``DEBUG`` level would never admit records emitted through a
-    ``LoggerHandle`` or the module-level event logger.
+    loggers keep their default ``INFO`` level. Handles also hold the explicit
+    ambient-fields provider chosen by ``configure_logging`` so emission reads
+    state from the handle instead of a separate provider singleton.
     """
 
     level: str | None = None
+    context_fields: AmbientContextProvider | None = None
+    is_configured: bool = False
     loggers: list[object] = dc.field(default_factory=list)
+    handles: list[_ConfigurableHandle] = dc.field(default_factory=list)
 
     def register(self, logger: object) -> None:
         """Track one backend logger and apply an already configured level."""
@@ -176,11 +191,28 @@ class _NamedLoggerRegistry:
         if self.level is not None:
             typ.cast("_SettableLevelLogger", logger).set_level(self.level)
 
-    def configure(self, level: str) -> None:
-        """Apply ``level`` to every tracked backend logger."""
+    def register_handle(self, handle: _ConfigurableHandle) -> None:
+        """Track one port handle and apply the active logging configuration."""
+        if any(existing is handle for existing in self.handles):
+            return
+        self.handles.append(handle)
+        if self.is_configured:
+            handle.configure(context_fields=self.context_fields)
+
+    def configure(
+        self,
+        level: str,
+        *,
+        context_fields: AmbientContextProvider | None = None,
+    ) -> None:
+        """Apply level and ambient-fields configuration to loggers and handles."""
         self.level = level
+        self.context_fields = context_fields
+        self.is_configured = True
         for logger in self.loggers:
             typ.cast("_SettableLevelLogger", logger).set_level(level)
+        for handle in self.handles:
+            handle.configure(context_fields=context_fields)
 
     def flush(self) -> bool:
         """Drain every tracked logger's queue and report whether all finished."""
@@ -192,26 +224,4 @@ class _NamedLoggerRegistry:
         return all(outcomes)
 
 
-class _ContextFieldsRegistry:
-    """Hold the process-wide provider of ambient structured log fields."""
-
-    provider: cabc.Callable[[], cabc.Mapping[str, str]] | None = None
-
-    def configure(
-        self,
-        provider: cabc.Callable[[], cabc.Mapping[str, str]] | None,
-    ) -> None:
-        """Replace the active provider; ``None`` removes ambient fields."""
-        self.provider = provider
-
-    def current(self) -> dict[str, str] | None:
-        """Capture the provider's fields on the producer thread, or ``None``."""
-        provider = self.provider
-        if provider is None:
-            return None
-        fields = dict(provider())
-        return fields or None
-
-
 _named_loggers = _NamedLoggerRegistry()
-_context_fields = _ContextFieldsRegistry()

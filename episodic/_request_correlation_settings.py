@@ -6,19 +6,17 @@ private ``falcon-correlate`` adapter only for constructing the upstream
 configuration object.
 """
 
+import collections.abc as cabc  # ruff: ignore[typing-only-standard-library-import]  # inspect.signature evaluates build_backend_config annotations at runtime.
 import dataclasses as dc
 import functools
 import os
 import re
-import typing as typ
 
 from episodic._request_correlation_backend import (
     CorrelationIDConfig,
+    CorrelationIDSelectionEvent,
     default_uuid_validator,
 )
-
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
 
 DEFAULT_CORRELATION_HEADER_NAME: str = "X-Correlation-ID"
 CORRELATION_ID_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -103,7 +101,7 @@ class CorrelationConfigurationError(ValueError):
     """
 
 
-def _validate_header_name(header_name: str) -> str:
+def validate_correlation_header_name(header_name: str) -> str:
     """Return the normalized HTTP header name or raise a configuration error."""
     normalized = header_name.strip()
     if not normalized:
@@ -185,7 +183,7 @@ class CorrelationSettings:
 
     def __post_init__(self) -> None:
         """Validate settings and cache the upstream configuration once."""
-        normalized_header = _validate_header_name(self.header_name)
+        normalized_header = validate_correlation_header_name(self.header_name)
         object.__setattr__(self, "header_name", normalized_header)
         sources = self.trusted_sources
         if isinstance(sources, str):
@@ -213,6 +211,37 @@ class CorrelationSettings:
         except (TypeError, ValueError) as exc:
             raise CorrelationConfigurationError(str(exc)) from exc
         object.__setattr__(self, "_backend_config", backend_config)
+
+    def build_backend_config(
+        self,
+        *,
+        metrics_recorder: (
+            cabc.Callable[[CorrelationIDSelectionEvent], None] | None
+        ) = None,
+    ) -> CorrelationIDConfig:
+        """Return the validated upstream configuration with a metrics recorder.
+
+        Parameters
+        ----------
+        metrics_recorder : Callable[[CorrelationIDSelectionEvent], None] | None
+            Optional callback receiving bounded selection events. ``None``
+            leaves upstream metrics disabled.
+
+        Returns
+        -------
+        CorrelationIDConfig
+            A configuration copy derived from the validated settings.
+
+        Examples
+        --------
+        >>> config = CorrelationSettings().build_backend_config()
+        >>> config.header_name
+        'X-Correlation-ID'
+        """
+        return dc.replace(
+            self._backend_config,
+            metrics_recorder=metrics_recorder,
+        )
 
 
 def _parse_bool(

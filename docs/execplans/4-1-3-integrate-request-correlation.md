@@ -463,7 +463,21 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
       provider attaches no identifier to it, restored the variable afterwards,
       added a real-sink warning assertion plus a RecordingLogger assertion with
       the provider active, and documented the D11 warning as the single exception
-      to INV-3's per-request attachment rule.
+      to INV-3's per-request attachment rule. The context-variable approach was
+      superseded later the same day by the Unit Architecture repair, which uses
+      the dedicated no-context warning helper without mutating ambient state.
+- [x] 2026-12-28 Unit Architecture repair: replaced the process-wide
+      `_context_fields` registry with explicit `LoggerHandle` providers applied
+      through `_named_loggers`; removed middleware mutation of
+      `correlation_id_var` in favour of `log_warning_without_context`; exposed
+      `CorrelationSettings.build_backend_config` and
+      `validate_correlation_header_name`; split request selection into separate
+      buffering, metric-emission, and warning-emission units with a single
+      module-level per-request `ContextVar`; and replaced `TypeError`-driven
+      logging retries with a capability strategy selected once per handle.
+      Added regression tests for ambient preservation, header validation,
+      backend-config building, handle provider lifecycle, and backend error
+      propagation; removed the autouse context restoration fixture.
 
 ## Surprises & discoveries
 
@@ -705,7 +719,9 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   rather than a decorated string. The design has three parts:
   1. `configure_logging` gains a keyword-only
      `context_fields: cabc.Callable[[], cabc.Mapping[str, str]] | None = None`.
-     The port stores it. Composition roots pass
+     The port applies it explicitly to every registered `LoggerHandle`; each
+     handle owns its provider, and a handle registered after configuration
+     receives the stored provider. Composition roots pass
      `request_correlation_log_fields` from the seam. This keeps C9: the port
      never imports the seam, and hecate's `logging_port` group is unchanged.
   2. `_emit` and `log_event` call the provider on the **producer** thread and,
@@ -819,11 +835,14 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   identifier, so a thin ASGI wrapper buffers selection events and flushes them
   after `process_request` installs the identifier. The emitted metric log
   record therefore carries `request_correlation_id`, which the real-sink test in
-  `tests/test_request_correlation_metrics.py` asserts. Because that provider
+  `tests/test_request_correlation_metrics.py` asserts. Selection handling is
+  split into a per-request buffer, a metrics emitter, and a warning emitter,
+  with one module-level per-request `ContextVar`. Because the ambient provider
   would otherwise attach the identifier to the sink-failure warning as well,
-  the recorder temporarily clears the correlation-id context variable around
-  the warning emission and restores it immediately after; the warning is the
-  documented exception to INV-3's per-request attachment rule.
+  the warning emitter uses `log_warning_without_context`, which bypasses the
+  handle's provider without setting or resetting the correlation-id context
+  variable; the caller's ambient identifier stays unchanged and the warning is
+  the documented exception to INV-3's per-request attachment rule.
 
 - **D12. `build_correlated_async_client` takes one configuration object and
   delegates transport and proxy selection to httpx.** Rationale: Risk R10, the
@@ -972,13 +991,13 @@ documents its full `Raises` contract; outbound injection takes an injectable
 outbound module; `build_correlation_middleware` returns a concrete typed
 `CorrelationMiddleware` and `episodic/api/app.py` drops its `typ.cast`; and
 `falcon_correlate` is imported only by the private backend adapter across the
-responsibility modules. The logging port's process-wide
-`_ContextFieldsRegistry` provider remains the deliberate ADR 0025 injection
-seam: it is configured at composition roots with
-`request_correlation_log_fields` and is not imported by the logging port. A
-second local CodeScene delta pass on the repair found complexity in header
-validation and duplication in the new Helm tests; those were refactored, and
-`cs delta` reports no findings on the repaired working tree.
+responsibility modules. At that assessment point the logging port's process-wide
+`_ContextFieldsRegistry` provider was retained as the ADR 0025 injection seam
+configured at composition roots with `request_correlation_log_fields`; the
+2026-12-28 Unit Architecture repair later replaced it with explicit per-handle
+providers. A second local CodeScene delta pass on the repair found complexity
+in header validation and duplication in the new Helm tests; those were
+refactored, and `cs delta` reports no findings on the repaired working tree.
 
 **Follow-up assessment repair (2026-12-19).** The reassessment on `82527d41`
 identified two remaining defects, both repaired in the follow-up candidate.
@@ -1114,12 +1133,55 @@ PostgreSQL-tier skips above. Local gates on this repair: `make check-fmt`,
 zero; `make test` reported 3500 passed, 16 skipped, 1 warning, and 95 snapshots
 passed in 700.84 s.
 
-Local gates on this worktree (2026-12-28, after parameterizing the Helm schema
-rejection test): `make check-fmt`, `make markdownlint`, `make nixie`,
-`make lint`, and `make typecheck` exited zero; `make test` reported 3499
-passed, 16 skipped, 1 warning, and 95 snapshots passed in 479.90 s. The earlier
-commit `e2ff3c02` had the same gate results (3499 passed, 16 skipped, 1
-warning, 95 snapshots in 481.54 s).
+**Unit Architecture repair (2026-12-28).** The pre-merge Unit Architecture
+finding on `23ff40d0` required six changes, all implemented in this candidate:
+
+1. Removed `_without_ambient_identifier` and the middleware's mutation of
+   `correlation_id_var`. Added public `log_warning_without_context`, which
+   omits the handle's provider without changing ambient context, and wired the
+   D11 warning emitter to it.
+2. Added `CorrelationSettings.build_backend_config(metrics_recorder=...)` and
+   changed the middleware to use it; `_backend_config` remains private.
+3. Replaced the `_validate_header_name` re-export with public
+   `validate_correlation_header_name` and updated all callers.
+4. Split selection handling into `_SelectionBuffer`, `_SelectionMetricsEmitter`,
+   `_SinkWarningEmitter`, and `_SelectionRecorder`, with one module-level
+   `_PENDING_SELECTIONS` `ContextVar`.
+5. Removed the process-wide `_context_fields` singleton and the autouse test
+   restoration fixture. `LoggerHandle` owns its ambient provider explicitly, and
+   `_NamedLoggerRegistry` tracks handles and applies configuration to them.
+6. Removed the `TypeError`-driven retry from `_logging_dispatch.py`. A
+   `LoggerHandle` inspects backend signatures once at construction and selects
+   its call strategy; backend errors surface unchanged.
+
+Regression coverage added: D11 warning omission and ambient preservation,
+source guard that the middleware does not reference `correlation_id_var`,
+public header validator normalization/rejection, public backend-config
+construction, explicit handle provider lifecycle, and backend error
+propagation. Focused logging/correlation tests passed (166 tests, 4 snapshots)
+before docs edits.
+
+Local gates on this repair candidate (2026-12-28, working tree on top of
+`23ff40d0`): `make check-fmt`, `make markdownlint`, `make nixie`, `make lint`,
+and `make typecheck` exited zero; the final full `make test` run reported 3507
+passed, 16 skipped, 1 warning, and 95 snapshots passed in 788.19 s.
+
+**Validation-branch mutation evidence (2026-12-28).** Re-run on the current
+repair candidate and reverted byte-for-byte after each probe:
+
+- Baseline selected tests: 44 passed in 2.14 s.
+- Removing `_contract_identifier`'s validation branch in
+  `episodic/request_correlation_http.py` made
+  `tests/test_request_correlation_client.py` fail 12 tests with 14 passed.
+- Removing `current_request_correlation_id`'s type/pattern guard in
+  `episodic/_request_correlation_logging.py` made
+  `tests/test_request_correlation_logging.py` fail 6 tests with 2 passed.
+- Removing the `enabled` boolean type and `headerName` `minLength` constraints
+  from `charts/episodic/values.schema.json` made
+  `tests/test_helm_chart_correlation_contract.py` fail 10 tests.
+
+Original file hashes were verified after restoration (`056611d2` for the HTTP
+module, `87876013` for the logging module, and `df52ca7e` for the schema).
 
 **Non-vacuity evidence (2026-12-19).** Both previously unrecorded seeds were
 run against temporary local mutations and reverted before committing:
@@ -1403,9 +1465,10 @@ the rendered line shows it only when present.**
   (c) The real authorization denial record, emitted inside a request, carries
   the same value the response header carries. (d) The single exception required
   by D11 is the metrics-sink failure warning, which must omit the identifier:
-  the recorder clears the correlation-id context variable around that warning
-  emission and restores it afterwards, so the provider returns no fields for it
-  while every other request record keeps the identifier.
+  the warning emitter uses `log_warning_without_context`, which omits the
+  handle's provider without setting or resetting the correlation-id context
+  variable, so the caller's ambient value is unchanged while every other
+  request record keeps the identifier.
 - Method: parameterized unit tests against a recording backend; a formatter
   unit test over constructed record mappings; one integration test capturing
   real output.
@@ -1752,17 +1815,17 @@ then run the whole gate suite once more.
   - `__post_init__` builds and caches the upstream `CorrelationIDConfig` with
     `object.__setattr__`, so validation happens at construction (INV-6) and
     `create_app` cannot raise (C1). The `metrics_recorder` cannot be cached
-    there because it needs the `MetricsPort`; build the final config in
-    `build_correlation_middleware` with `dataclasses.replace`, which cannot
-    fail on an already-validated config.
+    there because it needs the `MetricsPort`; `CorrelationSettings` exposes
+    `build_backend_config(metrics_recorder=...)` and the middleware uses this
+    public method, which cannot fail on an already-validated config.
   - The validator always enforces `CORRELATION_ID_PATTERN`, and additionally
-    `default_uuid_validator` when `validate_incoming_ids` is set (D9).
-  - The metrics recorder maps events to D11's counter. It catches a sink
-    failure, logs one bounded warning through the injected logger with the
-    metric name and exception type, and keeps the identifier out of the
-    warning message. Since the logging provider attaches the ambient identifier
-    to every request record, the recorder clears the correlation-id context
-    variable around the warning emission and restores it afterwards (D11).
+    `default_uuid_validator` when `validate_incoming_ids` is set (D9). The
+    public validator is `validate_correlation_header_name`.
+  - The metrics emitter maps events to D11's counter. It catches a sink
+    failure and delegates to a warning emitter, which logs one bounded warning
+    through `log_warning_without_context` with the metric name and exception
+    type, keeping the identifier out of the warning message without mutating
+    the correlation-id context variable (D11).
   - `request_correlation_log_fields` returns
     `{REQUEST_CORRELATION_LOG_FIELD: cid}` or an empty mapping; it is the
     provider passed to `configure_logging` (D5).
@@ -2343,10 +2406,12 @@ upgrade. The hosted `lint-test` job for this commit also passed (run
 50401933826), including its full-suite `Generate coverage` step.
 
 EP-M3b, 2026-12-19: the port now attaches ambient fields and renders them.
-`episodic/logging.py` adds keyword-only `context_fields` to
-`configure_logging`, stores the provider in `_logging_types._context_fields`,
-and passes `extra=` only when the provider returns a non-empty mapping; `_emit`
-and `log_event` both capture the provider on the producer thread. The new module
+`episodic/logging.py` adds keyword-only `context_fields` to `configure_logging`
+and applies it explicitly to every registered `LoggerHandle`. At this milestone
+the provider lived in a `_context_fields` registry; the 2026-12-28 Unit
+Architecture repair superseded that with explicit per-handle providers. `_emit`
+and `log_event` pass `extra=` only when the provider returns a non-empty
+mapping and capture the provider on the producer thread. The new module
 `episodic/_logging_format.py` ports femtologging 0.2.0b1's default renderer
 byte for byte and appends `request_correlation_id=<id>` only when the record's
 `key_values` carry that field. It also accepts the femtologging `exception`
@@ -2440,21 +2505,22 @@ EP-M5, 2026-12-19: `falcon-correlate#337` was re-checked and is still open, so
 `episodic.request_correlation_http` keeps the local `correlate_client` helper.
 `OpenAICompatibleLLMConfig` gains trailing `correlation_header_name` and
 `transport` fields; `_llm_config_checks` validates the header name through the
-seam's `_validate_header_name` (rejecting empty, whitespace, `traceparent`,
-`tracestate`, and non-strings), and the config-rejection log snapshot now
-includes `correlation_header_name`. The adapter builds an owned client through
-`build_correlated_async_client(CorrelatedClientConfig(...))` (the config object
-replaced the original keyword parameters during CodeScene remediation), leaves
-`_owns_client` unchanged, and documents injected clients as caller-owned for
-correlation. `_build_llm_port` forwards `config.correlation.header_name` and
-the no-QA slice wraps its injected client with `correlate_client`.
-`tests/test_llm_openai_adapter_correlation.py` covers owned-client propagation
-with and without an active identifier, custom headers, retrofitted injected
-clients including caller-set headers, config validation, and response
-normalization; the focused adapter/configuration/runtime run passed 116 tests
-with 4 snapshots. `make check-fmt`, `make typecheck`, `make lint`,
-`make markdownlint` and `make nixie` pass. Full `make test` at this commit:
-3228 passed, 11 skipped, 95 snapshots passed in 513.76s.
+seam's public `validate_correlation_header_name` (named `_validate_header_name`
+before the 2026-12-28 Unit Architecture repair; rejecting empty, whitespace,
+`traceparent`, `tracestate`, and non-strings), and the config-rejection log
+snapshot now includes `correlation_header_name`. The adapter builds an owned
+client through `build_correlated_async_client(CorrelatedClientConfig(...))`
+(the config object replaced the original keyword parameters during CodeScene
+remediation), leaves `_owns_client` unchanged, and documents injected clients
+as caller-owned for correlation. `_build_llm_port` forwards
+`config.correlation.header_name` and the no-QA slice wraps its injected client
+with `correlate_client`. `tests/test_llm_openai_adapter_correlation.py` covers
+owned-client propagation with and without an active identifier, custom headers,
+retrofitted injected clients including caller-set headers, config validation,
+and response normalization; the focused adapter/configuration/runtime run
+passed 116 tests with 4 snapshots. `make check-fmt`, `make typecheck`,
+`make lint`, `make markdownlint` and `make nixie` pass. Full `make test` at
+this commit: 3228 passed, 11 skipped, 95 snapshots passed in 513.76s.
 
 EP-M6a, 2026-12-19: `tests/features/request_correlation.feature` carries the
 five header-contract scenarios from the plan verbatim, and

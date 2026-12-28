@@ -94,9 +94,16 @@ def _ignore_basic_config(**kwargs: object) -> None:
     del kwargs
 
 
-def handle(backend: object) -> episodic_logging.LoggerHandle:
+def handle(
+    backend: object,
+    *,
+    context_fields: cabc.Callable[[], cabc.Mapping[str, str]] | None = None,
+) -> episodic_logging.LoggerHandle:
     """Wrap a recording backend in a logging-port handle."""
-    return episodic_logging.LoggerHandle(typ.cast("typ.Any", backend))
+    return episodic_logging.LoggerHandle(
+        typ.cast("typ.Any", backend),
+        context_fields=context_fields,
+    )
 
 
 def exception_payload(

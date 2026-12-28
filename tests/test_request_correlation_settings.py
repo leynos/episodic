@@ -12,6 +12,7 @@ from episodic.request_correlation import (
     CorrelationConfigurationError,
     CorrelationSettings,
     load_correlation_settings,
+    validate_correlation_header_name,
 )
 
 if typ.TYPE_CHECKING:
@@ -113,6 +114,50 @@ def test_settings_reject_invalid_header_names(
     """Invalid header names are rejected at construction."""
     with pytest.raises(CorrelationConfigurationError, match=expected_match):
         CorrelationSettings(header_name=field_value)
+
+
+def test_public_header_validator_normalizes_and_rejects() -> None:
+    """The public validator shares the settings header-name contract."""
+    assert validate_correlation_header_name("  X-Request-ID  ") == "X-Request-ID", (
+        "the public validator must normalize surrounding whitespace"
+    )
+    with pytest.raises(CorrelationConfigurationError, match="valid HTTP header"):
+        validate_correlation_header_name("X Bad Header")
+
+
+def test_build_backend_config_forwards_recorder_without_exposing_private_state() -> (
+    None
+):
+    """The public backend-config builder preserves settings and sets the recorder."""
+    settings = CorrelationSettings(
+        header_name="X-Request-ID",
+        trusted_sources=("10.0.0.0/8",),
+        validate_incoming_ids=False,
+        echo_response_header=False,
+    )
+    events: list[object] = []
+
+    def record(event: object) -> None:
+        """Capture selection events passed to the recorder."""
+        events.append(event)
+
+    config = settings.build_backend_config(metrics_recorder=record)
+
+    assert config.header_name == "X-Request-ID", (
+        "the backend configuration must keep the normalized header name"
+    )
+    assert config.trusted_sources == frozenset({"10.0.0.0/8"}), (
+        "the backend configuration must keep trusted sources"
+    )
+    assert config.echo_header_in_response is False, (
+        "the backend configuration must keep the response echo setting"
+    )
+    assert config.metrics_recorder is record, (
+        "the backend configuration must adopt the public recorder argument"
+    )
+    assert not hasattr(settings, "backend_config"), (
+        "the backend configuration field must stay private"
+    )
 
 
 def test_load_settings_rejects_conflicting_header_name() -> None:

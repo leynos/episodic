@@ -17,8 +17,8 @@ from episodic.request_correlation import (
     CORRELATION_ID_PATTERN,
     DEFAULT_CORRELATION_HEADER_NAME,
     CorrelationConfigurationError,
-    _validate_header_name,
     current_request_correlation_id,
+    validate_correlation_header_name,
 )
 
 if typ.TYPE_CHECKING:
@@ -75,7 +75,11 @@ class CorrelatedClientConfig:
 
     def __post_init__(self) -> None:
         """Validate and normalize the configured header name and provider."""
-        object.__setattr__(self, "header_name", _validate_header_name(self.header_name))
+        object.__setattr__(
+            self,
+            "header_name",
+            validate_correlation_header_name(self.header_name),
+        )
         if not callable(self.identifier_provider):
             msg = "correlated client identifier_provider must be callable."
             raise CorrelationConfigurationError(msg)
@@ -223,7 +227,7 @@ def correlate_client(
     >>> client.event_hooks["request"]
     [<function ...>]
     """
-    resolved_header = _validate_header_name(header_name)
+    resolved_header = validate_correlation_header_name(header_name)
     if not callable(identifier_provider):
         msg = "correlated client identifier_provider must be callable."
         raise CorrelationConfigurationError(msg)

@@ -69,7 +69,10 @@ def test_emitters_attach_provider_fields_when_present(
         lambda: {CORRELATION_FIELD: CORRELATION_ID},
     )
     backend = RecordingLogger()
-    logger = handle(backend)
+    logger = handle(
+        backend,
+        context_fields=lambda: {CORRELATION_FIELD: CORRELATION_ID},
+    )
 
     _emit_formatted_and_plain(case, logger)
 
@@ -107,7 +110,7 @@ def test_emitters_omit_extra_when_provider_has_no_fields(
     """Without provider fields, no ``extra`` keyword reaches the backend."""
     install_context_fields(monkeypatch, provider)
     backend = RecordingLogger()
-    logger = handle(backend)
+    logger = handle(backend, context_fields=provider)
 
     _emit_formatted_and_plain(case, logger)
 
@@ -137,7 +140,7 @@ def test_log_exception_retains_extra_on_strict_backend(
     backend = StrictExceptionLogger()
 
     episodic_logging.log_exception(
-        handle(backend),
+        handle(backend, context_fields=provider),
         "boom",
     )
 
@@ -168,7 +171,7 @@ def test_provider_is_called_on_the_producer_thread(
 
     install_context_fields(monkeypatch, provider)
     backend = RecordingLogger()
-    logger = handle(backend)
+    logger = handle(backend, context_fields=provider)
     emitting_threads: list[int] = []
 
     def emit() -> None:
@@ -198,10 +201,15 @@ def test_configure_logging_without_provider_clears_ambient_fields(
         monkeypatch,
         lambda: {CORRELATION_FIELD: CORRELATION_ID},
     )
-    episodic_logging.configure_logging("INFO")
     backend = RecordingLogger()
+    logger = handle(
+        backend,
+        context_fields=lambda: {CORRELATION_FIELD: CORRELATION_ID},
+    )
+    episodic_logging._named_loggers.register_handle(logger)
+    episodic_logging.configure_logging("INFO")
 
-    episodic_logging.log_info(handle(backend), "outside")
+    episodic_logging.log_info(logger, "outside")
 
     assert "extra" not in backend.calls[0][2], (
         "configuration without a provider must disable ambient fields"
@@ -303,13 +311,22 @@ def test_log_exception_inlines_fields_when_backend_has_no_generic_log(
     )
     backend = _ExceptionOnlyLogger()
 
-    episodic_logging.log_exception(handle(backend), "boom")
+    episodic_logging.log_exception(
+        handle(
+            backend,
+            context_fields=lambda: {CORRELATION_FIELD: CORRELATION_ID},
+        ),
+        "boom",
+    )
 
     expected_calls = [
         (
             f"boom {CORRELATION_FIELD}={CORRELATION_ID}",
-            {"exc_info": True, "stack_info": False},
-        )
+            {
+                "exc_info": True,
+                "stack_info": False,
+            },
+        ),
     ]
     assert backend.calls == expected_calls, backend.calls
 
@@ -344,18 +361,21 @@ def test_install_context_fields_leaves_root_handlers_untouched(
     )
     backend = RecordingLogger()
 
-    episodic_logging.log_info(handle(backend), "inside")
+    episodic_logging.log_info(
+        handle(
+            backend,
+            context_fields=lambda: {CORRELATION_FIELD: CORRELATION_ID},
+        ),
+        "inside",
+    )
 
     assert root.clear_calls == 0, "test context setup must not clear root handlers"
-    expected_calls = [
-        (
-            "info",
-            "inside",
-            {
-                "exc_info": None,
-                "stack_info": False,
-                "extra": {CORRELATION_FIELD: CORRELATION_ID},
-            },
-        )
-    ]
-    assert backend.calls == expected_calls, "the context provider must stay active"
+    assert len(backend.calls) == 1, backend.calls
+    method, message, kwargs = backend.calls[0]
+    assert method == "info", method
+    assert message == "inside", message
+    assert kwargs == {
+        "exc_info": None,
+        "stack_info": False,
+        "extra": {CORRELATION_FIELD: CORRELATION_ID},
+    }, "the context provider must stay active"

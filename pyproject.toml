@@ -867,8 +867,26 @@ reason = "Process launchers and structured exception consumers read these docume
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
-    "episodic._request_correlation_middleware._SelectionMetricsRecorder.flush",
-    "episodic._request_correlation_middleware._SelectionMetricsRecorder.deferred",
+    "episodic._logging_dispatch._BackendStrategy.emit_convenience",
+    "episodic._logging_dispatch._BackendStrategy.emit_event",
+    "episodic._logging_dispatch._BackendStrategy._event_method",
+    "episodic._logging_dispatch._BackendStrategy._event_accepts_extra",
+    "episodic._logging_dispatch._BackendStrategy._emit_exception_with_extra",
+    "episodic._logging_dispatch._BackendStrategy._generic_accepts",
+]
+reason = "LoggerHandle selects this strategy once at construction and episodic.logging._emit and _emit_structured_event invoke emit_convenience and emit_event through the handle's private strategy attribute; their private helpers are reached only from those entry points, which Skylos does not follow through the strategy object stored on LoggerHandle."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = ["episodic._logging_dispatch._append_extra_fields"]
+reason = "Reached only from _BackendStrategy._emit_exception_with_extra when a backend's exception method cannot accept extra fields; Skylos does not follow the strategy object stored on LoggerHandle."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic._request_correlation_middleware._SelectionRecorder.flush",
+    "episodic._request_correlation_middleware._SelectionRecorder.deferred",
+    "episodic._request_correlation_middleware._SelectionBuffer.deferred",
 ]
 reason = "CorrelationMiddleware.process_request in the same module calls deferred() and flush() around the upstream request hook; Skylos does not resolve context-manager generator helpers on framework-entrypoint methods."
 
@@ -1226,9 +1244,6 @@ reason = "Response parsers for different tools read different keys through share
 members = ["episodic/canonical/domain_templates.py::EpisodeTemplate", "episodic/canonical/domain_templates.py::SeriesProfile"]
 reason = "Two domain value objects with different fields and invariants."
 [[tool.duplication_gate.allow]]
-members = ["episodic/_logging_dispatch.py::_DispatchContext", "episodic/canonical/domain_templates.py::EpisodeTemplate", "episodic/canonical/domain_templates.py::SeriesProfile"]
-reason = "Co-located per-call dispatch state and two frozen domain value objects share only the dataclass-style field declaration layout; their fields and invariants are unrelated."
-[[tool.duplication_gate.allow]]
 members = ["episodic/generation/chapter_marker_models.py", "episodic/generation/show_notes_parsing.py"]
 reason = "Response parsers for different tools read different keys through shared helpers."
 [[tool.duplication_gate.allow]]
@@ -1375,6 +1390,8 @@ prefixes = [
     "episodic._logging_types",
     "episodic._logging_dispatch",
     "episodic._logging_format",
+    "episodic._logging_handle",
+    "episodic._logging_wrappers",
 ]
 allowed = ["logging_internals"]
 

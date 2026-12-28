@@ -135,22 +135,24 @@ registration (D4).
 
 The logging port attaches the identifier as a structured field from an injected
 provider (D5), rather than importing the seam. `configure_logging` gains a
-keyword-only `context_fields` provider; `_emit` and `log_event` call it on the
-producer thread and pass a non-empty mapping as `extra=`. A port-owned callable
-formatter renders `request_correlation_id=<id>` only when the field is present,
-so records emitted outside a request are unchanged. The adapter's client is
-built through `build_correlated_async_client`, and injected clients can be
-retrofitted with `correlate_client` (D10). Selection events are buffered by a
+keyword-only `context_fields` provider that the port applies explicitly to
+every registered `LoggerHandle`; each handle owns its provider, and `_emit` and
+`log_event` call it on the producer thread and pass a non-empty mapping as
+`extra=`. A port-owned callable formatter renders `request_correlation_id=<id>`
+only when the field is present, so records emitted outside a request are
+unchanged. The adapter's client is built through
+`build_correlated_async_client`, and injected clients can be retrofitted with
+`correlate_client` (D10). Selection events are buffered per request by a
 middleware wrapper and flushed only after the inner middleware installs the
 identifier, then forwarded to the bounded counter
 `http.request_correlation.selections` with `outcome`, `trust`, and `header`
-labels (D11); the recorder catches sink failures, logs one bounded warning
-through the injected logging port with the metric name and exception type,
-never the identifier, and does not alter the HTTP response. To keep the
-identifier out of that warning while the port's ambient provider attaches it to
-every other request record, the recorder temporarily clears the correlation-id
-context variable around the warning emission and restores it afterwards; the
-emitted metric log record still carries the selected `request_correlation_id`.
+labels (D11). The metrics emitter catches sink failures and delegates to a
+dedicated warning emitter, which logs one bounded warning through
+`log_warning_without_context` with the metric name and exception type, never
+the identifier, and does not alter the HTTP response. The no-context helper
+omits the handle's provider without mutating the correlation-id context
+variable, so the caller's ambient value stays unchanged while the emitted
+metric log record still carries the selected `request_correlation_id`.
 
 The hard identifier contract (D9) is enforced at the seam: every identifier
 must match `^[A-Za-z0-9_-]{1,64}$`, and when `validate_incoming_ids` is enabled

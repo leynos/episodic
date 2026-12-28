@@ -15,7 +15,7 @@ from episodic.llm.openai_api.utils_logging import _log_error_event, _operation_l
 from episodic.observability import MetricsPort, NoopMetrics
 from episodic.request_correlation import (
     CorrelationConfigurationError,
-    _validate_header_name,
+    validate_correlation_header_name,
 )
 
 if typ.TYPE_CHECKING:
@@ -152,7 +152,7 @@ def _is_valid_correlation_header_name(value: object) -> bool:
     match value:
         case str() as header_name:
             try:
-                _validate_header_name(header_name)
+                validate_correlation_header_name(header_name)
             except CorrelationConfigurationError:
                 return False
             return True

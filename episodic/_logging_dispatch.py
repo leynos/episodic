@@ -1,49 +1,23 @@
 """Private dispatch helpers used by the logging port.
 
-``episodic.logging`` is the public port; this module holds the compatibility
-dispatch helpers it calls after formatting a record. It chooses between a
-backend's convenience method and generic ``log`` fallback without importing the
-standard-library logging module, and leaves the resolved level name to the
-port. Structured-event field splitting and exception-with-extra handling live
-here for the same reason.
+``episodic.logging`` is the public port; this module chooses each backend
+handle's call strategy once from explicit signature inspection and invokes it
+without catching backend errors. Structured-event field splitting and message
+formatting live here for the same reason.
 """
 
 import annotationlib
+import dataclasses as dc
 import inspect
+import types
 import typing as typ
-
-from episodic._logging_types import LogLevel, _LogCall
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from episodic._logging_types import _LogCall
 
-def _method_rejects_logging_call(
-    method: object,
-    message: str,
-    *,
-    exc_info: object | None,
-    extra: cabc.Mapping[str, object] | None = None,
-) -> bool:
-    """Return whether an inspectable method rejects the helper arguments."""
-    if not callable(method):
-        return False
-    try:
-        signature = inspect.signature(
-            method,
-            follow_wrapped=False,
-            annotation_format=annotationlib.Format.STRING,
-        )
-    except (TypeError, ValueError):  # fmt: skip
-        return False
-    kwargs: dict[str, object] = {"exc_info": exc_info, "stack_info": False}
-    if extra is not None:
-        kwargs["extra"] = extra
-    try:
-        signature.bind(message, **kwargs)
-    except TypeError:
-        return True
-    return False
+_CONVENIENCE_METHODS = ("debug", "info", "warning", "error", "exception", "critical")
 
 
 class _BackendLogKwargs(typ.TypedDict, total=False):
@@ -54,38 +28,248 @@ class _BackendLogKwargs(typ.TypedDict, total=False):
     extra: cabc.Mapping[str, object]
 
 
-class _DispatchContext(typ.NamedTuple):
-    """Per-call state for retrying a rejected convenience emission."""
+def _call_signature(method: object) -> inspect.Signature | None:
+    """Return a callable's signature with any bound ``self`` removed."""
+    try:
+        signature = inspect.signature(
+            typ.cast("typ.Any", method),
+            follow_wrapped=False,
+            annotation_format=annotationlib.Format.STRING,
+        )
+    except (TypeError, ValueError):  # fmt: skip
+        return None
+    if not isinstance(method, types.BuiltinMethodType) or method.__self__ is None:
+        return signature
+    parameters = list(signature.parameters.values())
+    if parameters and parameters[0].name in {"self", "cls"}:
+        return signature.replace(parameters=parameters[1:])
+    return signature
+
+
+def _call_supported(
+    method: object,
+    *positional: object,
+    include_extra: bool,
+) -> bool | None:
+    """Return whether *method* accepts the port call, or ``None`` if unclear."""
+    if not callable(method):
+        return False
+    signature = _call_signature(method)
+    if signature is None:
+        return None
+    kwargs: dict[str, object] = {"exc_info": None, "stack_info": False}
+    if include_extra:
+        kwargs["extra"] = {}
+    try:
+        signature.bind(*positional, **kwargs)
+    except TypeError:
+        return False
+    return True
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _MethodCapability:
+    """Record whether a backend method supports port options and extra fields."""
+
+    method: object | None
+    supports_options: bool | None
+    supports_extra: bool | None
+
+    def accepts(self, *, has_extra: bool) -> bool:
+        """Return whether this method is a safe primary call target."""
+        if self.method is None:
+            return False
+        accepted = self.supports_extra if has_extra else self.supports_options
+        return accepted is not False
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _BackendStrategy:
+    """Pre-selected call strategy for one backend logger."""
 
     backend: object
-    method: object
-    level: int
-    level_name: str
-    message: str
-    exc_info: object | None
-    extra: cabc.Mapping[str, object] | None
-    kwargs: _BackendLogKwargs
+    methods: dict[str, _MethodCapability]
+    generic_log: object | None
+    generic_supports_options: bool | None
+    generic_supports_extra: bool | None
+
+    def emit_convenience(
+        self,
+        log_call: _LogCall,
+        message: str,
+        extra: cabc.Mapping[str, object] | None,
+        level_name: str,
+    ) -> None:
+        """Dispatch one formatted record through the selected backend target."""
+        method_name = log_call.convenience_method
+        capability = self.methods.get(method_name)
+        if capability is None:
+            msg = f"unsupported logging method {method_name!r}"
+            raise AttributeError(msg)
+        if method_name == "exception" and extra is not None:
+            base_kwargs: _BackendLogKwargs = {
+                "exc_info": log_call.exc_info,
+                "stack_info": False,
+            }
+            self._emit_exception_with_extra(message, base_kwargs, extra)
+            return
+        kwargs: _BackendLogKwargs = {
+            "exc_info": log_call.exc_info,
+            "stack_info": False,
+        }
+        if extra is not None:
+            kwargs["extra"] = extra
+        has_extra = extra is not None
+        if capability.accepts(has_extra=has_extra):
+            _invoke_method(capability.method, message, kwargs)
+            return
+        if capability.method is None:
+            self._call_generic(log_call.level, message, kwargs)
+            return
+        if self.generic_log is not None and self._generic_accepts(has_extra=has_extra):
+            generic_level: object = level_name if has_extra else log_call.level
+            self._call_generic(generic_level, message, kwargs)
+            return
+        _invoke_method(capability.method, message, kwargs)
+
+    def emit_event(
+        self,
+        level: str,
+        message: str,
+        allowed_kwargs: dict[str, object],
+        extra: cabc.Mapping[str, object] | None,
+    ) -> None:
+        """Dispatch one structured event without a ``TypeError`` retry."""
+        if level == "exception" and extra is not None:
+            base_kwargs = typ.cast("_BackendLogKwargs", dict(allowed_kwargs))
+            self._emit_exception_with_extra(message, base_kwargs, extra)
+            return
+        kwargs: dict[str, object] = dict(allowed_kwargs)
+        method = self._event_method(level)
+        if method is None:
+            msg = f"logger has no {level} method"
+            raise AttributeError(msg)
+        if extra is not None and self._event_accepts_extra(level):
+            kwargs["extra"] = extra
+        typ.cast("typ.Any", method)(message, **kwargs)
+
+    def _event_method(self, level: str) -> object | None:
+        """Return the pre-inspected method for an event level, if known."""
+        capability = self.methods.get(level)
+        if capability is not None:
+            return capability.method
+        method = getattr(self.backend, level, None)
+        return method if callable(method) else None
+
+    def _event_accepts_extra(self, level: str) -> bool:
+        """Return whether an event level's method can carry extra fields."""
+        capability = self.methods.get(level)
+        if capability is None:
+            return True
+        return capability.supports_extra is not False
+
+    def _emit_exception_with_extra(
+        self,
+        message: str,
+        base_kwargs: _BackendLogKwargs,
+        extra: cabc.Mapping[str, object],
+    ) -> None:
+        """Emit an exception record while preserving the ambient mapping."""
+        if self.generic_log is not None and self.generic_supports_extra is not False:
+            kwargs = dict(base_kwargs)
+            kwargs.setdefault("exc_info", True)
+            kwargs["extra"] = extra
+            self._call_generic("ERROR", message, typ.cast("_BackendLogKwargs", kwargs))
+            return
+        inlined = _append_extra_fields(message, extra)
+        capability = self.methods["exception"]
+        if capability.method is not None:
+            _invoke_method(capability.method, inlined, base_kwargs)
+            return
+        if self.generic_log is not None:
+            self._call_generic(
+                "ERROR",
+                inlined,
+                typ.cast("_BackendLogKwargs", dict(base_kwargs)),
+            )
+            return
+        msg = "logger has no exception method"
+        raise AttributeError(msg)
+
+    def _generic_accepts(self, *, has_extra: bool) -> bool:
+        """Return whether the generic ``log`` method supports the requested call."""
+        if self.generic_log is None:
+            return False
+        accepted = (
+            self.generic_supports_extra if has_extra else self.generic_supports_options
+        )
+        return accepted is not False
+
+    def _call_generic(
+        self,
+        level: object,
+        message: str,
+        kwargs: cabc.Mapping[str, object],
+    ) -> None:
+        """Invoke the backend's generic ``log`` method without a retry."""
+        if self.generic_log is None:
+            msg = "logger has no log method"
+            raise AttributeError(msg)
+        typ.cast("typ.Any", self.generic_log)(level, message, **kwargs)
 
 
-class _RetryPlan(typ.NamedTuple):
-    """Level and keyword arguments for a generic ``log`` fallback."""
-
-    level: object
-    kwargs: _BackendLogKwargs
-
-
-def _call_generic_log(
-    backend: object,
-    level: object,
+def _invoke_method(
+    method: object | None,
     message: str,
-    kwargs: _BackendLogKwargs,
-) -> bool:
-    """Call the backend's generic ``log`` method when it is available."""
-    log_method = getattr(backend, "log", None)
-    if not callable(log_method):
-        return False
-    log_method(level, message, **kwargs)
-    return True
+    kwargs: cabc.Mapping[str, object],
+) -> None:
+    """Invoke a convenience method and let its backend errors surface."""
+    if method is None:
+        msg = "logger has no convenience method"
+        raise AttributeError(msg)
+    typ.cast("typ.Any", method)(message, **kwargs)
+
+
+def _select_backend_strategy(backend: object) -> _BackendStrategy:
+    """Inspect a backend once and select its supported call strategy."""
+    methods: dict[str, _MethodCapability] = {}
+    for name in _CONVENIENCE_METHODS:
+        method = getattr(backend, name, None)
+        if not callable(method):
+            method = None
+        methods[name] = _MethodCapability(
+            method=method,
+            supports_options=(
+                _call_supported(method, "message", include_extra=False)
+                if method is not None
+                else False
+            ),
+            supports_extra=(
+                _call_supported(method, "message", include_extra=True)
+                if method is not None
+                else False
+            ),
+        )
+    generic_log = getattr(backend, "log", None)
+    if not callable(generic_log):
+        generic_log = None
+    generic_supports_options = (
+        _call_supported(generic_log, "INFO", "message", include_extra=False)
+        if generic_log is not None
+        else False
+    )
+    generic_supports_extra = (
+        _call_supported(generic_log, "INFO", "message", include_extra=True)
+        if generic_log is not None
+        else False
+    )
+    return _BackendStrategy(
+        backend,
+        methods,
+        generic_log,
+        generic_supports_options,
+        generic_supports_extra,
+    )
 
 
 def _format_message(template: str, args: tuple[object, ...]) -> str:
@@ -93,51 +277,10 @@ def _format_message(template: str, args: tuple[object, ...]) -> str:
     return template % args if args else template
 
 
-def _call_exception_with_extra(
-    backend: object,
-    message: str,
-    kwargs: cabc.Mapping[str, object],
-    extra: cabc.Mapping[str, object],
-) -> bool:
-    """Emit an exception-level record through ``log`` with ``extra`` fields."""
-    exception_kwargs = typ.cast("_BackendLogKwargs", dict(kwargs))
-    exception_kwargs.pop("extra", None)
-    exception_kwargs.setdefault("exc_info", True)
-    exception_kwargs["extra"] = extra
-    return _call_generic_log(backend, LogLevel.ERROR.value, message, exception_kwargs)
-
-
 def _append_extra_fields(message: str, extra: cabc.Mapping[str, object]) -> str:
     """Append extra fields to a message when the backend cannot accept extra."""
     suffix = " ".join(f"{key}={value}" for key, value in extra.items())
     return f"{message} {suffix}" if suffix else message
-
-
-def _retry_after_type_error(context: _DispatchContext) -> _RetryPlan | None:
-    """Choose a generic ``log`` fallback after a signature-mismatch ``TypeError``."""
-    if context.extra is not None and _method_rejects_logging_call(
-        context.method,
-        context.message,
-        exc_info=context.exc_info,
-        extra=context.extra,
-    ):
-        if not callable(getattr(context.backend, "log", None)):
-            return None
-        return _RetryPlan(context.level_name, context.kwargs)
-    # Limit the DEBUG compatibility retry to signature mismatches so an
-    # internal TypeError after emission cannot duplicate a record.
-    if context.level_name != LogLevel.DEBUG or not _method_rejects_logging_call(
-        context.method,
-        context.message,
-        exc_info=context.exc_info,
-    ):
-        return None
-    if not callable(getattr(context.backend, "log", None)):
-        return None
-    return _RetryPlan(
-        context.level,
-        {"exc_info": context.exc_info, "stack_info": False},
-    )
 
 
 class _EventFields(typ.NamedTuple):
@@ -156,58 +299,3 @@ def _split_event_fields(fields: cabc.Mapping[str, object]) -> _EventFields:
         key: value for key, value in fields.items() if key not in allowed_kwargs
     }
     return _EventFields(allowed_kwargs, extra_fields)
-
-
-def _emit_structured_exception(
-    backend: object,
-    message: str,
-    allowed_kwargs: dict[str, object],
-    extra: cabc.Mapping[str, object],
-) -> str | None:
-    """Emit an exception via generic ``log`` or return the inlined message."""
-    if _call_exception_with_extra(backend, message, allowed_kwargs, extra):
-        return None
-    return _append_extra_fields(message, extra)
-
-
-class _ConvenienceDispatch(typ.NamedTuple):
-    """Prepared state for one convenience-method emission and its fallback."""
-
-    backend: object
-    log_call: _LogCall
-    level_name: str
-    message: str
-    extra: cabc.Mapping[str, object] | None
-    kwargs: _BackendLogKwargs
-
-
-def _dispatch_convenience(dispatch: _ConvenienceDispatch) -> None:
-    """Call one convenience method, falling back to generic ``log`` on mismatch."""
-    backend = dispatch.backend
-    try:
-        method = getattr(backend, dispatch.log_call.convenience_method)
-    except AttributeError:
-        typ.cast("typ.Any", backend).log(
-            dispatch.log_call.level, dispatch.message, **dispatch.kwargs
-        )
-        return
-    try:
-        method(dispatch.message, **dispatch.kwargs)
-    except TypeError:
-        retry_plan = _retry_after_type_error(
-            _DispatchContext(
-                backend,
-                method,
-                dispatch.log_call.level,
-                dispatch.level_name,
-                dispatch.message,
-                dispatch.log_call.exc_info,
-                dispatch.extra,
-                dispatch.kwargs,
-            )
-        )
-        if retry_plan is None:
-            raise
-    else:
-        return
-    _call_generic_log(backend, retry_plan.level, dispatch.message, retry_plan.kwargs)

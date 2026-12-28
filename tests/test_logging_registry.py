@@ -11,7 +11,9 @@ import hypothesis.strategies as st
 import pytest
 from hypothesis import given
 
+from episodic import logging as episodic_logging
 from episodic._logging_types import _NamedLoggerRegistry
+from tests.logging_support import CORRELATION_FIELD, RecordingLogger, handle
 
 
 @dc.dataclass(slots=True)
@@ -96,3 +98,36 @@ def test_flush_reaches_every_tracked_logger(outcomes: list[bool]) -> None:
 
     assert registry.flush() is all(outcomes), "One failure should fail the whole flush"
     assert all(logger.flushes == 1 for logger in loggers), "Every queue must drain once"
+
+
+def test_handle_provider_lifecycle_is_explicit() -> None:
+    """Handle configuration updates its provider without process-wide state."""
+    from episodic._logging_types import _NamedLoggerRegistry
+
+    def provider_one() -> dict[str, str]:
+        """Return the first provider mapping."""
+        return {CORRELATION_FIELD: "one"}
+
+    def provider_two() -> dict[str, str]:
+        """Return the second provider mapping."""
+        return {CORRELATION_FIELD: "two"}
+
+    backend = RecordingLogger()
+    registry = _NamedLoggerRegistry()
+    logger = handle(backend, context_fields=provider_one)
+    registry.register_handle(logger)
+    assert logger.current_context_fields() == {CORRELATION_FIELD: "one"}, (
+        "registration must keep the handle's explicit provider"
+    )
+    episodic_logging.log_info(logger, "first")
+    registry.configure("INFO", context_fields=provider_two)
+    assert logger.current_context_fields() == {CORRELATION_FIELD: "two"}, (
+        "configuration must replace the handle's provider"
+    )
+    episodic_logging.log_info(logger, "second")
+    assert backend.calls[-2][2]["extra"] == {CORRELATION_FIELD: "one"}, (
+        "the first call must use the explicit provider"
+    )
+    assert backend.calls[-1][2]["extra"] == {CORRELATION_FIELD: "two"}, (
+        "the second call must use the configured provider"
+    )

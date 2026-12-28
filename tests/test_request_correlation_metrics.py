@@ -24,10 +24,8 @@ async def test_selection_metric_log_carries_selected_identifier(
     import femtologging
 
     from episodic import logging as episodic_logging
-    from episodic._logging_types import _context_fields
     from episodic.observability import StructuredLogMetrics
 
-    monkeypatch.setattr(_context_fields, "provider", _context_fields.provider)
     try:
         episodic_logging.configure_logging(
             "INFO",
@@ -68,9 +66,7 @@ async def test_real_sink_raising_metrics_warning_omits_identifier(
     import femtologging
 
     from episodic import logging as episodic_logging
-    from episodic._logging_types import _context_fields
 
-    monkeypatch.setattr(_context_fields, "provider", _context_fields.provider)
     try:
         episodic_logging.configure_logging(
             "WARNING",
@@ -113,11 +109,10 @@ async def test_raising_metrics_sink_logs_one_bounded_warning(
 ) -> None:
     """A raising metrics sink logs one warning and keeps the HTTP response."""
     from episodic import logging as episodic_logging
-    from episodic._logging_types import _context_fields
     from tests.logging_support import RecordingLogger, handle
 
     backend = RecordingLogger()
-    logger_handle = handle(backend)
+    logger_handle = handle(backend, context_fields=request_correlation_log_fields)
     original_get_logger = episodic_logging.get_logger
 
     def get_logger(name: str) -> episodic_logging.LoggerHandle:
@@ -127,7 +122,6 @@ async def test_raising_metrics_sink_logs_one_bounded_warning(
         return original_get_logger(name)
 
     monkeypatch.setattr("episodic.api.app.get_logger", get_logger)
-    monkeypatch.setattr(_context_fields, "provider", request_correlation_log_fields)
     async with correlation_client(
         build_correlation_dependencies(metrics=RaisingMetrics()),
     ) as client:
@@ -153,3 +147,98 @@ async def test_raising_metrics_sink_logs_one_bounded_warning(
     assert identifier not in repr(backend.calls), (
         "the warning record must not include the correlation identifier"
     )
+
+
+def test_d11_warning_emitter_leaves_ambient_identifier_unchanged() -> None:
+    """The D11 warning emitter omits fields without touching ambient context."""
+    from episodic._request_correlation_middleware import _SinkWarningEmitter
+    from episodic.request_correlation import (
+        correlation_id_var,
+        current_request_correlation_id,
+    )
+    from tests.logging_support import RecordingLogger, handle
+
+    backend = RecordingLogger()
+    logger_handle = handle(
+        backend,
+        context_fields=lambda: {
+            "request_correlation_id": current_request_correlation_id() or ""
+        },
+    )
+    token = correlation_id_var.set("AMBIENT-REQUEST")
+    try:
+        _SinkWarningEmitter(logger_handle)(RuntimeError("metrics unavailable"))
+        assert correlation_id_var.get() == "AMBIENT-REQUEST", (
+            "the D11 warning must not replace the caller ambient identifier"
+        )
+    finally:
+        correlation_id_var.reset(token)
+
+    assert len(backend.calls) == 1, backend.calls
+    method, message, kwargs = backend.calls[0]
+    assert method == "warning", method
+    assert "RuntimeError" in message, message
+    assert "extra" not in kwargs, "the D11 warning must omit ambient fields"
+    assert "AMBIENT-REQUEST" not in repr(backend.calls), backend.calls
+
+
+def test_middleware_module_does_not_reference_correlation_id_var() -> None:
+    """The middleware must never set or reset the correlation-id variable."""
+    import pathlib as pl
+
+    middleware_path = (
+        pl.Path(__file__).resolve().parents[1]
+        / "episodic"
+        / "_request_correlation_middleware.py"
+    )
+    source = middleware_path.read_text(encoding="utf-8")
+    assert "correlation_id_var" not in source, (
+        "the middleware must use the no-context warning helper instead of "
+        "mutating the correlation-id context variable"
+    )
+
+
+@pytest.mark.asyncio
+async def test_d11_warning_leaves_ambient_identifier_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The D11 warning omits fields without changing the caller context."""
+    from episodic import logging as episodic_logging
+    from episodic.request_correlation import (
+        correlation_id_var,
+        current_request_correlation_id,
+    )
+    from tests.logging_support import RecordingLogger, handle
+
+    backend = RecordingLogger()
+    logger_handle = handle(
+        backend,
+        context_fields=lambda: {
+            "request_correlation_id": current_request_correlation_id() or ""
+        },
+    )
+    original_get_logger = episodic_logging.get_logger
+
+    def get_logger(name: str) -> episodic_logging.LoggerHandle:
+        """Return the recording handle for the correlation logger name."""
+        if name == "episodic.api.request_correlation":
+            return logger_handle
+        return original_get_logger(name)
+
+    monkeypatch.setattr("episodic.api.app.get_logger", get_logger)
+    token = correlation_id_var.set("AMBIENT-REQUEST")
+    try:
+        async with correlation_client(
+            build_correlation_dependencies(metrics=RaisingMetrics()),
+        ) as client:
+            response = await client.get("/health/live")
+        assert correlation_id_var.get() == "AMBIENT-REQUEST", (
+            "the caller ambient identifier must remain unchanged"
+        )
+    finally:
+        correlation_id_var.reset(token)
+
+    assert response.status_code == 200, "the response must still succeed"
+    assert len(backend.calls) == 1, backend.calls
+    _, _, kwargs = backend.calls[0]
+    assert "extra" not in kwargs, "the D11 warning must omit ambient fields"

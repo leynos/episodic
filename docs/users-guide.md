@@ -842,7 +842,10 @@ to its run by `run_id`.
 
 Each log record emitted during a request carries `request_correlation_id` as a
 structured field and, in the rendered line, as a trailing suffix. Records
-emitted outside a request are unchanged. For example, start the service and
+emitted outside a request are unchanged. The bounded warning emitted when the
+selection-metrics sink fails is the single exception: it uses the logging
+port's no-context warning helper, so it omits `request_correlation_id` without
+changing the caller's ambient identifier. For example, start the service and
 read the response header:
 
 <!-- tested-example: users-guide-request-correlation-health-live -->
@@ -918,8 +921,8 @@ with the event name in the `event` field. Enums become their values, dates and
 times use ISO 8601 strings, and other non-JSON values become strings. The
 `exc_info` and `stack_info` keyword fields are passed to the logger rather than
 included in the JSON. With no structured fields, the message is logged
-unchanged. If that plain-message call raises `TypeError`, `log_event` retries
-with a JSON object containing the event name.
+unchanged. Backend errors propagate unchanged; `log_event` does not retry with
+a different message shape.
 
 ```python
 from episodic.logging import log_event
@@ -970,11 +973,20 @@ never included. `WARNING`, `ERROR`, and `CRITICAL` leave telemetry off while
 still surfacing the command's own warnings and errors.
 
 `episodic.logging.log_debug(logger, template, *args, exc_info=None)` formats a
-message with percent-style arguments and emits it at `DEBUG`. It calls
-`logger.debug` when available and falls back to the logger's generic `log`
-method when `debug` is absent or its inspectable signature rejects the helper's
-keyword arguments. The optional `exc_info` value is forwarded to the logger. A
-`TypeError` not identified as a signature mismatch propagates without a retry.
+message with percent-style arguments and emits it at `DEBUG`. Each
+`LoggerHandle` inspects the backend once when it is created and chooses the
+supported call strategy. `log_debug` calls `logger.debug` when its signature
+accepts the helper's keyword arguments and falls back to the logger's generic
+`log` method when `debug` is absent or its inspectable signature rejects those
+arguments. The optional `exc_info` value is forwarded to the logger. Backend
+errors, including `TypeError`, propagate without a retry.
+
+`episodic.logging.log_warning_without_context(logger, template, *args,
+exc_info=None)`
+emits a warning through the port while omitting the handle's ambient context
+fields. It leaves the configured provider and the caller's ambient context
+unchanged, and is used for bounded diagnostics such as the request-correlation
+metrics-sink failure warning.
 
 #### Chapter-marker and show-notes metrics
 

@@ -9,6 +9,7 @@ from tests.logging_support import (
     CORRELATION_FIELD,
     CORRELATION_ID,
     RecordingLogger,
+    handle,
     install_context_fields,
 )
 
@@ -16,10 +17,18 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 
-def _use_event_backend(monkeypatch: pytest.MonkeyPatch) -> RecordingLogger:
-    """Install a recording event logger and return it."""
+def _use_event_backend(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    context_fields: cabc.Callable[[], cabc.Mapping[str, str]] | None,
+) -> RecordingLogger:
+    """Install a recording event handle and return its backend."""
     backend = RecordingLogger()
-    monkeypatch.setattr(episodic_logging, "_event_log", backend)
+    monkeypatch.setattr(
+        episodic_logging,
+        "_event_handle",
+        handle(backend, context_fields=context_fields),
+    )
     return backend
 
 
@@ -31,7 +40,10 @@ def test_log_event_attaches_provider_fields_when_present(
         monkeypatch,
         lambda: {CORRELATION_FIELD: CORRELATION_ID},
     )
-    backend = _use_event_backend(monkeypatch)
+    backend = _use_event_backend(
+        monkeypatch,
+        context_fields=lambda: {CORRELATION_FIELD: CORRELATION_ID},
+    )
 
     episodic_logging.log_event("info", "generation.started", workflow_id="w-1")
 
@@ -51,7 +63,10 @@ def test_log_event_without_fields_attaches_provider_fields_when_present(
         monkeypatch,
         lambda: {CORRELATION_FIELD: CORRELATION_ID},
     )
-    backend = _use_event_backend(monkeypatch)
+    backend = _use_event_backend(
+        monkeypatch,
+        context_fields=lambda: {CORRELATION_FIELD: CORRELATION_ID},
+    )
 
     episodic_logging.log_event("info", "generation.started")
 
@@ -72,7 +87,10 @@ def test_log_event_keeps_domain_correlation_id_inside_the_json_message(
         monkeypatch,
         lambda: {CORRELATION_FIELD: CORRELATION_ID},
     )
-    backend = _use_event_backend(monkeypatch)
+    backend = _use_event_backend(
+        monkeypatch,
+        context_fields=lambda: {CORRELATION_FIELD: CORRELATION_ID},
+    )
 
     episodic_logging.log_event("info", "workflow.suspended", correlation_id="w-9")
 
@@ -101,7 +119,7 @@ def test_log_event_omits_extra_when_provider_has_no_fields(
 ) -> None:
     """Structured events outside a request pass no extra keyword."""
     install_context_fields(monkeypatch, provider)
-    backend = _use_event_backend(monkeypatch)
+    backend = _use_event_backend(monkeypatch, context_fields=provider)
 
     episodic_logging.log_event("info", "generation.started", workflow_id="w-1")
     episodic_logging.log_event("info", "generation.finished")
@@ -133,7 +151,10 @@ def test_log_event_exception_with_provider_uses_generic_log(
         monkeypatch,
         lambda: {CORRELATION_FIELD: CORRELATION_ID},
     )
-    backend = _use_event_backend(monkeypatch)
+    backend = _use_event_backend(
+        monkeypatch,
+        context_fields=lambda: {CORRELATION_FIELD: CORRELATION_ID},
+    )
 
     episodic_logging.log_event("exception", "generation.failed", **fields)
 
@@ -153,7 +174,7 @@ def test_log_event_exception_without_provider_keeps_exception_method(
 ) -> None:
     """Without correlation context the exception convenience method suffices."""
     install_context_fields(monkeypatch, None)
-    backend = _use_event_backend(monkeypatch)
+    backend = _use_event_backend(monkeypatch, context_fields=None)
 
     episodic_logging.log_event("exception", "generation.failed", workflow_id="w-1")
 
@@ -162,3 +183,33 @@ def test_log_event_exception_without_provider_keeps_exception_method(
     assert method == "exception", "no provider must keep the exception wrapper"
     assert kwargs.get("exc_info") is None, "log_event passes exception metadata through"
     assert '"workflow_id": "w-1"' in message, "event fields must stay in the message"
+
+
+def test_log_event_exception_with_provider_uses_generic_log_for_strict_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A strict exception backend receives the generic log call with extra."""
+    from tests.logging_support import StrictExceptionLogger, handle
+
+    install_context_fields(
+        monkeypatch,
+        lambda: {CORRELATION_FIELD: CORRELATION_ID},
+    )
+    backend = StrictExceptionLogger()
+    monkeypatch.setattr(
+        episodic_logging,
+        "_event_handle",
+        handle(
+            backend,
+            context_fields=lambda: {CORRELATION_FIELD: CORRELATION_ID},
+        ),
+    )
+
+    episodic_logging.log_event("exception", "generation.failed", workflow_id="w-1")
+
+    assert len(backend.calls) == 1, backend.calls
+    method, message, kwargs = backend.calls[0]
+    assert method == "log", "strict exception backends must use generic log with extra"
+    assert kwargs.get("level") == "ERROR", kwargs
+    assert kwargs.get("extra") == {CORRELATION_FIELD: CORRELATION_ID}, kwargs
+    assert '"workflow_id": "w-1"' in message, message

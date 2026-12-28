@@ -368,10 +368,8 @@ async def test_denial_log_carries_identifier(
     import femtologging
 
     from episodic import logging as episodic_logging
-    from episodic._logging_types import _context_fields
     from episodic.request_correlation import request_correlation_log_fields
 
-    monkeypatch.setattr(_context_fields, "provider", _context_fields.provider)
     try:
         episodic_logging.configure_logging(
             "WARNING",
