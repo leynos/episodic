@@ -9,6 +9,7 @@ import datetime as dt
 import re
 import typing as typ
 import unicodedata
+import zoneinfo
 
 from episodic.canonical.object_store import InvalidObjectKeyError, validate_object_key
 
@@ -26,6 +27,7 @@ _SECONDS_PER_DAY = 86_400
 _SECONDS_PER_HOUR = 3_600
 _SECONDS_PER_MINUTE = 60
 _MICROSECONDS_PER_SECOND = 1_000_000
+_TIMEZONE_ERROR = "a timezone-aware datetime with a picklable timezone"
 
 
 def _raise_invalid(field: str, expectation: str) -> typ.NoReturn:
@@ -145,11 +147,28 @@ def require_non_negative_int(value: object, field: str) -> None:
 
 
 def require_timezone_aware(value: object, field: str) -> None:
-    """Require *value* to be a timezone-aware datetime, naming *field*."""
-    if not isinstance(value, dt.datetime):
-        _raise_invalid(field, "a timezone-aware datetime")
-    if value.tzinfo is None or value.utcoffset() is None:
-        _raise_invalid(field, "a timezone-aware datetime")
+    """Require a picklable standard timezone-aware datetime, naming *field*."""
+    # Exact standard types guarantee picklability; custom tzinfo classes and
+    # datetime subclasses can carry non-importable classes or hidden state.
+    if type(value) is not dt.datetime:
+        _raise_invalid(field, _TIMEZONE_ERROR)
+    if value.tzinfo is None or not _is_picklable_timezone(value.tzinfo):
+        _raise_invalid(field, _TIMEZONE_ERROR)
+    if value.utcoffset() is None:
+        _raise_invalid(field, _TIMEZONE_ERROR)
+
+
+def _is_picklable_timezone(tzinfo: dt.tzinfo) -> bool:
+    """Return whether *tzinfo* is exact ``datetime.timezone`` or ``ZoneInfo``."""
+    if type(tzinfo) is dt.timezone:
+        return True
+    if type(tzinfo) is not zoneinfo.ZoneInfo:
+        return False
+    try:
+        reduction = tzinfo.__reduce_ex__(0)
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # File-backed ZoneInfo raises a private PicklingError subclass.
+        return False
+    return isinstance(reduction, tuple)
 
 
 def utc_instant_microseconds(value: dt.datetime) -> int:

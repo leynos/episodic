@@ -174,7 +174,12 @@ decision is open.
   evidence captured so far.
 - Every contract value is a
   `@dc.dataclass(frozen=True, slots=True, kw_only=True)` or an `enum.StrEnum`,
-  hashable, and picklable. Collections inside values are tuples.
+  hashable, and picklable. Collections inside values are tuples. A timestamp
+  field accepts only an exact `datetime.datetime` whose `tzinfo` is an exact
+  `datetime.timezone` (including `datetime.UTC`) or a key-backed
+  `zoneinfo.ZoneInfo`; custom timezone classes, `ZoneInfo.from_file` objects,
+  `ZoneInfo` subclasses, and `datetime` subclasses are rejected so every
+  accepted value remains picklable (D26).
 - No file under `episodic/` or `tests/` may exceed 400 lines (`AGENTS.md`,
   enforced by Pylint `max-module-lines`).
 - Ruff limits apply: at most four positional arguments, complexity at most
@@ -517,6 +522,30 @@ stay visible.
   `make check-fmt`, `make typecheck`, `make lint`, `make markdownlint`,
   `make nixie`, and `make test` (`3,684 passed, 16 skipped` in 854.76 seconds)
   pass locally on the repaired tree, and `cs delta 314d6d2e` reports no issues.
+- [x] (2026-12-28) Eighth-assessment repairs. CodeRabbit's eighth ExecPlan
+  assessment on `de557065` (`8164252652`, reply `8164297862`) reported one
+  remaining finding and one hosted gate failure.
+  - Accepted timestamp values in `SpeechPending` and `SpeechProvenance` could
+    carry a locally defined `tzinfo` class, which is not importable and cannot
+    be pickled. `_validation.require_timezone_aware` now accepts only an exact
+    `datetime.datetime` whose `tzinfo` is an exact `datetime.timezone` or a
+    key-backed `zoneinfo.ZoneInfo` (D26). Custom and local timezone classes,
+    `ZoneInfo` subclasses, file-backed `ZoneInfo` objects, and `datetime`
+    subclasses are rejected with the field named. `tests/test_speech_timestamps.py`
+    adds acceptance tests for named `ZoneInfo` and fixed offsets and parameterized
+    rejection tests for all non-standard timezone and datetime types.
+  - The value-semantics reduction test treated `type` as an atom and passed
+    class objects through unchecked, so it did not establish that pickle could
+    serialize class references. `_resolve_reference` now resolves every class
+    and bound callable named in a reduction tuple through its importable module
+    and `qualname`, rejecting local or non-importable references, and a new
+    ZoneInfo timestamp witness test covers both timestamp-bearing values across
+    protocols 0 to 5. `tests/test_speech_timestamps.py` was also refactored
+    into parameterized tests to clear hosted CodeScene duplication.
+  `make check-fmt`, `make typecheck`, `make lint`, `make markdownlint`,
+  `make nixie`, and `make test` (`3,691 passed, 16 skipped` in 711.93 seconds;
+  focused speech suites: 445 tests) pass locally on the repaired tree, and
+  `cs delta 314d6d2e` reports no issues.
 
 ## Surprises & discoveries
 
@@ -1119,6 +1148,16 @@ stay visible.
   done to limit duplication, avoid reinventing existing helpers, and drop
   unneeded code (see `Outcomes & retrospective`). Date/Author: 2026-12-28,
   implementation agent, recording the maintainer's decision.
+- D26. Decision: narrow accepted timestamp values to exact `datetime.datetime`
+  objects whose `tzinfo` is an exact `datetime.timezone` (including
+  `datetime.UTC`) or a key-backed `zoneinfo.ZoneInfo`. Custom or local `tzinfo`
+  classes, `ZoneInfo` subclasses, `ZoneInfo.from_file` objects, and `datetime`
+  subclasses are rejected. Rationale: the plan requires every contract value to
+  be picklable, and a local `tzinfo` class or datetime subclass is not
+  importable by pickle or carries non-standard reduction behaviour; key-backed
+  `ZoneInfo` and fixed offsets reduce through importable standard-library
+  references. Date/Author: 2026-12-28, implementation agent, from the eighth
+  ExecPlan assessment.
 
 ## Outcomes & retrospective
 
@@ -1138,18 +1177,19 @@ Syrupy snapshots excluded from line counts but counted as files:
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
   probe support, conformance cases and format table, BDD steps, assertions, and
   wire payload are separate modules.
-- Code: 12,037 net lines including tests (11,045 when the exception was
-authorized, plus 188 from the pre-merge test strengthening, 299 from the
-formal-review repairs, 49 from the serialization follow-up, and 268 from the
-seventh-assessment repairs), against the original limit of 4,700; 2,855 net
-lines under `episodic/`, against the original limit of 1,800 (a breach of about
-1.6 times in the production package and 2.5 times including tests), within the
-authorized ceilings of 13,254 and 3,293.
+- Code: 12,249 net lines including tests (11,045 when the exception was
+  authorized, plus 188 from the pre-merge test strengthening, 487 from the
+  formal-review repairs, 49 from the serialization follow-up, 268 from the
+  seventh-assessment repairs, and 212 from the eighth-assessment repairs),
+  against the original limit of 4,700; 2,874 net lines under `episodic/`,
+  against the original limit of 1,800 (a breach of about 1.6 times in the
+  production package and 2.5 times including tests), within the authorized
+  ceilings of 13,254 and 3,293.
 - Configuration: 46 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
   `tests/speech_port_contract_scenarios.py` Ruff per-file `assert` ignore.
-- Documentation: 440 net non-ExecPlan lines against the original limit of 750,
+- Documentation: 455 net non-ExecPlan lines against the original limit of 750,
   within tolerance (authorized ceiling 528).
 - Interface: no existing public symbol outside `episodic.speech` changed, and
   `TTSPort` has exactly `synthesize` and `resume`.
@@ -1167,25 +1207,26 @@ every ceiling to 120% of the reported figures (D25): 90 files, 13,254 code
 lines, 3,293 production lines, 56 configuration lines, and 528 documentation
 lines. Every measured figure is inside those ceilings.
 
-How the budget was spent. Production code (2,855 net lines in 21 files under
+How the budget was spent. Production code (2,874 net lines in 21 files under
 `episodic/speech/contracts/`) follows the roadmap bullet's decomposition:
-`_validation.py` 328 lines holds the single string-rule set of D24 and the
-overflow-free instant key; `results.py` 275, `failures.py` 261,
-`_violation_checks.py` 216, `requests.py` 214, `digests.py` 209, `usage.py` 154,
-`__init__.py` 141, `conformance.py` 128, `timings.py` 115, `submission.py` 110,
-`voices.py` 104, `language.py` 95, `ports.py` 92, `audio.py` 88,
-`_deviation_checks.py` 82, `_conformance_helpers.py` 74, `provider_text.py` 68,
-`source.py` 66, `_conformance_enums.py` 34, and `episodic/speech/__init__.py`
-contributes 1. Test and acceptance evidence (9,182 net lines in 44 files) is
-the larger half: the BDD feature and step modules plus the fake adapter and
-probe support (2,784), the shared scenarios, conformance cases, format table,
-mutations, strategies, and support modules (2,056), request, submission,
-validation, digest, artefact-key, audio, language, source, and voice tests
-(1,796), conformance, failure, usage, timestamp, value, and rule-coverage tests
-(1,875), and the port-contract, probe-adapter, wire-snapshot, and enum-value
-tests (671). The three Syrupy snapshot files add 457 generated lines and count
-only as files. Configuration (46 lines) and documentation (440 lines) stayed
-inside their original limits.
+`_validation.py` 347 lines holds the single string-rule set of D24, the
+overflow-free instant key, and the D26 standard timezone guard; `results.py`
+275, `failures.py` 261, `_violation_checks.py` 216, `requests.py` 214,
+`digests.py` 209, `usage.py` 154, `__init__.py` 141, `conformance.py` 128,
+`timings.py` 115, `submission.py` 110, `voices.py` 104, `language.py` 95,
+`ports.py` 92, `audio.py` 88, `_deviation_checks.py` 82,
+`_conformance_helpers.py` 74, `provider_text.py` 68, `source.py` 66,
+`_conformance_enums.py` 34, and `episodic/speech/__init__.py` contributes 1.
+Test and acceptance evidence (9,375 net lines in 44 files) is the larger half:
+the BDD feature and step modules plus the fake adapter and probe support
+(2,784), the shared scenarios, conformance cases, format table, mutations,
+strategies, and support modules (2,056), request, submission, validation,
+digest, artefact-key, audio, language, source, and voice tests (1,796),
+conformance, failure, usage, timestamp, value, and rule-coverage tests (2,068),
+and the port-contract, probe-adapter, wire-snapshot, and enum-value tests
+(671). The three Syrupy snapshot files add 457 generated lines and count only
+as files. Configuration (46 lines) and documentation (455 lines) stayed inside
+their original limits.
 
 What was done to reduce duplication, NIH, and unnecessary code. The rules the
 plan stated once are implemented once: D24's string rules live only in
@@ -1204,7 +1245,12 @@ copying fixtures. Existing repository helpers were reused rather than rewritten:
 `UsageSource`, `Clock`/`utc_now`, the Vidai Mock harness, and
 `httpx.MockTransport`. The expert review cut speculative vocabulary (D17), and
 modules that crossed the 400-line ceiling were split rather than duplicated.
-The formal-review repairs added one new test-support module
+The eighth-assessment repair added no configuration or dependency: the D26
+timezone rule lives once in `_validation._is_picklable_timezone` for both
+timestamp-bearing values, `_resolve_reference` is the single importability
+check for every class and callable named by a reduction tuple, and the
+timestamp boundary tests were parameterized to clear hosted CodeScene
+duplication. The formal-review repairs added one new test-support module
 (`tests/speech_conformance_formats.py`) holding every format-mismatch pair and
 allowed-substitution factory once, shared by the conformance truth table, the
 mutation table, and the direct tests, rather than repeating the five-field
@@ -1228,12 +1274,14 @@ One test-tooling finding was recorded: the wire snapshot and the behavioural
 step modules added 433 net test lines after EP-M2, pushing the code count above
 tolerance; the contract itself did not grow beyond the roadmap bullet. The full
 `make test` gate passed after the assessment repairs (`3502 passed, 11 skipped`
-in 705.60 seconds) and again on the rebased tree at `314d6d2e` after the
-pre-merge test strengthening (`3665 passed, 16 skipped` in 499.59 seconds);
-focused speech suites pass 419 tests, and all lint, typecheck, format,
-Markdown, spelling, and Mermaid gates passed. `docs/users-guide.md` needed no
-change because this item adds internal contracts only and changes no
-user-visible behaviour.
+in 705.60 seconds), and again on the rebased tree at `314d6d2e` after the
+pre-merge test strengthening (`3665 passed, 16 skipped` in 499.59 seconds),
+after the seventh-assessment repairs (`3,684 passed, 16 skipped` in 854.76
+seconds), and after the eighth-assessment repairs (`3,691 passed, 16 skipped`
+in 711.93 seconds); focused speech suites pass 445 tests, and all lint,
+typecheck, format, Markdown, spelling, and Mermaid gates passed.
+`docs/users-guide.md` needed no change because this item adds internal
+contracts only and changes no user-visible behaviour.
 
 ## Context and orientation
 
@@ -1465,7 +1513,8 @@ Malformed values never reach these functions, because construction raises
   in `Interfaces and dependencies`) or cannot be constructed.
 - `INV-immutable`: every value is frozen, hashable, equal to a deep-copy
   round trip of itself, reconstructible from its `__reduce_ex__` reduction for
-  pickle protocols 0 to 5, and holds no mutable collection.
+  pickle protocols 0 to 5 with every referenced class or callable resolving to
+  its importable module, and holds no mutable collection.
 - `INV-private-text`: the `repr` of any value, and the message of any
   exception raised by this package, never contains script or transcript text.
 - `INV-unicode-safe`: every string held by any value encodes as UTF-8, so
@@ -1563,7 +1612,10 @@ stated.
   newline, a 256-code-point label, an object key containing a space,
   `attempt=10_000`, `provider_job_id` containing `://`). Timestamp boundary
   tests cover year 1 and year 9999 with non-UTC offsets and DST folds, so
-  `SpeechPending` and `SpeechProvenance` order instants without `OverflowError`.
+  `SpeechPending` and `SpeechProvenance` order instants without
+  `OverflowError`; acceptance tests cover named `ZoneInfo` and fixed offsets,
+  and rejection tests cover custom and local timezone classes, `ZoneInfo`
+  subclasses, file-backed `ZoneInfo`, and datetime subclasses (D26).
 - Obligation: `INV-unicode-safe`.
   Method: a Hypothesis property over the registry of value builders in
   `tests/speech_strategies.py`, drawing strings from all of Unicode including
@@ -1611,12 +1663,15 @@ stated.
   public value type, asserting frozen assignment fails, `hash` works, deep-copy
   round-trips, the `__reduce_ex__` reduction tuple reconstructs the same type,
   equality, and hash for pickle protocols 0 to 5 without importing the
-  prohibited `pickle` module, and `repr` omits a sentinel string placed in
-  every text field; plus a test that every validator's error for a text field
-  omits the sentinel. Artefact: `tests/test_speech_value_semantics.py`.
-  Non-vacuity: a companion assertion compares the registry with the classes
-  exported by `__all__`, so a new value type without an instance fails; the
-  sentinel is asserted present in the instance's fields.
+  prohibited `pickle` module, every class and callable it references resolves
+  to its importable module and qualname, and `repr` omits a sentinel string
+  placed in every text field; plus a ZoneInfo timestamp witness covering both
+  timestamp-bearing values at every protocol; plus a test that every
+  validator's error for a text field omits the sentinel. Artefact:
+  `tests/test_speech_value_semantics.py`. Non-vacuity: a companion assertion
+  compares the registry with the classes exported by `__all__`, so a new value
+  type without an instance fails; the sentinel is asserted present in the
+  instance's fields; a class with a local `__qualname__` fails resolution.
 - Obligation: `INV-digest-stable`, `INV-digest-sensitive`.
   Method: a parameterized test over `dataclasses.fields(SpeechRequest)`: for
   each field, `dataclasses.replace` with a different valid value, then assert
@@ -2473,8 +2528,10 @@ class SpeechProvenance:
     model_revision: str | None  # token; provider-reported immutable version
     attempt: int  # attempt
     provider_request_id: str | None  # token
-    submitted_at: dt.datetime  # timezone-aware
-    completed_at: dt.datetime  # timezone-aware, >= submitted_at
+    submitted_at: dt.datetime  # exact datetime; standard picklable timezone
+    completed_at: (
+        dt.datetime
+    )  # exact datetime; standard picklable timezone, >= submitted_at
 
 
 class StoredAudio:  # results.py; bytes that exist in the object store
@@ -2551,8 +2608,10 @@ class SpeechPending:
     submission: SpeechSubmission  # the evidence a resuming worker needs (D20)
     route: SpeechRoute
     provider_job_id: str  # token, must not contain "://"
-    submitted_at: dt.datetime  # timezone-aware
-    expires_at: dt.datetime | None  # timezone-aware, > submitted_at
+    submitted_at: dt.datetime  # exact datetime; standard picklable timezone
+    expires_at: (
+        dt.datetime | None
+    )  # exact datetime; standard picklable timezone, > submitted_at
 
 
 type SpeechOutcome = SpeechResult | SpeechPending
@@ -2907,3 +2966,18 @@ modules. No dependency is added or changed.
   `tests/test_speech_timestamps.py`; the value-semantics suite reconstructs
   every value from its `__reduce_ex__` reduction for protocols 0 to 5 without
   importing `pickle`. The plan requirement is unchanged and now discharged.
+- 2026-12-28 (eighth-assessment repairs): CodeRabbit's eighth assessment on
+  `de557065` found that accepted timestamp values could carry non-picklable
+  local `tzinfo` classes, and that the reduction test passed class references
+  through unchecked; hosted CodeScene also reported duplication in
+  `tests/test_speech_timestamps.py`. `_validation.require_timezone_aware` now
+  accepts only exact `datetime.datetime` with exact `datetime.timezone` or
+  key-backed `zoneinfo.ZoneInfo` (D26), rejecting custom/local timezone classes,
+  `ZoneInfo` subclasses, file-backed `ZoneInfo`, and datetime subclasses. The
+  reduction test resolves every class and bound callable through its importable
+  module and `qualname` and adds ZoneInfo timestamp witnesses, and the
+  timestamp tests are parameterized. The plan's picklability requirement is
+  unchanged and satisfied by accepted values; `make check-fmt`,
+  `make typecheck`, `make lint`, `make markdownlint`, `make nixie`, and
+  `make test` (`3,691 passed, 16 skipped` in 711.93 seconds) pass locally, and
+  `cs delta 314d6d2e` reports no issues.

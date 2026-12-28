@@ -163,6 +163,11 @@ Unicode-normalized because the fingerprint records what was approved. The
 speech object-key rule is narrower than the canonical store rule. Adapters
 repair provider-supplied text with `repair_provider_text` and validate provider
 identifiers with `usable_provider_token` before building values (`D24`).
+Timestamp fields accept only exact `datetime.datetime` values whose `tzinfo` is
+an exact `datetime.timezone` (including `datetime.UTC`) or a key-backed
+`zoneinfo.ZoneInfo`; custom or local timezone classes, `ZoneInfo` subclasses,
+file-backed `ZoneInfo` objects, and datetime subclasses are rejected so every
+accepted value stays picklable (`D26`).
 
 ### Staged ownership
 

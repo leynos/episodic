@@ -2,6 +2,7 @@
 
 import dataclasses as dc
 import datetime as dt
+import io
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -18,6 +19,102 @@ _MIN_EARLIEST = dt.datetime(1, 1, 1, 0, 0, tzinfo=_PLUS_ONE)
 _MIN_EQUAL = dt.datetime(1, 1, 1, 1, 0, tzinfo=_PLUS_TWO)
 _MAX_LATEST = dt.datetime(9999, 12, 31, 23, 0, tzinfo=_MINUS_ONE)
 _MAX_EQUAL = dt.datetime(9999, 12, 31, 22, 0, tzinfo=_MINUS_TWO)
+_MINIMAL_TZIF = (
+    b"TZif\x00"
+    + b"\x00" * 15
+    + b"".join(count.to_bytes(4, "big") for count in (0, 0, 0, 0, 1, 1))
+    + b"\x00\x00\x00\x00\x00\x00"
+    + b"\x00"
+)
+
+
+class _LocalZone(dt.tzinfo):
+    """A custom timezone class outside the accepted standard timezone types."""
+
+    def utcoffset(self, value: dt.datetime | None) -> dt.timedelta:
+        """Return a fixed one-hour offset."""
+        del value
+        return dt.timedelta(hours=1)
+
+    def dst(self, value: dt.datetime | None) -> dt.timedelta:
+        """Return no daylight-saving adjustment."""
+        del value
+        return dt.timedelta(0)
+
+    def tzname(self, value: dt.datetime | None) -> str:
+        """Return a fixed local zone name."""
+        del value
+        return "Local"
+
+
+class _LocalInstant(dt.datetime):
+    """A datetime subclass outside the accepted exact datetime type."""
+
+
+class _ZoneInfoSubclass(ZoneInfo):
+    """A ZoneInfo subclass whose type is not an exact standard timezone."""
+
+
+def _python_local_zone() -> dt.tzinfo:
+    """Return a timezone whose class is defined inside a local scope."""
+
+    class NestedZone(dt.tzinfo):
+        """A nested timezone class outside accepted standard timezone types."""
+
+        def utcoffset(self, value: dt.datetime | None) -> dt.timedelta:
+            """Return a fixed one-hour offset."""
+            del value
+            return dt.timedelta(hours=1)
+
+        def dst(self, value: dt.datetime | None) -> dt.timedelta:
+            """Return no daylight-saving adjustment."""
+            del value
+            return dt.timedelta(0)
+
+        def tzname(self, value: dt.datetime | None) -> str:
+            """Return a fixed nested zone name."""
+            del value
+            return "Nested"
+
+    return NestedZone()
+
+
+def _file_backed_zone() -> ZoneInfo:
+    """Return a ZoneInfo parsed from a file stream."""
+    return ZoneInfo.from_file(io.BytesIO(_MINIMAL_TZIF), key="UTC")
+
+
+def test_timestamp_fields_accept_named_zone_info_and_fixed_offsets() -> None:
+    """Named ZoneInfo zones and fixed offsets remain valid timestamp zones."""
+    zone = ZoneInfo("America/Los_Angeles")
+    pending = dc.replace(
+        support.make_pending(),
+        submitted_at=dt.datetime(2020, 11, 1, 1, 50, tzinfo=zone, fold=0),
+        expires_at=dt.datetime(2020, 11, 1, 1, 10, tzinfo=zone, fold=1),
+    )
+    provenance = dc.replace(
+        result_support.make_provenance(),
+        submitted_at=dt.datetime(2020, 11, 1, 1, 50, tzinfo=zone, fold=0),
+        completed_at=dt.datetime(2020, 11, 1, 1, 10, tzinfo=zone, fold=1),
+    )
+    fixed = dc.replace(
+        support.make_pending(),
+        submitted_at=dt.datetime(2026, 1, 1, 8, 0, tzinfo=_PLUS_ONE),
+        expires_at=dt.datetime(2026, 1, 1, 10, 0, tzinfo=_PLUS_TWO),
+    )
+
+    assert pending.expires_at is not None, (
+        "Named ZoneInfo zones and fixed offsets remain valid timestamp zones."
+    )
+    assert pending.expires_at.fold == 1, (
+        "Named ZoneInfo zones and fixed offsets remain valid timestamp zones."
+    )
+    assert provenance.completed_at.fold == 1, (
+        "Named ZoneInfo zones and fixed offsets remain valid timestamp zones."
+    )
+    assert fixed.expires_at == dt.datetime(2026, 1, 1, 10, 0, tzinfo=_PLUS_TWO), (
+        "Named ZoneInfo zones and fixed offsets remain valid timestamp zones."
+    )
 
 
 def test_instant_key_orders_year_one_and_year_9999_boundaries() -> None:
@@ -55,29 +152,26 @@ def test_instant_key_rejects_naive_datetime() -> None:
         _validation.utc_instant_microseconds(naive)
 
 
-def test_provenance_accepts_equal_instants_at_year_one_boundary() -> None:
-    """Equal instants expressed in different offsets construct at year 1."""
+@pytest.mark.parametrize(
+    ("submitted_at", "completed_at"),
+    [
+        pytest.param(_MIN_EARLIEST, _MIN_EQUAL, id="year-one"),
+        pytest.param(_MAX_LATEST, _MAX_EQUAL, id="year-9999"),
+    ],
+)
+def test_provenance_accepts_equal_instants_at_range_boundaries(
+    submitted_at: dt.datetime,
+    completed_at: dt.datetime,
+) -> None:
+    """Equal instants in different offsets construct at both range edges."""
     provenance = dc.replace(
         result_support.make_provenance(),
-        submitted_at=_MIN_EARLIEST,
-        completed_at=_MIN_EQUAL,
+        submitted_at=submitted_at,
+        completed_at=completed_at,
     )
 
-    assert provenance.completed_at == _MIN_EQUAL, (
-        "Equal instants expressed in different offsets construct at year 1."
-    )
-
-
-def test_provenance_accepts_equal_instants_at_year_9999_boundary() -> None:
-    """Equal instants expressed in different offsets construct at year 9999."""
-    provenance = dc.replace(
-        result_support.make_provenance(),
-        submitted_at=_MAX_LATEST,
-        completed_at=_MAX_EQUAL,
-    )
-
-    assert provenance.completed_at == _MAX_EQUAL, (
-        "Equal instants expressed in different offsets construct at year 9999."
+    assert provenance.completed_at == completed_at, (
+        "Equal instants in different offsets construct at both range edges."
     )
 
 
@@ -116,3 +210,36 @@ def test_pending_accepts_later_expiry_at_year_9999_boundary() -> None:
     assert pending.expires_at == expires, (
         "An expiry compared by instant constructs at year 9999 without overflow."
     )
+
+
+@pytest.mark.parametrize(
+    "tzinfo",
+    [
+        pytest.param(_LocalZone(), id="custom-class"),
+        pytest.param(_python_local_zone(), id="local-class"),
+        pytest.param(_ZoneInfoSubclass("America/Los_Angeles"), id="zoneinfo-subclass"),
+        pytest.param(_file_backed_zone(), id="file-backed-zone"),
+    ],
+)
+def test_timestamp_fields_reject_nonstandard_timezones(tzinfo: dt.tzinfo) -> None:
+    """Pending and provenance accept only exact standard timezone types."""
+    moment = dt.datetime(2026, 1, 1, 12, 0, tzinfo=tzinfo)
+
+    with pytest.raises(ValueError, match="submitted_at"):
+        dc.replace(support.make_pending(), submitted_at=moment)
+    with pytest.raises(ValueError, match="expires_at"):
+        dc.replace(
+            support.make_pending(),
+            submitted_at=dt.datetime(2025, 1, 1, 12, 0, tzinfo=dt.UTC),
+            expires_at=moment,
+        )
+    with pytest.raises(ValueError, match="completed_at"):
+        dc.replace(result_support.make_provenance(), completed_at=moment)
+
+
+def test_timestamp_fields_reject_datetime_subclasses() -> None:
+    """A datetime subclass is refused even when its timezone is picklable."""
+    value = _LocalInstant(2026, 1, 1, 12, 0, tzinfo=dt.UTC)
+
+    with pytest.raises(ValueError, match="submitted_at"):
+        dc.replace(support.make_pending(), submitted_at=value)

@@ -2,11 +2,14 @@
 
 import copy
 import dataclasses as dc
+import datetime as dt
 import enum
 import importlib
 import inspect
 import pkgutil
+import types
 import typing as typ
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -75,9 +78,10 @@ _ENUMS = (
     VerbatimRequirement,
 )
 
-_ATOMS = (str, bytes, int, float, bool, type(None), type)
+_ATOMS = (str, bytes, int, float, bool, type(None))
 _REDUCTION_PROTOCOLS = range(6)
 _NOT_A_COLLECTION = object()
+_LOCAL_PART = "<locals>"
 
 _DATACLASS_VALUES = {
     AudioArtefact: result_support.make_artefact(),
@@ -165,8 +169,10 @@ def test_values_round_trip_through_reduction_protocol() -> None:
     Repository path rules prohibit importing ``pickle`` in tests, so this
     replays the reduction tuples that protocols 0 to 5 emit and invokes the
     same ``__reduce_ex__``, ``__newobj__``, and ``__setstate__`` hooks that
-    pickle uses. A value is picklable only if its reconstructed copy keeps its
-    type, equality, and hash at every protocol.
+    pickle uses. Every class and callable the tuples name is resolved back to
+    its importable module, so a local or non-importable reference cannot pass
+    through unchecked. A value is picklable only if its reconstructed copy
+    keeps its type, equality, and hash at every protocol.
     """
     for name, instance in VALUES.items():
         for protocol in _REDUCTION_PROTOCOLS:
@@ -182,14 +188,71 @@ def test_values_round_trip_through_reduction_protocol() -> None:
             )
 
 
+def test_zoneinfo_timestamp_witnesses_reconstruct_across_protocols() -> None:
+    """Timestamp values with named ZoneInfo zones survive every protocol."""
+    zone = ZoneInfo("America/Los_Angeles")
+    submitted = dt.datetime(2020, 11, 1, 1, 50, tzinfo=zone, fold=0)
+    later = dt.datetime(2020, 11, 1, 1, 10, tzinfo=zone, fold=1)
+    pending = dc.replace(
+        support.make_pending(),
+        submitted_at=submitted,
+        expires_at=later,
+    )
+    provenance = dc.replace(
+        result_support.make_provenance(),
+        submitted_at=submitted,
+        completed_at=later,
+    )
+
+    for name, instance in (("pending", pending), ("provenance", provenance)):
+        for protocol in _REDUCTION_PROTOCOLS:
+            restored = _rebuild_reduction(instance, protocol)
+            assert type(restored) is type(instance), (
+                f"{name} keeps its type for protocol {protocol}."
+            )
+            assert restored == instance, (
+                f"{name} compares equal for protocol {protocol}."
+            )
+            assert hash(restored) == hash(instance), (
+                f"{name} hashes the same for protocol {protocol}."
+            )
+
+
 def _rebuild_reduction(value: object, protocol: int) -> object:
     """Rebuild *value* from the reduction tuple for *protocol*."""
     if type(value) in _ATOMS:
         return value
+    if isinstance(value, type):
+        return _resolve_reference(value)
     collection = _rebuild_collection(value, protocol)
     if collection is not _NOT_A_COLLECTION:
         return collection
     return _rebuild_object(value, protocol)
+
+
+def _resolve_reference(reference: object) -> object:
+    """Resolve *reference* through its importable module and qualname."""
+    match reference:
+        case types.BuiltinMethodType() | types.MethodType():
+            owner = reference.__self__
+            name = reference.__name__
+            assert isinstance(owner, type), f"{reference!r} is bound to a type."
+        case _:
+            owner = reference
+            name = None
+    qualname = getattr(owner, "__qualname__", "")
+    assert _LOCAL_PART not in qualname, f"{reference!r} is locally defined."
+    module_name = getattr(owner, "__module__", None)
+    assert isinstance(module_name, str), f"{owner!r} is not importably named."
+    resolved: object = importlib.import_module(module_name)
+    for part in qualname.split("."):
+        resolved = getattr(resolved, part)
+    if name is not None:
+        resolved = getattr(resolved, name)
+        assert resolved == reference, f"{reference!r} resolves to itself."
+    else:
+        assert resolved is reference, f"{reference!r} resolves to itself."
+    return reference
 
 
 def _rebuild_collection(value: object, protocol: int) -> object:
@@ -213,7 +276,10 @@ def _rebuild_object(value: object, protocol: int) -> object:
     assert 2 <= len(reduction) <= 5, (
         f"{type(value).__name__} emits a standard reduction tuple."
     )
-    function = typ.cast("cabc.Callable[..., object]", reduction[0])
+    function = typ.cast(
+        "cabc.Callable[..., object]",
+        _resolve_reference(reduction[0]),
+    )
     args = typ.cast("tuple[object, ...]", reduction[1])
     restored = function(
         *(_rebuild_reduction(arg, protocol) for arg in args),
