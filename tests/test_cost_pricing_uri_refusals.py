@@ -41,11 +41,6 @@ if typ.TYPE_CHECKING:
     from episodic.cost.pricing_refresher import PricingDiscoveryRefresher
 
 _BROKEN_REFERENCE = "https://[broken"
-_INVALID_PORT_REFERENCE = "https://api.example:top-secret/plans.yaml"
-_OPENAPI_INVALID_PORT = (
-    b'{"openapi": "3.0.3", '
-    b'"info": {"x-sla": "https://api.example:top-secret/plans.yaml"}}'
-)
 _OPENAPI_BROKEN_REFERENCE = (
     b'{"openapi": "3.0.3", "info": {"x-sla": "https://[broken"}}'
 )
@@ -136,52 +131,6 @@ async def test_malformed_redirect_location_refusal_omits_location_text() -> None
 
 
 @pytest.mark.asyncio
-async def test_invalid_port_refusal_omits_port_text() -> None:
-    """A direct fetch refusal keeps origin_refused without the invalid port."""
-
-    def handler(_: httpx.Request) -> httpx.Response:
-        """Fail if the invalid-port request reaches the transport."""
-        msg = "transport must not be called"
-        raise AssertionError(msg)
-
-    with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
-        await _fetcher(handler).fetch(_INVALID_PORT_REFERENCE, policy=_POLICY)
-
-    message = str(exc_info.value)
-    assert exc_info.value.category == "origin_refused", (
-        "an invalid port must keep the origin_refused category"
-    )
-    assert "top-secret" not in message, f"refusal echoed the port: {message}"
-    _assert_no_uri_disclosure(message)
-
-
-@pytest.mark.asyncio
-async def test_invalid_idna_host_refusal_omits_parser_text() -> None:
-    """An IDNA failure keeps origin_refused without raw parser exception text."""
-    host = f"{'a' * 64}.example"
-    uri = f"https://{host}/plans.yaml"
-
-    def handler(_: httpx.Request) -> httpx.Response:
-        """Fail if the invalid-host request reaches the transport."""
-        msg = "transport must not be called"
-        raise AssertionError(msg)
-
-    with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
-        await _fetcher(handler).fetch(uri, policy=_POLICY)
-
-    message = str(exc_info.value)
-    assert exc_info.value.category == "origin_refused", (
-        "an invalid IDNA host must keep the origin_refused category"
-    )
-    assert message == "host cannot be IDNA-encoded.", (
-        "the refusal must use the fixed IDNA diagnostic"
-    )
-    assert "label empty" not in message, "raw IDNA parser text must not leak"
-    assert host not in message, "the refusal must not echo the host"
-    _assert_no_uri_disclosure(message)
-
-
-@pytest.mark.asyncio
 async def test_catalogue_malformed_redirect_refusal_keeps_category() -> None:
     """A catalogue refusal keeps redirect_refused without the Location text."""
 
@@ -196,28 +145,6 @@ async def test_catalogue_malformed_redirect_refusal_keeps_category() -> None:
     )
     assert "pedante" in message, "the refusal must still name the binding"
     assert "broken" not in message, "the refusal must not echo the Location"
-    _assert_no_uri_disclosure(message)
-
-
-@pytest.mark.asyncio
-async def test_catalogue_invalid_port_refusal_omits_port_text() -> None:
-    """A catalogue refusal keeps origin_refused without the invalid port."""
-
-    def handler(_: httpx.Request) -> httpx.Response:
-        """Serve an OpenAPI document with an invalid x-sla port."""
-        return httpx.Response(
-            200,
-            headers={"Content-Type": "application/json"},
-            content=_OPENAPI_INVALID_PORT,
-        )
-
-    error = await _catalogue_refusal(handler)
-    message = str(error)
-    assert error.category == "origin_refused", (
-        "an invalid port must keep the origin_refused category"
-    )
-    assert "pedante" in message, "the refusal must still name the binding"
-    assert "top-secret" not in message, f"refusal echoed the port: {message}"
     _assert_no_uri_disclosure(message)
 
 

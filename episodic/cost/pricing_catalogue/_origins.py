@@ -54,21 +54,21 @@ def _reject_empty_host(host: str) -> None:
 def _reject_ideographic_stops(host: str) -> None:
     """Refuse hosts containing an ideographic full stop."""
     if any(stop in host for stop in _IDEOGRAPHIC_FULL_STOPS):
-        msg = f"host {host!r} contains an ideographic full stop."
+        msg = "host must not contain an ideographic full stop."
         raise OriginError(msg)
 
 
 def _reject_trailing_dot(host: str) -> None:
     """Refuse a host ending in a trailing dot."""
     if host.endswith("."):
-        msg = f"host {host!r} must not end with a trailing dot."
+        msg = "host must not end with a trailing dot."
         raise OriginError(msg)
 
 
 def _reject_percent_encoded_host(host: str) -> None:
     """Refuse a percent-encoded host."""
     if "%" in host:
-        msg = f"host {host!r} must not be percent-encoded."
+        msg = "host must not be percent-encoded."
         raise OriginError(msg)
 
 
@@ -96,7 +96,7 @@ def _idna_host(host: str) -> str:
 def _require_host_characters(host: str) -> None:
     """Refuse an empty host or one containing reserved delimiter characters."""
     if not host or any(character in host for character in "/@: "):
-        msg = f"host {host!r} is not valid."
+        msg = "host is not valid."
         raise OriginError(msg)
 
 
@@ -119,7 +119,7 @@ def _allowed_scheme(raw_scheme: str) -> str:
     """Return the lower-case allowed scheme or refuse an unsupported one."""
     scheme = raw_scheme.lower()
     if scheme not in _ALLOWED_SCHEMES:
-        msg = f"URI scheme {raw_scheme!r} is not allowed; use https or loopback http."
+        msg = "URI scheme is not allowed; use https or loopback http."
         raise OriginError(msg)
     return scheme
 
@@ -214,7 +214,7 @@ def canonicalize_configured_origin(value: str) -> str:
     """
     reject_unsafe_uri_text(value, what="origin", error=OriginError)
     if not _SCHEME_HOST.match(value.lower()):
-        msg = f"origin {value!r} must start with a scheme and '://'."
+        msg = "origin must start with a scheme and '://'."
         raise OriginError(msg)
     parts = split_uri_text(
         value,
@@ -222,7 +222,7 @@ def canonicalize_configured_origin(value: str) -> str:
         error=OriginError,
     )
     if _has_origin_extras(parts):
-        msg = f"origin {value!r} must not include a path, query, or fragment."
+        msg = "origin must not include a path, query, or fragment."
         raise OriginError(msg)
     scheme, host, port, _ = _split_uri(value)
     return _format_origin(scheme, host, port)
@@ -259,7 +259,7 @@ def validate_fetch_uri(uri: str, *, allowed_origins: frozenset[str]) -> str:
     """
     scheme, host, port, _ = _split_uri(uri)
     if scheme == "http" and not is_loopback_host(host):
-        msg = f"insecure http is allowed only for loopback hosts, not {host!r}."
+        msg = "insecure http is allowed only for loopback hosts."
         raise OriginError(msg)
     origin = _format_origin(scheme, host, port)
     if origin not in allowed_origins:

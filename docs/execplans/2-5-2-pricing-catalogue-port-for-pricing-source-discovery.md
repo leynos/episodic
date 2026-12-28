@@ -990,12 +990,12 @@ Final size counts against `Tolerances` (base `e35f94f7`, the current merge base
 with `origin/main`, including the 2026-12-20 assessment repairs and the new
 test modules):
 
-- Files: 135 non-ExecPlan files, exceeding the 95-file limit by 40.
-- Code: 20,863 net lines, exceeding the 9,000-line limit by 11,863.
+- Files: 136 non-ExecPlan files, exceeding the 95-file limit by 41.
+- Code: 20,969 net lines, exceeding the 9,000-line limit by 11,969.
 - Configuration: 634 net lines, exceeding the 550-line limit by 84 (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 956 net lines, within the 1,200-line limit.
+- Documentation: 959 net lines, within the 1,200-line limit.
 
 Variance: `EP-M3` landed 6,546 code lines in one commit, above the 3,000-line
 per-milestone limit, and the cumulative file and code limits were already
@@ -1003,7 +1003,7 @@ exceeded before `EP-M7` began. The 2026-12-20 ExecPlan assessment recount (125
 files, 17,797 code lines, 618 configuration lines) showed that the earlier
 retrospective under-counted the change and incorrectly described configuration
 as within tolerance; this revision records the corrected final post-repair
-counts (135 files, 20,863 code lines, 634 configuration lines, 956
+counts (136 files, 20,969 code lines, 634 configuration lines, 959
 documentation lines). Retrieving the overrun would mean dropping substantive
 production or test coverage or rewriting already-pushed milestone history. The
 approved plan's `Tolerances` require escalation with a proposed split and make
@@ -2196,10 +2196,10 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   `_parsed_port` and `_idna_host` use fixed diagnostics without raw parser
   exception text. Direct, catalogue, and two-binding scheduling/archival tests
   in `tests/test_cost_pricing_uri_refusals.py` failed 4 cases before the repair
-  and pass afterwards. Counts updated to 135 files, 20,863 code lines, 634
-  configuration lines, and 956 documentation lines. The tolerance variance
+  and pass afterwards. Counts updated to 136 files, 20,969 code lines, 634
+  configuration lines, and 959 documentation lines. The tolerance variance
   remains escalated for a maintainer decision.
-- 2026-12-20 (malformed redirect and direct fetch URI repair, this revision):
+- 2026-12-20 (malformed redirect and direct fetch URI repair):
   assessment reply `7883618088`, whole-plan assessment `7883690828`, and
   pre-merge reconciliation `7883756127` found that malformed redirect
   `Location` values and malformed direct fetch URIs could still raise
@@ -2210,6 +2210,19 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   configured origins, and the CLI base URL shares the helper. Direct,
   catalogue, and parameterized two-binding scheduling/archival tests in
   `tests/test_cost_pricing_uri_refusals.py` fail 4 cases before the repair and
-  pass afterwards. Counts updated to 135 files, 20,863 code lines, 634
-  configuration lines, and 956 documentation lines. The tolerance variance
+  pass afterwards. Counts updated to 136 files, 20,969 code lines, 634
+  configuration lines, and 959 documentation lines. The tolerance variance
+  remains escalated for a maintainer decision.
+
+- 2026-12-20 (origin refusal diagnostic sanitization, this revision): focused
+  reconciliation `7884053536` found that invalid host spellings and unsupported
+  schemes still echoed document-controlled host or scheme text in
+  `origin_refused` details, including a redirect with a secret in a
+  percent-encoded host. Host spelling, host-character, insecure-http, and
+  scheme messages in `_origins.py` now use fixed diagnostics and never echo
+  input; allow-list refusals retain only the canonical origin. Direct,
+  catalogue, and redirect regressions in
+  `tests/test_cost_pricing_origin_refusals.py` fail 6 cases before the repair
+  and pass afterwards. Counts updated to 136 files, 20,969 code lines, 634
+  configuration lines, and 959 documentation lines. The tolerance variance
   remains escalated for a maintainer decision.
