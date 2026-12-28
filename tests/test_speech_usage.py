@@ -2,6 +2,7 @@
 
 import dataclasses as dc
 import datetime as dt
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -13,7 +14,7 @@ from episodic.speech.contracts import (
 )
 from tests import speech_result_support as result_support
 
-_NAIVE = dt.datetime(2026, 6, 24, 8, 30)  # ruff: ignore[call-datetime-without-tzinfo]
+_NAIVE = dt.datetime(2026, 6, 24, 8, 30)  # ruff: ignore[call-datetime-without-tzinfo]  # Deliberately naive to test rejection.
 
 
 def test_usage_accepts_provider_and_estimated_sources() -> None:
@@ -96,6 +97,31 @@ def test_route_accepts_label_model() -> None:
 
     assert route.model == "ElevenLabs v3 (turbo)", (
         "A model label may contain internal whitespace and punctuation."
+    )
+
+
+def test_provenance_accepts_completion_across_dst_fold() -> None:
+    """Provenance compares absolute instants across a DST fold."""
+    zone = ZoneInfo("America/Los_Angeles")
+    submitted = dt.datetime(2020, 11, 1, 1, 50, tzinfo=zone, fold=0)
+    completed = dt.datetime(2020, 11, 1, 1, 10, tzinfo=zone, fold=1)
+
+    provenance = dc.replace(
+        result_support.make_provenance(),
+        submitted_at=submitted,
+        completed_at=completed,
+    )
+
+    assert provenance.completed_at == completed, (
+        "Provenance compares absolute instants across a DST fold."
+    )
+    equal = dc.replace(
+        result_support.make_provenance(),
+        submitted_at=completed,
+        completed_at=completed,
+    )
+    assert equal.completed_at == completed, (
+        "Provenance compares absolute instants across a DST fold."
     )
 
 

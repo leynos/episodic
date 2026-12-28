@@ -1,7 +1,7 @@
 """Property tests for Unicode safety and the provider-text helpers."""
 
+import copy
 import dataclasses as dc
-import pickle  # ruff: ignore[suspicious-pickle-import]
 import typing as typ
 
 import pytest
@@ -52,13 +52,13 @@ def _string_fields(value: object) -> cabc.Iterator[str]:
 
 
 def _assert_survives(value: object) -> None:
-    """Assert repr, pickling, hashing, and UTF-8 encoding all succeed."""
+    """Assert repr, copy round trip, hashing, and UTF-8 encoding all succeed."""
     rendered = repr(value)
     assert isinstance(rendered, str), (
-        "Assert repr, pickling, hashing, and UTF-8 encoding all succeed."
+        "Assert repr, copy round trip, hashing, and UTF-8 encoding all succeed."
     )
-    assert pickle.loads(pickle.dumps(value)) == value, (  # ruff: ignore[suspicious-pickle-usage]
-        "Assert repr, pickling, hashing, and UTF-8 encoding all succeed."
+    assert copy.deepcopy(value) == value, (
+        "Assert repr, copy round trip, hashing, and UTF-8 encoding all succeed."
     )
     hash(value)
     for text in _string_fields(value):
@@ -146,12 +146,12 @@ _BUILDER_IDS = tuple(name for name, _builder in _FIELD_BUILDERS)
 @pytest.mark.parametrize(("_name", "builder"), _FIELD_BUILDERS, ids=_BUILDER_IDS)
 @given(raw=strategies.arbitrary_texts())
 @settings(max_examples=100)
-def test_constructed_values_survive_serialization(
+def test_constructed_values_survive_copy_and_encoding(
     _name: str,
     builder: Builder,
     raw: str,
 ) -> None:
-    """A value that constructs survives repr, pickle, hash, and UTF-8 encoding."""
+    """A value that constructs survives repr, copy, hash, and UTF-8 encoding."""
     event(f"contains_surrogate={not _validation.is_utf8_encodable(raw)}")
     try:
         value = builder(raw)

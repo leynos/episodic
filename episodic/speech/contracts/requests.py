@@ -9,12 +9,12 @@ import dataclasses as dc
 import enum
 import typing as typ
 
-from episodic.cost.primitives import IdempotencyKey  # ruff: ignore[typing-only-first-party-import]
+from episodic.cost.primitives import IdempotencyKey  # ruff: ignore[typing-only-first-party-import]  # Dataclass annotations are evaluated at runtime.
 from episodic.speech.contracts import _validation, voices
 from episodic.speech.contracts.audio import AudioFormat
 from episodic.speech.contracts.language import LanguageHint
 from episodic.speech.contracts.source import TeiTurnSource
-from episodic.speech.contracts.voices import VoiceReference  # ruff: ignore[typing-only-first-party-import]
+from episodic.speech.contracts.voices import VoiceReference  # ruff: ignore[typing-only-first-party-import]  # Dataclass annotations are evaluated at runtime.
 
 
 class SpeechExecutionMode(enum.StrEnum):

@@ -85,9 +85,9 @@ class ProbeSpeechAdapter:
     async def synthesize(self, request: SpeechRequest) -> SpeechOutcome:
         """Exchange *request* with the provider and return an unchecked outcome."""
         submission = speech_submission(request)
-        self._provider_calls += 1
         call = ProbeCall(submission=submission, route=self._route)
         submitted_at = self._clock()
+        self._provider_calls += 1
         response = await self._post_or_raise(request, call)
         try:
             completed_at = self._clock()

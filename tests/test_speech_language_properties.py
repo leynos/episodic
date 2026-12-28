@@ -13,7 +13,7 @@ def test_canonicalization_is_idempotent_and_case_insensitive(tag: str) -> None:
     canonical = canonical_language_tag(tag)
     subtags = canonical.split("-")
     event(f"has_script={len(subtags) >= 2 and len(subtags[1]) == 4}")
-    event(f"has_region={len(subtags) >= 2 and len(subtags[-1]) != subtags[1]}")
+    event(f"has_region={len(subtags) >= 2 and len(subtags[-1]) in {2, 3}}")
 
     assert canonical_language_tag(canonical) == canonical, (
         "Canonicalization is idempotent and independent of input case."

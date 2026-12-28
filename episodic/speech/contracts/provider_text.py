@@ -27,7 +27,7 @@ def repair_provider_text(raw: str) -> str:
     --------
     >>> repair_provider_text("plain text")
     'plain text'
-    >>> repair_provider_text("bad\\x00text")
+    >>> repair_provider_text("bad\x00text")
     'bad�text'
     """
     return "".join(

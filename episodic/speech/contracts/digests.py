@@ -8,16 +8,18 @@ import hashlib
 import typing as typ
 
 from episodic.json_canonicalization import canonical_json_bytes
-from episodic.speech.contracts.audio import AudioFormat  # ruff: ignore[typing-only-first-party-import]
-from episodic.speech.contracts.language import LanguageHint  # ruff: ignore[typing-only-first-party-import]
-from episodic.speech.contracts.requests import OutputPreferences  # ruff: ignore[typing-only-first-party-import]
-from episodic.speech.contracts.source import TeiTurnSource  # ruff: ignore[typing-only-first-party-import]
-from episodic.speech.contracts.submission import SpeechSubmission  # ruff: ignore[typing-only-first-party-import]
 from episodic.speech.contracts.voices import (
     ManagedVoiceProfileRef,
     ProviderVoiceRef,
     ReferenceAudioVoiceRef,
 )
+
+if typ.TYPE_CHECKING:
+    from episodic.speech.contracts.audio import AudioFormat
+    from episodic.speech.contracts.language import LanguageHint
+    from episodic.speech.contracts.requests import OutputPreferences
+    from episodic.speech.contracts.source import TeiTurnSource
+    from episodic.speech.contracts.submission import SpeechSubmission
 
 SPEECH_CONTRACT_VERSION: typ.Final = 1
 

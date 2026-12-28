@@ -72,6 +72,17 @@ def _malformed_body_response(_request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, content=b"not json")
 
 
+def _failing_submission_clock() -> Clock:
+    """Return a clock that fails before any HTTP request is dispatched."""
+
+    def clock() -> dt.datetime:
+        """Raise before the probe can dispatch a provider call."""
+        msg = "simulated submission clock failure"
+        raise RuntimeError(msg)
+
+    return clock
+
+
 def _failing_completion_clock() -> Clock:
     """Return a clock that yields one submission time and then fails."""
     is_first = True
@@ -225,6 +236,28 @@ async def _clock_failure_outcome(
     finally:
         await client.aclose()
     return excinfo.value.failure, request, adapter
+
+
+@pytest.mark.asyncio
+async def test_probe_submission_clock_failure_makes_no_provider_call(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A submission clock failure leaves the provider call count at zero."""
+    store = FilesystemObjectStore(tmp_path / "objects")
+    adapter, client = _probe_with_transport(
+        store,
+        _success_response,
+        clock=_failing_submission_clock(),
+    )
+    request = scenarios.contract_request()
+    try:
+        with pytest.raises(RuntimeError, match="submission clock"):
+            await adapter.synthesize(request)
+    finally:
+        await client.aclose()
+    assert adapter.provider_calls == 0, (
+        "A submission clock failure leaves the provider call count at zero."
+    )
 
 
 @pytest.mark.asyncio

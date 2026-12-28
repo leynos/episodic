@@ -19,6 +19,7 @@ from episodic.speech.contracts import (
     speech_result_deviations,
 )
 from tests import speech_conformance_cases as cases
+from tests import speech_conformance_formats as formats
 from tests import speech_conformance_mutations as mutations
 from tests import speech_support as support
 
@@ -183,3 +184,46 @@ def test_word_timing_rules_are_independent(
     )
 
     assert speech_outcome_violations(submission, result) == expected, message
+
+
+def test_each_format_mismatch_alone_is_substitution() -> None:
+    """A single format-field mismatch is a forbidden substitution."""
+    message = "A single format-field mismatch is a forbidden substitution."
+    for requested, actual in formats.FORMAT_MISMATCHES:
+        submission = support.make_changed_submission(
+            output=dc.replace(
+                support.make_output(),
+                audio_format=requested,
+            ),
+        )
+        result = support.make_result(submission)
+        changed = dc.replace(
+            result,
+            artefact=dc.replace(result.artefact, audio_format=actual),
+        )
+        violations = speech_outcome_violations(submission, changed)
+        assert violations == (SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,), (
+            message
+        )
+
+
+def test_requested_absent_bit_rate_matches_any_actual_bit_rate() -> None:
+    """A requested bit rate of None accepts any actual bit rate."""
+    requested, actual = formats.REQUESTED_BIT_RATE_ANY
+    submission = cases.clean_submission()
+    submission = dc.replace(
+        submission,
+        output=dc.replace(submission.output, audio_format=requested),
+    )
+    result = support.make_result(submission)
+    changed = dc.replace(
+        result,
+        artefact=dc.replace(result.artefact, audio_format=actual),
+    )
+
+    assert not speech_outcome_violations(submission, changed), (
+        "A requested bit rate of None accepts any actual bit rate."
+    )
+    assert not speech_result_deviations(submission, changed), (
+        "A requested bit rate of None accepts any actual bit rate."
+    )

@@ -1,6 +1,7 @@
 """One check function per speech contract violation rule."""
 
 import collections.abc as cabc
+import typing as typ
 
 from episodic.speech.contracts import digests
 from episodic.speech.contracts._conformance_enums import SpeechContractViolation
@@ -18,8 +19,10 @@ from episodic.speech.contracts.requests import (
     TimingRequirement,
     VerbatimRequirement,
 )
-from episodic.speech.contracts.results import SpeechResult  # ruff: ignore[typing-only-first-party-import]
 from episodic.speech.contracts.timings import Transcript, TranscriptVerification
+
+if typ.TYPE_CHECKING:
+    from episodic.speech.contracts.results import SpeechResult
 
 type _ViolationCheck = cabc.Callable[[_ViolationContext], bool]
 

@@ -6,10 +6,10 @@ A pending handle carries the submission a resuming worker needs.
 """
 
 import dataclasses as dc
-import datetime as dt  # ruff: ignore[typing-only-standard-library-import]
+import datetime as dt
 import enum
+import typing as typ
 
-from episodic.cost.primitives import IdempotencyKey  # ruff: ignore[typing-only-first-party-import]
 from episodic.speech.contracts import _validation
 from episodic.speech.contracts.audio import AudioFormat
 from episodic.speech.contracts.requests import (
@@ -23,6 +23,9 @@ from episodic.speech.contracts.timings import (
     WordTimings,
 )
 from episodic.speech.contracts.usage import SpeechProvenance, SpeechRoute, SpeechUsage
+
+if typ.TYPE_CHECKING:
+    from episodic.cost.primitives import IdempotencyKey
 
 
 @dc.dataclass(frozen=True, slots=True, kw_only=True)
@@ -250,7 +253,11 @@ class SpeechPending:
         _validation.require_timezone_aware(self.submitted_at, "submitted_at")
         if self.expires_at is not None:
             _validation.require_timezone_aware(self.expires_at, "expires_at")
-            if self.expires_at <= self.submitted_at:
+            # Compare UTC instants so DST folds and differing zones do not
+            # make equal wall-clock readings look ordered.
+            submitted = self.submitted_at.astimezone(dt.UTC)
+            expires = self.expires_at.astimezone(dt.UTC)
+            if expires <= submitted:
                 msg = "expires_at must be later than submitted_at."
                 raise ValueError(msg)
 

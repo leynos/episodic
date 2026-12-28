@@ -8,11 +8,9 @@ policy from :mod:`episodic.speech.contracts.conformance`.
 
 import typing as typ
 
-from episodic.speech.contracts.requests import SpeechRequest  # ruff: ignore[typing-only-first-party-import]
-from episodic.speech.contracts.results import (
-    SpeechOutcome,  # ruff: ignore[typing-only-first-party-import]
-    SpeechPending,  # ruff: ignore[typing-only-first-party-import]
-)
+if typ.TYPE_CHECKING:
+    from episodic.speech.contracts.requests import SpeechRequest
+    from episodic.speech.contracts.results import SpeechOutcome, SpeechPending
 
 
 @typ.runtime_checkable

@@ -8,7 +8,7 @@ import pytest
 from hypothesis import event, find, given, settings
 
 from episodic.canonical.hashing import sha256_text
-from episodic.cost.primitives import IdempotencyKey  # ruff: ignore[typing-only-first-party-import]
+from episodic.cost.primitives import IdempotencyKey  # ruff: ignore[typing-only-first-party-import]  # Hypothesis resolves test annotations during collection.
 from episodic.json_canonicalization import canonical_json_bytes
 from episodic.speech.contracts import (
     AudioCodec,

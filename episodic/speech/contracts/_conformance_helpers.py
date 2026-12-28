@@ -1,15 +1,18 @@
 """Shared helpers and contexts for speech conformance checks."""
 
 import dataclasses as dc
+import typing as typ
 
-from episodic.speech.contracts.audio import AudioFormat  # ruff: ignore[typing-only-first-party-import]
 from episodic.speech.contracts.results import (
     SpeechOutcome,
     SpeechPending,
     SpeechResult,
 )
-from episodic.speech.contracts.submission import SpeechSubmission  # ruff: ignore[typing-only-first-party-import]
-from episodic.speech.contracts.usage import SpeechRoute  # ruff: ignore[typing-only-first-party-import]
+
+if typ.TYPE_CHECKING:
+    from episodic.speech.contracts.audio import AudioFormat
+    from episodic.speech.contracts.submission import SpeechSubmission
+    from episodic.speech.contracts.usage import SpeechRoute
 
 
 @dc.dataclass(frozen=True, slots=True, kw_only=True)

@@ -1,10 +1,10 @@
 """Semantics of every public speech contract value."""
 
+import copy
 import dataclasses as dc
 import enum
 import importlib
 import inspect
-import pickle  # ruff: ignore[suspicious-pickle-import]
 import pkgutil
 
 import pytest
@@ -127,17 +127,15 @@ def test_value_registry_covers_every_exported_value_type() -> None:
         )
 
 
-def test_values_are_frozen_hashable_and_picklable() -> None:
-    """Every value is frozen, hashable, and equal to its pickle round trip."""
+def test_values_are_frozen_hashable_and_deepcopyable() -> None:
+    """Every value is frozen, hashable, and equal to its deep-copy round trip."""
     for name, instance in VALUES.items():
-        restored = pickle.loads(  # ruff: ignore[suspicious-pickle-usage]
-            pickle.dumps(instance)
-        )
+        restored = copy.deepcopy(instance)
         assert restored == instance, (
-            "Every value is frozen, hashable, and equal to its pickle round trip."
+            "Every value is frozen, hashable, and equal to its deep-copy round trip."
         )
         assert hash(restored) == hash(instance), (
-            "Every value is frozen, hashable, and equal to its pickle round trip."
+            "Every value is frozen, hashable, and equal to its deep-copy round trip."
         )
         if dc.is_dataclass(instance):
             field = dc.fields(instance)[0]
@@ -145,10 +143,11 @@ def test_values_are_frozen_hashable_and_picklable() -> None:
                 setattr(instance, field.name, getattr(instance, field.name))
         else:
             assert isinstance(instance, enum.Enum), (
-                "Every value is frozen, hashable, and equal to its pickle round trip."
+                "Every value is frozen, hashable, and equal to its deep-copy "
+                "round trip."
             )
         assert name, (
-            "Every value is frozen, hashable, and equal to its pickle round trip."
+            "Every value is frozen, hashable, and equal to its deep-copy round trip."
         )
 
 

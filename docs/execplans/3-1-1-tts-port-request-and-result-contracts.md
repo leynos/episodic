@@ -66,7 +66,7 @@ request = SpeechRequest(
     source=TeiTurnSource(
         episode_id=episode_id,  # uuid.UUID of the canonical episode
         tei_revision=7,  # episodes.tei_revision
-        tei_content_hash="sha256:abab...",  # hash of the whole TEI document
+        tei_content_hash="sha256:" + "ab" * 32,  # hash of the whole TEI document
         segment_id=None,  # TEI has no segment element yet
         turn_id="u-12",  # xml:id of the <u> being spoken
         speaker_id="Ada",  # the turn's TEI `who` value
@@ -264,10 +264,13 @@ revised ceilings are: 90 files (120% of 75), 13,254 net code lines (120% of
 up to 3,293), 55.2 net configuration lines (120% of 46; round up to 56), and
 528 net documentation lines (120% of 440). The measured figures at
 authorization (75 files, 11,045 code, 2,744 production, 46 configuration, 440
-documentation) sit within every revised ceiling; the later pre-merge test
-strengthening raised code lines to 11,233, still within 13,254. The exception
-clears the tolerance criterion for this item; the unrevised limits above remain
-recorded so the original breach and its cause stay visible.
+documentation) sit within every revised ceiling. Pre-merge test strengthening
+raised code lines to 11,233, and the formal-review repairs took the final
+counts to 76 files, 11,720 code lines (2,792 of them production), 46
+configuration lines, and 440 documentation lines, still within 13,254, 3,293,
+56, and 528 respectively. The exception clears the tolerance criterion for this
+item; the unrevised limits above remain recorded so the original breach and its
+cause stay visible.
 
 ## Risks
 
@@ -334,7 +337,7 @@ recorded so the original breach and its cause stay visible.
   without a rule, a scenario, or a named design source were cut in review (D17).
 - Risk: near-identical frozen dataclasses trip the duplication gate (the
   `nose` clone detector, every family adjudicated). Severity: low. Likelihood:
-  medium; `SpeechRequest` and `SpeechSubmission` share ten fields by design.
+  medium; `SpeechRequest` and `SpeechSubmission` share nine fields by design.
   Mitigation: shared validation lives in one module; the probe package passed.
   Prefer extraction, then `make duplication-allow` with a reason that names the
   deliberate text-free projection.
@@ -453,6 +456,34 @@ recorded so the original breach and its cause stay visible.
   `allowed-substitution` produced 2 failed tests, before the guard was
   restored. All local gates and the full `make test` suite pass on the repaired
   tree.
+- [x] (2026-12-28) Formal-review repairs. CodeRabbit's formal review on
+  `eb6f376b` reported thirteen code, documentation, and test findings plus a
+  pre-merge Testing (Overall) gap. The repairs:
+  - corrected the developer guide's request field count (ten fields) and the
+    plan's example content hash and field counts;
+  - documented the public exception constructors' parameters in NumPy style,
+    fixed the `provider_text` doctest's NUL example, and added Parameter and
+    Returns sections to every public result-support builder;
+  - moved annotation-only imports behind `typing.TYPE_CHECKING` in the speech
+    contract modules, justified the remaining runtime and Hypothesis
+    suppressions, and documented the intentionally naive timestamp test values;
+  - compared UTC instants in `SpeechPending` and `SpeechProvenance`, adding
+    DST-fold tests that preserve the strict expiry rule and accept equal
+    provenance instants;
+  - moved the probe's provider-call increment after the submission clock and
+    added a first-call clock-failure test with zero provider calls;
+  - corrected the `has_region` Hypothesis event and removed all `pickle` uses
+    from tests (prohibited by repository path rules), replacing the round-trip
+    checks with `copy.deepcopy` round trips and updating the plan's
+    verification obligations accordingly; the contract values remain picklable
+    by construction;
+  - added format-matching truth-table cases and mutations for container,
+    codec, sample-rate, channel-count, and bit-rate mismatches, allowed
+    substitution exemptions, and the requested-absent-bit-rate case; removing
+    each `_format_matches` comparison in turn fails at least one test.
+  On the repaired tree, `make check-fmt`, `make typecheck`, `make lint`,
+  `make markdownlint`, `make nixie`, and `make test` pass locally, and
+  `cs delta 314d6d2e` reports no issues.
 
 ## Surprises & discoveries
 
@@ -817,9 +848,9 @@ recorded so the original breach and its cause stay visible.
   rule for `episodic.cost.pricing_snapshot._require_schema_version`.
   Date/Author: 2026-12-11, planning agent; revised after review.
 - D12. Decision: speech dataclasses use `kw_only=True`, which no existing port
-  module does. Rationale: the request has eleven fields; positional
-  construction would be unreadable. Recorded in the developers' guide as the
-  convention for wide contract values. Date/Author: 2026-12-11, planning agent.
+  module does. Rationale: the request has ten fields; positional construction
+  would be unreadable. Recorded in the developers' guide as the convention for
+  wide contract values. Date/Author: 2026-12-11, planning agent.
 - D13. Decision: failures follow the repository's convention of branching on
   exception type. `SpeechError` is the base. `SpeechSynthesisError` carries a
   `SpeechFailure` value (`category`, `reason`, `billing_state`, the echoed key,
@@ -1068,18 +1099,18 @@ Measured against `Tolerances`, from the `origin/main` merge base `314d6d2e`
 (the counts were unchanged by the rebase from `e35f94f7`), with generated
 Syrupy snapshots excluded from line counts but counted as files:
 
-- Files: 75 non-ExecPlan files changed against the original limit of 46 (a
-  breach of about 1.6 times, matching the planning precedents recorded under
+- Files: 76 non-ExecPlan files changed against the original limit of 46 (a
+  breach of about 1.7 times, matching the planning precedents recorded under
   `Tolerances`), within the maintainer-authorized ceiling of 90. The breach is
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
-  probe support, conformance cases, BDD steps, assertions, and wire payload are
-  separate modules.
-- Code: 11,233 net lines including tests (11,045 when the exception was
-authorized, plus 188 from the pre-merge test strengthening), against the
-original limit of 4,700; about 2,744 net lines under `episodic/`, against the
-original limit of 1,800 (a breach of about 1.5 times in the production package
-and 2.4 times including tests), within the authorized ceilings of 13,254 and
-3,293.
+  probe support, conformance cases and format table, BDD steps, assertions, and
+  wire payload are separate modules.
+- Code: 11,720 net lines including tests (11,045 when the exception was
+authorized, plus 188 from the pre-merge test strengthening and 299 from the
+formal-review repairs), against the original limit of 4,700; 2,792 net lines
+under `episodic/`, against the original limit of 1,800 (a breach of about 1.6
+times in the production package and 2.5 times including tests), within the
+authorized ceilings of 13,254 and 3,293.
 - Configuration: 46 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
@@ -1102,24 +1133,24 @@ every ceiling to 120% of the reported figures (D25): 90 files, 13,254 code
 lines, 3,293 production lines, 56 configuration lines, and 528 documentation
 lines. Every measured figure is inside those ceilings.
 
-How the budget was spent. Production code (2,744 net lines in 21 files under
+How the budget was spent. Production code (2,792 net lines in 21 files under
 `episodic/speech/contracts/`) follows the roadmap bullet's decomposition:
 `_validation.py` 268 lines holds the single string-rule set of D24;
-`results.py` 267, `failures.py` 235, `requests.py` 214, `_violation_checks.py`
-213, `digests.py` 207, `usage.py` 148, `__init__.py` 141, `conformance.py` 126,
-`timings.py` 115, `submission.py` 107, `voices.py` 104, `language.py` 95,
-`ports.py` 94, `audio.py` 88, `_deviation_checks.py` 82,
-`_conformance_helpers.py` 71, `provider_text.py` 68, `source.py` 66,
+`results.py` 274, `failures.py` 261, `_violation_checks.py` 216, `requests.py`
+214, `digests.py` 209, `usage.py` 152, `__init__.py` 141, `conformance.py` 128,
+`timings.py` 115, `submission.py` 110, `voices.py` 104, `language.py` 95,
+`ports.py` 92, `audio.py` 88, `_deviation_checks.py` 82,
+`_conformance_helpers.py` 74, `provider_text.py` 68, `source.py` 66,
 `_conformance_enums.py` 34, and `episodic/speech/__init__.py` 1. Test and
-acceptance evidence (8,489 net lines in 42 files) is the larger half: the BDD
+acceptance evidence (8,928 net lines in 43 files) is the larger half: the BDD
 feature and step modules plus the fake adapter and probe support (2,807), the
-shared scenarios, conformance cases and mutations, strategies, and support
-modules (2,231), request, submission, validation, digest, artefact-key, audio,
-language, source, and voice tests (1,747), conformance, failure, usage, value,
-and result tests (1,624), and the port-contract, probe-adapter, wire-snapshot,
-and enum-value tests (638). The three Syrupy snapshot files add 457 generated
-lines and count only as files. Configuration (46 lines) and documentation (440
-lines) stayed inside their original limits.
+shared scenarios, conformance cases, format table, mutations, strategies, and
+support modules (2,357), request, submission, validation, digest, artefact-key,
+audio, language, source, and voice tests (1,747), conformance, failure, usage,
+value, and result tests (1,660), and the port-contract, probe-adapter,
+wire-snapshot, and enum-value tests (638). The three Syrupy snapshot files add
+457 generated lines and count only as files. Configuration (46 lines) and
+documentation (440 lines) stayed inside their original limits.
 
 What was done to reduce duplication, NIH, and unnecessary code. The rules the
 plan stated once are implemented once: D24's string rules live only in
@@ -1138,14 +1169,21 @@ copying fixtures. Existing repository helpers were reused rather than rewritten:
 `UsageSource`, `Clock`/`utc_now`, the Vidai Mock harness, and
 `httpx.MockTransport`. The expert review cut speculative vocabulary (D17), and
 modules that crossed the 400-line ceiling were split rather than duplicated.
-The remaining duplication-gate families are recorded as reasoned exceptions in
-`pyproject.toml` (four new speech allow entries, plus speech members added to
-two existing families: the annotation-only TYPE_CHECKING import block and the
-instance-of guard family), and no dependency was added. The dead-code gate has
-two grouped Skylos entry-point blocks covering seven symbols, and only one new
-Ruff per-file `assert` ignore was added. The duplication, NIH, and
-unnecessary-code reductions were done during implementation and review; the
-budget exception records the result rather than relaxing those rules.
+The formal-review repairs added one new test-support module
+(`tests/speech_conformance_formats.py`) holding every format-mismatch pair and
+allowed-substitution factory once, shared by the conformance truth table, the
+mutation table, and the direct tests, rather than repeating the five-field
+construction in each; moving annotation-only imports behind
+`typing.TYPE_CHECKING` added `conformance.py` to the existing annotation-only
+import-block exception. The remaining duplication-gate families are recorded as
+reasoned exceptions in `pyproject.toml` (four new speech allow entries, plus
+speech members added to two existing families: the annotation-only
+TYPE_CHECKING import block and the instance-of guard family), and no dependency
+was added. The dead-code gate has two grouped Skylos entry-point blocks
+covering seven symbols, and only one new Ruff per-file `assert` ignore was
+added. The duplication, NIH, and unnecessary-code reductions were done during
+implementation and review; the budget exception records the result rather than
+relaxing those rules.
 
 The scenarios forced no contract change to the values or conformance policy.
 One test-tooling finding was recorded: the wire snapshot and the behavioural
@@ -1387,12 +1425,13 @@ Malformed values never reach these functions, because construction raises
 
 - `INV-construct`: every value object either satisfies its field rules (listed
   in `Interfaces and dependencies`) or cannot be constructed.
-- `INV-immutable`: every value is frozen, hashable, equal to a pickle round
-  trip of itself, and holds no mutable collection.
+- `INV-immutable`: every value is frozen, hashable, equal to a deep-copy
+  round trip of itself, and holds no mutable collection.
 - `INV-private-text`: the `repr` of any value, and the message of any
   exception raised by this package, never contains script or transcript text.
 - `INV-unicode-safe`: every string held by any value encodes as UTF-8, so
-  canonical JSON, pickling, and `repr` never raise on a constructed value.
+  canonical JSON, `copy.deepcopy`, and `repr` never raise on a constructed
+  value.
 - `INV-submission-sufficient`: `sub(q)` holds no script text, and the payload,
   both digests, the artefact key, the violations, and the deviations are
   functions of the submission and the outcome only. This holds by signature: no
@@ -1487,9 +1526,10 @@ stated.
 - Obligation: `INV-unicode-safe`.
   Method: a Hypothesis property over the registry of value builders in
   `tests/speech_strategies.py`, drawing strings from all of Unicode including
-  surrogates: every value that constructs must survive `repr`, a pickle round
-  trip, and `str.encode("utf-8")` of each of its string fields. A table tests
-  the two provider-text helpers. Artefacts: `tests/test_speech_validation.py`,
+  surrogates: every value that constructs must survive `repr`, a deep-copy
+  round trip, and `str.encode("utf-8")` of each of its string fields. A table
+  tests the two provider-text helpers. Artefacts:
+  `tests/test_speech_validation.py`,
   `tests/test_speech_validation_properties.py`. Non-vacuity: events label
   whether the drawn string held a surrogate, and a `hypothesis.find` companion
   shows both the accepting and the rejecting branch are reached.
@@ -1521,7 +1561,7 @@ stated.
   `post_render` failure is the accepting witness.
 - Obligation: `INV-immutable`, `INV-private-text`.
   Method: one parameterized test over a registry of a valid instance of every
-  public value type, asserting frozen assignment fails, `hash` works, pickle
+  public value type, asserting frozen assignment fails, `hash` works, deep-copy
   round-trips, and `repr` omits a sentinel string placed in every text field;
   plus a test that every validator's error for a text field omits the sentinel.
   Artefact: `tests/test_speech_value_semantics.py`. Non-vacuity: a companion
@@ -2114,8 +2154,8 @@ equal to `sha256:` followed by `ab` thirty-two times. Full payload:
   "source": {
     "episode_id": "018f3a1c-7b2e-7c4d-9a51-3f2b6c1d0e9a", "kind": "tei_turn",
     "speaker_id": "Ada",
-    "tei_content_hash": "sha256:abab...abab", "tei_revision": 7,
-    "turn_id": "u-12"
+    "tei_content_hash": "sha256:abababababababababababababababababababababababababababababababab",
+    "tei_revision": 7, "turn_id": "u-12"
   },
   "text": {
     "characters": 25,
@@ -2799,3 +2839,12 @@ modules. No dependency is added or changed.
   rule-coverage test derives expectations from the production check tuples and
   enum members, and the totality properties assert ordering and mismatch codes.
   Each new test was verified to fail with its guard removed.
+- 2026-12-28 (formal-review repairs, before the seventh assessment):
+  CodeRabbit's formal review on `eb6f376b` reported thirteen findings and a
+  pre-merge Testing (Overall) gap. The repairs are recorded under `Progress`:
+  public constructor and builder docstrings, the `provider_text` doctest,
+  absolute instant comparisons with DST-fold tests, probe call counting, the
+  language event predicate, removal of `pickle` from tests (prohibited by
+  repository path rules) in favour of deep-copy round trips, justified or moved
+  typing-only imports, corrected field counts and hash example, and complete
+  format-matching truth-table, mutation, and exemption coverage.

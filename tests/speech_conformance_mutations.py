@@ -26,6 +26,7 @@ from episodic.speech.contracts import (
     WordTimings,
     speech_request_fingerprint,
 )
+from tests import speech_conformance_formats as formats
 from tests import speech_result_support as result_support
 from tests import speech_support as support
 
@@ -142,6 +143,49 @@ def _format_substitution_forbidden(base: SpeechSubmission) -> MutationCase:
     return submission, dc.replace(result, artefact=artefact), None
 
 
+def _format_mismatch_case(
+    base: SpeechSubmission,
+    requested: AudioFormat,
+    actual: AudioFormat,
+    *,
+    substitution: FormatSubstitution = FormatSubstitution.FORBIDDEN,
+) -> MutationCase:
+    """Return a substitution result differing in one format field."""
+    submission = _with_output(
+        base,
+        audio_format=requested,
+        substitution=substitution,
+    )
+    result = support.make_result(submission)
+    artefact = dc.replace(result.artefact, audio_format=actual)
+    return submission, dc.replace(result, artefact=artefact), None
+
+
+def _container_mismatch(base: SpeechSubmission) -> MutationCase:
+    """Return a forbidden result whose container differs from the request."""
+    return _format_mismatch_case(base, *formats.CONTAINER_MISMATCH)
+
+
+def _codec_mismatch(base: SpeechSubmission) -> MutationCase:
+    """Return a forbidden result whose codec differs from the request."""
+    return _format_mismatch_case(base, *formats.CODEC_MISMATCH)
+
+
+def _sample_rate_mismatch(base: SpeechSubmission) -> MutationCase:
+    """Return a forbidden result whose sample rate differs from the request."""
+    return _format_mismatch_case(base, *formats.SAMPLE_RATE_MISMATCH)
+
+
+def _channel_count_mismatch(base: SpeechSubmission) -> MutationCase:
+    """Return a forbidden result whose channel count differs from the request."""
+    return _format_mismatch_case(base, *formats.CHANNEL_COUNT_MISMATCH)
+
+
+def _bit_rate_mismatch(base: SpeechSubmission) -> MutationCase:
+    """Return a forbidden MP3 result whose bit rate differs from the request."""
+    return _format_mismatch_case(base, *formats.BIT_RATE_MISMATCH)
+
+
 def _text_normalization_not_honoured(base: SpeechSubmission) -> MutationCase:
     """Return a result that enabled normalization when disabled was requested."""
     submission = dc.replace(
@@ -222,14 +266,12 @@ def _transcript_drifted(base: SpeechSubmission) -> MutationCase:
 
 def _allowed_format_substitution(base: SpeechSubmission) -> MutationCase:
     """Return an allowed MP3 substitution for a WAV request."""
-    submission = _with_output(
+    return _format_mismatch_case(
         base,
-        audio_format=_WAV_FORMAT,
+        formats.WAV_MONO_48K,
+        formats.MP3_MONO_48K,
         substitution=FormatSubstitution.ALLOWED,
     )
-    result = support.make_result(submission)
-    artefact = dc.replace(result.artefact, audio_format=_MP3_FORMAT)
-    return submission, dc.replace(result, artefact=artefact), None
 
 
 def _best_effort_drifted_transcript(base: SpeechSubmission) -> MutationCase:
@@ -258,6 +300,14 @@ EXEMPTION_MUTATIONS: tuple[ExemptionMutation, ...] = (
         "allowed-substitution",
         _allowed_format_substitution,
         (SpeechDeviation.OUTPUT_FORMAT_SUBSTITUTED,),
+    ),
+    *(
+        (
+            f"allowed-{match}-substitution",
+            factory,
+            (SpeechDeviation.OUTPUT_FORMAT_SUBSTITUTED,),
+        )
+        for match, factory in formats.allowed_mismatch_factories()
     ),
     (
         "best-effort-drifted",
@@ -293,6 +343,26 @@ MUTATIONS: tuple[tuple[SpeechContractViolation, MutationFactory], ...] = (
     (
         SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
         _format_substitution_forbidden,
+    ),
+    (
+        SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
+        _container_mismatch,
+    ),
+    (
+        SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
+        _codec_mismatch,
+    ),
+    (
+        SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
+        _sample_rate_mismatch,
+    ),
+    (
+        SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
+        _channel_count_mismatch,
+    ),
+    (
+        SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
+        _bit_rate_mismatch,
     ),
     (
         SpeechContractViolation.TEXT_NORMALIZATION_NOT_HONOURED,

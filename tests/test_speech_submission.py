@@ -1,9 +1,9 @@
 """Tests for the text-free submission value and its sufficiency invariant."""
 
+import annotationlib
 import dataclasses as dc
 import inspect
 import json
-import pickle  # ruff: ignore[suspicious-pickle-import]
 import typing as typ
 
 import pytest
@@ -111,23 +111,20 @@ def test_submission_rejects_invalid_fields(
 
 
 def test_submission_never_holds_or_renders_text() -> None:
-    """The submission's repr, pickled bytes, and payload omit script text."""
+    """The submission's repr and JSON payload omit script text."""
     sentinel = "SECRET-TRANSCRIPT-SENTINEL"
     submission = speech_submission(support.replace_request(text=sentinel))
     payload = speech_request_payload(submission)
     payload_json = json.dumps(payload)
 
     assert sentinel not in repr(submission), (
-        "The submission's repr, pickled bytes, and payload omit script text."
-    )
-    assert sentinel.encode() not in pickle.dumps(submission), (
-        "The submission's repr, pickled bytes, and payload omit script text."
+        "The submission's repr and JSON payload omit script text."
     )
     assert sentinel not in payload_json, (
-        "The submission's repr, pickled bytes, and payload omit script text."
+        "The submission's repr and JSON payload omit script text."
     )
     assert len(payload_json) > 0, (
-        "The submission's repr, pickled bytes, and payload omit script text."
+        "The submission's repr and JSON payload omit script text."
     )
 
 
@@ -145,7 +142,10 @@ def test_digest_and_policy_functions_never_accept_a_request() -> None:
         "Digest and policy functions take a submission, never a SpeechRequest."
     )
     for function in functions:
-        signature = inspect.signature(function)
+        signature = inspect.signature(
+            function,
+            annotation_format=annotationlib.Format.FORWARDREF,
+        )
         for parameter in signature.parameters.values():
             assert parameter.annotation is not SpeechRequest, (
                 "Digest and policy functions take a submission, never a SpeechRequest."

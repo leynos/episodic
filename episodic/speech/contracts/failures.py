@@ -9,7 +9,6 @@ import dataclasses as dc
 import enum
 import typing as typ
 
-from episodic.cost.primitives import IdempotencyKey  # ruff: ignore[typing-only-first-party-import]
 from episodic.speech.contracts import _validation
 from episodic.speech.contracts.results import (
     SpeechOutcome,
@@ -20,6 +19,7 @@ from episodic.speech.contracts.results import (
 from episodic.speech.contracts.usage import SpeechRoute, SpeechUsage
 
 if typ.TYPE_CHECKING:
+    from episodic.cost.primitives import IdempotencyKey
     from episodic.speech.contracts.conformance import SpeechContractViolation
 
 
@@ -196,7 +196,16 @@ class SpeechSynthesisError(SpeechError):
     failure: SpeechFailure
 
     def __init__(self, message: str, *, failure: SpeechFailure) -> None:
-        """Store the message and validated failure evidence."""
+        """Store the message and validated failure evidence.
+
+        Parameters
+        ----------
+        message : str
+            Diagnostic message. It must not contain script or transcript text.
+        failure : SpeechFailure
+            Failure evidence describing billing and any artefact captured
+            before the fault.
+        """
         _validation.require_instance(failure, SpeechFailure, "failure")
         super().__init__(message)
         self.failure = failure
@@ -223,7 +232,24 @@ class SpeechContractViolationError(SpeechError):
         violations: tuple[SpeechContractViolation, ...],
         outcome: SpeechOutcome,
     ) -> None:
-        """Store the violation tuple and the rejected outcome object."""
+        """Store the violation tuple and the rejected outcome object.
+
+        Parameters
+        ----------
+        message : str
+            Diagnostic message. It must not contain script or transcript text.
+        violations : tuple[SpeechContractViolation, ...]
+            Violations found for the rejected outcome, in enum order.
+        outcome : SpeechOutcome
+            Rejected ``SpeechResult`` or ``SpeechPending`` object, kept with
+            its evidence.
+
+        Raises
+        ------
+        TypeError
+            If *violations* is not a tuple or *outcome* is not a result or
+            pending handle.
+        """
         if not isinstance(violations, tuple):
             msg = "violations must be a tuple."
             raise TypeError(msg)

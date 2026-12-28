@@ -5,9 +5,11 @@ and never raises on constructed values. The caller applies it at submission
 and at resumption, so one definition serves every adapter.
 """
 
+import typing as typ
+
 from episodic.speech.contracts._conformance_enums import (
-    SpeechContractViolation,  # ruff: ignore[typing-only-first-party-import]
-    SpeechDeviation,  # ruff: ignore[typing-only-first-party-import]
+    SpeechContractViolation,  # ruff: ignore[typing-only-first-party-import]  # Re-exported at runtime by episodic.speech.contracts.
+    SpeechDeviation,  # ruff: ignore[typing-only-first-party-import]  # Re-exported at runtime by episodic.speech.contracts.
 )
 from episodic.speech.contracts._conformance_helpers import (
     _DeviationContext,
@@ -20,14 +22,14 @@ from episodic.speech.contracts._violation_checks import (
     VIOLATION_CHECKS as _VIOLATION_CHECKS,
 )
 from episodic.speech.contracts.failures import SpeechContractViolationError
-from episodic.speech.contracts.results import (
-    SpeechOutcome,  # ruff: ignore[typing-only-first-party-import]
-    SpeechPending,  # ruff: ignore[typing-only-first-party-import]
-    SpeechResult,  # ruff: ignore[typing-only-first-party-import]
-)
-from episodic.speech.contracts.submission import (  # ruff: ignore[typing-only-first-party-import]
-    SpeechSubmission,
-)
+
+if typ.TYPE_CHECKING:
+    from episodic.speech.contracts.results import (
+        SpeechOutcome,
+        SpeechPending,
+        SpeechResult,
+    )
+    from episodic.speech.contracts.submission import SpeechSubmission
 
 
 def speech_outcome_violations(

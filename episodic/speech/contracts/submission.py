@@ -7,11 +7,10 @@ resumes a queued render can judge it without the original text.
 """
 
 import dataclasses as dc
+import typing as typ
 
 from episodic.canonical.hashing import sha256_text
-from episodic.cost.primitives import IdempotencyKey  # ruff: ignore[typing-only-first-party-import]
 from episodic.speech.contracts import _validation
-from episodic.speech.contracts.language import LanguageHint  # ruff: ignore[typing-only-first-party-import]
 from episodic.speech.contracts.requests import (
     OutputPreferences,
     SpeechExecutionMode,
@@ -20,8 +19,12 @@ from episodic.speech.contracts.requests import (
     VerbatimRequirement,
     _validate_common_fields,
 )
-from episodic.speech.contracts.source import TeiTurnSource  # ruff: ignore[typing-only-first-party-import]
-from episodic.speech.contracts.voices import VoiceReference  # ruff: ignore[typing-only-first-party-import]
+
+if typ.TYPE_CHECKING:
+    from episodic.cost.primitives import IdempotencyKey
+    from episodic.speech.contracts.language import LanguageHint
+    from episodic.speech.contracts.source import TeiTurnSource
+    from episodic.speech.contracts.voices import VoiceReference
 
 
 @dc.dataclass(frozen=True, slots=True, kw_only=True)

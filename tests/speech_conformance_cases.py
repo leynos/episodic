@@ -5,9 +5,6 @@ import dataclasses as dc
 from episodic.cost.ports import UsageSource
 from episodic.cost.primitives import IdempotencyKey
 from episodic.speech.contracts import (
-    AudioCodec,
-    AudioContainer,
-    AudioFormat,
     SpeechContractViolation,
     SpeechDeviation,
     SpeechExecutionMode,
@@ -24,15 +21,9 @@ from episodic.speech.contracts import (
     WordTiming,
     WordTimings,
 )
+from tests import speech_conformance_formats as formats
 from tests import speech_result_support as result_support
 from tests import speech_support as support
-
-_MP3_FORMAT = AudioFormat(
-    container=AudioContainer.MP3,
-    codec=AudioCodec.MP3,
-    sample_rate_hz=48_000,
-    channel_count=1,
-)
 
 type ViolationCase = tuple[
     SpeechContractViolation,
@@ -138,9 +129,17 @@ def _artefact_violation_cases() -> list[ViolationCase]:
             _submission(),
             dc.replace(
                 base,
-                artefact=dc.replace(base.artefact, audio_format=_MP3_FORMAT),
+                artefact=dc.replace(base.artefact, audio_format=formats.MP3_MONO_48K),
             ),
             None,
+        ),
+        *(
+            (
+                SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
+                *formats.forbidden_format_pair(requested, actual),
+                None,
+            )
+            for requested, actual in formats.FORMAT_MISMATCHES
         ),
     ]
 
@@ -316,8 +315,15 @@ def _output_deviation_cases(clean: SpeechSubmission) -> list[DeviationCase]:
             clean,
             dc.replace(
                 result,
-                artefact=dc.replace(result.artefact, audio_format=_MP3_FORMAT),
+                artefact=dc.replace(result.artefact, audio_format=formats.MP3_MONO_48K),
             ),
+        ),
+        *(
+            (
+                SpeechDeviation.OUTPUT_FORMAT_SUBSTITUTED,
+                *formats.allowed_format_pair(clean, requested, actual),
+            )
+            for requested, actual in formats.FORMAT_MISMATCHES
         ),
         (
             SpeechDeviation.WORD_TIMINGS_UNAVAILABLE,
