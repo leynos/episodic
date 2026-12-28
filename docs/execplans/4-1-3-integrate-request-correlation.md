@@ -458,6 +458,12 @@ Hard invariants. Violating one of these requires escalation, not a workaround.
       over-size `_logging_types.py`/`logging.py` modules, moved the structured
       serializer into `_logging_format.py`, and filtered request-correlation
       selection counters out of the source-intake tracing counter assertion.
+- [x] 2026-12-28 Assessment repair: cleared the correlation-id context variable
+      around the D11 metrics-sink failure warning so the production ambient
+      provider attaches no identifier to it, restored the variable afterwards,
+      added a real-sink warning assertion plus a RecordingLogger assertion with
+      the provider active, and documented the D11 warning as the single exception
+      to INV-3's per-request attachment rule.
 
 ## Surprises & discoveries
 
@@ -813,7 +819,11 @@ signals registered at import time, and the submodule-import non-fix (fixed by
   identifier, so a thin ASGI wrapper buffers selection events and flushes them
   after `process_request` installs the identifier. The emitted metric log
   record therefore carries `request_correlation_id`, which the real-sink test in
-  `tests/test_request_correlation_metrics.py` asserts.
+  `tests/test_request_correlation_metrics.py` asserts. Because that provider
+  would otherwise attach the identifier to the sink-failure warning as well,
+  the recorder temporarily clears the correlation-id context variable around
+  the warning emission and restores it immediately after; the warning is the
+  documented exception to INV-3's per-request attachment rule.
 
 - **D12. `build_correlated_async_client` takes one configuration object and
   delegates transport and proxy selection to httpx.** Rationale: Risk R10, the
@@ -1083,6 +1093,27 @@ covers the unrelated field-layout similarity between `_DispatchContext` and the
 parameterized as `test_schema_rejects_invalid_correlation_values` after
 CodeScene reported their duplicated structure.
 
+**Assessment repair (2026-12-28).** The ExecPlan reassessment on `13cf7bb1`
+found one remaining correctness defect: the D11 metrics-sink failure warning
+was emitted after the middleware installed the identifier, and the production
+`request_correlation_log_fields` provider therefore attached
+`request_correlation_id` to the warning despite D11 requiring it to be omitted.
+`_SelectionMetricsRecorder._warn_sink_failure` now clears the correlation-id
+context variable through a small `_without_ambient_identifier` context manager
+around the warning emission and restores it immediately afterwards, so the
+warning carries no ambient field while every other request record still does.
+`tests/test_request_correlation_metrics.py` now runs the warning case with
+`request_correlation_log_fields` active, asserts the recording backend receives
+no `extra`, and adds a real configured femtologging output test asserting the
+rendered warning line has no `request_correlation_id=` suffix and does not
+contain the active identifier. ADR 0035, the developers' guide, D11, and INV-3
+record this as the single documented exception to per-request identifier
+attachment. The same assessment noted the rebased base's five additional
+PostgreSQL-tier skips above. Local gates on this repair: `make check-fmt`,
+`make markdownlint`, `make nixie`, `make lint`, and `make typecheck` exited
+zero; `make test` reported 3500 passed, 16 skipped, 1 warning, and 95 snapshots
+passed in 700.84 s.
+
 Local gates on this worktree (2026-12-28, after parameterizing the Helm schema
 rejection test): `make check-fmt`, `make markdownlint`, `make nixie`,
 `make lint`, and `make typecheck` exited zero; `make test` reported 3499
@@ -1108,22 +1139,28 @@ run against temporary local mutations and reverted before committing:
   `x-correlation-id` / `x-request-id` headers; the other 14 passed. The file
   was restored byte-for-byte.
 
-**Accepted verification and scope deviations (2026-12-19).** The full suite's
-11 skips are pre-existing environment gates: ten require
-`EPISODIC_TEST_POSTGRES_DSN` against a real PostgreSQL server (seven
-generation-run claim concurrency tests and three checkpoint-submission
-integration tests), and one requires `EPISODIC_RUN_DOCKER_TESTS=1` plus a
-working Docker executable and daemon. This host has neither a PostgreSQL
-server/client nor a Docker executable/daemon (it provides rootless Podman), so
-those opt-in tiers cannot run here; they match the baseline `main` suite and
-are accepted as an environment deviation with the remaining unit and
-integration coverage passing. The scope tolerance (34 files / 2,000 net lines)
-was exceeded: the accepted candidate `8cb4f39d` touched 73 files and 8,214
-changed lines across the whole EP-M0–EP-M7 plan (production, tests, chart, and
-documentation), and this repair adds the private modules and new test files.
-The disposition is to retain the whole-plan delivery because splitting it would
-leave the approved roadmap item incomplete; no unrelated feature work was
-folded in.
+**Accepted verification and scope deviations (2026-12-19, updated
+2026-12-28).** Before the rebase, the full suite's 11 skips were pre-existing
+environment gates: ten required `EPISODIC_TEST_POSTGRES_DSN` against a real
+PostgreSQL server (seven generation-run claim concurrency tests and three
+checkpoint-submission integration tests), and one required
+`EPISODIC_RUN_DOCKER_TESTS=1` plus a working Docker executable and daemon.
+After the rebase onto `main` at `314d6d2e`, the full suite reports 16 skips:
+the same ten, the Docker smoke test, and five additional PostgreSQL-tier cases
+already present in the rebased base (two
+`tests/canonical_storage/test_source_intake_transition_properties.py`
+properties and three `tests/test_cost_snapshot_concurrency.py` live-PostgreSQL
+writers), all gated on the same unset `EPISODIC_TEST_POSTGRES_DSN`. This host
+has neither a PostgreSQL server/client nor a Docker executable/daemon (it
+provides rootless Podman), so those opt-in tiers cannot run here; they match
+the baseline `main` suite and are accepted as an environment deviation with the
+remaining unit and integration coverage passing. The scope tolerance (34 files
+/ 2,000 net lines) was exceeded: the accepted candidate `8cb4f39d` touched 73
+files and 8,214 changed lines across the whole EP-M0–EP-M7 plan (production,
+tests, chart, and documentation), and this repair adds the private modules and
+new test files. The disposition is to retain the whole-plan delivery because
+splitting it would leave the approved roadmap item incomplete; no unrelated
+feature work was folded in.
 
 **Remaining non-blocking items.** `femtologging` remains pinned to the
 `0.2.0b1` pre-release until `0.2.0` final ships. Upstream issues
@@ -1364,7 +1401,11 @@ the rendered line shows it only when present.**
   port-owned formatter renders exactly the pre-upgrade default line, plus a
   space and `request_correlation_id=<id>` if and only if the field is present.
   (c) The real authorization denial record, emitted inside a request, carries
-  the same value the response header carries.
+  the same value the response header carries. (d) The single exception required
+  by D11 is the metrics-sink failure warning, which must omit the identifier:
+  the recorder clears the correlation-id context variable around that warning
+  emission and restores it afterwards, so the provider returns no fields for it
+  while every other request record keeps the identifier.
 - Method: parameterized unit tests against a recording backend; a formatter
   unit test over constructed record mappings; one integration test capturing
   real output.
@@ -1719,7 +1760,9 @@ then run the whole gate suite once more.
   - The metrics recorder maps events to D11's counter. It catches a sink
     failure, logs one bounded warning through the injected logger with the
     metric name and exception type, and keeps the identifier out of the
-    warning message.
+    warning message. Since the logging provider attaches the ambient identifier
+    to every request record, the recorder clears the correlation-id context
+    variable around the warning emission and restores it afterwards (D11).
   - `request_correlation_log_fields` returns
     `{REQUEST_CORRELATION_LOG_FIELD: cid}` or an empty mapping; it is the
     provider passed to `configure_logging` (D5).

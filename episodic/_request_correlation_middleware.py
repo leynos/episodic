@@ -6,8 +6,9 @@ The module wraps the upstream ``CorrelationIDMiddlewareASGI`` and
 events until the upstream ``process_request`` has stored the identifier, then
 flushes them to the bounded metrics port. A metrics-sink failure is logged
 once through the injected logging port with the metric name and exception type;
-the warning never includes the identifier, and observability cannot replace the
-HTTP response. The public facade :mod:`episodic.request_correlation` re-exports
+the warning temporarily clears the ambient correlation context so the port
+attaches no identifier to it, and observability cannot replace the HTTP
+response. The public facade :mod:`episodic.request_correlation` re-exports
 :func:`build_correlation_middleware`.
 """
 
@@ -19,6 +20,7 @@ import typing as typ
 from episodic._request_correlation_backend import (
     CorrelationIDMiddlewareASGI,
     CorrelationIDSelectionEvent,
+    correlation_id_var,
 )
 from episodic.logging import LoggerHandle, log_warning
 from episodic.observability._warning_fallback import write_warning_fallback
@@ -36,6 +38,16 @@ _WARNING_FALLBACK_MESSAGE = (
     "Request correlation selection metric warning sink failed; "
     "request details omitted.\n"
 )
+
+
+@contextlib.contextmanager
+def _without_ambient_identifier() -> cabc.Generator[None]:
+    """Temporarily clear the ambient identifier for the D11 warning."""
+    token = correlation_id_var.set(None)
+    try:
+        yield
+    finally:
+        correlation_id_var.reset(token)
 
 
 class _SelectionMetricsRecorder:
@@ -75,15 +87,19 @@ class _SelectionMetricsRecorder:
 
     def _warn_sink_failure(self, error: Exception) -> None:
         """Log one warning with the metric name and exception type."""
-        try:
-            log_warning(
-                self._logger,
-                "Request correlation selection metric %s could not be recorded (%s).",
-                _SELECTION_COUNTER_NAME,
-                type(error).__name__,
-            )
-        except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # A warning sink must not replace the canonical HTTP response.
-            write_warning_fallback(_WARNING_FALLBACK_MESSAGE)
+        # D11 requires this warning to omit the identifier while the logging
+        # port's ambient provider attaches it to every other request record.
+        with _without_ambient_identifier():
+            try:
+                log_warning(
+                    self._logger,
+                    "Request correlation selection metric %s could not be "
+                    "recorded (%s).",
+                    _SELECTION_COUNTER_NAME,
+                    type(error).__name__,
+                )
+            except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # A warning sink must not replace the canonical HTTP response.
+                write_warning_fallback(_WARNING_FALLBACK_MESSAGE)
 
     def flush(self, pending: list[CorrelationIDSelectionEvent]) -> None:
         """Emit buffered events once the active identifier is installed."""

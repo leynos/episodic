@@ -4411,7 +4411,10 @@ metrics port; a metric log record emitted for
 `request_correlation_id`. The composition root injects a logging-port handle
 into `build_correlation_middleware`. If a metrics-sink increment raises, the
 recorder logs one warning containing the metric name and exception type through
-that handle, never the identifier, and the HTTP response is unchanged. If the
+that handle, never the identifier, and the HTTP response is unchanged. Because
+the configured logging provider attaches `request_correlation_id` to every
+request record, the recorder temporarily clears the correlation-id context
+variable around that warning and restores it immediately afterwards. If the
 warning sink also fails, the recorder writes a fixed marker to standard error
 through the shared `episodic.observability._warning_fallback` helper.
 
