@@ -1,4 +1,12 @@
-"""State and operations for the speech port contract behavioural scenarios."""
+"""State and operations for the speech port contract behavioural scenarios.
+
+``SpeechContractContext`` owns the temporary object store, adapter selection,
+and render operations that the when and then steps drive, and tears them down
+after each scenario. :mod:`speech_port_contract_when_steps`,
+:mod:`speech_port_contract_then_steps`,
+:mod:`speech_port_contract_assertions`, and
+:mod:`test_speech_port_contract_steps` import it.
+"""
 
 import dataclasses as dc
 import typing as typ

@@ -1,4 +1,11 @@
-"""Provider response execution and failure mapping for the HTTP speech probe."""
+"""Provider response execution and failure mapping for the HTTP speech probe.
+
+The helpers decode a provider response into stored-audio evidence, build the
+result or failure values, and classify transport, status, malformed-body, and
+clock failures. :mod:`speech_probe_adapter`,
+:mod:`test_speech_port_contract`, and :mod:`test_speech_probe_adapter` import
+it.
+"""
 
 import asyncio
 import base64

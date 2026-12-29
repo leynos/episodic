@@ -1,4 +1,9 @@
-"""Validation tests for speech usage, routing, and provenance values."""
+"""Validation tests for speech usage, routing, and provenance values.
+
+The tests check usage metric pairing, route identifiers, provenance ordering,
+and timestamp validation. :mod:`speech_result_support` supplies the valid
+witnesses.
+"""
 
 import dataclasses as dc
 import datetime as dt

@@ -1,4 +1,9 @@
-"""Per-field sensitivity tests for the two speech digests."""
+"""Per-field sensitivity tests for the two speech digests.
+
+The tests change one field of a valid request or submission at a time and
+assert that the fingerprint, render key, or artefact key changes as intended.
+:mod:`speech_support` supplies the witnesses.
+"""
 
 import dataclasses as dc
 

@@ -1,4 +1,10 @@
-"""Then steps for the speech port contract behavioural scenarios."""
+"""Then steps for the speech port contract behavioural scenarios.
+
+The step definitions bind the Gherkin ``Then`` clauses of
+``tests/features/speech_port_contract.feature`` to the assertion helpers in
+:mod:`speech_port_contract_assertions`. :mod:`test_speech_port_contract_steps`
+loads this module as a pytest-bdd plug-in.
+"""
 
 from pytest_bdd import parsers, then
 

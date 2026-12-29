@@ -1,4 +1,12 @@
-"""Hypothesis strategies for valid speech contract values."""
+"""Hypothesis strategies for valid speech contract values.
+
+The strategies generate well-formed requests, submissions, sources, voices, and
+preferences that property tests feed into validators and digest functions.
+:mod:`test_speech_submission`, :mod:`test_speech_request`,
+:mod:`test_speech_language_properties`, :mod:`test_speech_artefact_key`,
+:mod:`test_speech_validation_properties`, :mod:`test_speech_digest_properties`,
+and :mod:`test_speech_conformance_properties` import it.
+"""
 
 import string
 

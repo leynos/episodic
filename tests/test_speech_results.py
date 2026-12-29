@@ -1,4 +1,9 @@
-"""Validation tests for speech result, handle, and artefact values."""
+"""Validation tests for speech result, handle, and artefact values.
+
+The tests check result fields, contradictions between normalization and timing
+attestations, stored-audio evidence, warnings, and pending-handle invariants.
+:mod:`speech_support` and :mod:`speech_result_support` supply the witnesses.
+"""
 
 import dataclasses as dc
 import datetime as dt

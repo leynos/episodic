@@ -1,4 +1,9 @@
-"""Validation tests for audio formats and container-codec pairs."""
+"""Validation tests for audio formats and container-codec pairs.
+
+The tests check accepted containers, codecs, sample rates, channel counts, and
+bit rates, and the rejection of mismatched container-codec pairs and invalid
+field values. :mod:`speech_support` supplies the valid witnesses.
+"""
 
 import pytest
 

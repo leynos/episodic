@@ -1,4 +1,11 @@
-"""Tests for the unique stored-audio key rule."""
+"""Tests for the unique stored-audio key rule.
+
+The tests check that ``speech_artefact_object_key`` derives one stable,
+non-overlapping key from the idempotency key, request fingerprint, and attempt,
+and that distinct submissions cannot collide. :mod:`speech_support`,
+:mod:`speech_strategies`, and :mod:`test_speech_port_contract` exercise the
+same rule end to end.
+"""
 
 import hashlib
 

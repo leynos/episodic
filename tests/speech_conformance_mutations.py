@@ -1,4 +1,11 @@
-"""Mutation factories for the speech conformance metamorphic property."""
+"""Mutation factories for the speech conformance metamorphic property.
+
+Each factory changes one aspect of a valid submission or outcome while
+preserving the rest, so the conformance policy can be checked against its
+expected invariance or change. :mod:`test_speech_conformance`,
+:mod:`test_speech_conformance_properties`, and :mod:`speech_conformance_cases`
+import these factories.
+"""
 
 import collections.abc as cabc
 import dataclasses as dc

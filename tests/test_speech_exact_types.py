@@ -1,4 +1,10 @@
-"""Exact-type validation tests for speech contract fields."""
+"""Exact-type validation tests for speech contract fields.
+
+The tests construct local subclasses of strings, integers, tuples, UUIDs,
+timezones, and nested contract values, then assert that every field rejects
+them. :mod:`speech_support` and :mod:`speech_result_support` supply the valid
+witnesses.
+"""
 
 import dataclasses as dc
 import typing as typ
@@ -87,15 +93,13 @@ def _route_string_cases() -> tuple[tuple[cabc.Callable[[str], object], str], ...
         ),
         (
             lambda value: dc.replace(
-                result_support.make_provenance(),
-                model_revision=value,
+                result_support.make_provenance(), model_revision=value
             ),
             "model_revision",
         ),
         (
             lambda value: dc.replace(
-                result_support.make_provenance(),
-                provider_request_id=value,
+                result_support.make_provenance(), provider_request_id=value
             ),
             "provider_request_id",
         ),
@@ -201,23 +205,18 @@ def _int_cases() -> tuple[tuple[cabc.Callable[[int], object], str], ...]:
         ),
         (
             lambda value: dc.replace(
-                support.make_managed_voice(),
-                profile_revision=value,
+                support.make_managed_voice(), profile_revision=value
             ),
             "profile_revision",
         ),
         (
             lambda value: dc.replace(
-                result_support.make_stored_audio(),
-                size_bytes=value,
+                result_support.make_stored_audio(), size_bytes=value
             ),
             "size_bytes",
         ),
         (
-            lambda value: dc.replace(
-                result_support.make_artefact(),
-                duration_ms=value,
-            ),
+            lambda value: dc.replace(result_support.make_artefact(), duration_ms=value),
             "duration_ms",
         ),
         (

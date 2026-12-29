@@ -1,4 +1,9 @@
-"""Validation tests for the TEI turn source value."""
+"""Validation tests for the TEI turn source value.
+
+The tests check required and optional identifiers, digest formatting, token
+and label boundaries, and that an invalid speaker message never echoes the
+supplied value. :mod:`speech_support` supplies the valid witnesses.
+"""
 
 import typing as typ
 import uuid

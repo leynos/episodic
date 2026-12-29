@@ -1,4 +1,12 @@
-"""Shared helpers and contexts for speech conformance checks."""
+"""Shared helpers and contexts for speech conformance checks.
+
+The module holds the private context records :class:`_ViolationContext` and
+:class:`_DeviationContext`, which bundle the submission, outcome, and optional
+resumption handle a rule inspects, plus the outcome-shape and format helpers
+used by the checks. :mod:`_violation_checks`, :mod:`_deviation_checks`, and
+:mod:`conformance` are the callers; keeping the records here lets both rule
+tables and the policy dispatcher share them without a circular import.
+"""
 
 import dataclasses as dc
 import typing as typ

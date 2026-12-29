@@ -232,9 +232,14 @@ class SpeechPending:
     provider_job_id : str
         Provider job token without ``://``.
     submitted_at : dt.datetime
-        Timezone-aware instant the job was submitted.
+        Timezone-aware submission instant with an exact fixed-offset
+        :class:`datetime.timezone`. ``zoneinfo.ZoneInfo`` and other timezone
+        types are rejected because their reconstruction can depend on process
+        caches or carry non-importable state.
     expires_at : dt.datetime | None
-        Timezone-aware expiry after ``submitted_at``, when known.
+        Timezone-aware expiry after ``submitted_at`` with the same
+        fixed-offset timezone rule, when known. ``zoneinfo.ZoneInfo`` and
+        other timezone types are rejected.
     """
 
     submission: SpeechSubmission

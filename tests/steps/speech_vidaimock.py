@@ -3,7 +3,8 @@
 The mock serves one provider on ``POST /v1/speech/render`` whose JSON response
 holds base64 audio, a request identifier, a billed character count, and a
 duration echoed from the ``X-Speech-Duration-Ms`` request header so a test can
-ask for a zero-length render.
+ask for a zero-length render. :mod:`speech_port_contract_support` and
+:mod:`test_speech_port_contract` import it to start and stop the mock.
 """
 
 import typing as typ

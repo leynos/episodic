@@ -1,4 +1,9 @@
-"""Snapshot tests pinning every public speech enumeration's wire values."""
+"""Snapshot tests pinning every public speech enumeration's wire values.
+
+The tests snapshot each :class:`enum.StrEnum` member and its string value, so
+wire names remain stable across refactors. The enumerations come from
+:mod:`episodic.speech.contracts`.
+"""
 
 from episodic.speech.contracts import (
     AudioCodec,

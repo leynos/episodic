@@ -28,6 +28,9 @@ class TTSPort(typ.Protocol):
     - Resolve a managed voice profile at exactly its ``profile_revision`` or
       fail permanently as ``capability`` / ``unsupported``.
     - Report ``model_revision`` whenever the provider states one.
+    - Build contract timestamps from exact fixed-offset ``datetime.timezone``
+      values; convert a provider or IANA-zone timestamp to a fixed offset at
+      this boundary before constructing a pending handle or result.
     - After the provider accepts a call, capture the request identifier and
       usage first, store bytes second, and build values last. From then on,
       every exit except a returned outcome or task cancellation is a

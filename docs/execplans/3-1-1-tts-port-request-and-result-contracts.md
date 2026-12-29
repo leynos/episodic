@@ -288,11 +288,14 @@ to 77 files, 12,249 code lines (2,874 production), 46 configuration lines, and
 files, 12,790 code lines (2,977 of them production), 47 configuration lines,
 and 467 documentation lines, the tenth-assessment repairs took them to 80
 files, 12,880 code lines (3,012 production), 47 configuration lines, and 473
-documentation lines, and the eleventh-assessment repairs took the final counts
-to 80 files, 12,916 code lines (2,991 production), 47 configuration lines, and
-476 documentation lines, still within 13,254, 3,293, 56, and 528 respectively.
-The exception clears the tolerance criterion for this item; the unrevised
-limits above remain recorded so the original breach and its cause stay visible.
+documentation lines, the eleventh-assessment repairs took them to 80 files,
+12,916 code lines (2,991 production), 47 configuration lines, and 476
+documentation lines, and the twelfth-assessment repairs and rebase onto
+`origin/main` at `4b8bbd55` took the final counts to 80 files, 13,211 code
+lines (3,047 production), 46 configuration lines, and 478 documentation lines,
+still within 13,254, 3,293, 56, and 528 respectively. The exception clears the
+tolerance criterion for this item; the unrevised limits above remain recorded
+so the original breach and its cause stay visible.
 
 ## Risks
 
@@ -622,6 +625,30 @@ limits above remain recorded so the original breach and its cause stay visible.
   focused speech suites: 490 tests) pass locally on the repaired tree,
   `cs check` reports 10.00 for every changed production and test file, and
   `cs delta 314d6d2e` reports no issues.
+- [x] (2026-12-29) Twelfth-assessment repairs and rebase. CodeRabbit's twelfth
+  ExecPlan assessment on `fda0afbc` found no remaining in-scope correctness
+  defect and asked for the timestamp attribute descriptions in `results.py` and
+  `usage.py` to state that `ZoneInfo` values are rejected, for the saved
+  Module-Level Documentation failure to be addressed, and for the merge
+  conflict to be resolved. The branch was rebased onto `origin/main` at
+  `4b8bbd55`: `pyproject.toml` conflicts kept main's request-correlation
+  entries beside the speech entries, and `docs/contents.md` was resolved by
+  renumbering the speech ADR to ADR-0036 because main took ADR-035 for
+  request-correlation propagation; every inbound link was updated and the
+  duplicate-number renumbering recorded under the ADR title. The five
+  production modules and 41 test/support modules named by the saved
+  Module-Level Documentation check now carry multi-paragraph docstrings naming
+  their purpose, helpers, and component relationships; the timestamp attribute
+  descriptions state the exact fixed-offset rule and rejection of `ZoneInfo`;
+  and `TTSPort`'s adapter obligations state the boundary conversion to fixed
+  offsets. The Domain Architecture warning was answered by the ADR
+  clarification that D28 and D30 are required `INV-immutable` value semantics
+  (deep-copy and reduction equality and hash for every accepted input, with
+  non-importable or cache-dependent types rejected) rather than a persistence
+  format. `make check-fmt`, `make typecheck`, `make lint`, `make markdownlint`,
+  `make nixie`, and `make test` (`4,001 passed, 16 skipped` in 697.98 seconds;
+  focused speech suites: 490 tests) pass locally on the repaired tree, and
+  `cs check` and `cs delta 4b8bbd55` report no issues.
 
 ## Surprises & discoveries
 
@@ -774,14 +801,15 @@ limits above remain recorded so the original breach and its cause stay visible.
   integers could exceed Python's JSON integer-string conversion limit; the HTTP
   probe did not run the independent-call and attempt-separation scenarios;
   timing tests lacked reversed offsets, decreasing start times, and the exact
-  boundary; and ADR-035 assigned conformance checking to the Inworld adapter
-  instead of its caller. Evidence: issue comment `7874274522`. Impact:
-  post-provider exceptions are wrapped with `raise ... from` in both adapters
-  and covered by a shared scenario; probe evidence keeps billable usage without
-  duration; revisions are bounded to 1 to 2,147,483,647; the two missing probe
-  scenarios, and timing cases plus mutation factories are added; and ADR-035
-  now names the caller. The same assessment flagged the recorded tolerance
-  breach for maintainer decision; it is resolved by D25.
+  boundary; and ADR-036 (then numbered 0035) assigned conformance checking to
+  the Inworld adapter instead of its caller. Evidence: issue comment
+  `7874274522`. Impact: post-provider exceptions are wrapped with
+  `raise ... from` in both adapters and covered by a shared scenario; probe
+  evidence keeps billable usage without duration; revisions are bounded to 1 to
+  2,147,483,647; the two missing probe scenarios, and timing cases plus
+  mutation factories are added; and ADR-036 (then numbered 0035) now names the
+  caller. The same assessment flagged the recorded tolerance breach for
+  maintainer decision; it is resolved by D25.
 - Observation: CodeRabbit's follow-up assessment on `7936e9a4` confirmed those
   six repairs and reported two further defects: probe transport and 5xx
   failures were not wrapped with unknown-billing evidence, and the adapters
@@ -1282,9 +1310,10 @@ artefact key, failure evidence, two-method port, caller-side conformance
 policy, shared contract scenarios, the in-memory fake, the Vidai Mock wire
 fixture, and the HTTP probe.
 
-Measured against `Tolerances`, from the `origin/main` merge base `314d6d2e`
-(the counts were unchanged by the rebase from `e35f94f7`), with generated
-Syrupy snapshots excluded from line counts but counted as files:
+Measured against `Tolerances`, from the `origin/main` merge base `4b8bbd55`
+(after the rebase of 2026-12-29; the counts at `314d6d2e` were unchanged by the
+earlier rebase from `e35f94f7`), with generated Syrupy snapshots excluded from
+line counts but counted as files:
 
 - Files: 80 non-ExecPlan files changed against the original limit of 46 (a
   breach of about 1.7 times, matching the planning precedents recorded under
@@ -1292,21 +1321,22 @@ Syrupy snapshots excluded from line counts but counted as files:
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
   probe support, conformance cases and format table, BDD steps, assertions, and
   wire payload are separate modules.
-- Code: 12,916 net lines including tests (11,045 when the exception was
+- Code: 13,211 net lines including tests (11,045 when the exception was
   authorized, plus 188 from the pre-merge test strengthening, 487 from the
   formal-review repairs, 49 from the serialization follow-up, 268 from the
   seventh-assessment repairs, 212 from the eighth-assessment repairs, 541 from
-  the ninth-assessment repairs, 90 from the tenth-assessment repairs, and 36
-  from the eleventh-assessment repairs), against the original limit of 4,700;
-  2,991 net lines under `episodic/`, against the original limit of 1,800 (a
-  breach of about 1.7 times in the production package and 2.7 times including
-  tests), within the authorized ceilings of 13,254 and 3,293.
-- Configuration: 47 net lines against the original limit of 60, within
+  the ninth-assessment repairs, 90 from the tenth-assessment repairs, 36 from
+  the eleventh-assessment repairs, and 295 from the twelfth-assessment
+  docstring expansions), against the original limit of 4,700; 3,047 net lines
+  under `episodic/`, against the original limit of 1,800 (a breach of about 1.7
+  times in the production package and 2.8 times including tests), within the
+  authorized ceilings of 13,254 and 3,293.
+- Configuration: 46 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
   `tests/speech_port_contract_scenarios.py` and
   `tests/speech_reduction_support.py` Ruff per-file `assert` ignores.
-- Documentation: 476 net non-ExecPlan lines against the original limit of 750,
+- Documentation: 478 net non-ExecPlan lines against the original limit of 750,
   within tolerance (authorized ceiling 528).
 - Interface: no existing public symbol outside `episodic.speech` changed, and
   `TTSPort` has exactly `synthesize` and `resume`.
@@ -1324,18 +1354,18 @@ every ceiling to 120% of the reported figures (D25): 90 files, 13,254 code
 lines, 3,293 production lines, 56 configuration lines, and 528 documentation
 lines. Every measured figure is inside those ceilings.
 
-How the budget was spent. Production code (2,991 net lines in 22 files under
+How the budget was spent. Production code (3,047 net lines in 22 files under
 `episodic/speech/contracts/`) follows the roadmap bullet's decomposition:
 `_validation.py` 353 lines holds the single string-rule set of D24, the
 overflow-free instant key, the D26/D30 fixed-offset timezone guard, the D27
-exact-type checks, and the D29 state checks; `results.py` 308, `failures.py`
-261, `_violation_checks.py` 216, `requests.py` 214, `digests.py` 209,
-`usage.py` 190, `__init__.py` 141, `conformance.py` 128, `timings.py` 115,
-`submission.py` 110, `voices.py` 105, `language.py` 95, `ports.py` 92,
-`audio.py` 88, `_deviation_checks.py` 82, `_conformance_helpers.py` 74,
+exact-type checks, and the D29 state checks; `results.py` 313, `failures.py`
+261, `_violation_checks.py` 224, `requests.py` 214, `digests.py` 209,
+`usage.py` 194, `__init__.py` 141, `conformance.py` 128, `timings.py` 115,
+`submission.py` 110, `voices.py` 105, `language.py` 95, `ports.py` 95,
+`audio.py` 88, `_deviation_checks.py` 90, `_conformance_helpers.py` 82,
 `provider_text.py` 68, `source.py` 72, `_reduction.py` 35,
-`_conformance_enums.py` 34, and `episodic/speech/__init__.py` contributes 1.
-Test and acceptance evidence (9,925 net lines in 46 files) is the larger half:
+`_conformance_enums.py` 44, and `episodic/speech/__init__.py` contributes 11.
+Test and acceptance evidence (10,178 net lines in 46 files) is the larger half:
 the BDD feature and step modules plus the fake adapter and probe support
 (2,784), the shared scenarios, conformance cases, format table, mutations,
 strategies, reduction support, and support modules (2,168), request,
@@ -1414,11 +1444,16 @@ seconds), after the eighth-assessment repairs (`3,691 passed, 16 skipped` in
 711.93 seconds), after the ninth-assessment repairs (`3,728 passed, 16 skipped`
 in 852.39 seconds), after the tenth-assessment repairs
 (`3,734 passed, 16 skipped` in 671.37 seconds), and after the
-eleventh-assessment repairs (`3,736 passed, 16 skipped` in 646.41 seconds);
-focused speech suites pass 490 tests, and all lint, typecheck, format,
-Markdown, spelling, and Mermaid gates passed. `docs/users-guide.md` needed no
-change because this item adds internal contracts only and changes no
-user-visible behaviour.
+eleventh-assessment repairs (`3,736 passed, 16 skipped` in 646.41 seconds), and
+on the rebased tree at `4b8bbd55` after the twelfth-assessment repairs
+(`4,001 passed, 16 skipped` in 697.98 seconds, including main's
+request-correlation tests); focused speech suites pass 490 tests, and all lint,
+typecheck, format, Markdown, spelling, and Mermaid gates passed. The
+twelfth-assessment docstring expansions added no production logic and no test
+case; they added 295 net documentation lines inside the existing modules,
+bringing test and acceptance evidence to 10,178 lines and production code to
+3,047 lines. `docs/users-guide.md` needed no change because this item adds
+internal contracts only and changes no user-visible behaviour.
 
 ## Context and orientation
 
@@ -3051,8 +3086,8 @@ modules. No dependency is added or changed.
   billable characters without duration, revisions are bounded to 1 to
   2,147,483,647, the probe runs the independent-call and attempt scenarios,
   timing cases and mutation factories cover reversed offsets, decreasing
-  starts, and the exact boundary, and ADR-035 assigns conformance to the
-  caller. The recorded tolerance breach was resolved by D25.
+  starts, and the exact boundary, and ADR-036 (then numbered 0035) assigns
+  conformance to the caller. The recorded tolerance breach was resolved by D25.
 - 2026-12-19 (second assessment repair): CodeRabbit's follow-up assessment on
   `7936e9a4` reported ambiguous HTTP failure evidence in the test probe and
   missing adapter coroutine checks. Probe transport failures now raise transient
@@ -3165,3 +3200,20 @@ modules. No dependency is added or changed.
   `make check-fmt`, `make typecheck`, `make lint`, `make markdownlint`,
   `make nixie`, and `make test` (`3,736 passed, 16 skipped` in 646.41 seconds)
   pass locally, and `cs delta 314d6d2e` reports no issues.
+- 2026-12-29 (twelfth-assessment repairs and rebase): CodeRabbit's twelfth
+  assessment on `fda0afbc` found no remaining in-scope correctness defect and
+  listed documentation and merge-state work. The branch was rebased onto
+  `origin/main` at `4b8bbd55`; `pyproject.toml` conflicts were resolved by
+  keeping main's request-correlation entries beside the speech entries, and
+  `docs/contents.md` was resolved by renumbering the speech ADR to ADR-0036
+  because main took ADR-035 for request-correlation propagation, updating every
+  inbound link and recording the duplicate-number renumbering under the title.
+  The timestamp attribute descriptions in `results.py` and `usage.py` now state
+  the exact fixed-offset rule and rejection of `ZoneInfo`; `TTSPort` states the
+  adapter boundary conversion; every production and test module named by the
+  saved Module-Level Documentation check now has a multi-paragraph docstring
+  naming its purpose and component relationships; and the ADR records that
+  D28/D30 are required `INV-immutable` value semantics rather than a
+  persistence format. The measured counts at this head are 80 files, 13,211
+  code lines (3,047 production), 46 configuration lines, and 478 documentation
+  lines, all within the D25 ceilings.

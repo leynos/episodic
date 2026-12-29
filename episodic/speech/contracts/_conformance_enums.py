@@ -1,4 +1,14 @@
-"""Enumerations for the speech conformance policy."""
+"""Enumerations for the speech conformance policy.
+
+These are the public vocabulary of caller-side conformance outcomes:
+:class:`SpeechContractViolation` codes name ways an outcome fails to honour its
+submission, and :class:`SpeechDeviation` codes name differences a conformant
+result reports for the reuse and cost policy. :mod:`conformance` re-exports
+both enums through :mod:`episodic.speech.contracts`; the rule tables in
+:mod:`_violation_checks` and :mod:`_deviation_checks` key their ordered checks
+on these members. Keeping the enums in a dedicated module lets the rule
+modules import the vocabulary without importing the policy dispatcher.
+"""
 
 import enum
 

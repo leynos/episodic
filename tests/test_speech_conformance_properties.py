@@ -1,4 +1,11 @@
-"""Property tests for conformance policy metamorphic and totality laws."""
+"""Property tests for conformance policy metamorphic and totality laws.
+
+Hypothesis mutates valid submissions and outcomes with
+:mod:`speech_conformance_mutations` and generated values from
+:mod:`speech_strategies`, then asserts that the policy is total and reacts only
+to the changed contract dimension. :mod:`test_speech_conformance` holds the
+fixed truth-table cases.
+"""
 
 import dataclasses as dc
 

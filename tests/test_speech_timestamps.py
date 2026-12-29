@@ -1,4 +1,10 @@
-"""Boundary tests for timezone-aware timestamp ordering in speech contracts."""
+"""Boundary tests for timezone-aware timestamp ordering in speech contracts.
+
+The tests cover fixed-offset fold readings, overflow-free UTC instant
+comparison, exact-type and fixed-offset timezone rejection, and deep-copy
+equality after ``ZoneInfo.clear_cache()``. :mod:`speech_support` and
+:mod:`speech_result_support` supply the witnesses.
+"""
 
 import copy
 import dataclasses as dc

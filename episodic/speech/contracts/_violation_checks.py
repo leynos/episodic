@@ -1,4 +1,12 @@
-"""One check function per speech contract violation rule."""
+"""One check function per speech contract violation rule.
+
+Each private predicate receives a :class:`_ViolationContext` and returns
+whether the outcome violates its submission. The ordered ``VIOLATION_CHECKS``
+table pairs every :class:`SpeechContractViolation` member with its predicate
+and is consumed by ``speech_outcome_violations`` in
+:mod:`episodic.speech.contracts.conformance`, which evaluates the table in enum
+order. Tests import the same table to prove every violation rule is covered.
+"""
 
 import collections.abc as cabc
 import typing as typ

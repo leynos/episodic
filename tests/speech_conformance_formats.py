@@ -1,4 +1,10 @@
-"""Audio-format mismatches that isolate one non-container format field."""
+"""Audio-format mismatches that isolate one non-container format field.
+
+The cases vary sample rate, channel count, codec, or bit rate while keeping the
+container fixed, so conformance tests can distinguish an allowed substitution
+from a forbidden one. :mod:`test_speech_conformance` and
+:mod:`speech_conformance_cases` import these format witnesses.
+"""
 
 import collections.abc as cabc
 import copy

@@ -1,4 +1,8 @@
-"""Property tests for BCP 47 language tag canonicalization."""
+"""Property tests for BCP 47 language tag canonicalization.
+
+Hypothesis generates tags from :mod:`speech_strategies` and checks that
+canonicalization is idempotent and preserves the language subtag.
+"""
 
 from hypothesis import event, given, settings
 

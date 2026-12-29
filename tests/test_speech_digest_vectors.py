@@ -1,4 +1,10 @@
-"""Snapshot and literal-vector tests for the speech digest wire format."""
+"""Snapshot and literal-vector tests for the speech digest wire format.
+
+The tests pin the canonical JSON payload and SHA-256 digests for fixed
+requests and submissions, so a change to field ordering or serialization is
+visible in review. :mod:`speech_support` supplies the witnesses and the
+snapshot file records the expected values.
+"""
 
 import dataclasses as dc
 

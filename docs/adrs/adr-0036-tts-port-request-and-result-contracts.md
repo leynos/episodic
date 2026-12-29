@@ -177,6 +177,15 @@ independent of process-global caches (`D26`, `D29`, `D30`). Timestamp-bearing
 values encode the DST `fold` bit in their pickle state, preserving the accepted
 instant across protocols 0 to 5 (`D28`).
 
+These rules are domain value semantics, not a persistence format. A contract
+value is required to satisfy `INV-immutable`: equal to a deep copy and a
+pickle-reduction reconstruction with the same hash, for every accepted input.
+The rejected `ZoneInfo` and subclass inputs are outside that accepted domain
+because their equality or reconstruction depends on process-global or
+non-importable state. `TTSPort` adapters convert provider or IANA-zone
+timestamps to fixed offsets at the boundary; no persistence format is defined
+by this item.
+
 ### Staged ownership
 
 The following design-listed request fields are delivered by their owning

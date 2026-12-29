@@ -1,4 +1,10 @@
-"""Validation and behaviour tests for speech failures and exceptions."""
+"""Validation and behaviour tests for speech failures and exceptions.
+
+The tests check failure categories, billing states, evidence construction, and
+the public exception constructors, including that messages never echo request
+text. :mod:`speech_support` and :mod:`speech_result_support` supply the
+witnesses.
+"""
 
 import dataclasses as dc
 import typing as typ

@@ -4,6 +4,8 @@ Repository path rules prohibit importing ``pickle`` in tests. This module
 replays the ``__reduce_ex__``, ``__newobj__``, and ``__setstate__`` hooks that
 protocols 0 to 5 emit, resolving every class and bound callable named by a
 reduction through its importable module and ``qualname``.
+:mod:`test_speech_value_semantics` imports it to replay timestamp-bearing
+values across protocols 0 to 5.
 """
 
 import importlib

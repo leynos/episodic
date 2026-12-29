@@ -1,4 +1,10 @@
-"""Provider-shaped outbound payloads for the HTTP speech probe."""
+"""Provider-shaped outbound payloads for the HTTP speech probe.
+
+The module turns a validated :class:`episodic.speech.contracts.SpeechRequest`
+into the JSON body the Vidai Mock speech endpoint expects, keeping wire naming
+out of the domain contract. :mod:`speech_probe_adapter` and
+:mod:`test_speech_wire_snapshot` import it.
+"""
 
 from episodic.speech.contracts import (
     ManagedVoiceProfileRef,

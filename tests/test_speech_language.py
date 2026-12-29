@@ -1,4 +1,10 @@
-"""Validation tests for language hints and BCP 47 tag canonicalization."""
+"""Validation tests for language hints and BCP 47 tag canonicalization.
+
+The tests check accepted tags, case normalization, redundant subtag removal,
+and rejection of malformed or overlong tags in
+``episodic.speech.contracts.language``. :mod:`test_speech_language_properties`
+exercises the same canonicalizer with generated tags.
+"""
 
 import pytest
 

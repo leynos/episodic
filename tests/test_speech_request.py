@@ -1,4 +1,9 @@
-"""Validation and privacy tests for speech requests."""
+"""Validation and privacy tests for speech requests.
+
+The tests check every request field, default, preference combination, and
+privacy rule, including that error messages never echo script text.
+:mod:`speech_support` supplies the valid witnesses.
+"""
 
 import pytest
 

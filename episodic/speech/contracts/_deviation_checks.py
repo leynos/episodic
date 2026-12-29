@@ -1,4 +1,12 @@
-"""One check function per derived speech result deviation."""
+"""One check function per derived speech result deviation.
+
+Each private predicate receives a :class:`_DeviationContext` and returns
+whether the completed result reports one deviation from its submission. The
+ordered ``DEVIATION_CHECKS`` table pairs every :class:`SpeechDeviation` member
+with its predicate and is consumed by ``speech_result_deviations`` in
+:mod:`episodic.speech.contracts.conformance`, which evaluates the table in enum
+order. Tests use the same table to prove every deviation rule is exercised.
+"""
 
 import collections.abc as cabc
 

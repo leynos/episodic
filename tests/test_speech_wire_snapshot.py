@@ -1,4 +1,9 @@
-"""Snapshot the provider wire payload beside the domain request payload."""
+"""Snapshot the provider wire payload beside the domain request payload.
+
+The tests compare the request built by :mod:`speech_probe_payload` with the
+domain :class:`episodic.speech.contracts.SpeechRequest` built by
+:mod:`speech_support`, pinning the provider wire shape in a snapshot.
+"""
 
 import json
 import typing as typ

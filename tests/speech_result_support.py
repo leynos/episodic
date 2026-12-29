@@ -1,4 +1,12 @@
-"""Builders for result-side speech contract values."""
+"""Builders for result-side speech contract values.
+
+The builders create valid usage, route, provenance, timing, artefact, result,
+and pending values so tests can focus on one field or invariant at a time.
+:mod:`test_speech_results`, :mod:`test_speech_usage`,
+:mod:`test_speech_timestamps`, :mod:`test_speech_exact_types`,
+:mod:`test_speech_value_semantics`, :mod:`speech_conformance_cases`, and
+:mod:`speech_conformance_mutations` import it.
+"""
 
 import datetime as dt
 

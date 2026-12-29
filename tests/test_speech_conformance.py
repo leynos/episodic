@@ -1,4 +1,11 @@
-"""Truth-table tests for the speech conformance policy."""
+"""Truth-table tests for the speech conformance policy.
+
+The tests drive ``speech_outcome_violations``, ``speech_result_deviations``,
+and ``require_conformant_outcome`` with the cases in
+:mod:`speech_conformance_cases`, the format witnesses in
+:mod:`speech_conformance_formats`, and the mutation factories in
+:mod:`speech_conformance_mutations`.
+"""
 
 import dataclasses as dc
 import typing as typ

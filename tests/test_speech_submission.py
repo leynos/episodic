@@ -1,4 +1,10 @@
-"""Tests for the text-free submission value and its sufficiency invariant."""
+"""Tests for the text-free submission value and its sufficiency invariant.
+
+The tests check that ``speech_submission`` carries no request text, preserves
+the fields a caller needs for conformance, and round-trips through the
+canonical payload decoded by ``submission_from_payload``. :mod:`speech_support`
+and :mod:`speech_strategies` supply the witnesses.
+"""
 
 import annotationlib
 import dataclasses as dc

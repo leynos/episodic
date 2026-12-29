@@ -1,4 +1,10 @@
-"""Coverage checks mapping every submission field to its policy rules."""
+"""Coverage checks mapping every submission field to its policy rules.
+
+The tests inspect ``VIOLATION_CHECKS`` from :mod:`_violation_checks` and
+``DEVIATION_CHECKS`` from :mod:`_deviation_checks`, using the truth-table
+cases in :mod:`speech_conformance_cases`, to prove every submission field has
+at least one rule and every rule is reachable.
+"""
 
 import dataclasses as dc
 

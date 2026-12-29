@@ -1,4 +1,11 @@
-"""Property tests for digest stability, sensitivity, and payload injectivity."""
+"""Property tests for digest stability, sensitivity, and payload injectivity.
+
+Hypothesis checks that digests are stable across equal values, change on any
+field change, and that the canonical payload round-trips without collisions.
+:mod:`speech_strategies` and :mod:`speech_support` supply the generators;
+:mod:`test_speech_digest_fields`, :mod:`test_speech_digest_vectors`, and
+:mod:`test_speech_validation_properties` exercise the same digest contract.
+"""
 
 import dataclasses as dc
 import typing as typ

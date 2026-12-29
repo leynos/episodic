@@ -3,6 +3,9 @@
 Each scenario is a plain coroutine rather than a method on a ``Test``-prefixed
 class, so each adapter implementation runs the same scenario directly. The
 module is deliberately named so pytest does not collect it on its own.
+:mod:`test_speech_port_contract` runs the scenarios against the in-memory fake
+and the HTTP probe, and :mod:`test_speech_probe_adapter` imports them for its
+probe failure tests.
 """
 
 import dataclasses as dc

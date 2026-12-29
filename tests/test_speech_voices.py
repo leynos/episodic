@@ -1,4 +1,9 @@
-"""Validation tests for the three voice reference kinds."""
+"""Validation tests for the three voice reference kinds.
+
+The tests check managed-profile, provider, and reference-audio voice
+references, their identifier rules, and rejection of malformed values.
+:mod:`speech_support` supplies the valid witnesses.
+"""
 
 import pytest
 

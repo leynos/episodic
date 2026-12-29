@@ -1895,8 +1895,11 @@ language hint was applied, and whether the path is verbatim. Echo the
 idempotency key, fingerprint, and attempt, place `speech_submission(request)`
 in a pending handle unchanged, resolve a managed voice at its exact
 `profile_revision`, and report `model_revision` whenever the provider states
-one. On resumption, use the route in the handle; with no script text, attest
-transcript verification by hashing or `not_checked`.
+one. Convert provider or IANA-zone timestamps to exact fixed-offset
+`datetime.timezone` values before constructing a pending handle or result; the
+contract rejects `ZoneInfo` and other timezone types. On resumption, use the
+route in the handle; with no script text, attest transcript verification by
+hashing or `not_checked`.
 
 The caller persists the submission and any pending handle, and applies
 `require_conformant_outcome(submission, outcome, resumed_from=...)` to every

@@ -2,6 +2,10 @@
 
 Each builder returns a fully valid witness so a test can derive an invalid
 case with ``dataclasses.replace`` or an alternative with explicit arguments.
+:mod:`speech_result_support` builds result-side values on top of these, and
+the speech test modules, :mod:`speech_in_memory_adapter`,
+:mod:`speech_port_contract_scenarios`, and :mod:`speech_probe_adapter` import
+the builders.
 """
 
 import dataclasses as dc

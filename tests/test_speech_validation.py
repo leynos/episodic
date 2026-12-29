@@ -1,4 +1,9 @@
-"""Tests for shared string rules and the provider-text repair helpers."""
+"""Tests for shared string rules and the provider-text repair helpers.
+
+The tests check labels, tokens, identifiers, digests, object keys, bounded
+integers, and the provider-text repair and token-usage helpers.
+:mod:`speech_support` supplies the valid witnesses.
+"""
 
 import pytest
 

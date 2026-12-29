@@ -1,10 +1,14 @@
 """Property tests for Unicode safety and the provider-text helpers.
 
-Request-side values also cross the production canonical submission payload,
-decoded independently by ``submission_from_payload``. Result-side values have
-no production serialization boundary yet: this item persists no speech value,
-and later roadmap items own that persistence, so they use the in-memory
-deep-copy round trip rather than an invented format.
+Hypothesis checks UTF-8 encodability, control-character rules, label and token
+bounds, and provider-text repair. Request-side values also cross the production
+canonical submission payload, decoded independently by
+``submission_from_payload``. Result-side values have no production
+serialization boundary yet: this item persists no speech value, and later
+roadmap items own that persistence, so they use the in-memory deep-copy round
+trip rather than an invented format. :mod:`speech_support`,
+:mod:`speech_result_support`, :mod:`speech_strategies`, and
+:mod:`test_speech_digest_properties` supply the generators and witnesses.
 """
 
 import copy

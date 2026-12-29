@@ -1,4 +1,11 @@
-"""Run the shared speech port scenarios against the fake and the HTTP probe."""
+"""Run the shared speech port scenarios against the fake and the HTTP probe.
+
+The module drives every coroutine in :mod:`speech_port_contract_scenarios`
+against :class:`speech_in_memory_adapter.InMemorySpeechAdapter` and
+:class:`speech_probe_adapter.ProbeSpeechAdapter`, using
+:mod:`speech_probe_support` and the Vidai Mock fixtures in
+:mod:`speech_vidaimock`.
+"""
 
 import inspect
 import typing as typ

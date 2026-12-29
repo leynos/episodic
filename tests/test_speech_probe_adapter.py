@@ -1,4 +1,10 @@
-"""Probe adapter failure-evidence and clock tests."""
+"""Probe adapter failure-evidence and clock tests.
+
+The tests exercise :class:`speech_probe_adapter.ProbeSpeechAdapter` against
+:mod:`speech_probe_support` and :mod:`speech_port_contract_scenarios` to prove
+that transport, status, malformed-body, and clock failures preserve captured
+evidence and never lose billed audio.
+"""
 
 import datetime as dt
 import typing as typ

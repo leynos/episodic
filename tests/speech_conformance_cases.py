@@ -1,4 +1,10 @@
-"""Violation and deviation truth-table cases for the speech conformance policy."""
+"""Violation and deviation truth-table cases for the speech conformance policy.
+
+Each case pairs a :class:`SpeechContractViolation` or :class:`SpeechDeviation`
+with the submission and outcome that must trigger it. :mod:`test_speech_conformance`
+and :mod:`test_speech_rule_coverage` import this table to check every policy
+rule and to prove that each submission field maps to its rules.
+"""
 
 import dataclasses as dc
 

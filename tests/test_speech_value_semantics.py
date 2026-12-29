@@ -1,4 +1,10 @@
-"""Semantics of every public speech contract value."""
+"""Semantics of every public speech contract value.
+
+The tests check equality, hashing, immutability, exact-type validation, and
+round-trip reconstruction for every public speech contract value, including
+fold-preserving pickle-protocol replay through :mod:`speech_reduction_support`.
+:mod:`speech_support` and :mod:`speech_result_support` supply the witnesses.
+"""
 
 import copy
 import dataclasses as dc

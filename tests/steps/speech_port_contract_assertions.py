@@ -1,4 +1,10 @@
-"""Assertions for the speech port contract behavioural scenarios."""
+"""Assertions for the speech port contract behavioural scenarios.
+
+The helpers verify conformance, stored-audio evidence, failure categories, and
+result fields against the shared scenario state. :mod:`speech_port_contract_then_steps`
+and :mod:`test_speech_port_contract_steps` call these assertions; the module
+also imports :mod:`speech_port_contract_support` for the context record.
+"""
 
 import typing as typ
 

@@ -1,4 +1,10 @@
-"""Behavioural tests for TTSPort request and result contracts."""
+"""Behavioural tests for TTSPort request and result contracts.
+
+The module loads ``tests/features/speech_port_contract.feature`` through
+pytest-bdd and supplies the scenario fixtures and ``Given`` steps that drive
+:mod:`speech_port_contract_support`, :mod:`speech_port_contract_when_steps`,
+and :mod:`speech_port_contract_then_steps`.
+"""
 
 import typing as typ
 

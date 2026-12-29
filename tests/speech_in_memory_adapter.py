@@ -1,4 +1,12 @@
-"""In-memory speech adapter fake with configurable contract behaviours."""
+"""In-memory speech adapter fake with configurable contract behaviours.
+
+``InMemorySpeechAdapter`` implements :class:`episodic.speech.contracts.TTSPort`
+without a network or database, so contract scenarios can exercise successful,
+pending, failed, and resumed outcomes deterministically.
+:mod:`test_speech_port_contract`, :mod:`speech_port_contract_scenarios`, and the
+behavioural step support import it; :mod:`speech_in_memory_adapter_support`
+supplies its behaviour switches and value builders.
+"""
 
 import asyncio
 import dataclasses as dc

@@ -1,4 +1,13 @@
-"""HTTP probe adapter that drives the speech contract against Vidai Mock."""
+"""HTTP probe adapter that drives the speech contract against Vidai Mock.
+
+``ProbeSpeechAdapter`` implements :class:`episodic.speech.contracts.TTSPort` by
+POSTing provider-shaped payloads to the Vidai Mock speech endpoint, storing the
+returned audio through an object store, and mapping HTTP failures to domain
+errors. :mod:`speech_probe_payload` builds the request body,
+:mod:`speech_probe_support` executes and maps responses, and
+:mod:`test_speech_probe_adapter`, :mod:`test_speech_port_contract`, and
+:mod:`speech_port_contract_support` import it.
+"""
 
 import dataclasses as dc
 import typing as typ

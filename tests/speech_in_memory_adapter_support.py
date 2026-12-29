@@ -1,4 +1,10 @@
-"""Behaviour switches and value builders for the in-memory speech adapter."""
+"""Behaviour switches and value builders for the in-memory speech adapter.
+
+The module provides the configuration flags and result, pending, and failure
+builders that :class:`speech_in_memory_adapter.InMemorySpeechAdapter` uses to
+produce each contract outcome. :mod:`speech_in_memory_adapter` and
+:mod:`test_speech_port_contract` import it.
+"""
 
 import dataclasses as dc
 import datetime as dt

@@ -119,9 +119,13 @@ class SpeechProvenance:
     provider_request_id : str | None
         Provider-reported request identifier, when usable.
     submitted_at : dt.datetime
-        Timezone-aware instant the request was submitted.
+        Timezone-aware submission instant with an exact fixed-offset
+        :class:`datetime.timezone`. ``zoneinfo.ZoneInfo`` and other timezone
+        types are rejected because their reconstruction can depend on process
+        caches or carry non-importable state.
     completed_at : dt.datetime
-        Timezone-aware instant the render completed.
+        Timezone-aware completion instant with the same fixed-offset timezone
+        rule. ``zoneinfo.ZoneInfo`` and other timezone types are rejected.
     """
 
     route: SpeechRoute
