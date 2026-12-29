@@ -40,6 +40,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.generation.draft_script import DraftScriptResult
     from episodic.generation.launcher_observations import RunObservation
     from episodic.runtime_providers import Clock
@@ -91,6 +92,7 @@ class SessionPersistenceSteps(typ.Protocol):
         *,
         on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None]
         | None = None,
+        on_pricing_snapshot: cabc.Callable[[PricingSnapshot], None] | None = None,
     ) -> dt.datetime:
         """Record that generation returned a draft and return its instant."""
         ...
@@ -211,21 +213,34 @@ class _LauncherRunSession:
         # still cost the returned usage. The committed event instant replaces
         # this provisional clock reading through the hand-off below.
         self.billable = BillableDraft(result, self.clock())
+        selected_snapshot: PricingSnapshot | None = None
+
+        def remember_snapshot(snapshot: PricingSnapshot) -> None:
+            """Retain a snapshot selected before an interrupted event write."""
+            nonlocal selected_snapshot
+            selected_snapshot = snapshot
+            captured_at = (
+                self.clock()
+                if self.billable is None
+                else (self.billable.captured_at or self.clock())
+            )
+            self.billable = BillableDraft(result, captured_at, snapshot)
 
         def hand_off(_result: DraftScriptResult, occurred_at: dt.datetime) -> None:
             """Retain the committed draft and its event instant."""
-            self.billable = BillableDraft(_result, occurred_at)
+            self.billable = BillableDraft(_result, occurred_at, selected_snapshot)
 
         occurred_at = await self.persistence.record_draft_generated(
             claimed.run.id,
             result,
             on_committed=hand_off,
+            on_pricing_snapshot=remember_snapshot,
         )
         # Cancellation during unit-of-work cleanup still cannot leave a
         # committed draft unbilled: the callback above ran before cleanup
         # awaited, and the assignments below cover both the callback path and
         # the pre-commit provisional instant.
-        self.billable = BillableDraft(result, occurred_at)
+        self.billable = BillableDraft(result, occurred_at, selected_snapshot)
         try:
             parse_tei_header(result.tei_xml)
         except (TypeError, ValueError) as exc:

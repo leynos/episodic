@@ -339,10 +339,12 @@ catalogue at their captured instant, events without detailed usage fall back to
 aggregate usage, and malformed usage or an invalid embedded snapshot is
 reported as unledgered. In-process terminal writes cost an in-memory draft whose
 `draft.generated` event never committed and refuse the write when a committed
-draft event cannot be decoded, leaving the run non-terminal for recovery. If a
-terminal failure write fails while holding an in-memory draft, a snapshotless
-`draft.generated` event preserves its provider response and usage for a later
-recovery sweep to cost or count.
+draft event cannot be decoded, leaving the run non-terminal for recovery.
+Before a terminal failure write is attempted while the session holds an
+in-memory draft, a `draft.generated` event preserves its provider response,
+usage, and any pricing snapshot selected before an interrupted event write, so
+an expired-lease sweep cannot overtake preservation and later card changes
+cannot reprice it; a later recovery sweep costs or counts the preserved draft.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

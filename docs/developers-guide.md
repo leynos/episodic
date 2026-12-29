@@ -3740,29 +3740,34 @@ in the ledger.
 #### Cost recording on every terminal path
 
 `_LauncherRunSession` records `billable` (a `BillableDraft` pairing the draft
-with its captured instant) as soon as the provider returns, before the
+with its captured instant and any pricing snapshot selected before an
+interrupted event write) as soon as the provider returns, before the
 `draft.generated` event write can be interrupted by a cancellation or deadline,
 and updates it through a synchronous post-commit callback passed to
 `record_draft_generated`, before unit-of-work cleanup can be cancelled and
-before TEI validation, while `draft` keeps its validation meaning. The callback
-runs after the `draft.generated` commit and before the separate pricing-pin
-transaction, so a pin failure or cancellation cannot lose the handed-off draft,
-and a cancellation while the event write is still blocked still costs the draft
-because the terminal writers receive the in-memory `BillableDraft`. The event
-payload includes `provider_name`, `provider_operation`, the provider call's
-detailed `provider_call_usage` facts (`usage_metrics`, `usage_source`,
-`usage_complete`, `started_at`, and `latency_ms`), and the selected immutable
-`pricing_snapshot` serialized by `episodic.cost.pricing_snapshot_payload`, so
-the event alone is enough to cost a later reclamation with the same cached,
-audio, and other metrics as the in-process path. `record_draft_generated`
-resolves that snapshot before the event commits, embeds it in the payload,
-commits the `draft.generated` event, and then pins the embedded snapshot in a
-separate transaction immediately afterwards; a process stop between the
-commits, or a card edit or removal later, cannot change the cost because
-pinning and recovery pass the embedded snapshot as `selected_snapshot` rather
-than resolving the catalogue. If that pin fails or is cancelled, the committed
-event keeps the returned usage for a terminal or recovery retry. The payload
-decoder lives in `episodic/generation/draft_cost_payload.py`; an event without a
+before TEI validation, while `draft` keeps its validation meaning. An optional
+`on_pricing_snapshot` callback retains a snapshot as soon as resolution
+succeeds, so a fallback `draft.generated` event or the terminal in-memory cost
+path uses that immutable price rather than resolving a changed catalogue. The
+callback runs after the `draft.generated` commit and before the separate
+pricing-pin transaction, so a pin failure or cancellation cannot lose the
+handed-off draft, and a cancellation while the event write is still blocked
+still costs the draft because the terminal writers receive the in-memory
+`BillableDraft`. The event payload includes `provider_name`,
+`provider_operation`, the provider call's detailed `provider_call_usage` facts
+(`usage_metrics`, `usage_source`, `usage_complete`, `started_at`, and
+`latency_ms`), and the selected immutable `pricing_snapshot` serialized by
+`episodic.cost.pricing_snapshot_payload`, so the event alone is enough to cost
+a later reclamation with the same cached, audio, and other metrics as the
+in-process path. `record_draft_generated` resolves that snapshot before the
+event commits, embeds it in the payload, commits the `draft.generated` event,
+and then pins the embedded snapshot in a separate transaction immediately
+afterwards; a process stop between the commits, or a card edit or removal
+later, cannot change the cost because pinning and recovery pass the embedded
+snapshot as `selected_snapshot` rather than resolving the catalogue. If that
+pin fails or is cancelled, the committed event keeps the returned usage for a
+terminal or recovery retry. The payload decoder lives in
+`episodic/generation/draft_cost_payload.py`; an event without a
 `pricing_snapshot` key is a legacy event that still resolves the catalogue at
 its captured instant, while a present but malformed, hash-mismatched, or
 mismatched-subject snapshot is counted as unledgered rather than repriced.
@@ -3776,36 +3781,39 @@ write that cannot price a committed draft, including one whose committed event
 cannot be decoded (which raises `DraftCostDecodeError` before any cost is
 recorded), rolls back rather than committing a terminal state that omits its
 cost; the run remains non-terminal with the committed usage for recovery to
-retry or count. When a terminal failure write fails while holding an in-memory
-`BillableDraft`, `GenerationRunFailurePersistence` commits a snapshotless
-`draft.generated` event carrying its provider response and usage in a separate
-best-effort transaction (unless a committed event already names that response)
-before re-raising, so a failed pricing write cannot leave the returned usage
-only in memory; recovery then costs that event or counts it as unledgered. A
-preservation failure is logged as
-`generation_run_launcher.draft_usage_preservation_failed` without masking the
-original failure. Captured call or event instants drive pricing and billing,
-while terminal run timestamps keep the terminal transaction instant.
+retry or count. Before attempting a terminal failure write while holding an
+in-memory `BillableDraft`, `GenerationRunFailurePersistence` commits a
+`draft.generated` event carrying its provider response, usage, and any pricing
+snapshot selected before an interrupted event write in a separate best-effort
+transaction guarded by the invoking claim (unless a committed event already
+names that response), so an expired-lease sweep cannot overtake the
+preservation and reclaim the run without its draft; a failed terminal
+transaction retries preservation before propagating, and recovery costs the
+preserved snapshot rather than a changed catalogue. A preservation failure is
+logged as `generation_run_launcher.draft_usage_preservation_failed` without
+masking the original failure. Captured call or event instants drive pricing and
+billing, while terminal run timestamps keep the terminal transaction instant.
 `episodic/generation/draft_cost_recording.py` holds the shared
 `DraftCostRecord`, `record_draft_cost`, `pin_draft_pricing`,
 `draft_cost_record_for_result`, `draft_captured_instant`, and
 `draft_cost_from_event` used by the launcher and the sweep, while
 `episodic/generation/draft_cost_reconciliation.py` holds the
 terminal-transaction reconciliation (`DraftCostSource`, `DraftCostDecodeError`,
-`draft_cost_from_committed_event`, and `record_run_draft_costs`), and
+`draft_cost_from_committed_event`, `draft_cost_record_for_source`, and
+`record_run_draft_costs`), and
 `episodic/generation/draft_usage_preservation.py` holds `preserve_draft_usage`,
-the best-effort event write the failure writer calls after a failed terminal
-transaction. A reclaimed run has no session, so the sweep reads its
-`draft.generated` events and records each cost inside the reclaiming
-transaction. An event that lacks the provider fields, or a draft that cannot be
-costed, increments `unledgered_drafts` rather than guessing a price; events
-written before the provider fields were added are the expected legacy case.
-Events without `provider_call_usage` but with the provider fields fall back to
-the aggregate `usage` tokens, while a malformed usage object is counted as
-unledgered. Each path records at most once because the terminal write is
-single-shot. The failure and cancellation writers keep the same terminal
-transaction semantics and `record_costs` authority; a failure raised after an
-escalation adds nothing.
+the claim-guarded best-effort event write the failure writer calls before a
+terminal transaction and retries after one fails. A reclaimed run has no
+session, so the sweep reads its `draft.generated` events and records each cost
+inside the reclaiming transaction. An event that lacks the provider fields, or
+a draft that cannot be costed, increments `unledgered_drafts` rather than
+guessing a price; events written before the provider fields were added are the
+expected legacy case. Events without `provider_call_usage` but with the
+provider fields fall back to the aggregate `usage` tokens, while a malformed
+usage object is counted as unledgered. Each path records at most once because
+the terminal write is single-shot. The failure and cancellation writers keep
+the same terminal transaction semantics and `record_costs` authority; a failure
+raised after an escalation adds nothing.
 
 #### The recovery sweep and its phases
 

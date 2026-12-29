@@ -62,6 +62,7 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.domain import CanonicalEpisode, GenerationRun
     from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.cost.recorder import CostRecorderPort
 
 type DraftIdFactoryFactory = cabc.Callable[[], cabc.Callable[[str], str]]
@@ -216,7 +217,9 @@ class BillableDraft:
     A session records the draft the moment the provider returns, before its
     ``draft.generated`` event write can be interrupted. When that write
     commits, ``captured_at`` is replaced by the event instant; otherwise it
-    holds the provisional session clock reading used to price the draft.
+    holds the provisional session clock reading used to price the draft. A
+    snapshot selected before the write was interrupted travels with it so
+    preserved usage keeps the same immutable price.
 
     Attributes
     ----------
@@ -225,10 +228,14 @@ class BillableDraft:
     captured_at : datetime.datetime | None
         Committed event instant, or a provisional clock reading when the
         event never committed.
+    pricing_snapshot : PricingSnapshot | None
+        Pricing snapshot selected before the event write was interrupted,
+        when resolution succeeded.
     """
 
     result: DraftScriptResult
     captured_at: dt.datetime | None = None
+    pricing_snapshot: PricingSnapshot | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)

@@ -15,7 +15,12 @@ from episodic.canonical.domain import GenerationRun, GenerationRunStatus
 from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.generation import launcher_failure
-from episodic.generation.launcher_support import ClaimToken, Failure, RunClaim
+from episodic.generation.launcher_support import (
+    BillableDraft,
+    ClaimToken,
+    Failure,
+    RunClaim,
+)
 from tests.generation_run_launcher_observation_support import RecordingMetrics
 from tests.generation_run_launcher_read_fault_support import (
     CommitFault,
@@ -150,6 +155,27 @@ async def test_refused_write_records_no_metric_or_failure_log(
     ]
     assert counters == [], counters
     assert "generation_run_launcher.failed" not in caplog.text, caplog.text
+
+
+@pytest.mark.asyncio
+async def test_foreign_claim_does_not_preserve_a_draft(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A billable draft from a foreign claim appends no usage event."""
+    run_id, _ = await prepare_pending_qa_gated_run(session_factory)
+    run_launcher = _launcher(session_factory)
+    result = await run_launcher._components[2].record_failure(
+        run_id,
+        Failure("foreign token", "unexpected"),
+        claim=RunClaim(token=ClaimToken(uuid.uuid4())),
+        billable=BillableDraft(draft_result(valid_tei())),
+    )
+
+    assert result.written is False, result
+    run, kinds = await _load(session_factory, run_id)
+    assert run.status is GenerationRunStatus.PENDING, kinds
+    assert "draft.generated" not in kinds, kinds
+    assert "run.failed" not in kinds, kinds
 
 
 @pytest.mark.asyncio

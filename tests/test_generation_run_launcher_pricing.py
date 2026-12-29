@@ -268,19 +268,43 @@ async def _interrupt_draft_launch(
             release.set()
 
 
-@pytest.mark.asyncio
-async def test_cancellation_during_draft_pricing_pin_records_cost(
+@dc.dataclass(slots=True)
+class _GateCase:
+    """Describe one draft cancellation gate and how to build its launcher."""
+
+    gate: _PinGate | DraftWriteGate
+    cost_recorder_factory: cabc.Callable[
+        [FilePricingCatalogue],
+        cabc.Callable[[CanonicalUnitOfWork], CostRecorder | _GatedPinRecorder],
+    ]
+    uow_factory: cabc.Callable[[async_sessionmaker[AsyncSession]], object] | None = None
+    release: asyncio.Event | None = None
+
+
+async def _assert_gated_draft_is_costed(
     session_factory: async_sessionmaker[AsyncSession],
+    case: _GateCase,
 ) -> None:
-    """Cancellation during the draft pin must retain and cost the draft."""
+    """Interrupt a draft gated by ``case`` and assert it records its cost."""
     run_id, _ = await prepare_pending_run(session_factory)
-    gate = _PinGate()
     catalogue = FilePricingCatalogue(_PRICING_DIRECTORY, now=lambda: NOW)
+    options: dict[str, object] = {
+        "cost_recorder_factory": case.cost_recorder_factory(catalogue)
+    }
+    if case.uow_factory is not None:
+        uow_factory = case.uow_factory
+        options["uow_factory"] = lambda: uow_factory(session_factory)
     run_launcher = dc.replace(
         launcher(session_factory, RecordingDraftGenerator(draft_result(valid_tei()))),
-        cost_recorder_factory=_cost_recorder_factory(catalogue, gate=gate),
+        **typ.cast("typ.Any", options),
     )
-    await _interrupt_draft_launch(run_launcher, run_id, gate.started)
+    await _interrupt_draft_launch(
+        run_launcher,
+        run_id,
+        case.gate.started,
+        release=case.release,
+    )
+    assert case.gate.blocked, "the draft gate must have engaged"
     await _assert_cancelled_draft_is_costed(
         session_factory,
         run_id,
@@ -289,29 +313,36 @@ async def test_cancellation_during_draft_pricing_pin_records_cost(
 
 
 @pytest.mark.asyncio
+async def test_cancellation_during_draft_pricing_pin_records_cost(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Cancellation during the draft pin must retain and cost the draft."""
+    gate = _PinGate()
+    await _assert_gated_draft_is_costed(
+        session_factory,
+        _GateCase(
+            gate=gate,
+            cost_recorder_factory=lambda catalogue: _cost_recorder_factory(
+                catalogue, gate=gate
+            ),
+        ),
+    )
+
+
+@pytest.mark.asyncio
 async def test_cancellation_during_blocked_draft_event_write_records_cost(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """Cancellation before the draft event commits must still cost the draft."""
-    run_id, _ = await prepare_pending_run(session_factory)
     gate = DraftWriteGate()
-    catalogue = FilePricingCatalogue(_PRICING_DIRECTORY, now=lambda: NOW)
-    run_launcher = dc.replace(
-        launcher(session_factory, RecordingDraftGenerator(draft_result(valid_tei()))),
-        cost_recorder_factory=_cost_recorder_factory(catalogue),
-        uow_factory=lambda: DraftWriteGateUnitOfWork(session_factory, gate),
-    )
-    await _interrupt_draft_launch(
-        run_launcher,
-        run_id,
-        gate.started,
-        release=gate.release,
-    )
-    assert gate.blocked, "the draft event append must have been blocked"
-    await _assert_cancelled_draft_is_costed(
+    await _assert_gated_draft_is_costed(
         session_factory,
-        run_id,
-        expected_kinds=["run.started", "run.failed"],
+        _GateCase(
+            gate=gate,
+            cost_recorder_factory=_cost_recorder_factory,
+            uow_factory=lambda factory: DraftWriteGateUnitOfWork(factory, gate),
+            release=gate.release,
+        ),
     )
 
 

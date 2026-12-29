@@ -53,6 +53,7 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.generation.draft_script import DraftScriptResult
     from episodic.generation.launcher_support import ClaimedRun
 
@@ -89,6 +90,7 @@ class GenerationRunPersistence:
         *,
         on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None]
         | None = None,
+        on_pricing_snapshot: cabc.Callable[[PricingSnapshot], None] | None = None,
     ) -> dt.datetime:
         """Record that draft generation returned a provider response.
 
@@ -101,7 +103,9 @@ class GenerationRunPersistence:
         pin failure, or cancellation between the two commits therefore leaves
         the event carrying its immutable snapshot, so terminal and recovery
         paths pin that snapshot rather than resolving a changed catalogue.
-        Failures propagate to the caller.
+        ``on_pricing_snapshot`` runs as soon as resolution succeeds, before
+        the event append can await, so a caller still holds the selection if
+        that write is interrupted. Failures propagate to the caller.
 
         Returns
         -------
@@ -116,9 +120,7 @@ class GenerationRunPersistence:
             fallback=occurred_at,
         )
         async with self.runtime.uow_factory() as uow:
-            resolved = await self._resolve_draft_snapshot(uow, record)
-            if resolved is not None:
-                record = dc.replace(record, pricing_snapshot=resolved.snapshot)
+            record = await self._select_draft_snapshot(uow, record, on_pricing_snapshot)
             await uow.generation_runs.append_event(
                 run_id,
                 kind="draft.generated",
@@ -126,7 +128,7 @@ class GenerationRunPersistence:
                     result,
                     provider_name=self.runtime.provider_name,
                     provider_operation=self.runtime.provider_operation,
-                    pricing_snapshot=None if resolved is None else resolved.snapshot,
+                    pricing_snapshot=record.pricing_snapshot,
                 ),
                 occurred_at=occurred_at,
             )
@@ -140,6 +142,20 @@ class GenerationRunPersistence:
                     await pin_draft_pricing(recorder, record)
                     await pin_uow.commit()
         return occurred_at
+
+    async def _select_draft_snapshot(
+        self,
+        uow: CanonicalUnitOfWork,
+        record: DraftCostRecord,
+        on_pricing_snapshot: cabc.Callable[[PricingSnapshot], None] | None,
+    ) -> DraftCostRecord:
+        """Resolve the snapshot, retain it on the record, and notify the caller."""
+        resolved = await self._resolve_draft_snapshot(uow, record)
+        if resolved is None:
+            return record
+        if on_pricing_snapshot is not None:
+            on_pricing_snapshot(resolved.snapshot)
+        return dc.replace(record, pricing_snapshot=resolved.snapshot)
 
     async def _resolve_draft_snapshot(
         self,
@@ -319,8 +335,12 @@ class GenerationRunPersistence:
         await self.record_costs(
             uow,
             claimed.run.id,
-            result,
-            captured_at=captured_at,
+            DraftCostSource(
+                result=result,
+                provider_name=self.runtime.provider_name,
+                provider_operation=self.runtime.provider_operation,
+                captured_at=captured_at or self.runtime.clock(),
+            ),
         )
         await uow.generation_runs.append_event(
             claimed.run.id,
@@ -343,32 +363,21 @@ class GenerationRunPersistence:
         self,
         uow: CanonicalUnitOfWork,
         run_id: uuid.UUID,
-        result: DraftScriptResult | None,
-        captured_at: dt.datetime | None = None,
+        source: DraftCostSource | None,
     ) -> None:
         """Record provider-call and roll-up cost entries when configured.
 
-        Records a supplied draft result only when no committed
-        ``draft.generated`` event already carries it, and decodes every
-        committed draft event strictly, raising :class:`DraftCostDecodeError`
-        for a payload that cannot be priced so the terminal transaction rolls
-        back instead of omitting the cost.
+        Records a supplied in-memory draft source only when no committed
+        ``draft.generated`` event already carries its provider response, and
+        decodes every committed draft event strictly, raising
+        :class:`DraftCostDecodeError` for a payload that cannot be priced so
+        the terminal transaction rolls back instead of omitting the cost.
         """
         if self.runtime.cost_recorder_factory is None:
             return
         recorder = self.runtime.cost_recorder_factory(uow)
         if recorder is None:
             return
-        source = (
-            None
-            if result is None
-            else DraftCostSource(
-                result=result,
-                provider_name=self.runtime.provider_name,
-                provider_operation=self.runtime.provider_operation,
-                captured_at=captured_at or self.runtime.clock(),
-            )
-        )
         await record_run_draft_costs(uow, recorder, run_id, source)
 
     def _record_terminal_metric(

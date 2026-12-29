@@ -26,6 +26,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.canonical.domain import GenerationEvent
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.cost.recorder import CostRecorderPort
     from episodic.generation.draft_script import DraftScriptResult
 
@@ -49,12 +50,47 @@ class DraftCostSource:
     captured_at : datetime.datetime
         Committed event instant, or a provisional session clock reading when
         the event write never committed.
+    pricing_snapshot : PricingSnapshot | None
+        Immutable snapshot selected before the event write was interrupted,
+        when resolution succeeded. A present snapshot prices the in-memory
+        source without resolving the current catalogue.
     """
 
     result: DraftScriptResult
     provider_name: str
     provider_operation: str
     captured_at: dt.datetime
+    pricing_snapshot: PricingSnapshot | None = None
+
+
+def draft_cost_record_for_source(
+    run_id: uuid.UUID,
+    source: DraftCostSource,
+) -> DraftCostRecord:
+    """Build a draft cost record from an in-memory terminal source.
+
+    Parameters
+    ----------
+    run_id : uuid.UUID
+        Generation run being terminated.
+    source : DraftCostSource
+        In-memory draft facts, including any immutable pricing snapshot
+        selected before the event write was interrupted.
+
+    Returns
+    -------
+    DraftCostRecord
+        Cost facts ready for pinning and ledger recording.
+    """
+    record = draft_cost_record_for_result(
+        run_id,
+        source.result,
+        provider=(source.provider_name, source.provider_operation),
+        fallback=source.captured_at,
+    )
+    if source.pricing_snapshot is None:
+        return record
+    return dc.replace(record, pricing_snapshot=source.pricing_snapshot)
 
 
 def draft_cost_from_committed_event(
@@ -134,20 +170,13 @@ async def record_run_draft_costs(
         source is not None
         and source.result.provider_response_id not in recorded_responses
     ):
-        await record_draft_cost(
-            recorder,
-            draft_cost_record_for_result(
-                run_id,
-                source.result,
-                provider=(source.provider_name, source.provider_operation),
-                fallback=source.captured_at,
-            ),
-        )
+        await record_draft_cost(recorder, draft_cost_record_for_source(run_id, source))
 
 
 __all__ = [
     "DraftCostDecodeError",
     "DraftCostSource",
     "draft_cost_from_committed_event",
+    "draft_cost_record_for_source",
     "record_run_draft_costs",
 ]

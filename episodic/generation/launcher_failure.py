@@ -20,6 +20,7 @@ import typing as typ
 from episodic.canonical.domain import GenerationRunStatus
 from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotFound
 from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
+from episodic.generation.draft_cost_reconciliation import DraftCostSource
 from episodic.generation.draft_usage_preservation import preserve_draft_usage
 from episodic.generation.launcher_quality import qa_result_payload
 from episodic.generation.launcher_support import (
@@ -33,11 +34,9 @@ from episodic.logging import get_logger, log_error, log_info
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import datetime as dt
     import uuid
 
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
-    from episodic.generation.draft_script import DraftScriptResult
     from episodic.observability import ValueMetricsPort
 
     from .launcher_persistence import PersistenceRuntime
@@ -52,7 +51,7 @@ type ClaimAuthority = cabc.Callable[
     cabc.Awaitable[ClaimToken | None],
 ]
 type RecordCostsAuthority = cabc.Callable[
-    [CanonicalUnitOfWork, uuid.UUID, DraftScriptResult | None, dt.datetime | None],
+    [CanonicalUnitOfWork, uuid.UUID, DraftCostSource | None],
     cabc.Awaitable[None],
 ]
 
@@ -156,6 +155,11 @@ class GenerationRunFailurePersistence:
             The authorizing token when the write committed, or ``None`` when
             this invocation does not own the run or it is already terminal.
         """
+        if billable is not None:
+            # Make the draft's usage durable before the terminal transaction
+            # can roll back, so an expired-lease sweep cannot reclaim the run
+            # without seeing the paid call.
+            await self._preserve_draft_usage(run_id, billable, claim)
         try:
             return await self._commit_failure(
                 run_id,
@@ -163,9 +167,9 @@ class GenerationRunFailurePersistence:
                 claim=claim,
                 billable=billable,
             )
-        except Exception:  # Keep draft usage before propagating terminal failure.
+        except Exception:  # Retry preservation before propagating terminal failure.
             if billable is not None:
-                await self._preserve_draft_usage(run_id, billable)
+                await self._preserve_draft_usage(run_id, billable, claim)
             raise
 
     async def _commit_failure(
@@ -203,8 +207,7 @@ class GenerationRunFailurePersistence:
                     await self.record_costs(
                         uow,
                         run_id,
-                        None if billable is None else billable.result,
-                        None if billable is None else billable.captured_at,
+                        None if billable is None else self._draft_cost_source(billable),
                     )
                 elif billable is not None:
                     msg = "failure costs require a cost-recording authority"
@@ -227,13 +230,24 @@ class GenerationRunFailurePersistence:
                 return None
         return token
 
+    def _draft_cost_source(self, billable: BillableDraft) -> DraftCostSource:
+        """Build the in-memory cost source carrying any selected snapshot."""
+        return DraftCostSource(
+            result=billable.result,
+            provider_name=self.runtime.provider_name,
+            provider_operation=self.runtime.provider_operation,
+            captured_at=billable.captured_at or self.runtime.clock(),
+            pricing_snapshot=billable.pricing_snapshot,
+        )
+
     async def _preserve_draft_usage(
         self,
         run_id: uuid.UUID,
         billable: BillableDraft,
+        claim: RunClaim,
     ) -> None:
-        """Persist usage for an uncommitted draft when pricing fails."""
-        await preserve_draft_usage(self.runtime, run_id, billable)
+        """Persist usage for an uncommitted draft before a terminal write."""
+        await preserve_draft_usage(self.runtime, run_id, billable, claim)
 
     async def _failure_authority(
         self,

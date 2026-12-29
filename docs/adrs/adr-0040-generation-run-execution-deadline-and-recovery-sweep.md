@@ -93,18 +93,21 @@ process stop, pin failure, or later card edit or removal therefore cannot
 change the draft's cost while a pin failure or cancellation still leaves the
 committed event's usage durable for retry. A terminal write that cannot price a
 committed draft rolls back rather than committing a terminal state that omits
-its cost. When a terminal failure write fails while holding an in-memory
-billable draft, the failure writer commits a snapshotless `draft.generated`
-event carrying the provider response and usage in a separate best-effort
-transaction unless a committed event already names that response, so recovery
-still costs or counts the returned usage. The public event response omits the
-embedded `pricing_snapshot` while the stored event keeps it for recovery. A
-reclaimed run has no session, so the sweep reads `draft.generated` events and
-records their costs inside the reclaiming transaction. Pricing and billing use
-the captured call start when the provider recorded one and the event's
-`occurred_at` otherwise, while `pinned_at` remains wall-clock pin-creation
-metadata and the terminal run and failure event keep the sweep instant
-(`L-INSTANT`). The event persists the provider call's detailed
+its cost. Before attempting a terminal failure write while holding an in-memory
+billable draft, the failure writer commits a `draft.generated` event carrying
+the provider response, usage, and any pricing snapshot selected before an
+interrupted event write in a separate best-effort transaction guarded by the
+invoking claim (unless a committed event already names that response), so the
+usage is durable before an expired-lease sweep can reclaim the run; a failed
+terminal transaction retries preservation before propagating, and recovery
+costs the preserved snapshot rather than a changed catalogue. The public event
+response omits the embedded `pricing_snapshot` while the stored event keeps it
+for recovery. A reclaimed run has no session, so the sweep reads
+`draft.generated` events and records their costs inside the reclaiming
+transaction. Pricing and billing use the captured call start when the provider
+recorded one and the event's `occurred_at` otherwise, while `pinned_at` remains
+wall-clock pin-creation metadata and the terminal run and failure event keep
+the sweep instant (`L-INSTANT`). The event persists the provider call's detailed
 `provider_call_usage` metrics so reclamation prices the draft with the same
 cached and audio details as the in-process path; legacy events fall back to
 aggregate usage, and a malformed usage object is counted as `unledgered_drafts`

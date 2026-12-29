@@ -1660,10 +1660,12 @@ snapshot pinning strategy, and deterministic pricing rules for this design.
   cost and a pin failure cannot roll back the committed draft usage. The public
   event response omits the embedded snapshot; in-process terminal writes cost
   an uncommitted draft from the session's in-memory copy and refuse the write
-  when a committed draft event cannot be decoded. When a terminal failure write
-  fails while holding that in-memory draft, a snapshotless `draft.generated`
-  event preserves its provider response and usage for a later recovery sweep to
-  cost or count.
+  when a committed draft event cannot be decoded. Before a terminal failure
+  write is attempted while the session holds that in-memory draft, a
+  `draft.generated` event preserves its provider response, usage, and any
+  pricing snapshot selected before an interrupted event write, so an
+  expired-lease sweep cannot reclaim the run without it and later card changes
+  cannot reprice it; a later recovery sweep costs or counts the preserved draft.
 - `PricingEngine` computes the cost of an individual call deterministically
   from the pricing snapshot's provider, model, operation, and exact rates, plus
   the call's usage metrics and operation. The billing period is not an input:
