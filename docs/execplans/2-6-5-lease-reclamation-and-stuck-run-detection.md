@@ -3283,3 +3283,23 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   and
   `/tmp/pg-episodic-2-6-5-lease-reclamation-and-stuck-run-detection-sigterm-rebased.out`),
   container removed afterwards.
+- 2026-12-29 (rebase onto `c34cf2dd`): `main` then advanced one Dependabot
+  commit (`c34cf2dd`, a `setup-uv` SHA bump in `.github/actions/*/action.yml`);
+  the branch was rebased again onto `c34cf2dd` with no conflicts (36 commits,
+  only those two action files moving in from `main`, no conflict markers in any
+  commit), yielding head `a8f4283c`. Full sequential gates on `a8f4283c`:
+  `check-fmt` pass (1281 files formatted, 146 unchanged), `typecheck` pass
+  (`ty 0.0.32`), `lint` pass (Hecate, Skylos, duplication 191 exceptions, three
+  Pylint 10.00/10 profiles, Ruff, actionlint), `test` pass
+  (`3740 passed, 19 skipped, 106 snapshots`; one earlier run hit a
+  `psycopg.errors.ConnectionTimeout` in
+  `tests/test_generation_run_deadline.py::test_shutdown_cancellation_and_deadline_race_terminate_once[deadline-shutdown-race]`
+  under host load 33-45, and the test passed alone `2 passed in 14.38s` before
+  the full rerun was green), `markdownlint` pass (0 issues in 146 files),
+  `nixie` pass (all diagrams validated), and `cs delta 314d6d2e` no issues;
+  logs under
+  `/tmp/{check-fmt,typecheck,lint,test,markdownlint,nixie,cs-delta}-episodic-2-6-5-lease-reclamation-and-stuck-run-detection.out`.
+  Real-PostgreSQL on `a8f4283c` with PostgreSQL 17 (`postgres:17-alpine`) on
+  `127.0.0.1:55432`: recovery concurrency `3 passed`, SIGTERM held-batch
+  rollback `1 passed` (logs `/tmp/postgres-concurrency-episodic-2-6-5.out` and
+  `/tmp/postgres-sigterm-episodic-2-6-5.out`), container removed afterwards.
