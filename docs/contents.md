@@ -116,6 +116,7 @@ or delivery planning.
 - [ADR 038: Public cursor and consistency contract](
   adrs/adr-0038-cursor-contract.md)
 - [ADR 039: Opt-in cursor rollout](adrs/adr-0039-cursor-rollout.md)
+- [ADR 040: Shared Phlump test runtime](adrs/adr-0040-shared-phlump-test-runtime.md)
 - [ADR 0031: Generation-run port split](adrs/adr-0031-generation-run-port-split.md)
   - generation-run port split decision.
 - [ADR 0032: Cost accounting ports and pricing engine](adrs/adr-0032-cost-accounting-ports-and-pricing-engine.md)

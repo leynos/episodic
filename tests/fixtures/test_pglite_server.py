@@ -1,4 +1,4 @@
-"""Wire-level tests for the staged PGlite server.
+"""Wire-level tests for the shared Phlump PGlite server.
 
 These tests speak the PostgreSQL protocol over the server's socket, because a
 database driver hides where its messages are split and when its replies are
@@ -10,15 +10,12 @@ import itertools
 import pathlib
 import socket
 import struct
-import subprocess  # ruff: ignore[suspicious-subprocess-import]  # The test runs the staged server directly.
 import time
 import typing as typ
 
 import hypothesis
 import hypothesis.strategies as st
 import pytest
-
-from tests.fixtures import pglite_runtime
 
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -67,9 +64,16 @@ class _WireClient:
         body = struct.pack("!I", _PROTOCOL_VERSION)
         body += b"user\0postgres\0database\0postgres\0\0"
         self.send(struct.pack("!I", len(body) + 4) + body)
-        self._read_message()
-        # PGlite asks for a password but accepts any answer.
-        self.send(_message(b"p", "unchecked"))
+        kind, authentication = self._read_message()
+        assert kind == b"R", (kind, authentication)
+        (authentication_code,) = struct.unpack("!I", authentication[:4])
+        if authentication_code in {3, 5}:
+            # The staged bridge asks for a password, including an MD5
+            # challenge it accepts without checking the response. Phlump
+            # accepts the session immediately; an unsolicited reply is invalid.
+            self.send(_message(b"p", "unchecked"))
+        else:
+            assert authentication_code == 0, authentication_code
         self.read_rows()
         return self
 
@@ -140,26 +144,31 @@ def test_abrupt_disconnections_do_not_stop_the_server(
 
 
 def test_unusable_socket_path_fails_startup(
-    pglite_node_modules: pathlib.Path, tmp_path: pathlib.Path
+    pglite_dependency_cache: pathlib.Path,
+    pglite_node_modules: pathlib.Path,
+    tmp_path: pathlib.Path,
 ) -> None:
-    """The process exits with the reason, so py-pglite reports the failure."""
-    work_dir = pglite_runtime.prepare_pglite_work_dir(pglite_node_modules, tmp_path)
+    """The pinned production bridge reports an unusable socket path."""
+    from py_pglite import PGliteConfig, PGliteManager
+
+    assert pglite_node_modules.is_dir(), "the runtime must be primed"
     socket_path = str(tmp_path / "missing" / ".s.PGSQL.5432")
-    pglite_runtime.stage_pglite_server(work_dir, socket_path)
-
-    result = subprocess.run(
-        ["node", "pglite_manager.js"],  # ruff: ignore[start-process-with-partial-path]  # py-pglite also finds node on PATH.
-        cwd=work_dir,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
+    config = PGliteConfig(
+        work_dir=tmp_path / "server",
+        socket_path=socket_path,
+        dependency_cache_dir=pglite_dependency_cache,
+        dependency_offline=True,
+        timeout=10,
     )
-
-    assert result.returncode != 0, result.stdout
-    assert f"listen EACCES: permission denied {socket_path}" in result.stderr, (
-        result.stderr
-    )
+    manager = PGliteManager(config)
+    try:
+        with pytest.raises(
+            RuntimeError, match=r"process died during startup.*listen"
+        ) as error:
+            manager.start()
+    finally:
+        manager.stop()
+    assert socket_path in str(error.value), "startup error should name the socket"
 
 
 @_property_settings

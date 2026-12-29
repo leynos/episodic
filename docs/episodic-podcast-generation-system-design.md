@@ -2380,13 +2380,17 @@ trusted source model, the identifier contract, and the configuration variables.
 ADR 009 and `docs/episodic-tui-api-design.md` remain the source of truth for
 tokens, idempotency keys, retry headers, and full role-based access control.
 
-Integration tests run against an in-process PostgreSQL instance provided by
-py-pglite, with Alembic migrations applied before each test function. The test
-suite validates round-trip persistence for every repository, unit-of-work
-rollback semantics (both explicit and exception-triggered), database-level
-constraint enforcement (unique slugs, foreign-key integrity, weight CHECK
-constraints), and empty-result paths. Behavioural tests written with pytest-bdd
-exercise the same semantics from a scenario-driven perspective.
+Integration tests use a Phlump-managed PGlite listener private to each pytest
+worker. Episodic rebuilds the public schema and applies Alembic migrations
+before each migrated test.
+[ADR 0040](adrs/adr-0040-shared-phlump-test-runtime.md) records the shared
+runtime decision. Independent transaction and locking checks use a separate
+PostgreSQL server. The test suite validates round-trip persistence for every
+repository, unit-of-work rollback semantics (both explicit and
+exception-triggered), database-level constraint enforcement (unique slugs,
+foreign-key integrity, weight CHECK constraints), and empty-result paths.
+Behavioural tests written with pytest-bdd exercise the same semantics from a
+scenario-driven perspective.
 
 ### Multi-source ingestion service implementation
 
@@ -2761,20 +2765,20 @@ stateDiagram-v2
 ### Change Management and Migrations
 
 1. Schema updates originate as Alembic migrations committed with code changes.
-2. CI validates migrations against an ephemeral Postgres instance.
+2. CI validates migrations against a disposable PGlite instance.
 3. Deployments apply migrations through GitOps jobs with automated rollback if
    checks fail.
 
 Schema drift detection runs in Continuous Integration (CI) via
-`make check-migrations`. The check starts an ephemeral PostgreSQL instance
-using py-pglite, applies all Alembic migrations to it, and then calls
+`make check-migrations`. The check starts a separate ephemeral PGlite instance
+through Phlump, applies all Alembic migrations to it, and then calls
 `alembic.autogenerate.compare_metadata()` to compare the migrated database
 state against the current Object-Relational Mapping (ORM) model metadata (
 `Base.metadata`). If the comparison finds differences, the check exits non-zero
 and the pull request is blocked. This approach was chosen over the
 `alembic check` Command-Line Interface (CLI) because it reuses the existing
-py-pglite test infrastructure, is fully testable in isolation, and gives
-explicit control over false-positive filtering.
+Phlump test runtime, is fully testable in isolation, and gives explicit control
+over false-positive filtering.
 
 ## Operational Considerations
 
