@@ -17,7 +17,7 @@ from episodic.cost.recorder import CostRecorder
 from episodic.cost.storage import CostLedgerEntryRecord, RunPricingPinRecord
 from episodic.generation.draft_script import DraftScriptTransientProviderError
 from episodic.generation.launcher_deadline import LeaseSettings
-from episodic.generation.launcher_support import Failure, RunClaim
+from episodic.generation.launcher_support import BillableDraft, Failure, RunClaim
 from tests.generation_run_launcher_support import (
     NOW,
     FailingDraftGenerator,
@@ -353,7 +353,7 @@ async def test_second_failure_write_after_escalation_adds_nothing(
         run_id,
         Failure(message="second failure", category="unexpected"),
         claim=RunClaim(proof=stored_proof),
-        draft=draft_result(valid_tei()),
+        billable=BillableDraft(draft_result(valid_tei())),
     )
 
     assert result.written is False, result

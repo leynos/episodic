@@ -6,12 +6,13 @@ run roll-up identical on every terminal path. The pricing pin is created
 immediately after the draft event commits, in its own transaction, so the
 immutable snapshot survives later rate-card edits or removals before a delayed
 termination or reclamation without risking the committed draft event on a pin
-failure.
+failure. Terminal-transaction reconciliation of committed events and an
+uncommitted in-memory draft lives in
+:mod:`episodic.generation.draft_cost_reconciliation`.
 """
 
 import collections.abc as cabc  # ruff: ignore[typing-only-standard-library-import] - annotations are evaluated at runtime.
 import dataclasses as dc
-import datetime as dt  # ruff: ignore[typing-only-standard-library-import] - dataclass annotations are evaluated at runtime.
 import typing as typ
 
 from episodic.cost.ports import (
@@ -36,6 +37,7 @@ from episodic.llm import (  # ruff: ignore[typing-only-first-party-import] - ann
 )
 
 if typ.TYPE_CHECKING:
+    import datetime as dt
     import uuid
 
     from episodic.cost.recorder import CostRecorderPort

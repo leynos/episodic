@@ -288,8 +288,9 @@ two existing routes are unchanged:
   before parsing.
 - Existing and unchanged: `GET /v1/generation-runs/{run_id}` polls one run, and
   `GET /v1/generation-runs/{run_id}/events` reads its event log with the
-  `after_seq` cursor. Run and event wire shapes and the cursor contract are the
-  same in 0.2.0.
+  `after_seq` cursor. The wire shapes and cursor contract are the same in
+  0.2.0; event payloads omit the server-private `pricing_snapshot` key embedded
+  in a stored `draft.generated` event for recovery.
 
 All six require the bearer token the service already accepts. Apply the
 existing 0.2.0 database migration, and deploy the API with no overlap between
@@ -336,7 +337,9 @@ commits leaves the returned usage and selected price durable for a terminal or
 recovery retry. Legacy events without an embedded snapshot still resolve the
 catalogue at their captured instant, events without detailed usage fall back to
 aggregate usage, and malformed usage or an invalid embedded snapshot is
-reported as unledgered.
+reported as unledgered. In-process terminal writes cost an in-memory draft whose
+`draft.generated` event never committed and refuse the write when a committed
+draft event cannot be decoded, leaving the run non-terminal for recovery.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

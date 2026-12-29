@@ -7,6 +7,7 @@ import pytest
 
 from episodic.canonical.domain import GenerationRunStatus
 from episodic.cost.ports import BillingPeriodKey
+from episodic.generation.draft_cost_reconciliation import DraftCostDecodeError
 from episodic.generation.launcher_failure import GenerationRunFailurePersistence
 from episodic.generation.launcher_persistence import GenerationRunPersistence
 from episodic.generation.launcher_support import (
@@ -99,3 +100,44 @@ async def test_record_failure_without_committed_draft_writes_no_cost() -> None:
     status_update = uow.generation_runs.status_updates[0][1]
     assert status_update.status is GenerationRunStatus.FAILED, status_update
     assert status_update.ended_at == NOW, status_update
+
+
+def _malformed_draft_payload() -> dict[str, object]:
+    """Build a draft payload whose embedded pricing snapshot cannot decode."""
+    draft = dc.replace(result(), provider_call_usage=None)
+    payload = dict(
+        draft_generated_payload(
+            draft,
+            provider_name="openai",
+            provider_operation="chat_completions",
+        )
+    )
+    payload["pricing_snapshot"] = {"schema_version": 999, "rates": "broken"}
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_in_process_failure_refuses_malformed_embedded_snapshot() -> None:
+    """A malformed snapshot refuses the terminal write instead of skipping cost."""
+    uow = unit_of_work()
+    recorder = RecordingCostRecorder()
+    uow.generation_runs.events.append((
+        RUN_ID,
+        "draft.generated",
+        _malformed_draft_payload(),
+        _CAPTURED,
+    ))
+    failures = _failure_persistence(uow, recorder)
+
+    with pytest.raises(DraftCostDecodeError):
+        await failures.record_failure(
+            RUN_ID,
+            Failure(message="cleanup failed", category="unexpected"),
+            claim=RunClaim(token=ClaimToken(RUN_ID)),
+        )
+
+    assert uow.generation_runs.status_updates == [], uow.generation_runs.status_updates
+    assert uow.commits == 0, uow.commits
+    assert not recorder.pins, recorder.pins
+    assert not recorder.provider_calls, recorder.provider_calls
+    assert not recorder.finalized, recorder.finalized

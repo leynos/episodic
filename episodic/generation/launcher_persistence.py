@@ -26,13 +26,15 @@ from episodic.cost.recorder_types import (
     PricingSnapshotResolver,
     ResolvedProviderPricing,
 )
+from episodic.generation.draft_cost_reconciliation import (
+    DraftCostSource,
+    record_run_draft_costs,
+)
 from episodic.generation.draft_cost_recording import (
     DraftCostRecord,
-    draft_cost_from_event,
     draft_cost_record_for_result,
     draft_provider_operation,
     pin_draft_pricing,
-    record_draft_cost,
 )
 from episodic.generation.launcher_persistence_runtime import (
     PersistenceContext,
@@ -43,7 +45,6 @@ from episodic.generation.launcher_support import (
     PersistedTei,
     draft_generated_payload,
 )
-from episodic.generation.run_recovery_events import draft_generated_events
 from episodic.logging import get_logger, log_info
 
 if typ.TYPE_CHECKING:
@@ -347,36 +348,28 @@ class GenerationRunPersistence:
     ) -> None:
         """Record provider-call and roll-up cost entries when configured.
 
-        With a result, records it at ``captured_at``. Without one, reconciles
-        committed ``draft.generated`` events in the terminal transaction.
+        Records a supplied draft result only when no committed
+        ``draft.generated`` event already carries it, and decodes every
+        committed draft event strictly, raising :class:`DraftCostDecodeError`
+        for a payload that cannot be priced so the terminal transaction rolls
+        back instead of omitting the cost.
         """
         if self.runtime.cost_recorder_factory is None:
             return
         recorder = self.runtime.cost_recorder_factory(uow)
         if recorder is None:
             return
-        if result is None:
-            for event in await draft_generated_events(uow, run_id):
-                record = draft_cost_from_event(
-                    run_id,
-                    event.payload,
-                    event_occurred_at=event.occurred_at,
-                )
-                if record is not None:
-                    await record_draft_cost(recorder, record)
-            return
-        await record_draft_cost(
-            recorder,
-            draft_cost_record_for_result(
-                run_id,
-                result,
-                provider=(
-                    self.runtime.provider_name,
-                    self.runtime.provider_operation,
-                ),
-                fallback=captured_at or self.runtime.clock(),
-            ),
+        source = (
+            None
+            if result is None
+            else DraftCostSource(
+                result=result,
+                provider_name=self.runtime.provider_name,
+                provider_operation=self.runtime.provider_operation,
+                captured_at=captured_at or self.runtime.clock(),
+            )
         )
+        await record_run_draft_costs(uow, recorder, run_id, source)
 
     def _record_terminal_metric(
         self,

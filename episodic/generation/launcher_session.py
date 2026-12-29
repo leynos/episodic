@@ -26,6 +26,7 @@ from episodic.canonical.tei import parse_tei_header
 from episodic.generation.launcher_observations import QaBypassed, QaConcluded
 from episodic.generation.launcher_quality import QaOutcome
 from episodic.generation.launcher_support import (
+    BillableDraft,
     ClaimedRun,
     ClaimToken,
     Failure,
@@ -74,7 +75,7 @@ class FailureSteps(typ.Protocol):
         failure: Failure,
         *,
         claim: RunClaim,
-        draft: DraftScriptResult | None = None,
+        billable: BillableDraft | None = None,
     ) -> FailureWriteResult:
         """Record a terminal failure."""
         ...
@@ -150,13 +151,10 @@ class _LauncherRunSession:
         :meth:`initialize`. The session never writes the caller's claim.
     draft : DraftScriptResult | None
         Generated draft, set by :meth:`generate_draft` after TEI validation.
-    billable_draft : DraftScriptResult | None
-        Draft whose provider call is billable, set as soon as the
-        ``draft.generated`` event has committed and before TEI validation, so
-        every later terminal path can record its cost.
-    billable_captured_at : dt.datetime | None
-        Instant captured in the committed ``draft.generated`` event, used to
-        price and bill the draft's cost.
+    billable : BillableDraft | None
+        Draft whose provider call is billable, set as soon as the provider
+        returns and updated by the post-commit hand-off, so a terminal path
+        after an interrupted event write still records its cost.
     deadline : ExecutionDeadline | None
         Execution deadline enforced by the deadline scope and carried on
         provider and evaluator requests.
@@ -171,8 +169,7 @@ class _LauncherRunSession:
     claim: RunClaim
     claimed: ClaimedRun | None = None
     draft: DraftScriptResult | None = None
-    billable_draft: DraftScriptResult | None = None
-    billable_captured_at: dt.datetime | None = None
+    billable: BillableDraft | None = None
     token: ClaimToken | None = None
     deadline: ExecutionDeadline | None = None
     observations: list[RunObservation] = dc.field(default_factory=list)
@@ -208,23 +205,27 @@ class _LauncherRunSession:
         """
         claimed = self._require_claimed()
         result = await self.claimer.generate(claimed, deadline=self.deadline)
+        # The provider call is billable from this point, whether or not the
+        # draft event commits: a cancellation or deadline that interrupts the
+        # event write rolls the transaction back, and the terminal path must
+        # still cost the returned usage. The committed event instant replaces
+        # this provisional clock reading through the hand-off below.
+        self.billable = BillableDraft(result, self.clock())
 
         def hand_off(_result: DraftScriptResult, occurred_at: dt.datetime) -> None:
             """Retain the committed draft and its event instant."""
-            self.billable_draft = _result
-            self.billable_captured_at = occurred_at
+            self.billable = BillableDraft(_result, occurred_at)
 
         occurred_at = await self.persistence.record_draft_generated(
             claimed.run.id,
             result,
             on_committed=hand_off,
         )
-        # The provider call is billable from this committed event onward,
-        # whatever ends the run before it can succeed. The callback above
-        # records it before unit-of-work cleanup, so cancellation during
-        # cleanup cannot leave a committed draft unbilled.
-        self.billable_draft = result
-        self.billable_captured_at = occurred_at
+        # Cancellation during unit-of-work cleanup still cannot leave a
+        # committed draft unbilled: the callback above ran before cleanup
+        # awaited, and the assignments below cover both the callback path and
+        # the pre-commit provisional instant.
+        self.billable = BillableDraft(result, occurred_at)
         try:
             parse_tei_header(result.tei_xml)
         except (TypeError, ValueError) as exc:
@@ -264,7 +265,7 @@ class _LauncherRunSession:
             claimed,
             draft,
             qa=QaOutcome(qa_status, evaluations),
-            captured_at=self.billable_captured_at,
+            captured_at=None if self.billable is None else self.billable.captured_at,
         )
         # Report the QA outcome only after the terminal write commits, so a
         # failed persistence cannot emit a passing verdict.
@@ -288,7 +289,7 @@ class _LauncherRunSession:
                 content_hash=draft.content_hash,
             ),
             claim=self.claim,
-            draft=draft,
+            billable=self.billable,
         )
         if not result.written:
             msg = f"generation run {self.run_id} refused the escalation write"

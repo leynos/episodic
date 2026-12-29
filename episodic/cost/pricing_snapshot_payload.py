@@ -50,6 +50,7 @@ if typ.TYPE_CHECKING:
 
 _TIMESTAMP_ERROR = "pricing snapshot timestamps must include timezone information."
 _RATE_KEYS = frozenset({"amount_minor", "per_units", "unit"})
+_DOCUMENT_KEYS = frozenset({"media_type", "content"})
 _REQUIRED_KEYS = frozenset({
     "schema_version",
     "service_kind",
@@ -252,15 +253,22 @@ def _source_document_from_payload(value: object) -> SourceDocument | None:
         msg = "source_document must be a mapping or null."
         raise TypeError(msg)
     mapping = typ.cast("cabc.Mapping[object, object]", value)
-    if set(mapping) != {"media_type", "content"}:
+    if set(mapping) != _DOCUMENT_KEYS:
         msg = "source_document must hold media_type and content."
         raise TypeError(msg)
-    media_type = mapping["media_type"]
-    content = mapping["content"]
-    if not isinstance(media_type, str) or not isinstance(content, str):
-        msg = "source_document media_type and content must be strings."
+    return SourceDocument(
+        media_type=_document_text(mapping, "media_type"),
+        content=_document_text(mapping, "content"),
+    )
+
+
+def _document_text(mapping: cabc.Mapping[object, object], key: str) -> str:
+    """Return one required string field of a source document."""
+    value = mapping[key]
+    if not isinstance(value, str):
+        msg = f"source_document {key} must be a string."
         raise TypeError(msg)
-    return SourceDocument(media_type=media_type, content=content)
+    return value
 
 
 __all__ = ["pricing_snapshot_from_payload", "pricing_snapshot_payload"]

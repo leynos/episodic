@@ -83,6 +83,7 @@ from episodic.generation.launcher_session import (
     _LauncherRunSession,
 )
 from episodic.generation.launcher_support import (
+    BillableDraft,
     ClaimToken,
     Clock,
     CostRecorderFactory,
@@ -114,7 +115,6 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import (
         DraftScriptGenerator,
-        DraftScriptResult,
         DraftScriptSource,
     )
 
@@ -330,7 +330,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             await self._scheduler.record_cancellation_owned(
                 run_id,
                 claim,
-                draft=session.billable_draft,
+                billable=session.billable,
             )
             raise
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]  # Task boundary must persist unexpected failures.
@@ -340,7 +340,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 run_id,
                 failure,
                 claim=claim,
-                draft=session.billable_draft,
+                billable=session.billable,
             )
             if not result.written:
                 return ExecutionOutcome(outcome="not_claimed")
@@ -371,7 +371,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         self,
         run_id: uuid.UUID,
         claim: RunClaim,
-        draft: DraftScriptResult | None = None,
+        billable: BillableDraft | None = None,
     ) -> ClaimToken | None:
         """Record cancellation and report the authority the write used."""
         _claimer, _persistence, failures = self._components
@@ -382,7 +382,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 category="launcher.shutdown",
             ),
             claim=claim,
-            draft=draft,
+            billable=billable,
         )
         return result.token if result.written else None
 

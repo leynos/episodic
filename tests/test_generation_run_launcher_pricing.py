@@ -19,7 +19,13 @@ from episodic.cost.engine import PricingEngine
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.cost.recorder import CostRecorder
 from episodic.cost.storage import CostLedgerEntryRecord, RunPricingPinRecord
+from episodic.generation.draft_script import DraftScriptTransientProviderError
+from episodic.generation.launcher_support import draft_generated_payload
 from episodic.observability import RecordingTracer
+from tests.generation_run_launcher_read_fault_support import (
+    DraftWriteGate,
+    DraftWriteGateUnitOfWork,
+)
 from tests.generation_run_launcher_support import (
     NOW,
     FailingDraftGenerator,
@@ -226,6 +232,42 @@ async def test_missing_pricing_card_preserves_committed_draft_usage(
     _assert_draft_event_payload(events[-1].payload)
 
 
+async def _assert_cancelled_draft_is_costed(
+    session_factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+    *,
+    expected_kinds: list[str],
+) -> None:
+    """Assert a cancelled run recorded the draft cost and pricing pin."""
+    status, kinds, rows = await _load_run(session_factory, run_id)
+    assert status is GenerationRunStatus.FAILED, status
+    assert kinds == expected_kinds, kinds
+    assert sorted(
+        row.scope for row in rows if isinstance(row, CostLedgerEntryRecord)
+    ) == [
+        "provider_call",
+        "task",
+    ], rows
+    assert len([row for row in rows if isinstance(row, RunPricingPinRecord)]) == 1, rows
+
+
+async def _interrupt_draft_launch(
+    run_launcher: object,
+    run_id: uuid.UUID,
+    started: asyncio.Event,
+    *,
+    release: asyncio.Event | None = None,
+) -> None:
+    """Launch a run, wait for the gate, then shut the launcher down."""
+    await typ.cast("typ.Any", run_launcher).launch(run_id)
+    await asyncio.wait_for(started.wait(), timeout=5)
+    try:
+        await typ.cast("typ.Any", run_launcher).shutdown()
+    finally:
+        if release is not None:
+            release.set()
+
+
 @pytest.mark.asyncio
 async def test_cancellation_during_draft_pricing_pin_records_cost(
     session_factory: async_sessionmaker[AsyncSession],
@@ -238,18 +280,78 @@ async def test_cancellation_during_draft_pricing_pin_records_cost(
         launcher(session_factory, RecordingDraftGenerator(draft_result(valid_tei()))),
         cost_recorder_factory=_cost_recorder_factory(catalogue, gate=gate),
     )
+    await _interrupt_draft_launch(run_launcher, run_id, gate.started)
+    await _assert_cancelled_draft_is_costed(
+        session_factory,
+        run_id,
+        expected_kinds=["run.started", "draft.generated", "run.failed"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_blocked_draft_event_write_records_cost(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Cancellation before the draft event commits must still cost the draft."""
+    run_id, _ = await prepare_pending_run(session_factory)
+    gate = DraftWriteGate()
+    catalogue = FilePricingCatalogue(_PRICING_DIRECTORY, now=lambda: NOW)
+    run_launcher = dc.replace(
+        launcher(session_factory, RecordingDraftGenerator(draft_result(valid_tei()))),
+        cost_recorder_factory=_cost_recorder_factory(catalogue),
+        uow_factory=lambda: DraftWriteGateUnitOfWork(session_factory, gate),
+    )
+    await _interrupt_draft_launch(
+        run_launcher,
+        run_id,
+        gate.started,
+        release=gate.release,
+    )
+    assert gate.blocked, "the draft event append must have been blocked"
+    await _assert_cancelled_draft_is_costed(
+        session_factory,
+        run_id,
+        expected_kinds=["run.started", "run.failed"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_malformed_embedded_snapshot_refuses_failure_terminal_write(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A malformed committed snapshot leaves the run non-terminal for recovery."""
+    run_id, _ = await prepare_pending_run(session_factory)
+    payload = dict(
+        draft_generated_payload(
+            draft_result(valid_tei()),
+            provider_name="openai",
+            provider_operation="chat_completions",
+        )
+    )
+    payload["pricing_snapshot"] = {"schema_version": 999, "rates": "broken"}
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        await uow.generation_runs.append_event(
+            run_id,
+            kind="draft.generated",
+            payload=payload,
+            occurred_at=NOW,
+        )
+        await uow.commit()
+    catalogue = FilePricingCatalogue(_PRICING_DIRECTORY, now=lambda: NOW)
+    run_launcher = dc.replace(
+        launcher(
+            session_factory,
+            FailingDraftGenerator(
+                DraftScriptTransientProviderError("provider unavailable")
+            ),
+        ),
+        cost_recorder_factory=_cost_recorder_factory(catalogue),
+    )
 
     await run_launcher.launch(run_id)
-    await asyncio.wait_for(gate.started.wait(), timeout=5)
-    await run_launcher.shutdown()
+    await run_launcher.drain()
 
     status, kinds, rows = await _load_run(session_factory, run_id)
-    assert status is GenerationRunStatus.FAILED, status
-    assert kinds == ["run.started", "draft.generated", "run.failed"], kinds
-    assert sorted(
-        row.scope for row in rows if isinstance(row, CostLedgerEntryRecord)
-    ) == [
-        "provider_call",
-        "task",
-    ], rows
-    assert len([row for row in rows if isinstance(row, RunPricingPinRecord)]) == 1, rows
+    assert status is GenerationRunStatus.RUNNING, (status, kinds)
+    assert "run.failed" not in kinds, kinds
+    assert rows == [], rows

@@ -22,6 +22,7 @@ from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotF
 from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
 from episodic.generation.launcher_quality import qa_result_payload
 from episodic.generation.launcher_support import (
+    BillableDraft,
     ClaimToken,
     Failure,
     FailureWriteResult,
@@ -31,6 +32,7 @@ from episodic.logging import get_logger, log_error, log_info
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import datetime as dt
     import uuid
 
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
@@ -49,7 +51,7 @@ type ClaimAuthority = cabc.Callable[
     cabc.Awaitable[ClaimToken | None],
 ]
 type RecordCostsAuthority = cabc.Callable[
-    [CanonicalUnitOfWork, uuid.UUID, DraftScriptResult | None],
+    [CanonicalUnitOfWork, uuid.UUID, DraftScriptResult | None, dt.datetime | None],
     cabc.Awaitable[None],
 ]
 
@@ -94,7 +96,7 @@ class GenerationRunFailurePersistence:
         failure: Failure,
         *,
         claim: RunClaim,
-        draft: DraftScriptResult | None = None,
+        billable: BillableDraft | None = None,
     ) -> FailureWriteResult:
         """Record a terminal failed run state.
 
@@ -113,15 +115,22 @@ class GenerationRunFailurePersistence:
             This invocation's claim record, used for its proof. Its token is
             set only after a committed write, so a rollback leaves no
             authority behind.
-        draft : DraftScriptResult | None
-            Draft that consumed inference, when the failure is an escalation.
+        billable : BillableDraft | None
+            Draft that consumed inference, whether or not its
+            ``draft.generated`` event committed before the run ended, with the
+            instant used to price it when no committed event supplies one.
 
         Returns
         -------
         FailureWriteResult
             Whether the failure was written, and the token that authorized it.
         """
-        token = await self._write_failure(run_id, failure, claim=claim, draft=draft)
+        token = await self._write_failure(
+            run_id,
+            failure,
+            claim=claim,
+            billable=billable,
+        )
         if token is None:
             return FailureWriteResult(written=False)
         notify_committed_failure(
@@ -136,7 +145,7 @@ class GenerationRunFailurePersistence:
         failure: Failure,
         *,
         claim: RunClaim,
-        draft: DraftScriptResult | None,
+        billable: BillableDraft | None,
     ) -> ClaimToken | None:
         """Write the failure transactionally and return its authority token.
 
@@ -158,12 +167,17 @@ class GenerationRunFailurePersistence:
                     return None
                 await self._append_failure_events(uow, run_id, failure)
                 if self.record_costs is not None:
-                    # Reconcile committed draft events inside this terminal
-                    # transaction so in-process and reclaimed drafts are priced
-                    # from the same captured event facts, including a draft
-                    # whose hand-off was interrupted during cleanup.
-                    await self.record_costs(uow, run_id, None)
-                elif draft is not None:
+                    # Reconcile committed draft events, and any draft whose
+                    # event write was interrupted before commit, inside this
+                    # terminal transaction. A draft that cannot be priced
+                    # raises here and rolls the write back.
+                    await self.record_costs(
+                        uow,
+                        run_id,
+                        None if billable is None else billable.result,
+                        None if billable is None else billable.captured_at,
+                    )
+                elif billable is not None:
                     msg = "failure costs require a cost-recording authority"
                     raise RuntimeError(msg)
                 await uow.generation_runs.update_run_status(

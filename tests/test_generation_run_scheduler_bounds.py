@@ -38,10 +38,10 @@ class _StalledCancellation:
         self,
         run_id: uuid.UUID,
         claim: object,
-        draft: object = None,
+        billable: object = None,
     ) -> ClaimToken:
         """Signal entry, then block until the test releases the write."""
-        _ = (claim, draft)
+        _ = (claim, billable)
         self.calls += 1
         self.started.set()
         await self.release.wait()

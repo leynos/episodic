@@ -57,6 +57,8 @@ from episodic.generation.launcher_support_sources import (
 from episodic.runtime_providers import Clock
 
 if typ.TYPE_CHECKING:
+    import datetime as dt
+
     from episodic.canonical.domain import CanonicalEpisode, GenerationRun
     from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
@@ -65,6 +67,7 @@ if typ.TYPE_CHECKING:
 type DraftIdFactoryFactory = cabc.Callable[[], cabc.Callable[[str], str]]
 
 __all__ = [
+    "BillableDraft",
     "BoundedSourceLoader",
     "ClaimToken",
     "ClaimedRun",
@@ -204,6 +207,28 @@ class FailureWriteResult:
 
     written: bool
     token: ClaimToken | None = None
+
+
+@dc.dataclass(frozen=True, slots=True)
+class BillableDraft:
+    """A draft whose provider call must be costed on any terminal path.
+
+    A session records the draft the moment the provider returns, before its
+    ``draft.generated`` event write can be interrupted. When that write
+    commits, ``captured_at`` is replaced by the event instant; otherwise it
+    holds the provisional session clock reading used to price the draft.
+
+    Attributes
+    ----------
+    result : DraftScriptResult
+        Draft returned by the provider.
+    captured_at : datetime.datetime | None
+        Committed event instant, or a provisional clock reading when the
+        event never committed.
+    """
+
+    result: DraftScriptResult
+    captured_at: dt.datetime | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)

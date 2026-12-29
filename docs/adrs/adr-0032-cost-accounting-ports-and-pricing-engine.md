@@ -293,6 +293,17 @@ at which the pin row is created and is metadata, not the pricing instant. The
 terminal run status, `ended_at`, and `run.failed` event still use the
 reclaiming transaction's sweep or database instant under ADR-0040's `L-INSTANT`.
 
+In-process terminal writes also reconcile a draft whose `draft.generated` event
+never committed: the session records the billable draft as soon as the provider
+returns and hands it to the failure and cancellation writers, whose terminal
+transaction costs the in-memory draft when no committed event carries its
+provider response identifier. A committed `draft.generated` event that cannot
+be decoded raises `DraftCostDecodeError` and rolls the terminal transaction
+back rather than committing a terminal state without that draft's cost, leaving
+the run non-terminal for recovery to count and alert. The events API omits the
+embedded `pricing_snapshot` from the serialized payload; the stored event keeps
+it for recovery.
+
 ## References
 
 Roadmap item `2.4.4` in `docs/roadmap.md`.[^1] ExecPlan:

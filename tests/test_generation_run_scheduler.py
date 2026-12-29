@@ -98,10 +98,10 @@ class _RecordingCancellation:
         self,
         run_id: uuid.UUID,
         claim: object,
-        draft: object = None,
+        billable: object = None,
     ) -> ClaimToken:
         """Record one cancellation and report its authority."""
-        _ = (claim, draft)
+        _ = (claim, billable)
         self.run_ids += [run_id]
         return ClaimToken(run_id)
 

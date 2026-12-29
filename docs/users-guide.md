@@ -172,11 +172,13 @@ resource returns it as well. Read `episode_id` from the polled run resource
 before requesting the episode TEI. Lifecycle details are available from
 `GET /v1/generation-runs/{run_id}/events`. This endpoint uses the `after_seq`
 cursor and a `limit` cap; it returns `items`, `after_seq`, `limit`, `offset`,
-and `total`. Do not combine a non-zero `offset` with `after_seq`: that request
-is rejected as invalid. This cursor contract is distinct from the general
-offset-pagination guidance. Replaying the original request with the same key
-and body returns the same run and polling headers; changing the body under that
-key returns `409 Conflict`.
+and `total`. Event payloads omit the server-private pricing snapshot embedded
+in a draft's stored `draft.generated` event, so internal rates and source
+documents are not exposed through the API. Do not combine a non-zero `offset`
+with `after_seq`: that request is rejected as invalid. This cursor contract is
+distinct from the general offset-pagination guidance. Replaying the original
+request with the same key and body returns the same run and polling headers;
+changing the body under that key returns `409 Conflict`.
 
 ##### Regenerate an existing episode
 
@@ -431,7 +433,12 @@ commits and later edits or removal of the source rate card do not change its
 cost while a pin failure cannot roll back the committed usage. If the pin fails
 or is cancelled, the committed event retains the snapshot and usage for a
 terminal write or recovery sweep to retry, and a terminal write that cannot
-price it rolls back rather than committing a terminal state without its cost.
+price it rolls back rather than committing a terminal state without its cost. A
+cancellation or deadline that arrives while the `draft.generated` write is
+still in progress also keeps the returned usage: the terminal write costs the
+in-memory draft when its event never committed, and a committed event whose
+embedded snapshot is malformed refuses the in-process terminal write, leaving
+the run non-terminal for recovery to report as unledgered.
 
 Stuck detection is read-only. A run left `pending` for at least four hours is
 reported as `pending_unclaimed` and is never failed automatically, because it

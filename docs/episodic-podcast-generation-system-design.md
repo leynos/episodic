@@ -1657,7 +1657,10 @@ snapshot pinning strategy, and deterministic pricing rules for this design.
   immutable snapshot is embedded in the `draft.generated` payload and pinned in
   a separate transaction immediately after that event commits, so a process
   stop between the commits and later card edits or removal do not change the
-  cost and a pin failure cannot roll back the committed draft usage.
+  cost and a pin failure cannot roll back the committed draft usage. The public
+  event response omits the embedded snapshot; in-process terminal writes cost
+  an uncommitted draft from the session's in-memory copy and refuse the write
+  when a committed draft event cannot be decoded.
 - `PricingEngine` computes the cost of an individual call deterministically
   from the pricing snapshot's provider, model, operation, and exact rates, plus
   the call's usage metrics and operation. The billing period is not an input:

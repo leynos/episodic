@@ -3445,11 +3445,13 @@ they contain no request data or principal identity.
 
 `GET /v1/generation-runs/{run_id}/events` returns append-only events after an
 optional `after_seq` cursor, with `items`, `after_seq`, `limit`, `offset`, and
-`total` in its response envelope. It orders by sequence and treats `after_seq`
-as an exclusive lower bound. Cursor pagination is distinct from the general
-offset-pagination convention: callers may use `after_seq` or a non-zero
-`offset`, but not both; the API rejects that combination before the event store
-is queried.
+`total` in its response envelope. `serialize_generation_event` copies each
+event payload without its server-private `pricing_snapshot` key, so the durable
+recovery snapshot is never exposed in the public event response. It orders by
+sequence and treats `after_seq` as an exclusive lower bound. Cursor pagination
+is distinct from the general offset-pagination convention: callers may use
+`after_seq` or a non-zero `offset`, but not both; the API rejects that
+combination before the event store is queried.
 
 Admission is bounded before task allocation. The default capacity is four
 running tasks plus sixteen admitted pending tasks; exhaustion raises
@@ -3737,44 +3739,54 @@ in the ledger.
 
 #### Cost recording on every terminal path
 
-`_LauncherRunSession` remembers `billable_draft` and its captured event instant
-through a synchronous post-commit callback passed to `record_draft_generated`,
-before unit-of-work cleanup can be cancelled and before TEI validation, while
-`draft` keeps its validation meaning. The callback runs after the
-`draft.generated` commit and before the separate pricing-pin transaction, so a
-pin failure or cancellation cannot lose the handed-off draft. The event payload
-includes `provider_name`, `provider_operation`, the provider call's detailed
-`provider_call_usage` facts (`usage_metrics`, `usage_source`, `usage_complete`,
-`started_at`, and `latency_ms`), and the selected immutable `pricing_snapshot`
-serialized by `episodic.cost.pricing_snapshot_payload`, so the event alone is
-enough to cost a later reclamation with the same cached, audio, and other
-metrics as the in-process path. `record_draft_generated` resolves that snapshot
-before the event commits, embeds it in the payload, commits the
-`draft.generated` event, and then pins the embedded snapshot in a separate
-transaction immediately afterwards; a process stop between the commits, or a
-card edit or removal later, cannot change the cost because pinning and recovery
-pass the embedded snapshot as `selected_snapshot` rather than resolving the
-catalogue. If that pin fails or is cancelled, the committed event keeps the
-returned usage for a terminal or recovery retry. The payload decoder lives in
-`episodic/generation/draft_cost_payload.py`; an event without a
+`_LauncherRunSession` records `billable` (a `BillableDraft` pairing the draft
+with its captured instant) as soon as the provider returns, before the
+`draft.generated` event write can be interrupted by a cancellation or deadline,
+and updates it through a synchronous post-commit callback passed to
+`record_draft_generated`, before unit-of-work cleanup can be cancelled and
+before TEI validation, while `draft` keeps its validation meaning. The callback
+runs after the `draft.generated` commit and before the separate pricing-pin
+transaction, so a pin failure or cancellation cannot lose the handed-off draft,
+and a cancellation while the event write is still blocked still costs the draft
+because the terminal writers receive the in-memory `BillableDraft`. The event
+payload includes `provider_name`, `provider_operation`, the provider call's
+detailed `provider_call_usage` facts (`usage_metrics`, `usage_source`,
+`usage_complete`, `started_at`, and `latency_ms`), and the selected immutable
+`pricing_snapshot` serialized by `episodic.cost.pricing_snapshot_payload`, so
+the event alone is enough to cost a later reclamation with the same cached,
+audio, and other metrics as the in-process path. `record_draft_generated`
+resolves that snapshot before the event commits, embeds it in the payload,
+commits the `draft.generated` event, and then pins the embedded snapshot in a
+separate transaction immediately afterwards; a process stop between the
+commits, or a card edit or removal later, cannot change the cost because
+pinning and recovery pass the embedded snapshot as `selected_snapshot` rather
+than resolving the catalogue. If that pin fails or is cancelled, the committed
+event keeps the returned usage for a terminal or recovery retry. The payload
+decoder lives in `episodic/generation/draft_cost_payload.py`; an event without a
 `pricing_snapshot` key is a legacy event that still resolves the catalogue at
 its captured instant, while a present but malformed, hash-mismatched, or
 mismatched-subject snapshot is counted as unledgered rather than repriced.
 Success records costs through `GenerationRunPersistence`; escalation, failure,
 cancellation, and execution timeout write costs in their terminal transaction,
 and the failure and cancellation writers reconcile committed `draft.generated`
-events when no in-memory draft was handed off, so a cancelled cleanup after
-commit cannot leave a draft unbilled. A terminal write that cannot price a
-committed draft rolls back rather than committing a terminal state that omits
-its cost; the run remains non-terminal with the committed usage for recovery to
-retry. Captured call or event instants drive pricing and billing, while
-terminal run timestamps keep the terminal transaction instant.
+events strictly and cost the in-memory `BillableDraft` when no committed event
+carries its provider response identifier, so neither a cancelled event write
+nor a cancelled cleanup after commit can leave a draft unbilled. A terminal
+write that cannot price a committed draft, including one whose committed event
+cannot be decoded (which raises `DraftCostDecodeError` before any cost is
+recorded), rolls back rather than committing a terminal state that omits its
+cost; the run remains non-terminal with the committed usage for recovery to
+retry or count. Captured call or event instants drive pricing and billing,
+while terminal run timestamps keep the terminal transaction instant.
 `episodic/generation/draft_cost_recording.py` holds the shared
 `DraftCostRecord`, `record_draft_cost`, `pin_draft_pricing`,
 `draft_cost_record_for_result`, `draft_captured_instant`, and
-`draft_cost_from_event` used by the launcher and the sweep. A reclaimed run has
-no session, so the sweep reads its `draft.generated` events and records each
-cost inside the reclaiming transaction. An event that lacks the provider
+`draft_cost_from_event` used by the launcher and the sweep, while
+`episodic/generation/draft_cost_reconciliation.py` holds the
+terminal-transaction reconciliation (`DraftCostSource`, `DraftCostDecodeError`,
+`draft_cost_from_committed_event`, and `record_run_draft_costs`). A reclaimed
+run has no session, so the sweep reads its `draft.generated` events and records
+each cost inside the reclaiming transaction. An event that lacks the provider
 fields, or a draft that cannot be costed, increments `unledgered_drafts` rather
 than guessing a price; events written before the provider fields were added are
 the expected legacy case. Events without `provider_call_usage` but with the
