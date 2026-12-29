@@ -169,9 +169,12 @@ decision is open.
   placed in the fingerprint payload or the submission (which carry a hash and a
   length).
 - Paid-for evidence is never destroyed. Nothing in the contract, the fake, or
-  the probe adapter deletes or overwrites stored audio, and no exception raised
-  after a provider has accepted a call may omit the billing and artefact
-  evidence captured so far.
+  the probe adapter deletes stored audio, and they write only the key derived
+  from the request's submission; non-overwrite of an existing object relies on
+  the caller's obligation not to repeat an `(idempotency key, attempt)` pair
+  and on the create-only write required from roadmap item `3.5.1` (D19,
+  `ObjectStorePort.put` replaces), and no exception raised after a provider has
+  accepted a call may omit the billing and artefact evidence captured so far.
 - Every contract value is a
   `@dc.dataclass(frozen=True, slots=True, kw_only=True)` or an `enum.StrEnum`,
   hashable, and picklable. Collections inside values are tuples. Every field
@@ -301,9 +304,11 @@ lines, the fifteenth-assessment test-harness repair took the counts to 80
 files, 13,252 code lines (3,049 production), 46 configuration lines, and 491
 documentation lines, the sixteenth-assessment test-harness repair took the
 counts to 80 files, 13,253 code lines (3,049 production), 46 configuration
-lines, and 491 documentation lines, and the seventeenth-assessment
-documentation repair kept the final counts at 80 files, 13,253 code lines
-(3,049 production), 46 configuration lines, and 491 documentation lines, still
+lines, and 491 documentation lines, the seventeenth-assessment documentation
+repair kept the counts at 80 files, 13,253 code lines (3,049 production), 46
+configuration lines, and 491 documentation lines, and the eighteenth-assessment
+documentation repair took the final counts to 80 files, 13,253 code lines
+(3,049 production), 46 configuration lines, and 503 documentation lines, still
 within 13,254, 3,293, 56, and 528 respectively. The exception clears the
 tolerance criterion for this item; the unrevised limits above remain recorded
 so the original breach and its cause stay visible.
@@ -749,6 +754,21 @@ so the original breach and its cause stay visible.
   measured counts at this head are 80 files, 13,253 net code lines (3,049
   production), 46 configuration lines, and 491 documentation lines, all within
   D25's ceilings.
+- [x] (2026-12-29) Eighteenth-assessment documentation repair. CodeRabbit's
+  refreshed pre-merge table on `0adf28a1` passed Module-Level Documentation and
+  kept the Domain Architecture warning, accepting the storage-layout,
+  canonicalization, and provider-helper dispositions but finding one inaccurate
+  statement: ADR-036 and this ExecPlan said nothing in the contract or its
+  adapters overwrites stored audio, while `ObjectStorePort.put` replaces an
+  existing key and a repeated `(idempotency key, attempt)` pair makes the fake
+  and filesystem store overwrite it. ADR-036, this ExecPlan's
+  `Paid-for evidence` rule, the developers' guide, and the design document now
+  state that the contract, fake, and probe delete nothing and write only the
+  derived key, and that non-overwrite depends on the caller obligation and the
+  create-only write required from roadmap item `3.5.1`. No production code
+  changed. The measured counts at this head are 80 files, 13,253 net code lines
+  (3,049 production), 46 configuration lines, and 503 documentation lines, all
+  within D25's ceilings.
 
 ## Surprises & discoveries
 
@@ -1441,7 +1461,7 @@ line counts but counted as files:
   prefix, the speech Skylos rules, the duplication exceptions, and the
   `tests/speech_port_contract_scenarios.py` and
   `tests/speech_reduction_support.py` Ruff per-file `assert` ignores.
-- Documentation: 491 net non-ExecPlan lines against the original limit of 750,
+- Documentation: 503 net non-ExecPlan lines against the original limit of 750,
   within tolerance (authorized ceiling 528).
 - Interface: no existing public symbol outside `episodic.speech` changed, and
   `TTSPort` has exactly `synthesize` and `resume`.
@@ -1479,7 +1499,7 @@ and result tests (1,950), conformance, failure, usage, timestamp, value,
 exact-type, and rule-coverage tests (2,352), and the port-contract,
 probe-adapter, wire-snapshot, and enum-value tests (671). The three Syrupy
 snapshot files add 457 generated lines and count only as files. Configuration
-(46 lines) and documentation (491 lines) stay inside their original limits.
+(46 lines) and documentation (503 lines) stay inside their original limits.
 
 What was done to reduce duplication, NIH, and unnecessary code. The rules the
 plan stated once are implemented once: D24's string rules live only in
@@ -3391,3 +3411,15 @@ modules. No dependency is added or changed.
   production code changed. The measured counts at this head are 80 files,
   13,253 code lines (3,049 production), 46 configuration lines, and 491
   documentation lines, all within the D25 ceilings.
+- 2026-12-29 (eighteenth-assessment documentation repair): CodeRabbit's
+  refreshed pre-merge table on `0adf28a1` passed Module-Level Documentation and
+  kept the Domain Architecture warning, accepting the storage-layout,
+  canonicalization, and provider-helper dispositions but finding that ADR-036
+  and this ExecPlan overstated non-overwrite: `ObjectStorePort.put` replaces an
+  existing key, so a repeated `(idempotency key, attempt)` pair lets the fake
+  and filesystem store overwrite it. ADR-036, this ExecPlan, the developers'
+  guide, and the design document now state the caller obligation and the
+  create-only dependency on roadmap item `3.5.1`; no production code changed.
+  The measured counts at this head are 80 files, 13,253 code lines (3,049
+  production), 46 configuration lines, and 503 documentation lines, all within
+  the D25 ceilings.

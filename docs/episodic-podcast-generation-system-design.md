@@ -636,8 +636,11 @@ text enters only as its hash and code-point count.
 
 Stored audio has one owner, the logical call: `speech_artefact_object_key`
 returns `speech/renders/<owner>/<fingerprint>/attempt-<n>`, derived from the
-idempotency key, request fingerprint, and attempt. Adapters never delete or
-overwrite stored audio. Reuse of a stored render requires equal render keys,
+idempotency key, request fingerprint, and attempt. Adapters never delete stored
+audio and write only that derived key; because the object store replaces an
+existing key, non-overwrite also rests on the caller not repeating an
+`(idempotency key, attempt)` pair and on the create-only guard required from
+roadmap item `3.5.1`. Reuse of a stored render requires equal render keys,
 matching route provider and model (and model revision where reported), and a
 fresh `provenance.completed_at` whenever the result deviates as
 `render_not_pinned`, since a provider voice or a missing model revision is not

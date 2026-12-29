@@ -1876,9 +1876,12 @@ when the meaning of an existing field changes; optional `None` fields are
 omitted from the payload, so later roadmap items can add fields without
 changing existing digests. `speech_artefact_object_key(submission)` returns
 `speech/renders/<owner>/<fingerprint>/attempt-<n>` from the idempotency key,
-fingerprint, and attempt. Store audio under exactly that key, let the object
-store compute the hash (do not pass `precomputed_sha256`), and never delete or
-overwrite stored audio.
+fingerprint, and attempt. Store audio under exactly that key and let the object
+store compute the hash (do not pass `precomputed_sha256`). Never delete stored
+audio or write a key other than the derived one; because `ObjectStorePort.put`
+replaces an existing key, non-overwrite of an earlier object also depends on
+the caller not repeating an `(idempotency key, attempt)` pair and on the
+create-only guard required from roadmap item `3.5.1`.
 
 An idempotency key names one logical call of one audio run or voice preview and
 must embed that owner identifier so two runs never share a key. An

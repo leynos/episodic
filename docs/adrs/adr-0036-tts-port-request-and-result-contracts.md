@@ -113,7 +113,12 @@ SHA-256 of the idempotency key's ASCII bytes, the fingerprint omits its
 unchanged script share a fingerprint but not an idempotency key, so they never
 share an artefact key. An `(idempotency key, attempt)` pair names at most one
 provider call; a retry writes a new attempt beside the earlier one. Nothing in
-the contract or its adapters deletes or overwrites stored audio.
+the contract, the fake adapter, or the HTTP probe deletes stored audio, and
+they write only the key derived from the request's submission; actually
+preventing a repeated `(idempotency key, attempt)` pair from replacing an
+existing object depends on the caller obligation and on the create-only write
+that roadmap item `3.5.1` must supply, because `ObjectStorePort.put` replaces
+an existing key and the filesystem adapter performs that replacement.
 
 ### Attestation and caller-side conformance
 
@@ -234,8 +239,9 @@ Until those consumers land, the facade symbols are exercised directly by
   result model.
 - A resuming worker can judge a render without the original text, using
   `SpeechPending.submission`.
-- Retried attempts never overwrite earlier paid audio, and post-render
-  failures keep billable evidence for the cost ledger.
+- Retried attempts write beside earlier paid audio, and post-render failures
+  keep billable evidence for the cost ledger; store-side non-overwrite awaits
+  the create-only guard required from roadmap item `3.5.1`.
 - The caller-side policy is one total, pure function shared by every adapter.
 
 ### Negative
