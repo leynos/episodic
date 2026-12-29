@@ -3243,3 +3243,20 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   single-transaction pin made the four split-transaction tests fail (`4 failed`
   in `/tmp/pin-split-negative-control.out`), and the earlier pin-preservation
   and `..`-path controls are recorded under the EP-M1 and EP-M5 sections.
+- 2026-12-29 (rebase onto `4b8bbd55`): after PR #280 (`4.1.3` request
+  correlation) merged to `main`, the branch was rebased from `314d6d2e` onto
+  `4b8bbd55` with Git's built-in text merge (`zdiff3`), preserving the 32
+  branch commits. Conflicts were resolved by combining both sides:
+  `RuntimeConfig` keeps `correlation` and `generation_run_lease`; the
+  OpenAI-compatible adapter keeps the extracted `config.py` (with
+  `correlation_header_name` and `transport`) and the deadline-aware
+  `_send_with_retries`; the Helm helpers define both
+  `episodic.correlationHeaderName` and `episodic.runRecoveryName`; the chart
+  README keeps both the correlation middleware and recovery CronJob sections;
+  the migration guide keeps request-correlation and recovery rows and settings;
+  and `pyproject.toml` unions the duplication-gate allow lists,
+  composition-root prefixes, and Skylos entry points. Intermediate rebased
+  commits that carried conflict markers in `charts/episodic/README.md` were
+  rewritten clean; no commit in the rebased series contains conflict markers.
+  Earlier gate evidence at `eab1e785` remains historical for that head; fresh
+  gates on this rebased head are recorded in the delivery ledger.
