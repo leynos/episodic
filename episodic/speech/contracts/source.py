@@ -43,6 +43,12 @@ class TeiTurnSource:
         if type(self.episode_id) is not uuid.UUID:
             msg = "episode_id must be a UUID."
             raise TypeError(msg)
+        if (
+            type(self.episode_id.int) is not int
+            or type(self.episode_id.is_safe) is not uuid.SafeUUID
+        ):
+            msg = "episode_id must be a UUID."
+            raise TypeError(msg)
         _validation.require_revision(self.tei_revision, "tei_revision")
         _validation.require_digest(self.tei_content_hash, "tei_content_hash")
         _validation.require_optional(

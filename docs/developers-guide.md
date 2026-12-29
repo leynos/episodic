@@ -1946,14 +1946,16 @@ speech object-key rule is narrower than `validate_object_key`.
 
 Every contract field accepts only exact scalar and contract types: subclasses of
 `str`, `int`, `bool`, `tuple`, `uuid.UUID`, contract dataclasses, and enums
-are rejected so local or hidden type state cannot make a value unpicklable.
-Timestamp fields in `SpeechPending` and `SpeechProvenance` accept only exact
-`datetime.datetime` values whose `tzinfo` is an exact `datetime.timezone`
-(including `datetime.UTC`) or a key-backed `zoneinfo.ZoneInfo`; custom or local
-timezone classes, `ZoneInfo` subclasses, `ZoneInfo.from_file` objects, and
-`datetime` subclasses are rejected; construct timestamps from named zones or
-fixed offsets. Timestamp-bearing values encode the DST `fold` bit in their
-pickle state, preserving the accepted instant across pickle protocols 0 to 5.
+are rejected, as is hidden subclass state inside a UUID or timezone, so local
+or hidden type state cannot make a value unpicklable. Timestamp fields in
+`SpeechPending` and `SpeechProvenance` accept only exact `datetime.datetime`
+values whose `tzinfo` is an exact `datetime.timezone` with exact offset and
+name state, or the canonical cached key-backed `zoneinfo.ZoneInfo` returned by
+`ZoneInfo(key)`; custom or local timezone classes, `ZoneInfo` subclasses,
+`ZoneInfo.no_cache` objects, `ZoneInfo.from_file` objects, and `datetime`
+subclasses are rejected; construct timestamps from named zones or fixed
+offsets. Timestamp-bearing values encode the DST `fold` bit in their pickle
+state, preserving the accepted instant across pickle protocols 0 to 5.
 
 ### Shared contract suite and the Vidai Mock fixture
 

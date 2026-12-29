@@ -1,5 +1,6 @@
 """Boundary tests for timezone-aware timestamp ordering in speech contracts."""
 
+import copy
 import dataclasses as dc
 import datetime as dt
 import io
@@ -53,6 +54,14 @@ class _LocalInstant(dt.datetime):
 
 class _ZoneInfoSubclass(ZoneInfo):
     """A ZoneInfo subclass whose type is not an exact standard timezone."""
+
+
+class _LocalDelta(dt.timedelta):
+    """A timedelta subclass that must not be hidden inside a timezone."""
+
+
+class _LocalName(str):  # ruff: ignore[subclass-builtin]  # Deliberately tests hidden str subclasses.
+    """A string subclass that must not be hidden inside a timezone name."""
 
 
 def _python_local_zone() -> dt.tzinfo:
@@ -114,6 +123,9 @@ def test_timestamp_fields_accept_named_zone_info_and_fixed_offsets() -> None:
     )
     assert fixed.expires_at == dt.datetime(2026, 1, 1, 10, 0, tzinfo=_PLUS_TWO), (
         "Named ZoneInfo zones and fixed offsets remain valid timestamp zones."
+    )
+    assert copy.deepcopy(pending) == pending, (
+        "Cached ZoneInfo timestamps keep value equality after deep copy."
     )
 
 
@@ -219,6 +231,22 @@ def test_pending_accepts_later_expiry_at_year_9999_boundary() -> None:
         pytest.param(_python_local_zone(), id="local-class"),
         pytest.param(_ZoneInfoSubclass("America/Los_Angeles"), id="zoneinfo-subclass"),
         pytest.param(_file_backed_zone(), id="file-backed-zone"),
+        pytest.param(
+            dt.timezone(_LocalDelta(hours=1)),
+            id="hidden-offset-subclass",
+        ),
+        pytest.param(
+            dt.timezone(dt.timedelta(hours=1), _LocalName("X")),
+            id="hidden-name-subclass",
+        ),
+        pytest.param(
+            ZoneInfo.no_cache("America/Los_Angeles"),
+            id="uncached-zoneinfo",
+        ),
+        pytest.param(
+            ZoneInfo.no_cache(_LocalName("America/Los_Angeles")),
+            id="hidden-key-subclass",
+        ),
     ],
 )
 def test_timestamp_fields_reject_nonstandard_timezones(tzinfo: dt.tzinfo) -> None:

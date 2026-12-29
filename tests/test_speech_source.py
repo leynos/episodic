@@ -1,9 +1,20 @@
 """Validation tests for the TEI turn source value."""
 
+import typing as typ
+import uuid
+
 import pytest
 
 from episodic.speech.contracts import TeiTurnSource
 from tests import speech_support as support
+
+
+class _LocalInt(int):
+    """An integer subclass that must not be hidden inside an accepted UUID."""
+
+
+class _LocalStr(str):  # ruff: ignore[subclass-builtin]  # Deliberately tests hidden str subclasses.
+    """A string subclass that must not be hidden inside a UUID safe flag."""
 
 
 def test_source_accepts_optional_identifiers() -> None:
@@ -81,3 +92,19 @@ def test_source_error_omits_speaker_value() -> None:
     assert sentinel not in str(excinfo.value), (
         "An invalid speaker message does not echo the supplied text."
     )
+
+
+@pytest.mark.parametrize(
+    "episode_id",
+    [
+        pytest.param(uuid.UUID(int=_LocalInt(7)), id="hidden-integer-subclass"),
+        pytest.param(
+            uuid.UUID(int=7, is_safe=typ.cast("uuid.SafeUUID", _LocalStr("safe"))),
+            id="hidden-safe-flag-subclass",
+        ),
+    ],
+)
+def test_source_rejects_uuid_with_hidden_subclass_state(episode_id: uuid.UUID) -> None:
+    """A UUID retaining subclassed state is refused as episode_id."""
+    with pytest.raises(TypeError, match="episode_id"):
+        support.replace_source(episode_id=episode_id)

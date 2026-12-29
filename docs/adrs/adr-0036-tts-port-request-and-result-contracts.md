@@ -164,15 +164,17 @@ speech object-key rule is narrower than the canonical store rule. Adapters
 repair provider-supplied text with `repair_provider_text` and validate provider
 identifiers with `usable_provider_token` before building values (`D24`). Every
 field accepts only exact standard scalar types (`str`, `int`, `bool`, `tuple`,
-`uuid.UUID`) and exact contract value or enum instances; subclasses are
-rejected so local or hidden type state cannot make a value unpicklable (`D27`).
-Timestamp fields accept only exact `datetime.datetime` values whose `tzinfo` is
-an exact `datetime.timezone` (including `datetime.UTC`) or a key-backed
-`zoneinfo.ZoneInfo`; custom or local timezone classes, `ZoneInfo` subclasses,
+`uuid.UUID`) and exact contract value or enum instances; subclasses and hidden
+subclass state inside a UUID or timezone are rejected so local or hidden type
+state cannot make a value unpicklable (`D27`, `D29`). Timestamp fields accept
+only exact `datetime.datetime` values whose `tzinfo` is an exact
+`datetime.timezone` with exact offset and name state, or the canonical cached
+key-backed `zoneinfo.ZoneInfo` returned by `ZoneInfo(key)`; custom or local
+timezone classes, `ZoneInfo` subclasses, `ZoneInfo.no_cache` objects,
 file-backed `ZoneInfo` objects, and datetime subclasses are rejected so every
-accepted value stays picklable (`D26`). Timestamp-bearing values encode the DST
-`fold` bit in their pickle state, preserving the accepted instant across
-protocols 0 to 5 (`D28`).
+accepted value stays picklable and keeps deep-copy equality (`D26`, `D29`).
+Timestamp-bearing values encode the DST `fold` bit in their pickle state,
+preserving the accepted instant across protocols 0 to 5 (`D28`).
 
 ### Staged ownership
 

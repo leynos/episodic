@@ -27,7 +27,7 @@ _SECONDS_PER_DAY = 86_400
 _SECONDS_PER_HOUR = 3_600
 _SECONDS_PER_MINUTE = 60
 _MICROSECONDS_PER_SECOND = 1_000_000
-_TIMEZONE_ERROR = "a timezone-aware datetime with a picklable timezone"
+_TIMEZONE_ERROR = "a timezone-aware datetime with an accepted standard timezone"
 
 
 def _raise_invalid(field: str, expectation: str) -> typ.NoReturn:
@@ -150,23 +150,52 @@ def require_timezone_aware(value: object, field: str) -> None:
     # datetime subclasses can carry non-importable classes or hidden state.
     if type(value) is not dt.datetime:
         _raise_invalid(field, _TIMEZONE_ERROR)
-    if value.tzinfo is None or not _is_picklable_timezone(value.tzinfo):
+    if value.tzinfo is None or not _is_accepted_timezone(value.tzinfo):
         _raise_invalid(field, _TIMEZONE_ERROR)
     if value.utcoffset() is None:
         _raise_invalid(field, _TIMEZONE_ERROR)
 
 
-def _is_picklable_timezone(tzinfo: dt.tzinfo) -> bool:
-    """Return whether *tzinfo* is exact ``datetime.timezone`` or ``ZoneInfo``."""
+def _is_accepted_timezone(tzinfo: dt.tzinfo) -> bool:
+    """Return whether *tzinfo* is an exact-state fixed offset or cached ZoneInfo.
+
+    An exact ``datetime.timezone`` can still retain a ``str`` or ``timedelta``
+    subclass hidden in its name or offset, and ``ZoneInfo.no_cache`` produces
+    a distinct ZoneInfo on reconstruction, breaking deep-copy equality. Only
+    fixed offsets with exact state and the canonical cached key-backed
+    ``ZoneInfo`` object are accepted.
+
+    Returns
+    -------
+    bool
+        Whether *tzinfo* is accepted without hidden state or identity loss.
+    """
     if type(tzinfo) is dt.timezone:
-        return True
-    if type(tzinfo) is not zoneinfo.ZoneInfo:
-        return False
+        return _is_exact_fixed_timezone(tzinfo)
+    if type(tzinfo) is zoneinfo.ZoneInfo:
+        return _is_canonical_zoneinfo(tzinfo)
+    return False
+
+
+def _is_exact_fixed_timezone(tzinfo: dt.timezone) -> bool:
+    """Return whether a fixed timezone exposes exact offset and name types."""
+    offset = tzinfo.utcoffset(None)
+    name = tzinfo.tzname(None)
+    return type(offset) is dt.timedelta and (name is None or type(name) is str)
+
+
+def _is_canonical_zoneinfo(tzinfo: zoneinfo.ZoneInfo) -> bool:
+    """Return whether *tzinfo* is the cached exact-key ZoneInfo for its key."""
     try:
-        reduction = tzinfo.__reduce_ex__(0)
+        tzinfo.__reduce_ex__(0)
     except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # File-backed ZoneInfo raises a private PicklingError subclass.
         return False
-    return isinstance(reduction, tuple)
+    if type(tzinfo.key) is not str:
+        return False
+    try:
+        return zoneinfo.ZoneInfo(tzinfo.key) is tzinfo
+    except KeyError, ValueError:
+        return False
 
 
 def utc_instant_microseconds(value: dt.datetime) -> int:
