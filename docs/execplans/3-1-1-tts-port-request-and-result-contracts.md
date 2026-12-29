@@ -293,11 +293,14 @@ documentation lines, the eleventh-assessment repairs took them to 80 files,
 documentation lines, the twelfth-assessment repairs and rebase onto
 `origin/main` at `4b8bbd55` took the counts to 80 files, 13,225 code lines
 (3,047 production), 46 configuration lines, and 490 documentation lines, and
-the pre-merge reconciliation conformance docstring repair took the final counts
-to 80 files, 13,227 code lines (3,049 production), 46 configuration lines, and
-492 documentation lines, still within 13,254, 3,293, 56, and 528 respectively.
-The exception clears the tolerance criterion for this item; the unrevised
-limits above remain recorded so the original breach and its cause stay visible.
+the pre-merge reconciliation conformance docstring repair took the counts to 80
+files, 13,227 code lines (3,049 production), 46 configuration lines, and 491
+documentation lines, and the fourteenth-assessment test-harness repair took the
+final counts to 80 files, 13,251 code lines (3,049 production), 46
+configuration lines, and 491 documentation lines, still within 13,254, 3,293,
+56, and 528 respectively. The exception clears the tolerance criterion for this
+item; the unrevised limits above remain recorded so the original breach and its
+cause stay visible.
 
 ## Risks
 
@@ -658,6 +661,22 @@ limits above remain recorded so the original breach and its cause stay visible.
   against the pinned diff. The measured figures at this head are 80 files,
   13,225 net code lines (3,047 production), 46 configuration lines, and 490
   documentation lines, all within D25's ceilings; the ExecPlan records them.
+- [x] (2026-12-29) Fourteenth-assessment test-harness repair. CodeRabbit's
+  fourteenth assessment on `57f2d487` found no new production correctness
+  defect but reported one test-harness verification gap: `_ensure_pending` in
+  `tests/steps/speech_port_contract_support.py` synthesized a queued handle
+  without applying the submission-time conformance check before resuming, so
+  the expired-job scenario would not detect a mismatched handle.
+  `_ensure_pending` now judges the handle with `require_conformant_outcome` and
+  `resume_pending` stops on the violation without calling `resume`; the fake
+  adapter supports a `mismatched_pending` behaviour that fails on premature
+  resume, and a regression test proves a synthesized mismatched handle is
+  refused for `submission_mismatch`. The documentation total is corrected to
+  491 lines. No production code changed. The measured counts at this head are
+  80 files, 13,251 net code lines (3,049 production), 46 configuration lines,
+  and 491 documentation lines, all within D25's ceilings; focused speech suites
+  collect 491 tests.
+
 - [x] (2026-12-29) Pre-merge reconciliation conformance docstring repair.
   CodeRabbit's pre-merge reconciliation reply on `81a428c6` resolved the
   Module-Level Documentation row (all 67 changed modules carry multiline module
@@ -668,7 +687,7 @@ limits above remain recorded so the original breach and its cause stay visible.
   developer's guide, `D20`, and the PR body now state that resumption also
   compares the route with the supplied handle; runtime behaviour is unchanged.
   The measured counts at this head are 80 files, 13,227 net code lines (3,049
-  production), 46 configuration lines, and 492 documentation lines, all within
+  production), 46 configuration lines, and 491 documentation lines, all within
   D25's ceilings. Fresh lint-test verification on the new head is still
   required.
 
@@ -1344,23 +1363,24 @@ line counts but counted as files:
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
   probe support, conformance cases and format table, BDD steps, assertions, and
   wire payload are separate modules.
-- Code: 13,227 net lines including tests (11,045 when the exception was
+- Code: 13,251 net lines including tests (11,045 when the exception was
   authorized, plus 188 from the pre-merge test strengthening, 487 from the
   formal-review repairs, 49 from the serialization follow-up, 268 from the
   seventh-assessment repairs, 212 from the eighth-assessment repairs, 541 from
   the ninth-assessment repairs, 90 from the tenth-assessment repairs, 36 from
   the eleventh-assessment repairs, 309 from the twelfth-assessment docstring
-  expansions, and 2 from the pre-merge reconciliation conformance docstring
-  repair), against the original limit of 4,700; 3,049 net lines under
-  `episodic/`, against the original limit of 1,800 (a breach of about 1.7 times
-  in the production package and 2.8 times including tests), within the
-  authorized ceilings of 13,254 and 3,293.
+  expansions, 2 from the pre-merge reconciliation conformance docstring repair,
+  and 24 from the fourteenth-assessment test-harness repair), against the
+  original limit of 4,700; 3,049 net lines under `episodic/`, against the
+  original limit of 1,800 (a breach of about 1.7 times in the production
+  package and 2.8 times including tests), within the authorized ceilings of
+  13,254 and 3,293.
 - Configuration: 46 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
   `tests/speech_port_contract_scenarios.py` and
   `tests/speech_reduction_support.py` Ruff per-file `assert` ignores.
-- Documentation: 492 net non-ExecPlan lines against the original limit of 750,
+- Documentation: 491 net non-ExecPlan lines against the original limit of 750,
   within tolerance (authorized ceiling 528).
 - Interface: no existing public symbol outside `episodic.speech` changed, and
   `TTSPort` has exactly `synthesize` and `resume`.
@@ -1389,7 +1409,7 @@ exact-type checks, and the D29 state checks; `results.py` 313, `failures.py`
 `audio.py` 88, `_deviation_checks.py` 90, `_conformance_helpers.py` 82,
 `provider_text.py` 68, `source.py` 72, `_reduction.py` 35,
 `_conformance_enums.py` 44, and `episodic/speech/__init__.py` contributes 11.
-Test and acceptance evidence (10,178 net lines in 46 files) is the larger half:
+Test and acceptance evidence (10,202 net lines in 46 files) is the larger half:
 the BDD feature and step modules plus the fake adapter and probe support
 (2,784), the shared scenarios, conformance cases, format table, mutations,
 strategies, reduction support, and support modules (2,168), request,
@@ -1398,7 +1418,7 @@ and result tests (1,950), conformance, failure, usage, timestamp, value,
 exact-type, and rule-coverage tests (2,352), and the port-contract,
 probe-adapter, wire-snapshot, and enum-value tests (671). The three Syrupy
 snapshot files add 457 generated lines and count only as files. Configuration
-(46 lines) and documentation (492 lines) stay inside their original limits.
+(46 lines) and documentation (491 lines) stay inside their original limits.
 
 What was done to reduce duplication, NIH, and unnecessary code. The rules the
 plan stated once are implemented once: D24's string rules live only in
@@ -1476,8 +1496,10 @@ typecheck, format, Markdown, spelling, and Mermaid gates passed. The
 twelfth-assessment docstring expansions added no production logic and no test
 case; they added 295 net documentation lines inside the existing modules,
 bringing test and acceptance evidence to 10,178 lines and production code to
-3,049 lines. `docs/users-guide.md` needed no change because this item adds
-internal contracts only and changes no user-visible behaviour.
+3,049 lines; the fourteenth-assessment test-harness repair added 24 test lines,
+bringing test and acceptance evidence to 10,202 lines. `docs/users-guide.md`
+needed no change because this item adds internal contracts only and changes no
+user-visible behaviour.
 
 ## Context and orientation
 
@@ -3247,6 +3269,19 @@ modules. No dependency is added or changed.
   noted that the recorded budget figures were stale against the pinned diff.
   The corrected figures are 80 files, 13,225 code lines (3,047 production), 46
   configuration lines, and 490 documentation lines, all within the D25 ceilings.
+- 2026-12-29 (fourteenth-assessment test-harness repair): CodeRabbit's
+  fourteenth assessment on `57f2d487` found no new production correctness
+  defect but reported that `_ensure_pending` in
+  `tests/steps/speech_port_contract_support.py` synthesized a queued handle
+  without judging it against the original submission before resuming.
+  `_ensure_pending` now judges the handle with `require_conformant_outcome` and
+  `resume_pending` stops on the violation without calling `resume`; the fake
+  adapter supports a `mismatched_pending` behaviour that fails on premature
+  resume, and a regression test proves a synthesized mismatched handle is
+  refused for `submission_mismatch`. The documentation total is 491 lines. The
+  measured counts at this head are 80 files, 13,251 code lines (3,049
+  production), 46 configuration lines, and 491 documentation lines, all within
+  the D25 ceilings.
 - 2026-12-29 (pre-merge reconciliation conformance docstring repair):
   CodeRabbit's pre-merge reconciliation reply on `81a428c6` resolved the
   Module-Level Documentation row and accepted the Domain Architecture rebuttal,
@@ -3255,5 +3290,5 @@ modules. No dependency is added or changed.
   docstrings of `conformance.py` and `submission.py`, the ADR, the developer's
   guide, `D20`, and the PR body now state the resumption route comparison;
   runtime behaviour is unchanged. The measured counts at this head are 80
-  files, 13,227 code lines (3,049 production), 46 configuration lines, and 492
+  files, 13,227 code lines (3,049 production), 46 configuration lines, and 491
   documentation lines, all within the D25 ceilings.

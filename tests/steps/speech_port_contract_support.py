@@ -302,7 +302,7 @@ def advance_script(ctx: SpeechContractContext) -> None:
 
 
 def _ensure_pending(ctx: SpeechContractContext) -> SpeechPending:
-    """Return the pending handle, rendering a queued turn when none exists."""
+    """Return the pending handle, rendering and judging a queued turn if needed."""
     if ctx.pending is None:
         request = dc.replace(
             baseline_request(ctx),
@@ -313,8 +313,8 @@ def _ensure_pending(ctx: SpeechContractContext) -> SpeechPending:
         ctx.error = None
         outcome = ctx.runner.run(_active_adapter(ctx).synthesize(request))
         assert isinstance(outcome, SpeechPending), "speech contract assertion failed"
-        ctx.outcome = outcome
-        ctx.pending = outcome
+        _judge(ctx, outcome, resumed_from=None)
+    assert ctx.pending is not None, "speech contract assertion failed"
     return ctx.pending
 
 
@@ -326,7 +326,10 @@ def resume_pending(ctx: SpeechContractContext, *, from_failure: bool = False) ->
             "speech contract assertion failed"
         )
         pending = ctx.error.failure.pending
-    pending = pending if pending is not None else _ensure_pending(ctx)
+    if pending is None:
+        pending = _ensure_pending(ctx)
+        if ctx.error is not None:
+            return
     ctx.resumed_from = pending
     ctx.result = None
     ctx.error = None

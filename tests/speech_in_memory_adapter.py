@@ -81,6 +81,8 @@ class SpeechAdapterBehaviour:
         Whether a resumed render reports a different provider route.
     reports_no_model_revision : bool
         Whether provenance omits the provider model revision.
+    mismatched_pending : bool
+        Whether a queued handle carries a different submission and refuses resume.
     """
 
     queues: bool = False
@@ -96,6 +98,7 @@ class SpeechAdapterBehaviour:
     store_fails_once: bool = False
     resume_via_other_route: bool = False
     reports_no_model_revision: bool = False
+    mismatched_pending: bool = False
 
 
 async def _audio_chunks() -> cabc.AsyncIterator[bytes]:
@@ -136,6 +139,8 @@ class InMemorySpeechAdapter:
             SpeechExecutionMode.WEBHOOK_RESUMED,
         }:
             self._job_counter += 1
+            if self._behaviour.mismatched_pending:
+                submission = dc.replace(submission, attempt=submission.attempt + 1)
             return SpeechPending(
                 submission=submission,
                 route=_DEFAULT_ROUTE,
@@ -152,6 +157,9 @@ class InMemorySpeechAdapter:
 
     async def resume(self, pending: SpeechPending) -> SpeechOutcome:
         """Resume the queued render named by *pending*."""
+        if self._behaviour.mismatched_pending:
+            msg = "mismatched handle must not be resumed"
+            raise AssertionError(msg)
         if self._behaviour.job_expired:
             evidence = builders.ProviderEvidence(
                 request_id=None,
