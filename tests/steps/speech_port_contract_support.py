@@ -302,8 +302,8 @@ def advance_script(ctx: SpeechContractContext) -> None:
 
 
 def _ensure_pending(ctx: SpeechContractContext) -> SpeechPending | None:
-    """Return the pending handle, rendering and judging a queued turn if needed."""
-    if ctx.pending is None:
+    """Return the pending handle, rendering one only when no refusal is held."""
+    if ctx.pending is None and ctx.error is None:
         request = dc.replace(
             baseline_request(ctx),
             execution_mode=SpeechExecutionMode.QUEUED,

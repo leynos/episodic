@@ -136,6 +136,7 @@ def test_resume_pending_judges_synthesized_queued_handle(
     for _ in range(2):
         contract.resume_pending(ctx)
         assertions.assert_refused(ctx, SpeechContractViolation.SUBMISSION_MISMATCH)
+    assertions.assert_provider_calls(ctx, 1)
 
 
 @given("a speech adapter whose queued job has expired")
