@@ -293,13 +293,13 @@ async def test_cost_rows_roll_back_with_a_failed_terminal_write(
     session_factory: async_sessionmaker[AsyncSession],
     case: str,
 ) -> None:
-    """Failing the terminal status write leaves no ledger or pin row behind."""
+    """A failed terminal write rolls ledger rows back while its draft pin survives."""
     run_id = await _execute(session_factory, case, fail_status_writes=True)
 
     ledger_rows = await _rows(session_factory, CostLedgerEntryRecord, run_id)
     pin_rows = await _rows(session_factory, RunPricingPinRecord, run_id)
     assert ledger_rows == [], ledger_rows
-    assert pin_rows == [], pin_rows
+    assert len(pin_rows) == 1, pin_rows
 
 
 @pytest.mark.asyncio

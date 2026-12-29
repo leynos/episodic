@@ -638,23 +638,27 @@ deploying the deadline-bearing release before enabling the CronJob.
   durable, before validation and before unit-of-work cleanup can be cancelled.
   The failure and cancellation writers reconcile committed `draft.generated`
   events inside their terminal transaction, so a committed draft is billed even
-  when the in-memory hand-off is missing. A reclaimed run has no session, so
-  the sweep reads the usage back from the run's `draft.generated` events and
-  records it in the reclaiming transaction. Pricing and billing use the
-  captured call start when the provider recorded one and the event's
-  `occurred_at` otherwise; only the terminal run and event transition uses the
-  reclaiming sweep's instant. The event payload stores the provider call's
-  detailed usage as `provider_call_usage` (metrics such as cached and audio
-  tokens, source, completeness, start instant, and latency), so a reclaimed
-  draft is priced from the same facts as an in-process path. Events written
-  before that field fall back to the aggregate `usage` tokens; a malformed
-  usage object is counted as unledgered rather than guessed. Each path is
-  atomic with the one terminal transition a run can have, so the cost is
-  recorded exactly once. Writing the ledger immediately after the provider call
-  was rejected: it would split cost from outcome across two transactions and
-  need its own idempotency. Date/Author: 2026-12-18, planning agent, on the
+  when the in-memory hand-off is missing. The draft's pricing pin and the
+  immutable snapshot it references are committed with `draft.generated`, before
+  a rate card can be edited or removed; terminal paths reuse an existing pin. A
+  reclaimed run has no session, so the sweep reads the usage back from the run's
+  `draft.generated` events and records it in the reclaiming transaction.
+  Pricing and billing use the captured call start when the provider recorded
+  one and the event's `occurred_at` otherwise; only the terminal run and event
+  transition uses the reclaiming sweep's instant. `pinned_at` remains the
+  wall-clock time the pin row was created. The event payload stores the
+  provider call's detailed usage as `provider_call_usage` (metrics such as
+  cached and audio tokens, source, completeness, start instant, and latency),
+  so a reclaimed draft is priced from the same facts as an in-process path.
+  Events written before that field fall back to the aggregate `usage` tokens; a
+  malformed usage object is counted as unledgered rather than guessed. Each
+  path is atomic with the one terminal transition a run can have, so the cost
+  is recorded exactly once. Writing the ledger immediately after the provider
+  call was rejected: it would split cost from outcome across two transactions
+  and need its own idempotency. Date/Author: 2026-12-18, planning agent, on the
   user's review; amended 2026-12-28 after assessment
-  `EP480-06fdf9f7-20261228T170234Z`.
+  `EP480-06fdf9f7-20261228T170234Z`; amended 2026-12-29 after assessment
+  `EP480-27e83b8a-20261229T000000Z`.
 - D15. Decision: define reclaimability once, in the domain, and test the SQL
   against it. Rationale: two statements of one rule had already drifted (see
   `Surprises`). `is_reclaimable` states the rule: status `running`, a lease
@@ -1063,6 +1067,9 @@ alert. Each phase can fail without undoing an earlier one.
   reached a terminal status, the cost ledger holds exactly one set of entries,
   committed in the transaction that made the run terminal. This holds for
   success, escalation, failure, deadline, cancellation, and reclamation. The
+  draft's pricing pin and immutable snapshot are committed with the
+  `draft.generated` event, so later card edits or removal cannot change what
+  the draft resolves to; a terminal path reuses that pin when present. The
   entries' pricing card selection, billing period, and `recorded_at` values use
   the captured call start instant when the provider recorded one and the event's
   `occurred_at` otherwise; the billing period is that instant's UTC calendar
@@ -1099,8 +1106,12 @@ alert. Each phase can fail without undoing an earlier one.
 - `L-BOUND`: a sweep issues at most 200 observation queries, reclaims at most
   `max_reclaim` runs, and reclaims none if more than that are reclaimable.
 - `L-INSTANT`: every terminal run and event timestamp one sweep writes equals
-  that sweep's `now`; cost-ledger, provider-call, and pricing-pin timestamps
-  use the draft's captured call or event instant instead.
+  that sweep's `now`. Cost-ledger, provider-call, and roll-up timestamps and
+  pricing-card selection and billing period use the draft's captured call or
+  event instant instead; a pin row's `pinned_at` remains wall-clock
+  pin-creation metadata rather than a pricing instant. The draft's pricing pin
+  and immutable snapshot are committed with `draft.generated`, so a later card
+  edit or removal cannot change the selected card.
 - `L-CONFIG`: start-up accepts a configuration only if one provider attempt
   plus its start headroom fits: `provider timeout + 1s <= lease - margin`. It
   logs a warning when the full retry schedule (each attempt plus headroom) does
@@ -1497,12 +1508,15 @@ unit-of-work cleanup can be cancelled and before TEI validation; `draft` keeps
 its present meaning. Add `provider_name`, `provider_operation`, and the
 provider call's detailed `provider_call_usage` facts to
 `draft_generated_payload`, so that the event alone is enough to reconstruct the
-call's pricing inputs later. The failure and cancellation writers reconcile
-committed `draft.generated` events in their terminal transaction, so a draft is
-billed even if the hand-off was lost. Record the cost at the captured call
-start, falling back to the event instant, and use the terminal sweep's instant
-only for the run and event transition. `_write_failure` already refuses to
-write twice for one run, so a failure raised after an escalation adds nothing.
+call's pricing inputs later. Persist the draft's pricing pin and immutable
+snapshot in the `record_draft_generated` transaction so a later card edit or
+removal cannot invalidate a delayed terminal or reclamation path. The failure
+and cancellation writers reconcile committed `draft.generated` events in their
+terminal transaction, so a draft is billed even if the hand-off was lost.
+Record the cost at the captured call start, falling back to the event instant,
+and use the terminal sweep's instant only for the run and event transition.
+`_write_failure` already refuses to write twice for one run, so a failure
+raised after an escalation adds nothing.
 
 Green, then refactor. Run the gates. This milestone changes no scheduling and
 is safe to deploy alone.
@@ -1790,6 +1804,8 @@ Rendering rules, each asserted by a Helm contract test:
   as a `/tmp` workspace stay off the CronJob pod. Paths are normalized with
   Helm's canonical path cleaning before comparison and rendering; an enabled
   CronJob rejects a relative configured directory or relative `mountPath`, and
+  also rejects any `..` path segment in either while enabled because lexical
+  cleaning can differ from runtime filesystem resolution across symlinks, and
   emits both the environment value and each selected `mountPath` in canonical
   form so equivalent paths such as `/srv/./pricing/` and `/srv/pricing` cannot
   diverge.
@@ -1888,10 +1904,10 @@ grep -rniE "no automatic reaper|nothing (schedules|renews)|failed manually" docs
   `REQ-schedule`, `GAP-no-timer`, `REQ-owner`, `GAP-unrouted`,
   `GAP-running-job`. Evidence: feature, end-to-end test, Helm contracts.
   Conformance: least-privilege Secret exposure; chart disabled and observe-only
-  by default; pricing paths normalized with absolute-path validation for the
-  recovery CronJob. Recovery: the stop procedure in `Idempotence and recovery`.
-  Remaining: documents; the route from provider to person; the independent
-  alerts.
+  by default; pricing paths normalized and validated as absolute, without `..`
+  segments, for the recovery CronJob. Recovery: the stop procedure in
+  `Idempotence and recovery`. Remaining: documents; the route from provider to
+  person; the independent alerts.
 - `EP-M6`. Outcome: documents match the system. Evidence: documentation gates.
 
 At each boundary, answer the five conformance questions of the `execplans`
@@ -2249,21 +2265,54 @@ formatting the captured offset instant without converting it to UTC made
 `test_billing_period_key_uses_utc_month_for_offset_instants` and
 `test_record_draft_cost_uses_utc_month_for_offset_instant` fail.
 
-### `EP-M5` normalized pricing paths (2026-12-28)
+### `EP-M1` early pricing-pin preservation (2026-12-29)
 
-The follow-up assessment also found that `/srv/./pricing` and `/srv/pricing`
-were treated as different directories by the CronJob mount comparison. The
-template now normalizes both sides with Sprig `clean`, fails rendering when the
-configured directory or a `mountPath` is relative while recovery is enabled,
-and renders each selected mount with its canonical `mountPath`; the environment
-value is normalized too. `tests/test_helm_run_recovery_path_contract.py` covers
-equivalent configured/mount paths (`/srv/./pricing/`, `/srv//pricing/`) and
-both relative-path refusals. The runtime's existing relative-path resolution
-against the repository root is unchanged; the chart restriction applies only
-when the recovery CronJob is enabled. Negative control: restoring the previous
-trailing-slash-only comparison and verbatim mount copy made
-`test_cronjob_normalizes_equivalent_noncanonical_pricing_paths[configured-path]`
-fail because the pricing mount was omitted.
+The follow-up assessment `EP480-27e83b8a-20261229T000000Z` found that a delayed
+reclamation still depended on the old pricing card remaining in the catalogue:
+`record_draft_generated` committed the draft without a pin, so a later card
+edit or removal could reprice it or fail the reclamation batch.
+`record_draft_generated` now persists the draft's pricing pin and immutable
+snapshot in the same transaction as `draft.generated`, using the captured call
+start or event instant for card selection and the UTC billing month. Terminal
+paths reuse the existing pin; real `CostRecorder.pin_run_pricing` skips
+catalogue resolution when a pin is already present, and legacy events without
+an early pin still pin during reclamation. The draft payload decoder moved to
+`episodic/generation/draft_cost_payload.py` so the shared card/pin helpers stay
+within the 400-line module ceiling. New tests:
+`test_record_draft_generated_pins_pricing_at_captured_instant` in
+`tests/test_generation_run_persistence.py`, and both removal and edit cases in
+`tests/canonical_storage/test_generation_run_recovery_pricing_pin.py`, which
+assert the pin exists after the draft commit and that reclamation still
+produces the captured 80-minor-unit cost after the May card is removed or
+repriced. `tests/test_generation_run_failure_costs.py` now asserts that a
+failed terminal write rolls ledger rows back while the committed draft pin
+remains. Negative control: disabling the early pin made both new storage cases
+fail (`2 failed`) — removal left zero reclaimed runs and editing repriced the
+call. `L-INSTANT` is reconciled to state that `pinned_at` is wall-clock
+pin-creation metadata, while card selection, billing period, and
+provider-call/roll-up timestamps use the captured instant. Full sequential
+gates on this repair passed (`3471 passed, 19 skipped, 105 snapshots`; logs
+under
+`/tmp/{check-fmt,typecheck,lint,test,markdownlint,nixie}-episodic-2-6-5-lease-reclamation-and-stuck-run-detection.out`,
+with documentation rechecked after final wrapping in `-final` logs;
+`cs delta 314d6d2e` reported no issues).
+
+### `EP-M5` normalized and dot-dot-free pricing paths (2026-12-29)
+
+The earlier repair normalized `/srv/./pricing` and `/srv/pricing` and rejected
+relative paths. The follow-up assessment found that lexical Helm `clean` can
+differ from runtime filesystem `Path.resolve()` when a path contains a symlink
+followed by `..` (for example `/srv/link/../pricing`). The CronJob template now
+also rejects any `..` path segment in the configured directory or a `mountPath`
+while recovery is enabled, in addition to normalizing with `clean`, requiring
+absolute paths, and rendering canonical selected mounts. The new contract cases
+in `tests/test_helm_run_recovery_path_contract.py` cover both the
+configured-directory and mount-path refusals; the runtime resolver's existing
+relative-path and symlink resolution is unchanged. Negative control: before the
+template change, both `..` renders succeeded (`rc=0`); the configured case
+emitted the raw `..` environment value with the cleaned mount, and the mount
+case emitted the raw `..` mount path. After the change, both fail with the
+field-specific diagnostics.
 
 ### `EP-M2` reclamation contention (2026-12-19)
 
@@ -2449,7 +2498,8 @@ paths while the CronJob is enabled, and emits the normalized `mountPath` for
 each selected mount alongside the normalized environment value.
 `tests/test_helm_run_recovery_contract.py` and the Syrupy contract snapshot
 cover the child mount; `tests/test_helm_run_recovery_path_contract.py` covers
-equivalent non-canonical configured and mount paths and relative-path refusal.
+equivalent non-canonical configured and mount paths, relative-path refusal, and
+`..`-segment refusal for both configured and mount paths.
 
 Chart artefacts are `charts/episodic/templates/run-recovery-cronjob.yaml`, the
 `episodic.runRecoveryName` helper in `charts/episodic/templates/_helpers.tpl`,
@@ -2533,10 +2583,13 @@ each, and one event payload gains two keys. Additional additive interfaces from
 the assessment repairs: `CostRecorderPort.pin_run_pricing` and
 `CostRecorderPort.finalize_run` gain optional keyword-only `at`/`recorded_at`
 instants so pricing card selection and billing use the captured draft instant,
-`draft_captured_instant` is a public helper in
-`episodic/generation/draft_cost_recording.py`, `billing_period_key_for` is a
+`draft_captured_instant`, `pin_draft_pricing`, and
+`draft_cost_record_for_result` are public helpers in
+`episodic/generation/draft_cost_recording.py`, the draft payload decoder lives
+in `episodic/generation/draft_cost_payload.py`, `billing_period_key_for` is a
 public helper in `episodic/cost/primitives.py`, and the recovery CronJob
-rejects relative pricing paths when enabled. All existing callers remain valid.
+rejects relative and `..` pricing paths when enabled. All existing callers
+remain valid.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 

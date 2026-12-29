@@ -418,11 +418,14 @@ child mount such as a `subPath` card) and the `volumes` they reference, so a
 volume-supplied pricing catalogue is readable without mounting unrelated
 volumes. Both paths are normalized before comparison, so equivalent forms such
 as `/srv/./pricing/` and `/srv/pricing` match; an enabled CronJob rejects a
-relative pricing directory or relative `mountPath`, and renders the selected
-mount path in canonical form. A reclaimed draft is priced and billed at its
-captured provider call start or `draft.generated` event instant, not at the
-later sweep instant, so a rate change or billing-month boundary after the call
-cannot reprice it.
+relative pricing directory or relative `mountPath`, also rejects any `..` path
+segment because lexical cleaning can differ from the runtime's filesystem
+resolution across symlinks, and renders the selected mount path in canonical
+form. A reclaimed draft is priced and billed at its captured provider call
+start or `draft.generated` event instant, not at the later sweep instant, so a
+rate change or billing-month boundary after the call cannot reprice it. A
+draft's selected pricing snapshot is pinned when the draft is committed, so
+later edits or removal of the source rate card do not change its cost.
 
 Stuck detection is read-only. A run left `pending` for at least four hours is
 reported as `pending_unclaimed` and is never failed automatically, because it
@@ -471,8 +474,9 @@ The recovery command reads these environment settings:
 - `PRICING_SNAPSHOT_DIRECTORY` names an existing pricing-snapshot directory,
   defaults to `config/pricing-snapshots`, and is validated for `sweep` and
   `fail-pending`; the sweep uses it to cost reclaimed drafts at the draft's
-  captured call or event instant. The recovery CronJob mounts matching chart
-  volumes covering this path, requires an absolute path, and normalizes both
+  captured call or event instant, reusing any pricing pin committed with the
+  draft. The recovery CronJob mounts matching chart volumes covering this path,
+  requires an absolute path, rejects `..` segments, and normalizes both
   configured and mount paths before rendering.
 - `EPISODIC_ALERT_PROVIDER` selects `log` (the default) or `sentry`.
 - `EPISODIC_ALERT_ENVIRONMENT` sets the finding and heartbeat scope and
@@ -872,10 +876,10 @@ the Deployment pod template and container spec, so any writable path needed
 under the chart's default `readOnlyRootFilesystem` (such as the source-intake
 object store root) must be declared there. The recovery CronJob copies only the
 mounts covering `config.PRICING_SNAPSHOT_DIRECTORY` and their referenced
-volumes; when enabled it requires absolute pricing and mount paths,
-canonicalizes both for comparison, and renders the selected mount's canonical
-path. `charts/episodic/values.local.yaml` sets both to mount the `emptyDir`
-described above at `/tmp`.
+volumes; when enabled it requires absolute pricing and mount paths, rejects
+`..` path segments, canonicalizes both for comparison, and renders the selected
+mount's canonical path. `charts/episodic/values.local.yaml` sets both to mount
+the `emptyDir` described above at `/tmp`.
 
 If a cluster with the configured name already exists, `local-k8s-up` reuses it
 only when its ingress port matches the requested port. `local-k8s-status` and
@@ -1494,7 +1498,8 @@ runs cannot reprice it. A generated draft resolves and bills its cost at the
 provider call's captured start instant when the provider recorded one, and at
 the `draft.generated` event instant otherwise, even when the run ends later, so
 a delayed failure or recovery reclamation does not apply a later card or UTC
-billing month.
+billing month; its selected snapshot is pinned when the draft is committed so
+removing or editing the source card later cannot alter the cost.
 
 Cards written for the earlier `2.4.4` format are rejected at startup with an
 error naming the file and the legacy fields it found (`pricing_snapshot_id`,

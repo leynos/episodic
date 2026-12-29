@@ -83,6 +83,36 @@ async def test_record_draft_generated_writes_event_with_clock() -> None:
 
 
 @pytest.mark.asyncio
+async def test_record_draft_generated_pins_pricing_at_captured_instant() -> None:
+    """The draft commit should preserve its pinned pricing snapshot."""
+    uow = unit_of_work()
+    recorder = RecordingCostRecorder()
+    run_persistence = GenerationRunPersistence(
+        runtime=dc.replace(
+            persistence_context(uow),
+            cost_recorder_factory=lambda uow: recorder,
+        )
+    )
+
+    await run_persistence.record_draft_generated(RUN_ID, result())
+
+    expected_instant = _draft_call_instant()
+    assert len(recorder.pins) == 1, recorder.pins
+    pinned_run_id, providers, billing_period = recorder.pins[0]
+    assert pinned_run_id == str(RUN_ID), recorder.pins
+    assert billing_period == BillingPeriodKey(expected_instant.strftime("%Y-%m")), (
+        recorder.pins
+    )
+    operation = providers[0]
+    assert operation.service_kind is PricedService.LLM, operation
+    assert operation.provider_name == "openai", operation
+    assert operation.model == "gpt-4o-mini", operation
+    assert operation.operation == "chat_completions", operation
+    assert recorder.pin_instants == [expected_instant], recorder.pin_instants
+    assert uow.commits == 1, uow.commits
+
+
+@pytest.mark.asyncio
 async def test_persist_success_writes_tei_events_and_status() -> None:
     """A successful run should persist TEI, ordered events, and terminal status."""
     uow = unit_of_work()

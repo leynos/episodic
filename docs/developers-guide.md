@@ -992,10 +992,11 @@ Helm conventions:
   `volumes` they reference, so a volume-supplied pricing catalogue is readable
   without exposing unrelated volumes. Both the configured
   `config.PRICING_SNAPSHOT_DIRECTORY` and each `mountPath` are normalized with
-  Helm `clean` before comparison; an enabled CronJob rejects a relative
-  configured path or relative `mountPath` and renders canonical selected mount
-  paths and environment values, so equivalent paths such as `/srv/./pricing/`
-  and `/srv/pricing` select the same directory.
+  Helm `clean` before comparison; an enabled CronJob rejects relative paths and
+  any `..` path segment in either, because lexical `clean` can differ from
+  runtime filesystem resolution across symlinks, and renders canonical selected
+  mount paths and environment values, so equivalent paths such as
+  `/srv/./pricing/` and `/srv/pricing` select the same directory.
 - Keep the Deployment pod-template `checksum/config` annotation aligned with
   `templates/configmap.yaml` so ConfigMap-backed environment changes roll pods.
 - Validate chart edits with
@@ -3390,14 +3391,20 @@ captured call start (`provider_call_usage.started_at`) when present or the
 `draft_captured_instant`. Card resolution, the billing period (the captured
 instant's UTC calendar month), and ledger timestamps use that captured instant,
 while `pinned_at` remains the wall-clock pin-creation instant and the terminal
-run and failure event keep the terminal transaction instant.
+run and failure event keep the terminal transaction instant. When a draft is
+committed, `record_draft_generated` pins its pricing snapshot in the same
+transaction as `draft.generated` (when a cost recorder is configured), so a
+later rate-card edit or removal cannot change a delayed failure, cancellation,
+or reclamation; a terminal path reuses the existing pin.
 `PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
 `config/pricing-snapshots`; a configured relative path is resolved from the
 repository root, and startup rejects a path that is not an existing directory.
 The runtime constructs `FilePricingCatalogue` from the validated directory, so
 the same pricing source is used when costs are recorded. The Helm recovery
-CronJob is stricter: when enabled it requires an absolute configured path and
-absolute mount paths, normalizing both before deciding which volumes to copy.
+CronJob is stricter: when enabled it requires absolute configured and mount
+paths, rejects any `..` path segment because lexical Helm cleaning can differ
+from runtime filesystem resolution across symlinks, and normalizes both before
+deciding which volumes to copy.
 
 Generation input is bounded before it reaches the draft provider. The optional
 `GENERATION_MAX_SOURCE_COUNT`, `GENERATION_MAX_SOURCE_BYTES`,
@@ -3729,26 +3736,30 @@ before unit-of-work cleanup can be cancelled and before TEI validation, while
 `provider_call_usage` facts (`usage_metrics`, `usage_source`, `usage_complete`,
 `started_at`, and `latency_ms`), so the event alone is enough to cost a later
 reclamation with the same cached, audio, and other metrics as the in-process
-path. Success records costs through `GenerationRunPersistence`; escalation,
-failure, cancellation, and execution timeout write costs in their terminal
-transaction, and the failure and cancellation writers reconcile committed
-`draft.generated` events when no in-memory draft was handed off, so a cancelled
-cleanup after commit cannot leave a draft unbilled. Captured call or event
-instants drive pricing and billing, while terminal run timestamps keep the
-terminal transaction instant. `episodic/generation/draft_cost_recording.py`
-holds the shared `DraftCostRecord`, `record_draft_cost`,
-`draft_captured_instant`, and `draft_cost_from_event` used by the launcher and
-the sweep. A reclaimed run has no session, so the sweep reads its
-`draft.generated` events and records each cost inside the reclaiming
-transaction. An event that lacks the provider fields, or a draft that cannot be
-costed, increments `unledgered_drafts` rather than guessing a price; events
-written before the provider fields were added are the expected legacy case.
-Events without `provider_call_usage` but with the provider fields fall back to
-the aggregate `usage` tokens, while a malformed usage object is counted as
-unledgered. Each path records at most once because the terminal write is
-single-shot. The failure and cancellation writers keep the same terminal
-transaction semantics and `record_costs` authority; a failure raised after an
-escalation adds nothing.
+path. `record_draft_generated` commits the draft's pricing pin and immutable
+snapshot with the event, preserving the selected card before a source card can
+be edited or removed; the payload decoder lives in
+`episodic/generation/draft_cost_payload.py`. Success records costs through
+`GenerationRunPersistence`; escalation, failure, cancellation, and execution
+timeout write costs in their terminal transaction, and the failure and
+cancellation writers reconcile committed `draft.generated` events when no
+in-memory draft was handed off, so a cancelled cleanup after commit cannot
+leave a draft unbilled. Captured call or event instants drive pricing and
+billing, while terminal run timestamps keep the terminal transaction instant.
+`episodic/generation/draft_cost_recording.py` holds the shared
+`DraftCostRecord`, `record_draft_cost`, `pin_draft_pricing`,
+`draft_cost_record_for_result`, `draft_captured_instant`, and
+`draft_cost_from_event` used by the launcher and the sweep. A reclaimed run has
+no session, so the sweep reads its `draft.generated` events and records each
+cost inside the reclaiming transaction. An event that lacks the provider
+fields, or a draft that cannot be costed, increments `unledgered_drafts` rather
+than guessing a price; events written before the provider fields were added are
+the expected legacy case. Events without `provider_call_usage` but with the
+provider fields fall back to the aggregate `usage` tokens, while a malformed
+usage object is counted as unledgered. Each path records at most once because
+the terminal write is single-shot. The failure and cancellation writers keep
+the same terminal transaction semantics and `record_costs` authority; a failure
+raised after an escalation adds nothing.
 
 #### The recovery sweep and its phases
 

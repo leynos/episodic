@@ -160,3 +160,48 @@ def test_cronjob_rejects_relative_pricing_paths(
 
     assert result.returncode != 0, result.stdout
     assert fragment in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("pricing_directory", "mount_path", "fragment"),
+    [
+        (
+            "/srv/link/../pricing",
+            "/srv/pricing",
+            "config.PRICING_SNAPSHOT_DIRECTORY must not contain a '..' path segment",
+        ),
+        (
+            "/srv/pricing",
+            "/srv/link/../pricing",
+            "volumeMounts mountPath must not contain a '..' path segment",
+        ),
+    ],
+    ids=["dot-dot-directory", "dot-dot-mount"],
+)
+def test_cronjob_rejects_dot_dot_pricing_paths(
+    tmp_path: pathlib.Path,
+    pricing_directory: str,
+    mount_path: str,
+    fragment: str,
+) -> None:
+    """Dot-dot paths are rejected because lexical cleaning differs from resolve."""
+    values = _values_file(
+        tmp_path,
+        pricing_directory=pricing_directory,
+        mount_path=mount_path,
+    )
+
+    result = run_helm([
+        "template",
+        "episodic",
+        str(CHART_PATH),
+        "--set",
+        "runRecovery.enabled=true",
+        "--set",
+        "runRecovery.operationalOwner=Platform rota",
+        "-f",
+        str(values),
+    ])
+
+    assert result.returncode != 0, result.stdout
+    assert fragment in result.stderr, result.stderr

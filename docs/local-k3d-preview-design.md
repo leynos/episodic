@@ -69,10 +69,10 @@ The chart accepts `volumes` and `volumeMounts` values and passes them through
 to the Deployment pod and container specifications; the recovery CronJob copies
 only the mounts at, above, or below `config.PRICING_SNAPSHOT_DIRECTORY`
 (including a `subPath` card) and their referenced volumes; when enabled it
-normalizes both paths and requires them to be absolute. Since the application
-container keeps `readOnlyRootFilesystem` enabled, deployments must mount
-writable storage at any path that needs writes. The local values mount an
-`emptyDir` at `/tmp` for the source-intake object store at
+normalizes both paths, requires them to be absolute, and rejects `..` segments.
+Since the application container keeps `readOnlyRootFilesystem` enabled,
+deployments must mount writable storage at any path that needs writes. The
+local values mount an `emptyDir` at `/tmp` for the source-intake object store at
 `/tmp/episodic-object-store`. That storage belongs to the application pod;
 replacing the pod removes the uploaded blobs while their Postgres metadata
 remains, so the source documents need to be uploaded again before they are used

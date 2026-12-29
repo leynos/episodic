@@ -23,9 +23,9 @@ from episodic.canonical.generation_run_ports import (
     GenerationRunStatusUpdate,
 )
 from episodic.generation.draft_cost_recording import (
-    DraftCostRecord,
-    draft_captured_instant,
     draft_cost_from_event,
+    draft_cost_record_for_result,
+    pin_draft_pricing,
     record_draft_cost,
 )
 from episodic.generation.launcher_quality import QaOutcome, qa_result_payload
@@ -145,19 +145,26 @@ class GenerationRunPersistence:
     ) -> dt.datetime:
         """Record that draft generation returned a provider response.
 
-        The method opens its own unit of work through ``uow_factory``, appends
-        the ``draft.generated`` event with the injected clock's timestamp, and
-        commits it. ``on_committed`` runs synchronously immediately after the
-        commit returns, before unit-of-work cleanup awaits, so a caller can
-        retain a billable draft even if cleanup is cancelled. Unit-of-work,
-        repository, or commit failures propagate to the caller.
+        The method opens its own unit of work, appends the ``draft.generated``
+        event with the injected clock's timestamp, pins the draft's pricing
+        snapshot when a cost recorder is configured, and commits them together.
+        Pinning preserves the immutable snapshot before a rate card can change.
+        ``on_committed`` runs synchronously after the commit returns, before
+        cleanup awaits, so a caller can retain a billable draft if cleanup is
+        cancelled. Failures propagate to the caller.
 
         Returns
         -------
         dt.datetime
-            The captured event instant written to ``draft.generated``.
+            Captured event instant written to ``draft.generated``.
         """
         occurred_at = self.runtime.clock()
+        record = draft_cost_record_for_result(
+            run_id,
+            result,
+            provider=(self.runtime.provider_name, self.runtime.provider_operation),
+            fallback=occurred_at,
+        )
         async with self.runtime.uow_factory() as uow:
             await uow.generation_runs.append_event(
                 run_id,
@@ -169,6 +176,10 @@ class GenerationRunPersistence:
                 ),
                 occurred_at=occurred_at,
             )
+            if self.runtime.cost_recorder_factory is not None:
+                recorder = self.runtime.cost_recorder_factory(uow)
+                if recorder is not None:
+                    await pin_draft_pricing(recorder, record)
             await uow.commit()
             if on_committed is not None:
                 on_committed(result, occurred_at)
@@ -361,18 +372,14 @@ class GenerationRunPersistence:
             return
         await record_draft_cost(
             recorder,
-            DraftCostRecord(
-                run_id=run_id,
-                model=result.model,
-                usage=result.usage,
-                provider_name=self.runtime.provider_name,
-                provider_operation=self.runtime.provider_operation,
-                provider_response_id=result.provider_response_id,
-                recorded_at=draft_captured_instant(
-                    result.provider_call_usage,
-                    fallback=captured_at or self.runtime.clock(),
+            draft_cost_record_for_result(
+                run_id,
+                result,
+                provider=(
+                    self.runtime.provider_name,
+                    self.runtime.provider_operation,
                 ),
-                provider_call_usage=result.provider_call_usage,
+                fallback=captured_at or self.runtime.clock(),
             ),
         )
 

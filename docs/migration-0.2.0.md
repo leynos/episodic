@@ -368,10 +368,11 @@ chart `volumeMounts` covering `config.PRICING_SNAPSHOT_DIRECTORY` (including
 child and `subPath` mounts) and the `volumes` they reference, so a
 volume-supplied pricing catalogue is readable by the sweep without mounting
 unrelated volumes. While the CronJob is enabled, both the configured pricing
-directory and every `mountPath` are normalized and must be absolute, and the
-selected mount path is rendered in canonical form. Configure the alert route,
-run `episodic-run-recovery alert-test`, and record the acknowledgement date
-following the rollout order in `charts/episodic/README.md`.
+directory and every `mountPath` are normalized, must be absolute, and must not
+contain `..` segments; the selected mount path is rendered in canonical form.
+Configure the alert route, run `episodic-run-recovery alert-test`, and record
+the acknowledgement date following the rollout order in
+`charts/episodic/README.md`.
 
 ## Authorization logging and adapter failures
 

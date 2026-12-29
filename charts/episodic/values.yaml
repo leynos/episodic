@@ -118,8 +118,9 @@ podDisruptionBudget:
 
 # Extra pod volumes and container volume mounts. The Deployment applies them
 # verbatim; the recovery CronJob copies only the mounts covering a normalized,
-# absolute config.PRICING_SNAPSHOT_DIRECTORY and the volumes they reference,
-# rendering selected mount paths in canonical form.
+# absolute config.PRICING_SNAPSHOT_DIRECTORY without '..' segments (when
+# recovery is enabled) and the volumes they reference, rendering selected mount
+# paths in canonical form.
 # The container runs with readOnlyRootFilesystem, so any writable path
 # (for example, the source-intake object store root) needs a volume here.
 volumes: []

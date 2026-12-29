@@ -7,7 +7,11 @@
 {{- $secretKeys := .Values.secretEnvFromKeys | default dict -}}
 {{- $databaseSecret := index $secretKeys "DATABASE_URL" | default dict -}}
 {{- $sentrySecret := index $secretKeys "SENTRY_DSN" | default dict -}}
-{{- $pricingDirectory := clean (.Values.config.PRICING_SNAPSHOT_DIRECTORY | default "/app/config/pricing-snapshots") -}}
+{{- $rawPricingDirectory := (.Values.config.PRICING_SNAPSHOT_DIRECTORY | default "/app/config/pricing-snapshots") -}}
+{{- if has ".." (splitList "/" $rawPricingDirectory) -}}
+{{- fail (printf "config.PRICING_SNAPSHOT_DIRECTORY must not contain a '..' path segment when runRecovery.enabled is true: %q" .Values.config.PRICING_SNAPSHOT_DIRECTORY) -}}
+{{- end -}}
+{{- $pricingDirectory := clean $rawPricingDirectory -}}
 {{- if not (isAbs $pricingDirectory) -}}
 {{- fail (printf "config.PRICING_SNAPSHOT_DIRECTORY must be an absolute path when runRecovery.enabled is true: %q" .Values.config.PRICING_SNAPSHOT_DIRECTORY) -}}
 {{- end -}}
@@ -15,6 +19,9 @@
 {{- range $mount := (.Values.volumeMounts | default list) -}}
 {{- $rawMountPath := index $mount "mountPath" | default "" -}}
 {{- if $rawMountPath -}}
+{{- if has ".." (splitList "/" $rawMountPath) -}}
+{{- fail (printf "volumeMounts mountPath must not contain a '..' path segment when runRecovery.enabled is true: %q" $rawMountPath) -}}
+{{- end -}}
 {{- $mountPath := clean $rawMountPath -}}
 {{- if not (isAbs $mountPath) -}}
 {{- fail (printf "volumeMounts mountPath must be an absolute path when runRecovery.enabled is true: %q" $rawMountPath) -}}
