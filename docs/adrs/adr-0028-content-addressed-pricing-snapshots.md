@@ -320,10 +320,27 @@ table is empty.
   inputs only, so `2.5.3` can introduce a rounding rule recorded per ledger row
   without invalidating any hash.
 - A failing pricing operation inside the generation success transaction still
-  rolls back an already-paid draft; `PricingSnapshotError` maps to the stable
-  failure category `cost.pricing_snapshot`.
+  rolls back that terminal write; `PricingSnapshotError` maps to the stable
+  failure category `cost.pricing_snapshot`. The committed `draft.generated`
+  event and its usage remain durable for terminal or recovery retry under the
+  amendment below, which gives the draft pricing pin its own transaction.
 - Chronology is expressed by `effective_from` and `recorded_at` rather than a
   human-readable revision number; Git history is the authoring trail.
+
+## Amendments
+
+### Draft pricing-pin transaction boundary (2026-12-29)
+
+Amended by
+[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+The decision above is unchanged. A generation draft now commits
+`draft.generated` before its pricing snapshot is pinned in a separate
+transaction immediately afterwards. A pin failure or cancellation therefore
+leaves the committed event and its usage durable for a terminal write or
+recovery sweep to retry, and a terminal write that cannot price a committed
+draft rolls back rather than committing a terminal state without its cost. The
+earlier known risk that a pricing failure inside the success transaction rolls
+back an already-paid draft is superseded for the committed draft event.
 
 ## Outstanding decisions
 

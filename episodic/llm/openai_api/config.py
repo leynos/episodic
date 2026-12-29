@@ -1,8 +1,7 @@
 """Configuration and runtime values for the OpenAI-compatible LLM adapter."""
 
 import dataclasses as dc
-
-import httpx
+import typing as typ
 
 from episodic.llm.openai_api.utils_config import (
     _DEFAULT_CHARS_PER_TOKEN,
@@ -10,6 +9,9 @@ from episodic.llm.openai_api.utils_config import (
 )
 from episodic.llm.ports import LLMProviderOperation
 from episodic.request_correlation import DEFAULT_CORRELATION_HEADER_NAME
+
+if typ.TYPE_CHECKING:
+    import httpx
 
 
 @dc.dataclass(frozen=True, slots=True)

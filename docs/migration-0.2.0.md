@@ -25,6 +25,8 @@ generation-run API, and for consumers of episode TEI.
 | Review if enabled   | Observability           | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
 | Optional            | Generation metrics      | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
 | Optional            | Clients                 | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
+| Optional            | Logging / ingress       | Configure the new `API_CORRELATION_*` variables and an edge middleware when trusted ingress identifiers are required; log lines may gain a trailing `request_correlation_id=` field.                                 |
+| Optional            | Celery workers          | An `rpc://` result backend now fails startup unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`.                                                                                                           |
 | Required if enabled | Generation-run recovery | Handle the new terminal error categories, keep `OPENAI_TIMEOUT_SECONDS` plus start headroom within the execution window, and configure the CronJob owner and alert route before enabling reclamation.                |
 
 *Table 1: Obligations when moving to 0.2.0.*
@@ -327,8 +329,10 @@ event log keep the provider call's detailed `provider_call_usage`, allowing the
 recovery sweep to price reclaimed drafts with the same cached and audio metrics
 as in-process paths; pricing and billing use the captured call start or event
 instant rather than the later sweep instant, while the terminal run and failure
-event use the sweep instant. Legacy events fall back to aggregate usage, and
-malformed usage is reported as unledgered.
+event use the sweep instant. A draft's `draft.generated` event commits before
+its pricing pin is written in a separate transaction, so a pin failure leaves
+the returned usage durable for a terminal or recovery retry. Legacy events fall
+back to aggregate usage, and malformed usage is reported as unledgered.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

@@ -145,13 +145,13 @@ class GenerationRunPersistence:
     ) -> dt.datetime:
         """Record that draft generation returned a provider response.
 
-        The method opens its own unit of work, appends the ``draft.generated``
-        event with the injected clock's timestamp, pins the draft's pricing
-        snapshot when a cost recorder is configured, and commits them together.
-        Pinning preserves the immutable snapshot before a rate card can change.
-        ``on_committed`` runs synchronously after the commit returns, before
-        cleanup awaits, so a caller can retain a billable draft if cleanup is
-        cancelled. Failures propagate to the caller.
+        The ``draft.generated`` event commits with the injected clock's
+        timestamp, then ``on_committed`` runs synchronously before cleanup
+        awaits so a caller can retain a billable draft if cleanup is
+        cancelled. When a cost recorder is configured, the draft's pricing pin
+        is committed in a separate transaction afterwards, so a pin failure or
+        cancellation keeps the event's durable usage for terminal and recovery
+        paths to retry. Failures propagate to the caller.
 
         Returns
         -------
@@ -176,13 +176,15 @@ class GenerationRunPersistence:
                 ),
                 occurred_at=occurred_at,
             )
-            if self.runtime.cost_recorder_factory is not None:
-                recorder = self.runtime.cost_recorder_factory(uow)
-                if recorder is not None:
-                    await pin_draft_pricing(recorder, record)
             await uow.commit()
             if on_committed is not None:
                 on_committed(result, occurred_at)
+        if self.runtime.cost_recorder_factory is not None:
+            async with self.runtime.uow_factory() as pin_uow:
+                recorder = self.runtime.cost_recorder_factory(pin_uow)
+                if recorder is not None:
+                    await pin_draft_pricing(recorder, record)
+                    await pin_uow.commit()
         return occurred_at
 
     async def record_evaluation_started(

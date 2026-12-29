@@ -424,8 +424,13 @@ resolution across symlinks, and renders the selected mount path in canonical
 form. A reclaimed draft is priced and billed at its captured provider call
 start or `draft.generated` event instant, not at the later sweep instant, so a
 rate change or billing-month boundary after the call cannot reprice it. A
-draft's selected pricing snapshot is pinned when the draft is committed, so
-later edits or removal of the source rate card do not change its cost.
+draft's `draft.generated` event commits first, and its selected pricing
+snapshot is pinned immediately afterwards in a separate transaction, so later
+edits or removal of the source rate card do not change its cost while a pin
+failure cannot roll back the committed usage. If the pin fails or is cancelled,
+the committed event retains the usage for a terminal write or recovery sweep to
+retry, and a terminal write that cannot price it rolls back rather than
+committing a terminal state without its cost.
 
 Stuck detection is read-only. A run left `pending` for at least four hours is
 reported as `pending_unclaimed` and is never failed automatically, because it
@@ -474,10 +479,11 @@ The recovery command reads these environment settings:
 - `PRICING_SNAPSHOT_DIRECTORY` names an existing pricing-snapshot directory,
   defaults to `config/pricing-snapshots`, and is validated for `sweep` and
   `fail-pending`; the sweep uses it to cost reclaimed drafts at the draft's
-  captured call or event instant, reusing any pricing pin committed with the
-  draft. The recovery CronJob mounts matching chart volumes covering this path,
-  requires an absolute path, rejects `..` segments, and normalizes both
-  configured and mount paths before rendering.
+  captured call or event instant, reusing any pricing pin committed for the
+  draft immediately after its `draft.generated` event. The recovery CronJob
+  mounts matching chart volumes covering this path, requires an absolute path,
+  rejects `..` segments, and normalizes both configured and mount paths before
+  rendering.
 - `EPISODIC_ALERT_PROVIDER` selects `log` (the default) or `sentry`.
 - `EPISODIC_ALERT_ENVIRONMENT` sets the finding and heartbeat scope and
   defaults to `production`.
@@ -1498,8 +1504,10 @@ runs cannot reprice it. A generated draft resolves and bills its cost at the
 provider call's captured start instant when the provider recorded one, and at
 the `draft.generated` event instant otherwise, even when the run ends later, so
 a delayed failure or recovery reclamation does not apply a later card or UTC
-billing month; its selected snapshot is pinned when the draft is committed so
-removing or editing the source card later cannot alter the cost.
+billing month; its selected snapshot is pinned in a separate transaction
+immediately after `draft.generated` commits, so removing or editing the source
+card later cannot alter the cost, and a pin failure leaves the committed event
+and its usage durable for terminal or recovery retry.
 
 Cards written for the earlier `2.4.4` format are rejected at startup with an
 error naming the file and the legacy fields it found (`pricing_snapshot_id`,
@@ -1512,7 +1520,10 @@ tokens, so it becomes `amount_minor: <value>`, `per_units: 1000000`, and
 the snapshot.
 
 A missing pinned snapshot or a stored row that no longer matches its content
-hash fails the generation under the stable `cost.pricing_snapshot` category. An
+hash fails the operation under the stable `cost.pricing_snapshot` category.
+When that happens while pricing a draft whose `draft.generated` event is
+already committed, the terminal write rolls back and leaves the run
+non-terminal so recovery can retry; the committed draft usage is not lost. An
 invalid card stops the process at startup with an error naming the file.
 
 See [Migrating to Episodic 0.2.0](migration-0.2.0.md) for the release upgrade

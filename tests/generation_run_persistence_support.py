@@ -227,6 +227,7 @@ class RecordingCostRecorder:
     provider_calls: list[ProviderCallRecord] = dc.field(default_factory=list)
     finalized: list[tuple[str, str | None]] = dc.field(default_factory=list)
     finalized_instants: list[dt.datetime | None] = dc.field(default_factory=list)
+    pin_error: Exception | None = None
 
     async def pin_run_pricing(
         self,
@@ -236,7 +237,9 @@ class RecordingCostRecorder:
         *,
         at: dt.datetime | None = None,
     ) -> None:
-        """Capture one pricing pin."""
+        """Capture one pricing pin, or raise the configured pin failure."""
+        if self.pin_error is not None:
+            raise self.pin_error
         self.pins.append((workflow_run_id, providers, billing_period_key))
         self.pin_instants.append(at)
 

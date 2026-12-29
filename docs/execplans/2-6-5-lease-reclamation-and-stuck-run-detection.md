@@ -386,6 +386,22 @@ deploying the deadline-bearing release before enabling the CronJob.
   Conformance check: the three findings are addressed within the approved scope
   with no new milestone, dependency, or schema change; the additive recorder
   parameters and public helper are recorded interface exceptions.
+- [x] (2026-12-29) Assessment repair rounds for
+  `EP480-27e83b8a-20261229T000000Z` and `EP480-f8e478dd-20261229T000000Z`. The
+  first round preserved the draft's pricing pin before source-card edits or
+  removal and rejected `..` pricing and mount paths in the enabled recovery
+  CronJob. The follow-up found that pinning in the same transaction as
+  `draft.generated` could lose a paid draft when the card was missing or the
+  pin was cancelled; `record_draft_generated` now commits `draft.generated` and
+  runs the synchronous hand-off before pinning in a separate transaction,
+  leaving the durable draft usage for terminal or recovery retry and rolling
+  back a terminal write that cannot price it. Tests cover card removal and
+  editing after the draft commit, a missing card, cancellation during the pin,
+  and recovery retry after a failed pin; negative controls are recorded under
+  `Artefacts and notes`. Code, tests, ADRs, guides, design and migration docs,
+  chart docs, and this plan were updated. Conformance check: both findings are
+  addressed within the approved scope with no new milestone, dependency, or
+  schema change; the recorded interface exceptions are unchanged.
 
 ## Surprises & discoveries
 
@@ -639,9 +655,13 @@ deploying the deadline-bearing release before enabling the CronJob.
   The failure and cancellation writers reconcile committed `draft.generated`
   events inside their terminal transaction, so a committed draft is billed even
   when the in-memory hand-off is missing. The draft's pricing pin and the
-  immutable snapshot it references are committed with `draft.generated`, before
-  a rate card can be edited or removed; terminal paths reuse an existing pin. A
-  reclaimed run has no session, so the sweep reads the usage back from the run's
+  immutable snapshot it references are committed in a separate transaction
+  immediately after `draft.generated`, before a rate card can be edited or
+  removed; a pin failure or cancellation keeps the committed event's durable
+  usage intact for terminal or recovery retry, and terminal paths reuse an
+  existing pin. A terminal write that cannot price a committed draft rolls back
+  rather than committing a terminal state that loses the cost. A reclaimed run
+  has no session, so the sweep reads the usage back from the run's
   `draft.generated` events and records it in the reclaiming transaction.
   Pricing and billing use the captured call start when the provider recorded
   one and the event's `occurred_at` otherwise; only the terminal run and event
@@ -657,8 +677,8 @@ deploying the deadline-bearing release before enabling the CronJob.
   call was rejected: it would split cost from outcome across two transactions
   and need its own idempotency. Date/Author: 2026-12-18, planning agent, on the
   user's review; amended 2026-12-28 after assessment
-  `EP480-06fdf9f7-20261228T170234Z`; amended 2026-12-29 after assessment
-  `EP480-27e83b8a-20261229T000000Z`.
+  `EP480-06fdf9f7-20261228T170234Z`; amended 2026-12-29 after assessments
+  `EP480-27e83b8a-20261229T000000Z` and `EP480-f8e478dd-20261229T000000Z`.
 - D15. Decision: define reclaimability once, in the domain, and test the SQL
   against it. Rationale: two statements of one rule had already drifted (see
   `Surprises`). `is_reclaimable` states the rule: status `running`, a lease
@@ -759,11 +779,16 @@ post-commit callback and committed-event reconciliation, preserved the captured
 call or event instant for pricing and billing during delayed reclamation while
 keeping the sweep instant for the terminal transition, and normalized and
 validated Helm pricing paths so equivalent non-canonical paths mount the same
-directory and relative paths are rejected. Lessons: admission before
-instrumentation needs a send-boundary recheck and explicit headroom; separate
-findings and heartbeat-finish phase budgets keep one slow delivery path from
-starving the other; cost chronology must follow the captured call instant, not
-the delayed terminal transaction.
+directory and relative paths are rejected. The 2026-12-29 repairs pinned a
+draft's pricing snapshot immediately after its event, split that pin into its
+own transaction so a pin failure or cancellation cannot roll back the committed
+draft usage, and rejected `..` pricing and mount paths in the enabled recovery
+CronJob. Lessons: admission before instrumentation needs a send-boundary
+recheck and explicit headroom; separate findings and heartbeat-finish phase
+budgets keep one slow delivery path from starving the other; cost chronology
+must follow the captured call instant, not the delayed terminal transaction; a
+side effect that must not lose an already-paid event belongs in a separate
+transaction after that event commits.
 
 What went well: one eligibility rule is shared between Python and SQL and
 checked by a property test; transactional batch reclamation kept stop and
@@ -1067,9 +1092,12 @@ alert. Each phase can fail without undoing an earlier one.
   reached a terminal status, the cost ledger holds exactly one set of entries,
   committed in the transaction that made the run terminal. This holds for
   success, escalation, failure, deadline, cancellation, and reclamation. The
-  draft's pricing pin and immutable snapshot are committed with the
-  `draft.generated` event, so later card edits or removal cannot change what
-  the draft resolves to; a terminal path reuses that pin when present. The
+  draft's pricing pin and immutable snapshot are committed in a separate
+  transaction immediately after the `draft.generated` event, so later card
+  edits or removal cannot change what the draft resolves to, while a pin
+  failure or cancellation leaves the committed event's usage durable for
+  terminal or recovery retry; a terminal path reuses that pin when present and
+  rolls back rather than committing a terminal state without the cost. The
   entries' pricing card selection, billing period, and `recorded_at` values use
   the captured call start instant when the provider recorded one and the event's
   `occurred_at` otherwise; the billing period is that instant's UTC calendar
@@ -1110,8 +1138,9 @@ alert. Each phase can fail without undoing an earlier one.
   pricing-card selection and billing period use the draft's captured call or
   event instant instead; a pin row's `pinned_at` remains wall-clock
   pin-creation metadata rather than a pricing instant. The draft's pricing pin
-  and immutable snapshot are committed with `draft.generated`, so a later card
-  edit or removal cannot change the selected card.
+  and immutable snapshot are committed in a separate transaction immediately
+  after `draft.generated`, so a later card edit or removal cannot change the
+  selected card and a pin failure cannot roll back the draft event.
 - `L-CONFIG`: start-up accepts a configuration only if one provider attempt
   plus its start headroom fits: `provider timeout + 1s <= lease - margin`. It
   logs a warning when the full retry schedule (each attempt plus headroom) does
@@ -1508,15 +1537,19 @@ unit-of-work cleanup can be cancelled and before TEI validation; `draft` keeps
 its present meaning. Add `provider_name`, `provider_operation`, and the
 provider call's detailed `provider_call_usage` facts to
 `draft_generated_payload`, so that the event alone is enough to reconstruct the
-call's pricing inputs later. Persist the draft's pricing pin and immutable
-snapshot in the `record_draft_generated` transaction so a later card edit or
-removal cannot invalidate a delayed terminal or reclamation path. The failure
+call's pricing inputs later. Commit `draft.generated` first, run the
+synchronous hand-off, and persist the draft's pricing pin and immutable
+snapshot in a separate transaction immediately afterwards so a later card edit
+or removal cannot invalidate a delayed terminal or reclamation path while a pin
+failure or cancellation cannot roll back the committed draft usage. The failure
 and cancellation writers reconcile committed `draft.generated` events in their
-terminal transaction, so a draft is billed even if the hand-off was lost.
-Record the cost at the captured call start, falling back to the event instant,
-and use the terminal sweep's instant only for the run and event transition.
-`_write_failure` already refuses to write twice for one run, so a failure
-raised after an escalation adds nothing.
+terminal transaction, so a draft is billed even if the hand-off was lost, and a
+terminal write that cannot price a committed draft rolls back rather than
+committing a terminal state without its cost. Record the cost at the captured
+call start, falling back to the event instant, and use the terminal sweep's
+instant only for the run and event transition. `_write_failure` already refuses
+to write twice for one run, so a failure raised after an escalation adds
+nothing.
 
 Green, then refactor. Run the gates. This milestone changes no scheduling and
 is safe to deploy alone.
@@ -2271,14 +2304,16 @@ The follow-up assessment `EP480-27e83b8a-20261229T000000Z` found that a delayed
 reclamation still depended on the old pricing card remaining in the catalogue:
 `record_draft_generated` committed the draft without a pin, so a later card
 edit or removal could reprice it or fail the reclamation batch.
-`record_draft_generated` now persists the draft's pricing pin and immutable
-snapshot in the same transaction as `draft.generated`, using the captured call
-start or event instant for card selection and the UTC billing month. Terminal
-paths reuse the existing pin; real `CostRecorder.pin_run_pricing` skips
-catalogue resolution when a pin is already present, and legacy events without
-an early pin still pin during reclamation. The draft payload decoder moved to
-`episodic/generation/draft_cost_payload.py` so the shared card/pin helpers stay
-within the 400-line module ceiling. New tests:
+`record_draft_generated` began by persisting the draft's pricing pin and
+immutable snapshot in the same transaction as `draft.generated`, using the
+captured call start or event instant for card selection and the UTC billing
+month; the later `EP480-f8e478dd` repair split that pin into its own
+transaction so a pin failure cannot roll back the committed draft event.
+Terminal paths reuse the existing pin; real `CostRecorder.pin_run_pricing`
+skips catalogue resolution when a pin is already present, and legacy events
+without an early pin still pin during reclamation. The draft payload decoder
+moved to `episodic/generation/draft_cost_payload.py` so the shared card/pin
+helpers stay within the 400-line module ceiling. New tests:
 `test_record_draft_generated_pins_pricing_at_captured_instant` in
 `tests/test_generation_run_persistence.py`, and both removal and edit cases in
 `tests/canonical_storage/test_generation_run_recovery_pricing_pin.py`, which
@@ -2290,7 +2325,9 @@ remains. Negative control: disabling the early pin made both new storage cases
 fail (`2 failed`) — removal left zero reclaimed runs and editing repriced the
 call. `L-INSTANT` is reconciled to state that `pinned_at` is wall-clock
 pin-creation metadata, while card selection, billing period, and
-provider-call/roll-up timestamps use the captured instant. Full sequential
+provider-call/roll-up timestamps use the captured instant. The pin transaction
+boundary was later split so a pin failure cannot roll back the draft event; see
+`EP-M1` split-transaction pricing-pin repair (2026-12-29). Full sequential
 gates on this repair passed (`3471 passed, 19 skipped, 105 snapshots`; logs
 under
 `/tmp/{check-fmt,typecheck,lint,test,markdownlint,nixie}-episodic-2-6-5-lease-reclamation-and-stuck-run-detection.out`,
@@ -2303,6 +2340,40 @@ rollback test (logs
 and
 `/tmp/pg-episodic-2-6-5-lease-reclamation-and-stuck-run-detection-sigterm-repair.out`);
 the container was removed afterwards.
+
+### `EP-M1` split-transaction pricing-pin repair (2026-12-29)
+
+The follow-up assessment `EP480-f8e478dd-20261229T000000Z` found that pinning
+the draft's pricing snapshot in the `draft.generated` transaction could lose a
+paid draft: when the provider returned a draft whose pricing card was missing,
+or when cancellation landed during the pin, the unit of work rolled back before
+the event committed and the synchronous hand-off ran, so the session had no
+billable draft and the failure writer could not reconcile one.
+
+`record_draft_generated` now commits `draft.generated` in its first transaction
+and runs `on_committed` synchronously before cleanup awaits. When a cost
+recorder is configured, it then opens a second unit of work, pins the draft's
+pricing snapshot at the captured call start or event instant, and commits the
+pin. A pin failure or cancellation therefore leaves the committed draft event
+and its usage durable; the terminal failure/cancellation writer reconciles the
+event and rolls back rather than committing a terminal state without its cost
+when pricing still fails, and the recovery sweep retries a committed event once
+a card is available. The pricing pin remains committed before any later
+rate-card edit or removal, and terminal paths reuse it.
+
+New tests: `test_record_draft_generated_commits_event_before_pin_failure` and
+the updated `test_record_draft_generated_pins_pricing_at_captured_instant` in
+`tests/test_generation_run_persistence.py`;
+`test_missing_pricing_card_preserves_committed_draft_usage` and
+`test_cancellation_during_draft_pricing_pin_records_cost` in
+`tests/test_generation_run_launcher_pricing.py`; and
+`test_failed_draft_pin_keeps_committed_event_for_reclamation` in
+`tests/canonical_storage/test_generation_run_recovery_pricing_pin.py`. Negative
+control: restoring the single-transaction pin made all four fail (`4 failed`;
+log `/tmp/pin-split-negative-control.out`): the draft event did not commit
+before the failure, the missing-card launch ended `failed` with no draft event,
+cancellation omitted `draft.generated`, and the failed-pin recovery seed left
+no events.
 
 ### `EP-M5` normalized and dot-dot-free pricing paths (2026-12-29)
 
@@ -3142,3 +3213,33 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   the combined recovery, cost, recorder, instant, reconciliation, and Helm
   suite reported `64 passed, 9 snapshots passed`; the Helm path contract tests
   reported `16 passed, 1 snapshot passed` in the Helm module.
+- 2026-12-29 (assessment repairs): the ExecPlan completeness assessments
+  `EP480-27e83b8a-20261229T000000Z` and `EP480-f8e478dd-20261229T000000Z` found
+  that delayed reclamation still depended on the source pricing card, the Helm
+  CronJob accepted lexically cleaned paths that differed from runtime
+  resolution across symlinks, and a pricing-pin failure could roll back a paid
+  draft. The repairs preserve the draft's pricing pin immediately after the
+  draft event in a separate transaction, so a missing card or cancellation
+  during the pin keeps the committed draft usage durable; reject `..` segments
+  in the enabled CronJob's pricing and mount paths; and update D14, `INV-COST`,
+  `L-INSTANT`, the EP-M1/M5 sections, ADR-0028/ADR-0032/ ADR-0035, the
+  developers' and users' guides, the design and migration docs, and the chart
+  docs. Focused evidence: the pricing-pin, persistence, and launcher-pricing
+  suites passed (`3 passed` for the storage pin module, `13 passed` for
+  persistence and launcher pricing, and `111 passed, 1 skipped` across the
+  broader launcher and recovery modules); full sequential gates on the repair
+  tree passed (`check-fmt`, `typecheck`, `lint` with three pylint 10.00/10
+  profiles, `test` with `3475 passed, 19 skipped, 105 snapshots`,
+  `markdownlint` with 0 issues in 144 files, `nixie` with all diagrams
+  validated, and `cs delta 314d6d2e` with no issues; logs under
+  `/tmp/{check-fmt,typecheck,lint,test,markdownlint,nixie,cs-delta}-episodic-2-6-5-lease-reclamation-and-stuck-run-detection.out`),
+  and real-PostgreSQL confirmation on the repair tree with PostgreSQL 17
+  (`postgres:17-alpine`) on `127.0.0.1:55432` reported `3 passed` for recovery
+  concurrency and `1 passed` for the SIGTERM held-batch rollback test (logs
+  `/tmp/pg-episodic-2-6-5-lease-reclamation-and-stuck-run-detection-recovery-concurrency-pin-repair.out`
+  and
+  `/tmp/pg-episodic-2-6-5-lease-reclamation-and-stuck-run-detection-sigterm-pin-repair.out`),
+  with the container removed afterwards. Negative controls: restoring the
+  single-transaction pin made the four split-transaction tests fail (`4 failed`
+  in `/tmp/pin-split-negative-control.out`), and the earlier pin-preservation
+  and `..`-path controls are recorded under the EP-M1 and EP-M5 sections.

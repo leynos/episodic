@@ -84,13 +84,13 @@ async def test_record_draft_generated_writes_event_with_clock() -> None:
 
 @pytest.mark.asyncio
 async def test_record_draft_generated_pins_pricing_at_captured_instant() -> None:
-    """The draft commit should preserve its pinned pricing snapshot."""
+    """The draft event and its pricing pin commit in separate transactions."""
     uow = unit_of_work()
     recorder = RecordingCostRecorder()
     run_persistence = GenerationRunPersistence(
         runtime=dc.replace(
             persistence_context(uow),
-            cost_recorder_factory=lambda uow: recorder,
+            cost_recorder_factory=lambda _uow: recorder,
         )
     )
 
@@ -109,7 +109,37 @@ async def test_record_draft_generated_pins_pricing_at_captured_instant() -> None
     assert operation.model == "gpt-4o-mini", operation
     assert operation.operation == "chat_completions", operation
     assert recorder.pin_instants == [expected_instant], recorder.pin_instants
+    assert uow.commits == 2, uow.commits
+    assert [kind for _, kind, _, _ in uow.generation_runs.events] == [
+        "draft.generated"
+    ], uow.generation_runs.events
+
+
+@pytest.mark.asyncio
+async def test_record_draft_generated_commits_event_before_pin_failure() -> None:
+    """A pin failure must leave the draft event committed and hand off usage."""
+    uow = unit_of_work()
+    recorder = RecordingCostRecorder(pin_error=LookupError("No pricing snapshot"))
+    run_persistence = GenerationRunPersistence(
+        runtime=dc.replace(
+            persistence_context(uow),
+            cost_recorder_factory=lambda _uow: recorder,
+        )
+    )
+    handed_off: list[dt.datetime] = []
+
+    with pytest.raises(LookupError, match="No pricing snapshot"):
+        await run_persistence.record_draft_generated(
+            RUN_ID,
+            result(),
+            on_committed=lambda _draft, instant: handed_off.append(instant),
+        )
+
     assert uow.commits == 1, uow.commits
+    assert [kind for _, kind, _, _ in uow.generation_runs.events] == [
+        "draft.generated"
+    ], uow.generation_runs.events
+    assert handed_off == [NOW], handed_off
 
 
 @pytest.mark.asyncio
@@ -155,7 +185,7 @@ async def test_persist_success_records_costs_and_terminal_metric() -> None:
     run_persistence = GenerationRunPersistence(
         runtime=dc.replace(
             persistence_context(uow),
-            cost_recorder_factory=lambda uow: recorder,
+            cost_recorder_factory=lambda _uow: recorder,
             metrics=metrics,
         )
     )

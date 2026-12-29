@@ -1654,8 +1654,9 @@ snapshot pinning strategy, and deterministic pricing rules for this design.
   `draft.generated` event instant, not a later terminal or sweep instant, so
   delayed reclamation does not reprice it with a newer card or billing period;
   the billing period is that instant's UTC calendar month. Its pricing pin and
-  immutable snapshot are committed with `draft.generated`, so later card edits
-  or removal do not change the cost.
+  immutable snapshot are committed in a separate transaction immediately after
+  `draft.generated`, so later card edits or removal do not change the cost and
+  a pin failure cannot roll back the committed draft usage.
 - `PricingEngine` computes the cost of an individual call deterministically
   from the pricing snapshot's provider, model, operation, and exact rates, plus
   the call's usage metrics and operation. The billing period is not an input:

@@ -2,9 +2,11 @@
 
 The launcher and the lease-reclamation sweep both cost a draft when they end a
 run. Sharing this operation keeps the pinned pricing, provider-call record, and
-run roll-up identical on every terminal path. The pricing pin is created when
-the draft is committed so the immutable snapshot survives later rate-card
-edits or removals before a delayed termination or reclamation.
+run roll-up identical on every terminal path. The pricing pin is created
+immediately after the draft event commits, in its own transaction, so the
+immutable snapshot survives later rate-card edits or removals before a delayed
+termination or reclamation without risking the committed draft event on a pin
+failure.
 """
 
 import collections.abc as cabc  # ruff: ignore[typing-only-standard-library-import] - annotations are evaluated at runtime.
@@ -118,8 +120,8 @@ async def pin_draft_pricing(
     Parameters
     ----------
     recorder : CostRecorderPort
-        Cost recorder bound to the transaction committing the draft or ending
-        the run.
+        Cost recorder bound to the transaction pinning the draft's pricing or
+        ending the run.
     record : DraftCostRecord
         Draft cost facts whose model, provider, operation, and recorded instant
         select and pin the pricing snapshot.

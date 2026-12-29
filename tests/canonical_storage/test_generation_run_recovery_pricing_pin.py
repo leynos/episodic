@@ -128,8 +128,10 @@ def _service(
 async def _seed_draft_committed(
     session_factory: async_sessionmaker[AsyncSession],
     directory: pathlib.Path,
+    *,
+    expect_pin_failure: bool = False,
 ) -> uuid.UUID:
-    """Commit one expired run with a draft whose pricing pin is persisted."""
+    """Commit one expired run with a draft event and attempt its pricing pin."""
     run = make_generation_run()
     await create_runs(session_factory, [run])
     await claim_run(
@@ -151,7 +153,11 @@ async def _seed_draft_committed(
             cost_recorder_factory=_cost_recorder_factory(_catalogue(directory)),
         )
     )
-    await persistence.record_draft_generated(run.id, draft)
+    if expect_pin_failure:
+        with pytest.raises(LookupError, match="No pricing snapshot"):
+            await persistence.record_draft_generated(run.id, draft)
+    else:
+        await persistence.record_draft_generated(run.id, draft)
     return run.id
 
 
@@ -224,3 +230,44 @@ async def test_reclamation_keeps_pricing_when_source_card_changes(
     pins = await _pin_rows(session_factory, run_id)
     assert len(pins) == 1, pins
     assert pins[0].billing_period_key == "2026-05", pins[0]
+
+
+@pytest.mark.asyncio
+async def test_failed_draft_pin_keeps_committed_event_for_reclamation(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: pathlib.Path,
+) -> None:
+    """A draft event committed before a pin failure keeps usage for recovery."""
+    _write_card(
+        tmp_path,
+        filename="openai-2026-08.yaml",
+        effective_from=dt.datetime(2026, 8, 1, tzinfo=dt.UTC),
+        rates={"input_tokens": 2, "output_tokens": 3},
+    )
+    run_id = await _seed_draft_committed(
+        session_factory,
+        tmp_path,
+        expect_pin_failure=True,
+    )
+
+    assert await _pin_rows(session_factory, run_id) == [], (
+        "the failed pin must not leave a pricing pin behind"
+    )
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        events = await uow.generation_runs.list_events(run_id)
+    assert [event.kind for event in events] == ["draft.generated"], events
+
+    _write_card(
+        tmp_path,
+        filename="openai-2026-05.yaml",
+        effective_from=_MAY_CARD,
+        rates={"input_tokens": 2, "output_tokens": 3},
+    )
+    report = await _service(session_factory, tmp_path).sweep()
+
+    assert report.reclaimed == 1, report.reclaimed
+    assert report.unledgered_drafts == 0, report.unledgered_drafts
+    rows = await _ledger_rows(session_factory, run_id)
+    assert [row.scope for row in rows] == ["provider_call", "task"], rows
+    assert rows[0].computed_cost_minor == 80, rows[0]
+    assert rows[0].billing_period_key == "2026-05", rows[0]

@@ -3365,9 +3365,10 @@ reported as an episode revision conflict. The surrounding unit of work still
 controls commit or rollback. Materialization and persistence use
 `CanonicalUnitOfWork` repository ports and leave commit or rollback to their
 caller. The launcher therefore uses detached units of work: one to claim and
-load inputs, another for `draft.generated`, and another to persist TEI, cost
-records, ordered terminal events, and status. A request-scoped unit of work
-must never be captured by a background task.
+load inputs, another for `draft.generated`, another to pin the draft's pricing
+snapshot, and another to persist TEI, cost records, ordered terminal events,
+and status. A request-scoped unit of work must never be captured by a
+background task.
 
 When configured, `CostRecorder` records the provider call and final run roll-up
 in the persistence unit of work. It first calls
@@ -3392,11 +3393,14 @@ captured call start (`provider_call_usage.started_at`) when present or the
 instant's UTC calendar month), and ledger timestamps use that captured instant,
 while `pinned_at` remains the wall-clock pin-creation instant and the terminal
 run and failure event keep the terminal transaction instant. When a draft is
-committed, `record_draft_generated` pins its pricing snapshot in the same
-transaction as `draft.generated` (when a cost recorder is configured), so a
-later rate-card edit or removal cannot change a delayed failure, cancellation,
-or reclamation; a terminal path reuses the existing pin.
-`PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
+recorded, `record_draft_generated` commits `draft.generated` in one transaction
+and pins the draft's pricing snapshot immediately afterwards in a separate
+transaction (when a cost recorder is configured), using the captured instant
+and UTC billing month. The event and its usage therefore survive a pin failure
+or cancellation, while the pin still precedes any later rate-card edit or
+removal; a terminal path reuses the existing pin, and a terminal write that
+cannot price the committed draft rolls back rather than committing a terminal
+state without its cost. `PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
 `config/pricing-snapshots`; a configured relative path is resolved from the
 repository root, and startup rejects a path that is not an existing directory.
 The runtime constructs `FilePricingCatalogue` from the validated directory, so
@@ -3731,21 +3735,28 @@ in the ledger.
 `_LauncherRunSession` remembers `billable_draft` and its captured event instant
 through a synchronous post-commit callback passed to `record_draft_generated`,
 before unit-of-work cleanup can be cancelled and before TEI validation, while
-`draft` keeps its validation meaning. The event payload includes
-`provider_name`, `provider_operation`, and the provider call's detailed
+`draft` keeps its validation meaning. The callback runs after the
+`draft.generated` commit and before the separate pricing-pin transaction, so a
+pin failure or cancellation cannot lose the handed-off draft. The event payload
+includes `provider_name`, `provider_operation`, and the provider call's detailed
 `provider_call_usage` facts (`usage_metrics`, `usage_source`, `usage_complete`,
 `started_at`, and `latency_ms`), so the event alone is enough to cost a later
 reclamation with the same cached, audio, and other metrics as the in-process
-path. `record_draft_generated` commits the draft's pricing pin and immutable
-snapshot with the event, preserving the selected card before a source card can
-be edited or removed; the payload decoder lives in
+path. `record_draft_generated` commits the `draft.generated` event first and
+then pins its immutable pricing snapshot in a separate transaction immediately
+afterwards, preserving the selected card before a source card can be edited or
+removed; if that pin fails or is cancelled, the committed event keeps the
+returned usage for a terminal or recovery retry. The payload decoder lives in
 `episodic/generation/draft_cost_payload.py`. Success records costs through
 `GenerationRunPersistence`; escalation, failure, cancellation, and execution
 timeout write costs in their terminal transaction, and the failure and
 cancellation writers reconcile committed `draft.generated` events when no
 in-memory draft was handed off, so a cancelled cleanup after commit cannot
-leave a draft unbilled. Captured call or event instants drive pricing and
-billing, while terminal run timestamps keep the terminal transaction instant.
+leave a draft unbilled. A terminal write that cannot price a committed draft
+rolls back rather than committing a terminal state that omits its cost; the run
+remains non-terminal with the committed usage for recovery to retry. Captured
+call or event instants drive pricing and billing, while terminal run timestamps
+keep the terminal transaction instant.
 `episodic/generation/draft_cost_recording.py` holds the shared
 `DraftCostRecord`, `record_draft_cost`, `pin_draft_pricing`,
 `draft_cost_record_for_result`, `draft_captured_instant`, and

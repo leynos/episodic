@@ -278,13 +278,15 @@ recording path supplies the captured call instant: the provider call's
 billing period (the captured instant's UTC calendar month), and provider-call
 and roll-up `recorded_at` timestamps use that captured instant, so a sweep that
 reclaims a draft much later does not apply a newer rate card or a later billing
-month. The draft's pricing pin and immutable snapshot are committed with the
-`draft.generated` event, before a source card can be edited or removed; a
-terminal path reuses the existing pin and does not consult the catalogue.
-`pinned_at` remains the wall-clock instant at which the pin row is created and
-is metadata, not the pricing instant. The terminal run status, `ended_at`, and
-`run.failed` event still use the reclaiming transaction's sweep or database
-instant under ADR-0035's `L-INSTANT`.
+month. The draft's pricing pin and immutable snapshot are committed in a
+separate transaction immediately after the `draft.generated` event commits,
+before a source card can be edited or removed; a pin failure or cancellation
+leaves the committed draft event and its usage durable for a terminal or
+recovery retry, and a terminal path reuses the existing pin and does not
+consult the catalogue. `pinned_at` remains the wall-clock instant at which the
+pin row is created and is metadata, not the pricing instant. The terminal run
+status, `ended_at`, and `run.failed` event still use the reclaiming
+transaction's sweep or database instant under ADR-0035's `L-INSTANT`.
 
 ## References
 
