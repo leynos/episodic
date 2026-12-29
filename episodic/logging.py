@@ -1,6 +1,11 @@
 """Logging helpers for femtologging integration.
 
-This module owns the application's logging port over femtologging.
+This module owns the application's logging port over femtologging. Public
+emitters accept opaque :class:`LoggerHandle` objects created by
+:func:`get_logger`; configuration applied through :func:`configure_logging`
+reaches every registered handle explicitly. Dispatch helpers live in
+:mod:`episodic._logging_dispatch`, and the port-owned formatter lives in
+:mod:`episodic._logging_format`.
 
 Examples
 --------
@@ -11,29 +16,47 @@ Configure logging and emit a message:
 >>> log_info(logger, "Started ingestion")
 """
 
-import datetime as dt
-import enum
-import json
+import atexit
+import contextlib
 import logging
 import typing as typ
 import warnings
 
-from femtologging import basicConfig
+from femtologging import StreamHandlerBuilder, basicConfig
 from femtologging import get_logger as _get_femtologger
 
+from episodic import _logging_format
+from episodic._logging_dispatch import (
+    _EventFields,
+    _format_message,
+    _split_event_fields,
+)
+from episodic._logging_format import format_log_event
+from episodic._logging_handle import LoggerHandle, _CompatibleLogger
 from episodic._logging_types import (
+    AmbientContextProvider,
     LogLevel,
     _LogCall,
-    _LogWrapperConfig,
-    _method_rejects_logging_call,
     _named_loggers,
-    _SupportsConvenienceLog,
-    _SupportsLogMethod,
 )
+from episodic._logging_wrappers import build_log_wrappers
+
+
+def _flush_handlers_at_exit() -> None:
+    """Drain femtologging's background handler threads at interpreter exit."""
+    # Flush failures during shutdown must not mask the process exit path.
+    with contextlib.suppress(Exception):
+        _get_femtologger("root").flush_handlers()
+
+
+atexit.register(_flush_handlers_at_exit)
 
 
 def configure_logging(
-    level: str | None, *, force: bool = False
+    level: str | None,
+    *,
+    force: bool = False,
+    context_fields: AmbientContextProvider | None = None,
 ) -> tuple[LogLevel, bool]:
     """Configure femtologging and return the normalized level.
 
@@ -43,6 +66,10 @@ def configure_logging(
         Requested log level, or None to use the default.
     force : bool, optional
         Whether to force reconfiguration of logging handlers.
+    context_fields : AmbientContextProvider | None, optional
+        Provider of ambient structured fields captured on the producer thread
+        for each emitted record. ``None`` disables ambient fields. The
+        provider is applied to every registered handle.
 
     Returns
     -------
@@ -50,24 +77,37 @@ def configure_logging(
         A tuple of (effective_level, used_default), where used_default is True
         when the input was missing or invalid.
     """
+    normalized, used_default = _normalize_level(level)
+    _configure_backend(normalized, force=force)
+    _named_loggers.configure(normalized, context_fields=context_fields)
+    return (normalized, used_default)
+
+
+def _normalize_level(level: str | None) -> tuple[LogLevel, bool]:
+    """Return the normalized level and whether the default was used."""
     requested = level.strip().upper() if level else None
     if not requested or requested not in LogLevel.__members__:
-        used_default = True
-        normalized = LogLevel.INFO
-    else:
-        used_default = False
-        normalized = LogLevel(requested)
-        if normalized is LogLevel.WARN:
-            warnings.warn(
-                "LogLevel.WARN is deprecated; use LogLevel.WARNING instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            normalized = LogLevel.WARNING
+        return (LogLevel.INFO, True)
+    normalized = LogLevel(requested)
+    if normalized is LogLevel.WARN:
+        warnings.warn(
+            "LogLevel.WARN is deprecated; use LogLevel.WARNING instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        normalized = LogLevel.WARNING
+    return (normalized, False)
 
-    basicConfig(level=normalized, force=force)
-    _named_loggers.configure(normalized)
-    return (normalized, used_default)
+
+def _configure_backend(level: LogLevel, *, force: bool) -> None:
+    """Build the port handler and apply the backend configuration."""
+    builder = StreamHandlerBuilder.stderr()
+    handler = builder.with_formatter(_logging_format.format_record).build()
+    if not force:
+        # femtologging appends explicit handlers even when ``force`` is false,
+        # so clear the root logger first to preserve replacement semantics.
+        _get_femtologger("root").clear_handlers()
+    basicConfig(level=level, force=force, handlers=[handler])
 
 
 def flush_logging() -> bool:
@@ -95,36 +135,6 @@ def flush_logging() -> bool:
     return are_named_drained and is_root_drained
 
 
-type _CompatibleLogger = _SupportsConvenienceLog | _SupportsLogMethod
-
-
-class LoggerHandle:
-    """Opaque handle accepted by the Episodic logging port.
-
-    Callers obtain a handle from :func:`get_logger` and emit records through
-    ``log_debug``, ``log_info``, ``log_warning``, ``log_error``, or
-    ``log_exception``. The private backend remains inaccessible so future
-    cross-cutting context is attached consistently at this port.
-    """
-
-    def __init__(self, logger: _CompatibleLogger) -> None:
-        """Wrap a compatible backend logger for use by port helpers."""
-        self._logger = logger
-
-
-class _LogWrapper(typ.Protocol):
-    """Callable surface shared by the level-specific logging wrappers."""
-
-    def __call__(
-        self,
-        logger: LoggerHandle,
-        template: str,
-        *args: object,
-        exc_info: object | None = None,
-    ) -> None:
-        """Emit one formatted message through the logging port."""
-
-
 def get_logger(name: str) -> LoggerHandle:
     """Return an opaque logging-port handle for *name*.
 
@@ -140,194 +150,78 @@ def get_logger(name: str) -> LoggerHandle:
     """
     backend = typ.cast("_CompatibleLogger", _get_femtologger(name))
     _named_loggers.register(backend)
-    return LoggerHandle(backend)
+    handle = LoggerHandle(backend)
+    _named_loggers.register_handle(handle)
+    return handle
 
 
 getLogger = get_logger  # ruff: ignore[mixed-case-variable-in-global-scope]  # Preserve the stdlib-compatible constructor alias.
 
 
-def _format_message(template: str, args: tuple[object, ...]) -> str:
-    """Format a log message template."""
-    return template % args if args else template
-
-
 def _emit(
     logger: LoggerHandle,
     log_call: _LogCall,
-) -> None:
-    """Dispatch logs; retry only signature-mismatch DEBUG ``TypeError`` failures."""
-    level = log_call.level
-    convenience_method = log_call.convenience_method
-    message = _format_message(log_call.template, log_call.args)
-    exc_info = log_call.exc_info
-    backend = logger._logger
-    try:
-        method = getattr(
-            typ.cast("_SupportsConvenienceLog", backend), convenience_method
-        )
-    except AttributeError:
-        typ.cast("_SupportsLogMethod", backend).log(
-            level,
-            message,
-            exc_info=exc_info,
-            stack_info=False,
-        )
-        return
-    try:
-        method(message, exc_info=exc_info, stack_info=False)
-    except TypeError:
-        # Limit the DEBUG compatibility retry to signature mismatches so an
-        # internal TypeError after emission cannot duplicate a record.
-        if level != logging.DEBUG or not _method_rejects_logging_call(
-            method,
-            message,
-            exc_info=exc_info,
-        ):
-            raise
-        log_method = getattr(backend, "log", None)
-        if not callable(log_method):
-            raise
-    else:
-        return
-    log_method(level, message, exc_info=exc_info, stack_info=False)
-
-
-def _make_log_wrapper(
-    config: _LogWrapperConfig,
     *,
-    summary: str,
-) -> _LogWrapper:
-    """Build a documented public wrapper bound to one backend level."""
+    include_context: bool = True,
+) -> None:
+    """Dispatch one formatted call through the handle's selected strategy."""
+    message = _format_message(log_call.template, log_call.args)
+    extra = logger.current_context_fields() if include_context else None
+    level_name = str(logging.getLevelName(log_call.level))
+    logger._strategy.emit_convenience(log_call, message, extra, level_name)
 
-    def emit(
-        logger: LoggerHandle,
-        template: str,
-        *args: object,
-        exc_info: object | None = config.default_exc_info,
-    ) -> None:
-        """Emit one message at the bound level through the logging port."""
-        _emit(
-            logger,
-            _LogCall(
-                config.level,
-                config.convenience_method,
-                template,
-                args,
-                exc_info,
-            ),
-        )
 
-    emit.__name__ = config.name
-    emit.__qualname__ = config.name
-    exception_description = "Exception information to attach to the log record."
-    if config.default_exc_info is True:
-        exception_description += " Defaults to ``True`` to record the active exception."
-    emit.__doc__ = (
-        f"{summary}\n\n"
-        "Parameters\n"
-        "----------\n"
-        "logger : LoggerHandle\n"
-        "    Opaque handle returned by :func:`get_logger`.\n"
-        "template : str\n"
-        "    Percent-style format string for the log message.\n"
-        "*args : object\n"
-        "    Arguments interpolated into the template.\n"
-        "exc_info : object | None, optional\n"
-        f"    {exception_description}\n\n"
-        "Returns\n"
-        "-------\n"
-        "None\n"
-        "    This wrapper emits the message without returning a value."
+(
+    log_debug,
+    log_info,
+    log_warning,
+    log_error,
+    log_exception,
+) = build_log_wrappers(_emit)
+
+
+def log_warning_without_context(
+    logger: LoggerHandle,
+    template: str,
+    *args: object,
+    exc_info: object | None = None,
+) -> None:
+    """Emit a WARNING record without the handle's ambient context fields.
+
+    This helper is for bounded diagnostics that must not carry request metadata,
+    such as a metrics-sink failure warning. It leaves the handle's configured
+    context provider and the caller's ambient context untouched.
+
+    Parameters
+    ----------
+    logger : LoggerHandle
+        Opaque handle returned by :func:`get_logger`.
+    template : str
+        Percent-style format string for the log message.
+    *args : object
+        Arguments interpolated into the template.
+    exc_info : object | None, optional
+        Exception information to attach to the log record.
+    """
+    _emit(
+        logger,
+        _LogCall(
+            logging.WARNING,
+            "warning",
+            template,
+            args,
+            exc_info,
+        ),
+        include_context=False,
     )
-    return emit
-
-
-log_debug: _LogWrapper = _make_log_wrapper(
-    _LogWrapperConfig(
-        name="log_debug",
-        level=logging.DEBUG,
-        convenience_method="debug",
-    ),
-    summary="Format and emit a DEBUG message through the logging port.",
-)
-log_info: _LogWrapper = _make_log_wrapper(
-    _LogWrapperConfig(
-        name="log_info",
-        level=logging.INFO,
-        convenience_method="info",
-    ),
-    summary="Format and emit an INFO message through the logging port.",
-)
-log_warning: _LogWrapper = _make_log_wrapper(
-    _LogWrapperConfig(
-        name="log_warning",
-        level=logging.WARNING,
-        convenience_method="warning",
-    ),
-    summary="Format and emit a WARNING message through the logging port.",
-)
-log_error: _LogWrapper = _make_log_wrapper(
-    _LogWrapperConfig(
-        name="log_error",
-        level=logging.ERROR,
-        convenience_method="error",
-    ),
-    summary="Format and emit an ERROR message through the logging port.",
-)
-log_exception: _LogWrapper = _make_log_wrapper(
-    _LogWrapperConfig(
-        name="log_exception",
-        level=logging.ERROR,
-        convenience_method="exception",
-        default_exc_info=True,
-    ),
-    summary="Format and emit an exception message with traceback data.",
-)
 
 
 # Keep the raw backend private to this module. The public structured-event
 # helper is itself part of the logging port and preserves the historical API.
 _event_log = typ.cast("_CompatibleLogger", _get_femtologger(__name__))
 _named_loggers.register(_event_log)
-
-
-def _serialize_log_field(value: object) -> object:
-    """Return a stable JSON-compatible representation for a log field."""
-    match value:
-        case enum.Enum():
-            return value.value
-        case dt.date() | dt.time():
-            return value.isoformat()
-        case _:
-            return str(value)
-
-
-def format_log_event(event_name: str, /, **fields: object) -> str:
-    """Serialize one structured event as stable JSON text.
-
-    The event name takes precedence over an ``event`` key in ``fields``.
-    Common non-JSON values, including enums and date/time objects, use the
-    same normalization as :func:`log_event`.
-
-    Parameters
-    ----------
-    event_name : str
-        Event name to store in the JSON ``"event"`` field.
-    **fields : object
-        Additional event fields to serialize.
-
-    Returns
-    -------
-    str
-        A sorted JSON object containing the event name and fields.
-
-    Examples
-    --------
-    >>> format_log_event("generation.started", workflow_id="workflow-42")
-    '{"event": "generation.started", "workflow_id": "workflow-42"}'
-    """
-    payload = {**fields, "event": event_name}
-    return json.dumps(payload, default=_serialize_log_field, sort_keys=True)
+_event_handle = LoggerHandle(_event_log)
+_named_loggers.register_handle(_event_handle)
 
 
 def log_event(level: str, message: str, **fields: object) -> None:
@@ -351,23 +245,29 @@ def log_event(level: str, message: str, **fields: object) -> None:
     >>> log_event("info", "generation.started", workflow_id="workflow-42")
     # Logger message: {"event": "generation.started", "workflow_id": "workflow-42"}
     """
-    log_method = getattr(_event_log, level)
-    allowed_kwargs = {
-        key: value for key, value in fields.items() if key in {"exc_info", "stack_info"}
-    }
-    extra_fields = {
-        key: value for key, value in fields.items() if key not in allowed_kwargs
-    }
-    if extra_fields:
-        log_method(
-            format_log_event(message, **extra_fields),
-            **allowed_kwargs,
-        )
-        return
-    try:
-        log_method(message, **allowed_kwargs)
-    except TypeError:
-        log_method(format_log_event(message), **allowed_kwargs)
+    event_fields = _split_event_fields(fields)
+    _emit_structured_event(
+        _event_handle,
+        level,
+        message,
+        event_fields,
+    )
+
+
+def _emit_structured_event(
+    handle: LoggerHandle,
+    level: str,
+    message: str,
+    event_fields: _EventFields,
+) -> None:
+    """Dispatch one structured event with ambient fields where available."""
+    rendered = (
+        format_log_event(message, **event_fields.extra_fields)
+        if event_fields.extra_fields
+        else message
+    )
+    extra = handle.current_context_fields()
+    handle._strategy.emit_event(level, rendered, event_fields.allowed_kwargs, extra)
 
 
 __all__ = (
@@ -384,4 +284,5 @@ __all__ = (
     "log_exception",
     "log_info",
     "log_warning",
+    "log_warning_without_context",
 )

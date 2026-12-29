@@ -152,7 +152,7 @@ def test_composition_root_advertises_the_graph_capability(
     monkeypatch.setattr(
         runtime_module,
         "configure_structured_observability",
-        lambda level: (_unused_metrics(), _unused_tracer()),
+        lambda level, **_kwargs: (_unused_metrics(), _unused_tracer()),
     )
 
     runtime_module.create_app_from_env()
@@ -209,7 +209,7 @@ def _capture_dependencies(
     monkeypatch.setattr(
         runtime_module,
         "configure_structured_observability",
-        lambda level: (metrics, _unused_tracer()),
+        lambda level, **_kwargs: (metrics, _unused_tracer()),
     )
 
     runtime_module.create_app_from_env()

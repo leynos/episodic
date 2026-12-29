@@ -1,16 +1,16 @@
-"""Private protocols and dispatch support used by the logging port.
+"""Private protocols and registry state used by the logging port.
 
 ``episodic.logging`` is the public port; this module holds the parts it does not
-expose. They describe the few backend methods the port relies on, choose how to
-dispatch a record, and track named loggers so that a level change or a flush
-reaches all of them.
+expose. They describe the few backend methods the port relies on and track named
+loggers and handles so that configuration reaches every one of them. Dispatch
+helpers live in :mod:`episodic._logging_dispatch`.
 """
 
-import annotationlib
+import collections.abc as cabc  # Runtime alias evaluation.
 import dataclasses as dc
 import enum
-import inspect
 import typing as typ
+import weakref
 
 
 class LogLevel(enum.StrEnum):
@@ -125,30 +125,6 @@ class _LogWrapperConfig(typ.NamedTuple):
     default_exc_info: object | None = None
 
 
-def _method_rejects_logging_call(
-    method: object,
-    message: str,
-    *,
-    exc_info: object | None,
-) -> bool:
-    """Return whether an inspectable method rejects the helper arguments."""
-    if not callable(method):
-        return False
-    try:
-        signature = inspect.signature(
-            method,
-            follow_wrapped=False,
-            annotation_format=annotationlib.Format.STRING,
-        )
-    except (TypeError, ValueError):  # fmt: skip
-        return False
-    try:
-        signature.bind(message, exc_info=exc_info, stack_info=False)
-    except TypeError:
-        return True
-    return False
-
-
 class _SupportsLogMethod(typ.Protocol):
     """Protocol for loggers exposing the stdlib-style `log` entry point."""
 
@@ -178,18 +154,40 @@ class _FlushableLogger(typ.Protocol):
         """Drain queued records and report whether that finished in time."""
 
 
-@dc.dataclass(slots=True)
+type AmbientContextProvider = cabc.Callable[[], cabc.Mapping[str, str]]
+
+
+class _ConfigurableHandle(typ.Protocol):
+    """Handle state the registry updates when logging is configured."""
+
+    def configure(
+        self,
+        *,
+        context_fields: AmbientContextProvider | None,
+    ) -> None:
+        """Apply the configured ambient-fields provider."""
+
+
+@dc.dataclass(slots=True, eq=False)
 class _NamedLoggerRegistry:
-    """Track port-owned loggers so configuration reaches every named logger.
+    """Track port-owned loggers and live handles so configuration reaches them.
 
     femtologging's ``basicConfig`` configures the root logger, but named
-    loggers keep their default ``INFO`` level. Without this registry a
-    configured ``DEBUG`` level would never admit records emitted through a
-    ``LoggerHandle`` or the module-level event logger.
+    loggers keep their default ``INFO`` level. Handles also hold the explicit
+    ambient-fields provider chosen by ``configure_logging`` so emission reads
+    state from the handle instead of a separate provider singleton. Handles
+    are weakly referenced so repeated ``get_logger`` calls do not retain them
+    after their caller releases them, while live handles still follow later
+    reconfiguration.
     """
 
     level: str | None = None
+    context_fields: AmbientContextProvider | None = None
+    is_configured: bool = False
     loggers: list[object] = dc.field(default_factory=list)
+    handles: weakref.WeakSet[_ConfigurableHandle] = dc.field(
+        default_factory=weakref.WeakSet
+    )
 
     def register(self, logger: object) -> None:
         """Track one backend logger and apply an already configured level."""
@@ -199,11 +197,28 @@ class _NamedLoggerRegistry:
         if self.level is not None:
             typ.cast("_SettableLevelLogger", logger).set_level(self.level)
 
-    def configure(self, level: str) -> None:
-        """Apply ``level`` to every tracked backend logger."""
+    def register_handle(self, handle: _ConfigurableHandle) -> None:
+        """Track one live port handle and apply the active logging configuration."""
+        if handle in self.handles:
+            return
+        self.handles.add(handle)
+        if self.is_configured:
+            handle.configure(context_fields=self.context_fields)
+
+    def configure(
+        self,
+        level: str,
+        *,
+        context_fields: AmbientContextProvider | None = None,
+    ) -> None:
+        """Apply level and ambient-fields configuration to loggers and handles."""
         self.level = level
+        self.context_fields = context_fields
+        self.is_configured = True
         for logger in self.loggers:
             typ.cast("_SettableLevelLogger", logger).set_level(level)
+        for handle in self.handles:
+            handle.configure(context_fields=context_fields)
 
     def flush(self) -> bool:
         """Drain every tracked logger's queue and report whether all finished."""

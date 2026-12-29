@@ -6,12 +6,16 @@ stands in for the femtologging backend, so no worker thread runs here.
 """
 
 import dataclasses as dc
+import gc
+import weakref
 
 import hypothesis.strategies as st
 import pytest
 from hypothesis import given
 
+from episodic import logging as episodic_logging
 from episodic._logging_types import _NamedLoggerRegistry
+from tests.logging_support import CORRELATION_FIELD, RecordingLogger, handle
 
 
 @dc.dataclass(slots=True)
@@ -96,3 +100,99 @@ def test_flush_reaches_every_tracked_logger(outcomes: list[bool]) -> None:
 
     assert registry.flush() is all(outcomes), "One failure should fail the whole flush"
     assert all(logger.flushes == 1 for logger in loggers), "Every queue must drain once"
+
+
+def test_unreferenced_logger_handles_are_reclaimed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeated logger lookups do not retain unreferenced handles."""
+    registry = _NamedLoggerRegistry()
+    backend = RecordingLogger()
+    monkeypatch.setattr(episodic_logging, "_named_loggers", registry)
+    monkeypatch.setattr(episodic_logging, "_get_femtologger", lambda _name: backend)
+
+    references: list[weakref.ReferenceType[episodic_logging.LoggerHandle]] = []
+    for _ in range(50):
+        logger_handle = episodic_logging.get_logger("tests.logging.reclamation")
+        references.append(weakref.ref(logger_handle))
+        del logger_handle
+    gc.collect()
+
+    assert all(reference() is None for reference in references), (
+        "unreferenced get_logger handles must be reclaimable"
+    )
+    assert len(registry.handles) == 0, (
+        "the registry must not strongly retain unreferenced handles"
+    )
+
+
+def test_reconfiguration_reaches_a_live_weakly_tracked_handle() -> None:
+    """A live handle remains tracked after weak registration and reconfigures."""
+    registry = _NamedLoggerRegistry()
+    backend = RecordingLogger()
+    logger_handle = handle(backend)
+    registry.register_handle(logger_handle)
+
+    registry.configure(
+        "INFO",
+        context_fields=lambda: {CORRELATION_FIELD: "configured"},
+    )
+
+    assert logger_handle.current_context_fields() == {
+        CORRELATION_FIELD: "configured",
+    }, "reconfiguration must reach a live weakly tracked handle"
+
+
+def test_duplicate_weak_handle_registration_is_ignored() -> None:
+    """Registering a live handle twice tracks one weak reference."""
+    registry = _NamedLoggerRegistry()
+    backend = RecordingLogger()
+    logger_handle = handle(backend)
+    registry.register_handle(logger_handle)
+    registry.register_handle(logger_handle)
+
+    assert len(registry.handles) == 1, (
+        "duplicate weak handle registration must be ignored"
+    )
+
+
+def test_registry_equality_does_not_use_weakset_identity() -> None:
+    """Registries with distinct handles remain distinct objects."""
+    first = _NamedLoggerRegistry()
+    second = _NamedLoggerRegistry()
+    first.register_handle(handle(RecordingLogger()))
+
+    assert first != second, "distinct registries must not compare equal via handles"
+
+
+def test_handle_provider_lifecycle_is_explicit() -> None:
+    """Handle configuration updates its provider without process-wide state."""
+    from episodic._logging_types import _NamedLoggerRegistry
+
+    def provider_one() -> dict[str, str]:
+        """Return the first provider mapping."""
+        return {CORRELATION_FIELD: "one"}
+
+    def provider_two() -> dict[str, str]:
+        """Return the second provider mapping."""
+        return {CORRELATION_FIELD: "two"}
+
+    backend = RecordingLogger()
+    registry = _NamedLoggerRegistry()
+    logger = handle(backend, context_fields=provider_one)
+    registry.register_handle(logger)
+    assert logger.current_context_fields() == {CORRELATION_FIELD: "one"}, (
+        "registration must keep the handle's explicit provider"
+    )
+    episodic_logging.log_info(logger, "first")
+    registry.configure("INFO", context_fields=provider_two)
+    assert logger.current_context_fields() == {CORRELATION_FIELD: "two"}, (
+        "configuration must replace the handle's provider"
+    )
+    episodic_logging.log_info(logger, "second")
+    assert backend.calls[-2][2]["extra"] == {CORRELATION_FIELD: "one"}, (
+        "the first call must use the explicit provider"
+    )
+    assert backend.calls[-1][2]["extra"] == {CORRELATION_FIELD: "two"}, (
+        "the second call must use the configured provider"
+    )

@@ -184,7 +184,12 @@ def _compose_runtime_observability_dependencies(
         capture_dependencies=capture_dependencies,
     ) as seams:
         runtime_module.create_app_from_env()
-        seams.observability_configurer.assert_called_once_with(log_level)
+        from episodic.request_correlation import request_correlation_log_fields
+
+        seams.observability_configurer.assert_called_once_with(
+            log_level,
+            context_fields=request_correlation_log_fields,
+        )
         assert captured_dependencies is not None, (
             "expected captured dependencies, got None"
         )
@@ -325,10 +330,16 @@ async def test_every_instrumented_route_records_metrics(
         response = await client.request(method, path)
 
     expected_labels = {"operation": operation, "outcome": "rejected"}
+    selection_labels = {
+        "outcome": "missing",
+        "trust": "not_evaluated",
+        "header": "X-Correlation-ID",
+    }
     assert response.status_code == 400, response.text
-    assert metrics.counters == [("generation_api_request_total", expected_labels)], (
-        metrics.counters
-    )
+    assert metrics.counters == [
+        ("http.request_correlation.selections", selection_labels),
+        ("generation_api_request_total", expected_labels),
+    ], metrics.counters
     assert metrics.latencies == [
         ("generation_api_request_latency_ms", 250.0, expected_labels)
     ], metrics.latencies
