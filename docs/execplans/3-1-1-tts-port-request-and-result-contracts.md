@@ -299,12 +299,14 @@ documentation lines, the fourteenth-assessment test-harness repair took the
 counts to 80 files, 13,251 code lines (3,049 production), 46 configuration
 lines, the fifteenth-assessment test-harness repair took the counts to 80
 files, 13,252 code lines (3,049 production), 46 configuration lines, and 491
-documentation lines, and the sixteenth-assessment test-harness repair took the
-final counts to 80 files, 13,253 code lines (3,049 production), 46
-configuration lines, and 491 documentation lines, still within 13,254, 3,293,
-56, and 528 respectively. The exception clears the tolerance criterion for this
-item; the unrevised limits above remain recorded so the original breach and its
-cause stay visible.
+documentation lines, the sixteenth-assessment test-harness repair took the
+counts to 80 files, 13,253 code lines (3,049 production), 46 configuration
+lines, and 491 documentation lines, and the seventeenth-assessment
+documentation repair kept the final counts at 80 files, 13,253 code lines
+(3,049 production), 46 configuration lines, and 491 documentation lines, still
+within 13,254, 3,293, 56, and 528 respectively. The exception clears the
+tolerance criterion for this item; the unrevised limits above remain recorded
+so the original breach and its cause stay visible.
 
 ## Risks
 
@@ -735,6 +737,18 @@ cause stay visible.
   (`4,002 passed, 16 skipped` in 1,292.67 seconds). The measured counts at this
   head are 80 files, 13,253 net code lines (3,049 production), 46 configuration
   lines, and 491 documentation lines, all within D25's ceilings.
+- [x] (2026-12-29) Seventeenth-assessment documentation repair. CodeRabbit's
+  follow-up to the seventeenth assessment on `077a810c` confirmed the local
+  `make test` and hosted `lint-test`/CodeScene results and found one inaccurate
+  module docstring in `tests/test_speech_port_contract.py`: it said every
+  shared coroutine runs against both adapters, while the queued-resumption
+  scenario runs against the in-memory fake only because the HTTP probe does not
+  support resumption. The module docstring now says the shared blocking
+  scenarios run against both adapters and names the fake-only queued-resumption
+  scenario, without changing its line count. No production code changed. The
+  measured counts at this head are 80 files, 13,253 net code lines (3,049
+  production), 46 configuration lines, and 491 documentation lines, all within
+  D25's ceilings.
 
 ## Surprises & discoveries
 
@@ -1416,10 +1430,11 @@ line counts but counted as files:
   the eleventh-assessment repairs, 309 from the twelfth-assessment docstring
   expansions, 2 from the pre-merge reconciliation conformance docstring repair,
   24 from the fourteenth-assessment test-harness repair, 1 from the
-  fifteenth-assessment test-harness repair, and 1 from the sixteenth-assessment
-  test-harness repair), against the original limit of 4,700; 3,049 net lines
-  under `episodic/`, against the original limit of 1,800 (a breach of about 1.7
-  times in the production package and 2.8 times including tests), within the
+  fifteenth-assessment test-harness repair, 1 from the sixteenth-assessment
+  test-harness repair, and 0 net from the seventeenth-assessment documentation
+  repair), against the original limit of 4,700; 3,049 net lines under
+  `episodic/`, against the original limit of 1,800 (a breach of about 1.7 times
+  in the production package and 2.8 times including tests), within the
   authorized ceilings of 13,254 and 3,293.
 - Configuration: 46 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
@@ -1547,10 +1562,12 @@ net documentation lines inside the existing modules, bringing test and
 acceptance evidence to 10,178 lines and production code to 3,049 lines; the
 fourteenth-assessment test-harness repair added 24 test lines, bringing test
 and acceptance evidence to 10,202 lines; the fifteenth-assessment test-harness
-repair added 1 test line and the sixteenth-assessment test-harness repair added
-1 test line, bringing it to 10,204 lines. `docs/users-guide.md` needed no
-change because this item adds internal contracts only and changes no
-user-visible behaviour.
+repair added 1 test line, the sixteenth-assessment test-harness repair added 1
+test line, and the seventeenth-assessment documentation repair reworded the
+module docstring in `tests/test_speech_port_contract.py` with no net line
+change, bringing it to 10,204 lines. `docs/users-guide.md` needed no change
+because this item adds internal contracts only and changes no user-visible
+behaviour.
 
 ## Context and orientation
 
@@ -3362,5 +3379,15 @@ modules. No dependency is added or changed.
   `_ensure_pending` now renders only when no refusal is held, `resume_pending`
   stops on the resulting `None`, and the regression test asserts the
   provider-call count remains 1. The measured counts at this head are 80 files,
+  13,253 code lines (3,049 production), 46 configuration lines, and 491
+  documentation lines, all within the D25 ceilings.
+- 2026-12-29 (seventeenth-assessment documentation repair): CodeRabbit's
+  follow-up on `077a810c` accepted the local `make test` (4,002 passed, 16
+  skipped in 858.28 seconds) and hosted `lint-test`/CodeScene evidence and
+  found one inaccurate module docstring in `tests/test_speech_port_contract.py`
+  claiming every shared coroutine runs against both adapters. The module
+  docstring now describes the shared blocking scenarios on both adapters and
+  the fake-only queued-resumption scenario, with no net line change; no
+  production code changed. The measured counts at this head are 80 files,
   13,253 code lines (3,049 production), 46 configuration lines, and 491
   documentation lines, all within the D25 ceilings.

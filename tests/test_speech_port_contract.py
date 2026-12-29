@@ -1,10 +1,10 @@
 """Run the shared speech port scenarios against the fake and the HTTP probe.
 
-The module drives every coroutine in :mod:`speech_port_contract_scenarios`
-against :class:`speech_in_memory_adapter.InMemorySpeechAdapter` and
-:class:`speech_probe_adapter.ProbeSpeechAdapter`, using
-:mod:`speech_probe_support` and the Vidai Mock fixtures in
-:mod:`speech_vidaimock`.
+The module runs the shared blocking scenarios in
+:mod:`speech_port_contract_scenarios` against both adapters, and the
+queued-resumption scenario against the in-memory fake only because the probe
+lacks resumption. Probe scenarios use :mod:`speech_probe_support` and the
+Vidai Mock fixtures in :mod:`speech_vidaimock`.
 """
 
 import inspect
