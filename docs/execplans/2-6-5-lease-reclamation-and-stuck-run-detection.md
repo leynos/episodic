@@ -2295,7 +2295,14 @@ gates on this repair passed (`3471 passed, 19 skipped, 105 snapshots`; logs
 under
 `/tmp/{check-fmt,typecheck,lint,test,markdownlint,nixie}-episodic-2-6-5-lease-reclamation-and-stuck-run-detection.out`,
 with documentation rechecked after final wrapping in `-final` logs;
-`cs delta 314d6d2e` reported no issues).
+`cs delta 314d6d2e` reported no issues). Real-PostgreSQL confirmation on this
+repair: PostgreSQL 17 (`postgres:17-alpine`) on `127.0.0.1:55432` reported
+`3 passed` for recovery concurrency and `1 passed` for the SIGTERM held-batch
+rollback test (logs
+`/tmp/pg-episodic-2-6-5-lease-reclamation-and-stuck-run-detection-recovery-concurrency-repair.out`
+and
+`/tmp/pg-episodic-2-6-5-lease-reclamation-and-stuck-run-detection-sigterm-repair.out`);
+the container was removed afterwards.
 
 ### `EP-M5` normalized and dot-dot-free pricing paths (2026-12-29)
 
