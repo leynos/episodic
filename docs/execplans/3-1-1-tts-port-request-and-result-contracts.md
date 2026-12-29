@@ -291,8 +291,8 @@ files, 12,880 code lines (3,012 production), 47 configuration lines, and 473
 documentation lines, the eleventh-assessment repairs took them to 80 files,
 12,916 code lines (2,991 production), 47 configuration lines, and 476
 documentation lines, and the twelfth-assessment repairs and rebase onto
-`origin/main` at `4b8bbd55` took the final counts to 80 files, 13,211 code
-lines (3,047 production), 46 configuration lines, and 478 documentation lines,
+`origin/main` at `4b8bbd55` took the final counts to 80 files, 13,225 code
+lines (3,047 production), 46 configuration lines, and 490 documentation lines,
 still within 13,254, 3,293, 56, and 528 respectively. The exception clears the
 tolerance criterion for this item; the unrevised limits above remain recorded
 so the original breach and its cause stay visible.
@@ -649,6 +649,13 @@ so the original breach and its cause stay visible.
   `make nixie`, and `make test` (`4,001 passed, 16 skipped` in 697.98 seconds;
   focused speech suites: 490 tests) pass locally on the repaired tree, and
   `cs check` and `cs delta 4b8bbd55` report no issues.
+- [x] (2026-12-29) Thirteenth-assessment budget correction. CodeRabbit's
+  thirteenth ExecPlan assessment on `12cd3315` confirmed the documentation
+  repairs, found no additional functional defect, and accepted the Domain
+  Architecture rebuttal; it noted the recorded budget figures were stale
+  against the pinned diff. The measured figures at this head are 80 files,
+  13,225 net code lines (3,047 production), 46 configuration lines, and 490
+  documentation lines, all within D25's ceilings; the ExecPlan records them.
 
 ## Surprises & discoveries
 
@@ -1321,12 +1328,12 @@ line counts but counted as files:
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
   probe support, conformance cases and format table, BDD steps, assertions, and
   wire payload are separate modules.
-- Code: 13,211 net lines including tests (11,045 when the exception was
+- Code: 13,225 net lines including tests (11,045 when the exception was
   authorized, plus 188 from the pre-merge test strengthening, 487 from the
   formal-review repairs, 49 from the serialization follow-up, 268 from the
   seventh-assessment repairs, 212 from the eighth-assessment repairs, 541 from
   the ninth-assessment repairs, 90 from the tenth-assessment repairs, 36 from
-  the eleventh-assessment repairs, and 295 from the twelfth-assessment
+  the eleventh-assessment repairs, and 309 from the twelfth-assessment
   docstring expansions), against the original limit of 4,700; 3,047 net lines
   under `episodic/`, against the original limit of 1,800 (a breach of about 1.7
   times in the production package and 2.8 times including tests), within the
@@ -1336,7 +1343,7 @@ line counts but counted as files:
   prefix, the speech Skylos rules, the duplication exceptions, and the
   `tests/speech_port_contract_scenarios.py` and
   `tests/speech_reduction_support.py` Ruff per-file `assert` ignores.
-- Documentation: 478 net non-ExecPlan lines against the original limit of 750,
+- Documentation: 490 net non-ExecPlan lines against the original limit of 750,
   within tolerance (authorized ceiling 528).
 - Interface: no existing public symbol outside `episodic.speech` changed, and
   `TTSPort` has exactly `synthesize` and `resume`.
@@ -3214,6 +3221,12 @@ modules. No dependency is added or changed.
   saved Module-Level Documentation check now has a multi-paragraph docstring
   naming its purpose and component relationships; and the ADR records that
   D28/D30 are required `INV-immutable` value semantics rather than a
-  persistence format. The measured counts at this head are 80 files, 13,211
-  code lines (3,047 production), 46 configuration lines, and 478 documentation
+  persistence format. The measured counts at this head are 80 files, 13,225
+  code lines (3,047 production), 46 configuration lines, and 490 documentation
   lines, all within the D25 ceilings.
+- 2026-12-29 (thirteenth-assessment budget correction): CodeRabbit's thirteenth
+  assessment on `12cd3315` confirmed the documentation repairs, found no
+  additional functional defect, accepted the Domain Architecture rebuttal, and
+  noted that the recorded budget figures were stale against the pinned diff.
+  The corrected figures are 80 files, 13,225 code lines (3,047 production), 46
+  configuration lines, and 490 documentation lines, all within the D25 ceilings.
