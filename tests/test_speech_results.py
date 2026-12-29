@@ -3,7 +3,6 @@
 import dataclasses as dc
 import datetime as dt
 import typing as typ
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -361,29 +360,6 @@ def test_pending_rejects_invalid_fields(
     """Invalid pending-handle fields are refused with the field named."""
     with pytest.raises((TypeError, ValueError), match=field):
         dc.replace(support.make_pending(), **changes)
-
-
-def test_pending_accepts_expiry_across_dst_fold() -> None:
-    """Pending expiry compares absolute instants across a DST fold."""
-    zone = ZoneInfo("America/Los_Angeles")
-    submitted = dt.datetime(2020, 11, 1, 1, 50, tzinfo=zone, fold=0)
-    expires = dt.datetime(2020, 11, 1, 1, 10, tzinfo=zone, fold=1)
-
-    pending = dc.replace(
-        support.make_pending(),
-        submitted_at=submitted,
-        expires_at=expires,
-    )
-
-    assert pending.expires_at == expires, (
-        "Pending expiry compares absolute instants across a DST fold."
-    )
-    with pytest.raises(ValueError, match="expires_at"):
-        dc.replace(
-            support.make_pending(),
-            submitted_at=expires,
-            expires_at=expires,
-        )
 
 
 def test_pending_rejects_expiry_before_submission() -> None:

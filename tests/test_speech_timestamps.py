@@ -93,18 +93,25 @@ def _file_backed_zone() -> ZoneInfo:
     return ZoneInfo.from_file(io.BytesIO(_MINIMAL_TZIF), key="UTC")
 
 
-def test_timestamp_fields_accept_named_zone_info_and_fixed_offsets() -> None:
-    """Named ZoneInfo zones and fixed offsets remain valid timestamp zones."""
-    zone = ZoneInfo("America/Los_Angeles")
+def test_timestamp_fields_accept_fixed_offsets() -> None:
+    """Fixed-offset timestamps, including folded readings, remain valid."""
     pending = dc.replace(
         support.make_pending(),
-        submitted_at=dt.datetime(2020, 11, 1, 1, 50, tzinfo=zone, fold=0),
-        expires_at=dt.datetime(2020, 11, 1, 1, 10, tzinfo=zone, fold=1),
+        submitted_at=dt.datetime(
+            2020, 11, 1, 1, 50, tzinfo=dt.timezone(dt.timedelta(hours=-7)), fold=0
+        ),
+        expires_at=dt.datetime(
+            2020, 11, 1, 1, 10, tzinfo=dt.timezone(dt.timedelta(hours=-8)), fold=1
+        ),
     )
     provenance = dc.replace(
         result_support.make_provenance(),
-        submitted_at=dt.datetime(2020, 11, 1, 1, 50, tzinfo=zone, fold=0),
-        completed_at=dt.datetime(2020, 11, 1, 1, 10, tzinfo=zone, fold=1),
+        submitted_at=dt.datetime(
+            2020, 11, 1, 1, 50, tzinfo=dt.timezone(dt.timedelta(hours=-7)), fold=0
+        ),
+        completed_at=dt.datetime(
+            2020, 11, 1, 1, 10, tzinfo=dt.timezone(dt.timedelta(hours=-8)), fold=1
+        ),
     )
     fixed = dc.replace(
         support.make_pending(),
@@ -113,19 +120,59 @@ def test_timestamp_fields_accept_named_zone_info_and_fixed_offsets() -> None:
     )
 
     assert pending.expires_at is not None, (
-        "Named ZoneInfo zones and fixed offsets remain valid timestamp zones."
+        "Fixed-offset timestamps, including folded readings, remain valid."
     )
     assert pending.expires_at.fold == 1, (
-        "Named ZoneInfo zones and fixed offsets remain valid timestamp zones."
+        "Fixed-offset timestamps, including folded readings, remain valid."
     )
     assert provenance.completed_at.fold == 1, (
-        "Named ZoneInfo zones and fixed offsets remain valid timestamp zones."
+        "Fixed-offset timestamps, including folded readings, remain valid."
     )
     assert fixed.expires_at == dt.datetime(2026, 1, 1, 10, 0, tzinfo=_PLUS_TWO), (
-        "Named ZoneInfo zones and fixed offsets remain valid timestamp zones."
+        "Fixed-offset timestamps, including folded readings, remain valid."
     )
     assert copy.deepcopy(pending) == pending, (
-        "Cached ZoneInfo timestamps keep value equality after deep copy."
+        "Fixed-offset timestamps keep value equality after deep copy."
+    )
+    assert copy.deepcopy(provenance) == provenance, (
+        "Fixed-offset timestamps keep value equality after deep copy."
+    )
+
+
+def test_timestamp_equality_is_independent_of_zoneinfo_cache() -> None:
+    """Both timestamp-bearing values keep equality after a ZoneInfo cache clear."""
+    pending = dc.replace(
+        support.make_pending(),
+        submitted_at=dt.datetime(
+            2020, 11, 1, 1, 50, tzinfo=dt.timezone(dt.timedelta(hours=-7)), fold=0
+        ),
+        expires_at=dt.datetime(
+            2020, 11, 1, 1, 10, tzinfo=dt.timezone(dt.timedelta(hours=-8)), fold=1
+        ),
+    )
+    provenance = dc.replace(
+        result_support.make_provenance(),
+        submitted_at=dt.datetime(
+            2020, 11, 1, 1, 50, tzinfo=dt.timezone(dt.timedelta(hours=-7)), fold=0
+        ),
+        completed_at=dt.datetime(
+            2020, 11, 1, 1, 10, tzinfo=dt.timezone(dt.timedelta(hours=-8)), fold=1
+        ),
+    )
+
+    ZoneInfo.clear_cache()
+
+    assert copy.deepcopy(pending) == pending, (
+        "Pending timestamp equality is independent of the ZoneInfo cache."
+    )
+    assert copy.deepcopy(provenance) == provenance, (
+        "Provenance timestamp equality is independent of the ZoneInfo cache."
+    )
+    assert hash(copy.deepcopy(pending)) == hash(pending), (
+        "Pending timestamp hashing is independent of the ZoneInfo cache."
+    )
+    assert hash(copy.deepcopy(provenance)) == hash(provenance), (
+        "Provenance timestamp hashing is independent of the ZoneInfo cache."
     )
 
 
@@ -145,15 +192,18 @@ def test_instant_key_orders_year_one_and_year_9999_boundaries() -> None:
     )
 
 
-def test_instant_key_honours_dst_fold_offsets() -> None:
-    """The key follows each fold's offset instead of the shared tzinfo object."""
-    zone = ZoneInfo("America/Los_Angeles")
-    first = dt.datetime(2020, 11, 1, 1, 50, tzinfo=zone, fold=0)
-    second = dt.datetime(2020, 11, 1, 1, 10, tzinfo=zone, fold=1)
+def test_instant_key_orders_fold_readings_by_offset() -> None:
+    """The key uses each reading's offset instead of its wall-clock fields."""
+    first = dt.datetime(
+        2020, 11, 1, 1, 50, tzinfo=dt.timezone(dt.timedelta(hours=-7)), fold=0
+    )
+    second = dt.datetime(
+        2020, 11, 1, 1, 10, tzinfo=dt.timezone(dt.timedelta(hours=-8)), fold=1
+    )
 
     assert _validation.utc_instant_microseconds(first) < (
         _validation.utc_instant_microseconds(second)
-    ), "The key follows each fold's offset instead of the shared tzinfo object."
+    ), "The key uses each reading's offset instead of its wall-clock fields."
 
 
 def test_instant_key_rejects_naive_datetime() -> None:
@@ -229,6 +279,7 @@ def test_pending_accepts_later_expiry_at_year_9999_boundary() -> None:
     [
         pytest.param(_LocalZone(), id="custom-class"),
         pytest.param(_python_local_zone(), id="local-class"),
+        pytest.param(ZoneInfo("America/Los_Angeles"), id="cached-zoneinfo"),
         pytest.param(_ZoneInfoSubclass("America/Los_Angeles"), id="zoneinfo-subclass"),
         pytest.param(_file_backed_zone(), id="file-backed-zone"),
         pytest.param(
@@ -249,8 +300,8 @@ def test_pending_accepts_later_expiry_at_year_9999_boundary() -> None:
         ),
     ],
 )
-def test_timestamp_fields_reject_nonstandard_timezones(tzinfo: dt.tzinfo) -> None:
-    """Pending and provenance accept only exact standard timezone types."""
+def test_timestamp_fields_reject_non_fixed_offsets(tzinfo: dt.tzinfo) -> None:
+    """Pending and provenance accept only exact fixed-offset timezones."""
     moment = dt.datetime(2026, 1, 1, 12, 0, tzinfo=tzinfo)
 
     with pytest.raises(ValueError, match="submitted_at"):
@@ -263,6 +314,32 @@ def test_timestamp_fields_reject_nonstandard_timezones(tzinfo: dt.tzinfo) -> Non
         )
     with pytest.raises(ValueError, match="completed_at"):
         dc.replace(result_support.make_provenance(), completed_at=moment)
+
+
+def test_pending_accepts_expiry_with_earlier_wall_clock_and_later_offset() -> None:
+    """Pending expiry compares absolute instants rather than wall-clock readings."""
+    submitted = dt.datetime(
+        2020, 11, 1, 1, 50, tzinfo=dt.timezone(dt.timedelta(hours=-7)), fold=0
+    )
+    expires = dt.datetime(
+        2020, 11, 1, 1, 10, tzinfo=dt.timezone(dt.timedelta(hours=-8)), fold=1
+    )
+
+    pending = dc.replace(
+        support.make_pending(),
+        submitted_at=submitted,
+        expires_at=expires,
+    )
+
+    assert pending.expires_at == expires, (
+        "Pending expiry compares absolute instants rather than wall-clock readings."
+    )
+    with pytest.raises(ValueError, match="expires_at"):
+        dc.replace(
+            support.make_pending(),
+            submitted_at=expires,
+            expires_at=expires,
+        )
 
 
 def test_timestamp_fields_reject_datetime_subclasses() -> None:

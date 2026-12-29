@@ -9,7 +9,6 @@ import datetime as dt
 import re
 import typing as typ
 import unicodedata
-import zoneinfo
 
 from episodic.canonical.object_store import InvalidObjectKeyError, validate_object_key
 
@@ -27,7 +26,7 @@ _SECONDS_PER_DAY = 86_400
 _SECONDS_PER_HOUR = 3_600
 _SECONDS_PER_MINUTE = 60
 _MICROSECONDS_PER_SECOND = 1_000_000
-_TIMEZONE_ERROR = "a timezone-aware datetime with an accepted standard timezone"
+_TIMEZONE_ERROR = "a timezone-aware datetime with an exact fixed-offset timezone"
 
 
 def _raise_invalid(field: str, expectation: str) -> typ.NoReturn:
@@ -145,57 +144,37 @@ def require_non_negative_int(value: object, field: str) -> None:
 
 
 def require_timezone_aware(value: object, field: str) -> None:
-    """Require a picklable standard timezone-aware datetime, naming *field*."""
-    # Exact standard types guarantee picklability; custom tzinfo classes and
-    # datetime subclasses can carry non-importable classes or hidden state.
+    """Require an exact fixed-offset timezone-aware datetime, naming *field*."""
+    # Exact standard types and fixed offsets keep picklability and equality
+    # independent of process-global caches; datetime subclasses or custom
+    # tzinfo classes can carry non-importable classes or hidden state.
     if type(value) is not dt.datetime:
         _raise_invalid(field, _TIMEZONE_ERROR)
-    if value.tzinfo is None or not _is_accepted_timezone(value.tzinfo):
+    if value.tzinfo is None or not _is_exact_fixed_timezone(value.tzinfo):
         _raise_invalid(field, _TIMEZONE_ERROR)
     if value.utcoffset() is None:
         _raise_invalid(field, _TIMEZONE_ERROR)
 
 
-def _is_accepted_timezone(tzinfo: dt.tzinfo) -> bool:
-    """Return whether *tzinfo* is an exact-state fixed offset or cached ZoneInfo.
+def _is_exact_fixed_timezone(tzinfo: dt.tzinfo) -> bool:
+    """Return whether *tzinfo* is an exact fixed-offset timezone.
 
-    An exact ``datetime.timezone`` can still retain a ``str`` or ``timedelta``
-    subclass hidden in its name or offset, and ``ZoneInfo.no_cache`` produces
-    a distinct ZoneInfo on reconstruction, breaking deep-copy equality. Only
-    fixed offsets with exact state and the canonical cached key-backed
-    ``ZoneInfo`` object are accepted.
+    ``ZoneInfo`` objects are rejected because their reconstruction depends on
+    the process-global cache; ``ZoneInfo.clear_cache()`` can make a deep copy
+    or reduction use a distinct object that compares unequal across a DST
+    fold. Exact ``datetime.timezone`` values reconstruct from their offset and
+    name without cache state.
 
     Returns
     -------
     bool
-        Whether *tzinfo* is accepted without hidden state or identity loss.
+        Whether *tzinfo* is an exact fixed-offset timezone with exact state.
     """
-    if type(tzinfo) is dt.timezone:
-        return _is_exact_fixed_timezone(tzinfo)
-    if type(tzinfo) is zoneinfo.ZoneInfo:
-        return _is_canonical_zoneinfo(tzinfo)
-    return False
-
-
-def _is_exact_fixed_timezone(tzinfo: dt.timezone) -> bool:
-    """Return whether a fixed timezone exposes exact offset and name types."""
+    if type(tzinfo) is not dt.timezone:
+        return False
     offset = tzinfo.utcoffset(None)
     name = tzinfo.tzname(None)
     return type(offset) is dt.timedelta and (name is None or type(name) is str)
-
-
-def _is_canonical_zoneinfo(tzinfo: zoneinfo.ZoneInfo) -> bool:
-    """Return whether *tzinfo* is the cached exact-key ZoneInfo for its key."""
-    try:
-        tzinfo.__reduce_ex__(0)
-    except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # File-backed ZoneInfo raises a private PicklingError subclass.
-        return False
-    if type(tzinfo.key) is not str:
-        return False
-    try:
-        return zoneinfo.ZoneInfo(tzinfo.key) is tzinfo
-    except KeyError, ValueError:
-        return False
 
 
 def utc_instant_microseconds(value: dt.datetime) -> int:

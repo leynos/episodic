@@ -180,13 +180,15 @@ decision is open.
   subclass state inside a UUID or timezone are rejected so no local or hidden
   type state can make a value unpicklable (D27). A timestamp field accepts only
   an exact `datetime.datetime` whose `tzinfo` is an exact `datetime.timezone`
-  with exact offset and name state, or the canonical cached key-backed
-  `zoneinfo.ZoneInfo` object returned by `ZoneInfo(key)`; custom timezone
-  classes, `ZoneInfo.from_file` objects, `ZoneInfo` subclasses, uncached
-  `ZoneInfo.no_cache` objects, and `datetime` subclasses are rejected so every
-  accepted value remains picklable and keeps deep-copy equality (D26, D29).
-  Timestamp-bearing values encode the `fold` bit in their pickle state, so
-  protocols 0 to 5 restore the same instant rather than dropping the fold (D28).
+  with exact offset and name state; custom timezone classes, all
+  `zoneinfo.ZoneInfo` objects (including cached and `ZoneInfo.no_cache`
+  instances, because `ZoneInfo.clear_cache()` can make a reconstructed or
+  deep-copied datetime compare unequal across a DST fold), and `datetime`
+  subclasses are rejected so every accepted value remains picklable and keeps
+  deep-copy and reduction equality independent of process-global caches (D26,
+  D29, D30). Timestamp-bearing values encode the `fold` bit in their pickle
+  state, so protocols 0 to 5 restore the same instant rather than dropping the
+  fold (D28).
 - No file under `episodic/` or `tests/` may exceed 400 lines (`AGENTS.md`,
   enforced by Pylint `max-module-lines`).
 - Ruff limits apply: at most four positional arguments, complexity at most
@@ -284,12 +286,13 @@ code lines (2,855 of them production), the eighth-assessment repairs took them
 to 77 files, 12,249 code lines (2,874 production), 46 configuration lines, and
 455 documentation lines, the ninth-assessment repairs took the counts to 80
 files, 12,790 code lines (2,977 of them production), 47 configuration lines,
-and 467 documentation lines, and the tenth-assessment repairs took the final
-counts to 80 files, 12,880 code lines (3,012 of them production), 47
-configuration lines, and 473 documentation lines, still within 13,254, 3,293,
-56, and 528 respectively. The exception clears the tolerance criterion for this
-item; the unrevised limits above remain recorded so the original breach and its
-cause stay visible.
+and 467 documentation lines, the tenth-assessment repairs took them to 80
+files, 12,880 code lines (3,012 production), 47 configuration lines, and 473
+documentation lines, and the eleventh-assessment repairs took the final counts
+to 80 files, 12,916 code lines (2,991 production), 47 configuration lines, and
+476 documentation lines, still within 13,254, 3,293, 56, and 528 respectively.
+The exception clears the tolerance criterion for this item; the unrevised
+limits above remain recorded so the original breach and its cause stay visible.
 
 ## Risks
 
@@ -601,6 +604,24 @@ cause stay visible.
   (`3,734 passed, 16 skipped` in 671.37 seconds; focused speech suites: 488
   tests) pass locally on the repaired tree, `cs check` reports 10.00 for every
   changed production and test file, and `cs delta 314d6d2e` reports no issues.
+- [x] (2026-12-29) Eleventh-assessment repairs. CodeRabbit's eleventh ExecPlan
+  assessment on `e98df660` reported that `ZoneInfo.clear_cache()` can
+  invalidate the identity check made at construction, so a later deep copy or
+  reduction creates a distinct timezone object whose DST-fold timestamp
+  compares unequal to its source, contrary to `INV-immutable`. The accepted
+  timestamp timezone is now only an exact fixed-offset `datetime.timezone`; all
+  `ZoneInfo` objects, custom or local timezone classes, and `datetime`
+  subclasses are rejected (D30). `tests/test_speech_timestamps.py` covers
+  fixed-offset folded readings, deep-copy equality and hashing after
+  `ZoneInfo.clear_cache()` for both timestamp-bearing values, and rejection of
+  cached, uncached, file-backed, and subclassed zones; the results, usage, and
+  value-semantics tests use fixed-offset fold witnesses. `make check-fmt`,
+  `make typecheck`, `make lint` (Hecate, Ruff, Pylint, df12 Pylint, ambrleaks,
+  Skylos, duplication, yamllint, actionlint), `make markdownlint`,
+  `make nixie`, and `make test` (`3,736 passed, 16 skipped` in 646.41 seconds;
+  focused speech suites: 490 tests) pass locally on the repaired tree,
+  `cs check` reports 10.00 for every changed production and test file, and
+  `cs delta 314d6d2e` reports no issues.
 
 ## Surprises & discoveries
 
@@ -1240,6 +1261,18 @@ cause stay visible.
   a restored or deep-copied datetime compare unequal across a DST fold,
   contrary to `INV-immutable`. Date/Author: 2026-12-29, implementation agent,
   from the tenth ExecPlan assessment.
+- D30. Decision: narrow accepted timestamp values to exact fixed-offset
+  `datetime.timezone` objects only; reject every `zoneinfo.ZoneInfo` instance,
+  cached or `ZoneInfo.no_cache`, as well as custom or local `tzinfo` classes and
+  `datetime` subclasses. Rationale: `ZoneInfo.clear_cache()` can remove the
+  cached object a timestamp holds, so a later deep copy or pickle
+  reconstruction creates a distinct `ZoneInfo` and the copied or restored
+  datetime compares unequal to its source across a DST fold, contrary to
+  `INV-immutable`. A fixed offset reconstructs from its offset and name without
+  process-global cache state, so equality and hashing remain stable regardless
+  of cache clears. This supersedes the `ZoneInfo` allowance in D26 and D29.
+  Date/Author: 2026-12-29, implementation agent, from the eleventh ExecPlan
+  assessment.
 
 ## Outcomes & retrospective
 
@@ -1259,21 +1292,21 @@ Syrupy snapshots excluded from line counts but counted as files:
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
   probe support, conformance cases and format table, BDD steps, assertions, and
   wire payload are separate modules.
-- Code: 12,880 net lines including tests (11,045 when the exception was
+- Code: 12,916 net lines including tests (11,045 when the exception was
   authorized, plus 188 from the pre-merge test strengthening, 487 from the
   formal-review repairs, 49 from the serialization follow-up, 268 from the
   seventh-assessment repairs, 212 from the eighth-assessment repairs, 541 from
-  the ninth-assessment repairs, and 90 from the tenth-assessment repairs),
-  against the original limit of 4,700; 3,012 net lines under `episodic/`,
-  against the original limit of 1,800 (a breach of about 1.7 times in the
-  production package and 2.7 times including tests), within the authorized
-  ceilings of 13,254 and 3,293.
+  the ninth-assessment repairs, 90 from the tenth-assessment repairs, and 36
+  from the eleventh-assessment repairs), against the original limit of 4,700;
+  2,991 net lines under `episodic/`, against the original limit of 1,800 (a
+  breach of about 1.7 times in the production package and 2.7 times including
+  tests), within the authorized ceilings of 13,254 and 3,293.
 - Configuration: 47 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
   `tests/speech_port_contract_scenarios.py` and
   `tests/speech_reduction_support.py` Ruff per-file `assert` ignores.
-- Documentation: 473 net non-ExecPlan lines against the original limit of 750,
+- Documentation: 476 net non-ExecPlan lines against the original limit of 750,
   within tolerance (authorized ceiling 528).
 - Interface: no existing public symbol outside `episodic.speech` changed, and
   `TTSPort` has exactly `synthesize` and `resume`.
@@ -1291,27 +1324,27 @@ every ceiling to 120% of the reported figures (D25): 90 files, 13,254 code
 lines, 3,293 production lines, 56 configuration lines, and 528 documentation
 lines. Every measured figure is inside those ceilings.
 
-How the budget was spent. Production code (3,012 net lines in 22 files under
+How the budget was spent. Production code (2,991 net lines in 22 files under
 `episodic/speech/contracts/`) follows the roadmap bullet's decomposition:
-`_validation.py` 374 lines holds the single string-rule set of D24, the
-overflow-free instant key, the D26 standard timezone guard, the D27 exact-type
-checks, and the D29 state checks; `results.py` 308, `failures.py` 261,
-`_violation_checks.py` 216, `requests.py` 214, `digests.py` 209, `usage.py` 190,
-`__init__.py` 141, `conformance.py` 128, `timings.py` 115, `submission.py` 110,
-`voices.py` 105, `language.py` 95, `ports.py` 92, `audio.py` 88,
-`_deviation_checks.py` 82, `_conformance_helpers.py` 74, `provider_text.py` 68,
-`source.py` 72, `_reduction.py` 35, `_conformance_enums.py` 34, and
-`episodic/speech/__init__.py` contributes 1. Test and acceptance evidence
-(9,868 net lines in 46 files) is the larger half: the BDD feature and step
-modules plus the fake adapter and probe support (2,784), the shared scenarios,
-conformance cases, format table, mutations, strategies, reduction support, and
-support modules (2,168), request, submission, validation, digest, artefact-key,
-audio, language, source, voice, and result tests (1,974), conformance, failure,
-usage, timestamp, value, exact-type, and rule-coverage tests (2,271), and the
-port-contract, probe-adapter, wire-snapshot, and enum-value tests (671). The
-three Syrupy snapshot files add 457 generated lines and count only as files.
-Configuration (47 lines) and documentation (473 lines) stayed inside their
-original limits.
+`_validation.py` 353 lines holds the single string-rule set of D24, the
+overflow-free instant key, the D26/D30 fixed-offset timezone guard, the D27
+exact-type checks, and the D29 state checks; `results.py` 308, `failures.py`
+261, `_violation_checks.py` 216, `requests.py` 214, `digests.py` 209,
+`usage.py` 190, `__init__.py` 141, `conformance.py` 128, `timings.py` 115,
+`submission.py` 110, `voices.py` 105, `language.py` 95, `ports.py` 92,
+`audio.py` 88, `_deviation_checks.py` 82, `_conformance_helpers.py` 74,
+`provider_text.py` 68, `source.py` 72, `_reduction.py` 35,
+`_conformance_enums.py` 34, and `episodic/speech/__init__.py` contributes 1.
+Test and acceptance evidence (9,925 net lines in 46 files) is the larger half:
+the BDD feature and step modules plus the fake adapter and probe support
+(2,784), the shared scenarios, conformance cases, format table, mutations,
+strategies, reduction support, and support modules (2,168), request,
+submission, validation, digest, artefact-key, audio, language, source, voice,
+and result tests (1,950), conformance, failure, usage, timestamp, value,
+exact-type, and rule-coverage tests (2,352), and the port-contract,
+probe-adapter, wire-snapshot, and enum-value tests (671). The three Syrupy
+snapshot files add 457 generated lines and count only as files. Configuration
+(47 lines) and documentation (476 lines) stayed inside their original limits.
 
 What was done to reduce duplication, NIH, and unnecessary code. The rules the
 plan stated once are implemented once: D24's string rules live only in
@@ -1331,7 +1364,7 @@ copying fixtures. Existing repository helpers were reused rather than rewritten:
 `httpx.MockTransport`. The expert review cut speculative vocabulary (D17), and
 modules that crossed the 400-line ceiling were split rather than duplicated.
 The eighth-assessment repair added no configuration or dependency: the D26
-timezone rule lives once in `_validation._is_accepted_timezone` for both
+timezone rule lives once in `_validation._is_exact_fixed_timezone` for both
 timestamp-bearing values, `_resolve_reference` is the single importability
 check for every class and callable named by a reduction tuple, and the
 timestamp boundary tests were parameterized to clear hosted CodeScene
@@ -1360,11 +1393,14 @@ and no dependency was added. The tenth-assessment repair likewise added no
 configuration or dependency: the D29 exact-state checks live inline in the one
 UUID guard and the single accepted-timezone helper, and the new regression
 cases were parameterized into the existing source and timestamp suites. The
-dead-code gate has two grouped Skylos entry-point blocks covering seven
-symbols, and two Ruff per-file `assert` ignores were added. The duplication,
-NIH, and unnecessary-code reductions were done during implementation and
-review; the budget exception records the result rather than relaxing those
-rules.
+eleventh-assessment repair removed the `ZoneInfo` classification path entirely
+(D30), reducing `_validation.py` by 21 lines and adding no configuration or
+dependency; the cache-clear regression uses fixed-offset fold witnesses and
+`ZoneInfo.clear_cache()` in the existing timestamp suite. The dead-code gate
+has two grouped Skylos entry-point blocks covering seven symbols, and two Ruff
+per-file `assert` ignores were added. The duplication, NIH, and
+unnecessary-code reductions were done during implementation and review; the
+budget exception records the result rather than relaxing those rules.
 
 The scenarios forced no contract change to the values or conformance policy.
 One test-tooling finding was recorded: the wire snapshot and the behavioural
@@ -1376,11 +1412,13 @@ pre-merge test strengthening (`3665 passed, 16 skipped` in 499.59 seconds),
 after the seventh-assessment repairs (`3,684 passed, 16 skipped` in 854.76
 seconds), after the eighth-assessment repairs (`3,691 passed, 16 skipped` in
 711.93 seconds), after the ninth-assessment repairs (`3,728 passed, 16 skipped`
-in 852.39 seconds), and after the tenth-assessment repairs
-(`3,734 passed, 16 skipped` in 671.37 seconds); focused speech suites pass 488
-tests, and all lint, typecheck, format, Markdown, spelling, and Mermaid gates
-passed. `docs/users-guide.md` needed no change because this item adds internal
-contracts only and changes no user-visible behaviour.
+in 852.39 seconds), after the tenth-assessment repairs
+(`3,734 passed, 16 skipped` in 671.37 seconds), and after the
+eleventh-assessment repairs (`3,736 passed, 16 skipped` in 646.41 seconds);
+focused speech suites pass 490 tests, and all lint, typecheck, format,
+Markdown, spelling, and Mermaid gates passed. `docs/users-guide.md` needed no
+change because this item adds internal contracts only and changes no
+user-visible behaviour.
 
 ## Context and orientation
 
@@ -1614,9 +1652,10 @@ Malformed values never reach these functions, because construction raises
   round trip of itself, reconstructible from its `__reduce_ex__` reduction for
   pickle protocols 0 to 5 with every referenced class or callable resolving to
   its importable module, preserving timestamp folds, offsets, and instants
-  (D28), and holds no mutable collection. Only canonical cached `ZoneInfo`,
-  exact-state fixed offsets, and exact-state UUIDs are accepted so deep-copy
-  and reduction equality cannot hide a lost timezone identity (D29).
+  (D28), and holds no mutable collection. Only exact-state fixed-offset
+  timezones and exact-state UUIDs are accepted, with no `ZoneInfo` object, so
+  deep-copy and reduction equality cannot hide a lost timezone identity or a
+  cleared process-global cache (D29, D30).
 - `INV-private-text`: the `repr` of any value, and the message of any
   exception raised by this package, never contains script or transcript text.
 - `INV-unicode-safe`: every string held by any value encodes as UTF-8, so
@@ -1715,11 +1754,11 @@ stated.
   label, an object key containing a space, `attempt=10_000`, `provider_job_id`
   containing `://`). Timestamp boundary tests cover year 1 and year 9999 with
   non-UTC offsets and DST folds, so `SpeechPending` and `SpeechProvenance`
-  order instants without `OverflowError`; acceptance tests cover named cached
-  `ZoneInfo` and fixed offsets, and rejection tests cover custom and local
-  timezone classes, `ZoneInfo` subclasses, file-backed `ZoneInfo`, uncached
+  order instants without `OverflowError`; acceptance tests cover fixed offsets
+  with folded readings, and rejection tests cover custom and local timezone
+  classes, cached `ZoneInfo`, `ZoneInfo` subclasses, file-backed `ZoneInfo`,
   `ZoneInfo.no_cache`, hidden `timedelta`/name/key subclasses, and datetime
-  subclasses (D26, D29). Exact-type tables reject `str`, `int`, `tuple`,
+  subclasses (D26, D29, D30). Exact-type tables reject `str`, `int`, `tuple`,
   `uuid.UUID`, and nested contract subclasses in every field category (D27),
   and source tests reject a UUID retaining a subclassed integer or safe flag
   (D29).
@@ -1772,11 +1811,11 @@ stated.
   equality, and hash for pickle protocols 0 to 5 without importing the
   prohibited `pickle` module, every class and callable it references resolves
   to its importable module and qualname, and `repr` omits a sentinel string
-  placed in every text field; plus a ZoneInfo timestamp witness covering both
+  placed in every text field; plus a fold timestamp witness covering both
   timestamp-bearing values at every protocol and asserting the restored folds,
-  offsets, and instants (D28); plus deep-copy equality coverage for cached
-  ZoneInfo timestamps (D29); plus a test that every validator's error for a
-  text field omits the sentinel. Artefact:
+  offsets, and instants (D28); plus deep-copy equality and hash coverage after a
+  `ZoneInfo.clear_cache()` call (D30); plus a test that every validator's
+  error for a text field omits the sentinel. Artefact:
   `tests/test_speech_value_semantics.py`. Non-vacuity: a companion assertion
   compares the registry with the classes exported by `__all__`, so a new value
   type without an instance fails; the sentinel is asserted present in the
@@ -2448,11 +2487,12 @@ deleted and are not part of this branch.
 Everything below is exported from `episodic.speech.contracts`. All dataclasses
 are frozen, slotted, and keyword-only. Integer fields reject `bool`. Subclasses
 of `str`, `int`, `bool`, `tuple`, `uuid.UUID`, contract dataclasses, and enums
-are rejected (D27); UUID and timezone fields also reject hidden subclass state,
-and ZoneInfo fields require the canonical cached object (D29). The string terms
-used in the listings are defined here and nowhere else (D24). Lengths are in
-Unicode code points (`len`), white space means `str.isspace`, and every pattern
-is applied with `fullmatch`. No value applies or requires Unicode normalization.
+are rejected (D27); UUID and timezone fields also reject hidden subclass state
+(D29), and timestamp fields accept only exact fixed-offset timezones, rejecting
+all `ZoneInfo` objects (D30). The string terms used in the listings are defined
+here and nowhere else (D24). Lengths are in Unicode code points (`len`), white
+space means `str.isspace`, and every pattern is applied with `fullmatch`. No
+value applies or requires Unicode normalization.
 
 - *Safe string*: encodes as UTF-8 (so it holds no lone surrogate) and holds no
   code point in the general categories `Cc`, `Zl`, or `Zp`.
@@ -2639,10 +2679,8 @@ class SpeechProvenance:
     model_revision: str | None  # token; provider-reported immutable version
     attempt: int  # attempt
     provider_request_id: str | None  # token
-    submitted_at: (
-        dt.datetime
-    )  # exact datetime; exact-state fixed offset or cached ZoneInfo
-    completed_at: dt.datetime  # exact datetime; accepted timezone, >= submitted_at
+    submitted_at: dt.datetime  # exact datetime; exact-state fixed offset
+    completed_at: dt.datetime  # exact datetime; exact fixed offset, >= submitted_at
 
 
 class StoredAudio:  # results.py; bytes that exist in the object store
@@ -2719,10 +2757,8 @@ class SpeechPending:
     submission: SpeechSubmission  # the evidence a resuming worker needs (D20)
     route: SpeechRoute
     provider_job_id: str  # token, must not contain "://"
-    submitted_at: (
-        dt.datetime
-    )  # exact datetime; exact-state fixed offset or cached ZoneInfo
-    expires_at: dt.datetime | None  # exact datetime; accepted timezone, > submitted_at
+    submitted_at: dt.datetime  # exact datetime; exact-state fixed offset
+    expires_at: dt.datetime | None  # exact datetime; exact fixed offset, > submitted_at
 
 
 type SpeechOutcome = SpeechResult | SpeechPending
@@ -3114,4 +3150,18 @@ modules. No dependency is added or changed.
   immutability requirements are satisfied by the narrowed accepted contract;
   `make check-fmt`, `make typecheck`, `make lint`, `make markdownlint`,
   `make nixie`, and `make test` (`3,734 passed, 16 skipped` in 671.37 seconds)
+  pass locally, and `cs delta 314d6d2e` reports no issues.
+- 2026-12-29 (eleventh-assessment repairs): CodeRabbit's eleventh assessment on
+  `e98df660` found that `ZoneInfo.clear_cache()` can invalidate the identity
+  check made at construction, so a later deep copy or reduction creates a
+  distinct `ZoneInfo` and a DST-fold timestamp compares unequal to its source,
+  contrary to `INV-immutable`. Timestamp fields now accept only exact
+  fixed-offset `datetime.timezone` values; all `ZoneInfo` objects, custom or
+  local timezone classes, and `datetime` subclasses are rejected (D30), with
+  regression tests for deep-copy equality and hashing after
+  `ZoneInfo.clear_cache()` and rejection of cached, uncached, file-backed, and
+  subclassed zones. The plan's picklability, immutability, and depth-copy
+  requirements are satisfied by the narrowed accepted contract;
+  `make check-fmt`, `make typecheck`, `make lint`, `make markdownlint`,
+  `make nixie`, and `make test` (`3,736 passed, 16 skipped` in 646.41 seconds)
   pass locally, and `cs delta 314d6d2e` reports no issues.

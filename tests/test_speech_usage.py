@@ -2,7 +2,6 @@
 
 import dataclasses as dc
 import datetime as dt
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -100,11 +99,14 @@ def test_route_accepts_label_model() -> None:
     )
 
 
-def test_provenance_accepts_completion_across_dst_fold() -> None:
-    """Provenance compares absolute instants across a DST fold."""
-    zone = ZoneInfo("America/Los_Angeles")
-    submitted = dt.datetime(2020, 11, 1, 1, 50, tzinfo=zone, fold=0)
-    completed = dt.datetime(2020, 11, 1, 1, 10, tzinfo=zone, fold=1)
+def test_provenance_accepts_completion_with_earlier_wall_clock() -> None:
+    """Provenance compares absolute instants rather than wall-clock readings."""
+    submitted = dt.datetime(
+        2020, 11, 1, 1, 50, tzinfo=dt.timezone(dt.timedelta(hours=-7)), fold=0
+    )
+    completed = dt.datetime(
+        2020, 11, 1, 1, 10, tzinfo=dt.timezone(dt.timedelta(hours=-8)), fold=1
+    )
 
     provenance = dc.replace(
         result_support.make_provenance(),
@@ -113,7 +115,7 @@ def test_provenance_accepts_completion_across_dst_fold() -> None:
     )
 
     assert provenance.completed_at == completed, (
-        "Provenance compares absolute instants across a DST fold."
+        "Provenance compares absolute instants rather than wall-clock readings."
     )
     equal = dc.replace(
         result_support.make_provenance(),
@@ -121,7 +123,7 @@ def test_provenance_accepts_completion_across_dst_fold() -> None:
         completed_at=completed,
     )
     assert equal.completed_at == completed, (
-        "Provenance compares absolute instants across a DST fold."
+        "Provenance compares absolute instants rather than wall-clock readings."
     )
 
 

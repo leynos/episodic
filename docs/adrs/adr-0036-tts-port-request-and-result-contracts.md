@@ -168,13 +168,14 @@ field accepts only exact standard scalar types (`str`, `int`, `bool`, `tuple`,
 subclass state inside a UUID or timezone are rejected so local or hidden type
 state cannot make a value unpicklable (`D27`, `D29`). Timestamp fields accept
 only exact `datetime.datetime` values whose `tzinfo` is an exact
-`datetime.timezone` with exact offset and name state, or the canonical cached
-key-backed `zoneinfo.ZoneInfo` returned by `ZoneInfo(key)`; custom or local
-timezone classes, `ZoneInfo` subclasses, `ZoneInfo.no_cache` objects,
-file-backed `ZoneInfo` objects, and datetime subclasses are rejected so every
-accepted value stays picklable and keeps deep-copy equality (`D26`, `D29`).
-Timestamp-bearing values encode the DST `fold` bit in their pickle state,
-preserving the accepted instant across protocols 0 to 5 (`D28`).
+`datetime.timezone` with exact offset and name state; custom or local timezone
+classes, all `zoneinfo.ZoneInfo` objects (including cached and `no_cache`
+instances, because `ZoneInfo.clear_cache()` can make reconstructed timestamps
+compare unequal across a DST fold), and datetime subclasses are rejected so
+every accepted value stays picklable and keeps deep-copy and reduction equality
+independent of process-global caches (`D26`, `D29`, `D30`). Timestamp-bearing
+values encode the DST `fold` bit in their pickle state, preserving the accepted
+instant across protocols 0 to 5 (`D28`).
 
 ### Staged ownership
 

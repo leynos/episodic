@@ -7,7 +7,6 @@ import enum
 import importlib
 import inspect
 import pkgutil
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -188,11 +187,14 @@ def _assert_instant(original: dt.datetime, restored: dt.datetime) -> None:
     )
 
 
-def test_zoneinfo_timestamp_witnesses_reconstruct_across_protocols() -> None:
-    """Timestamp values with named ZoneInfo zones survive every protocol."""
-    zone = ZoneInfo("America/Los_Angeles")
-    submitted = dt.datetime(2020, 11, 1, 1, 50, tzinfo=zone, fold=0)
-    later = dt.datetime(2020, 11, 1, 1, 10, tzinfo=zone, fold=1)
+def test_fold_timestamp_witnesses_reconstruct_across_protocols() -> None:
+    """Timestamp values with folded fixed-offset readings survive every protocol."""
+    submitted = dt.datetime(
+        2020, 11, 1, 1, 50, tzinfo=dt.timezone(dt.timedelta(hours=-7)), fold=0
+    )
+    later = dt.datetime(
+        2020, 11, 1, 1, 10, tzinfo=dt.timezone(dt.timedelta(hours=-8)), fold=1
+    )
     pending = dc.replace(
         support.make_pending(),
         submitted_at=submitted,

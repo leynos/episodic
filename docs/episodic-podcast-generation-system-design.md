@@ -616,12 +616,13 @@ TEI and managed-profile revisions are bounded to 1 to 2,147,483,647 so every
 constructed value has a canonical JSON representation. Every field accepts only
 exact scalar and contract types, rejecting subclasses and hidden subclass state
 (D27, D29). Timestamp fields accept only exact `datetime.datetime` values with
-a fixed `datetime.timezone` of exact state or the canonical cached key-backed
-`zoneinfo.ZoneInfo`, so every accepted value is picklable and keeps deep-copy
-equality; custom timezones, `ZoneInfo.no_cache`, `ZoneInfo.from_file`, and
-`datetime` subclasses are rejected (D26, D29). Timestamp-bearing values encode
-the DST `fold` bit in their pickle state so protocols 0 to 5 preserve the
-instant (D28).
+a fixed `datetime.timezone` of exact state, so every accepted value is
+picklable and keeps deep-copy and reduction equality independent of
+process-global caches; custom timezones and all `zoneinfo.ZoneInfo` objects are
+rejected, including cached and `no_cache` instances, because
+`ZoneInfo.clear_cache()` can make reconstructed timestamps compare unequal
+across a DST fold (D26, D29, D30). Timestamp-bearing values encode the DST
+`fold` bit in their pickle state so protocols 0 to 5 preserve the instant (D28).
 
 The adapter returns outcomes unchecked and must attest in `SpeechFulfilment`
 what it did. The caller applies `require_conformant_outcome` to every outcome
