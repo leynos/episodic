@@ -336,7 +336,7 @@ deploying the deadline-bearing release before enabling the CronJob.
   links and acceptance evidence are current. Remaining: documentation updates,
   the route from alert provider to a person, and the independent infrastructure
   alerts.
-- [x] (2026-12-20) `EP-M6` documentation and delivery closure. Added ADR-0035
+- [x] (2026-12-20) `EP-M6` documentation and delivery closure. Added ADR-0040
   and ADR-0036 and amended ADR-0017, ADR-0024, ADR-0029, and ADR-0032. Updated
   `docs/contents.md`, the system and TUI API designs, the developers' and
   users' guides, the infrastructure design, repository layout, SQLAlchemy test
@@ -2625,7 +2625,7 @@ The Helm chart's stop procedure, rollout order, and new values are recorded in
 ### `EP-M6` documentation and delivery closure (2026-12-20)
 
 New artefacts are
-`docs/adrs/adr-0035-generation-run-execution-deadline-and-recovery-sweep.md` and
+`docs/adrs/adr-0040-generation-run-execution-deadline-and-recovery-sweep.md` and
 `docs/adrs/adr-0036-operational-alerting-port-and-provisional-sentry-adapter.md`,
 with amendment sections in ADR-0017, ADR-0024, ADR-0029, and ADR-0032. Index
 and cross-references are in `docs/contents.md`, the system design, and the TUI
@@ -3208,7 +3208,7 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   delta was removed by sharing the recorder/roll-up helpers and parameterizing
   the naive-instant rejection cases; `cs delta 314d6d2e` is clean. D14,
   `INV-COST`, `L-INSTANT`, the EP-M1/M5 conformance notes, interfaces,
-  ADR-0032/ADR-0035, developer and user guides, chart README/values, and the
+  ADR-0032/ADR-0040, developer and user guides, chart README/values, and the
   infrastructure, preview, and migration docs were updated. Focused evidence:
   the combined recovery, cost, recorder, instant, reconciliation, and Helm
   suite reported `64 passed, 9 snapshots passed`; the Helm path contract tests
@@ -3222,7 +3222,7 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   draft event in a separate transaction, so a missing card or cancellation
   during the pin keeps the committed draft usage durable; reject `..` segments
   in the enabled CronJob's pricing and mount paths; and update D14, `INV-COST`,
-  `L-INSTANT`, the EP-M1/M5 sections, ADR-0028/ADR-0032/ ADR-0035, the
+  `L-INSTANT`, the EP-M1/M5 sections, ADR-0028/ADR-0032/ ADR-0040, the
   developers' and users' guides, the design and migration docs, and the chart
   docs. Focused evidence: the pricing-pin, persistence, and launcher-pricing
   suites passed (`3 passed` for the storage pin module, `13 passed` for
@@ -3259,4 +3259,13 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   commits that carried conflict markers in `charts/episodic/README.md` were
   rewritten clean; no commit in the rebased series contains conflict markers.
   Earlier gate evidence at `eab1e785` remains historical for that head; fresh
-  gates on this rebased head are recorded in the delivery ledger.
+  gates on this rebased head are recorded in the delivery ledger. Because
+  main's published `adr-0035-request-correlation-propagation.md` took number
+  `0035` after this branch's ADR was written, the recovery ADR was renumbered to
+  `docs/adrs/adr-0040-generation-run-execution-deadline-and-recovery-sweep.md`
+  per the documentation style guide, with the duplicate-number note under its
+  title and every inbound link updated; main's request-correlation ADR keeps
+  `0035`. A rebased typecheck failure in
+  `tests/test_generation_run_request_correlation.py` (the no-op cancellation
+  recorder predated the draft argument) was fixed by accepting the draft
+  parameter.

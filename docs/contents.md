@@ -168,8 +168,8 @@ or delivery planning.
   graph](adrs/adr-0029-qa-gated-mode-branching-and-content-generation-graph.md)
   - quality-branch routing, the QA-status lifecycle, fail-closed evaluation,
     and the capability-gated REST rule.
-- [ADR 035: Generation-run execution deadline and recovery sweep](
-  adrs/adr-0035-generation-run-execution-deadline-and-recovery-sweep.md)
+- [ADR 040: Generation-run execution deadline and recovery sweep](
+  adrs/adr-0040-generation-run-execution-deadline-and-recovery-sweep.md)
   - lease-derived deadline, at-most-once recovery sweep, liveness detection, and
     terminal-path cost retention.
 - [ADR 036: Operational alerting port and provisional Sentry adapter](

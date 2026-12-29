@@ -356,7 +356,7 @@ enables real-time visibility into generation progress.
     `episodic-run-recovery sweep` CronJob, with at-most-once reclamation,
     stuck-run detection, operational alerting, and a recorded owner.
   - Completed 2026-12-20. See
-    [ADR 035](adrs/adr-0035-generation-run-execution-deadline-and-recovery-sweep.md)
+    [ADR 040](adrs/adr-0040-generation-run-execution-deadline-and-recovery-sweep.md)
     and
     [ADR 036](adrs/adr-0036-operational-alerting-port-and-provisional-sentry-adapter.md).
 - [ ] 2.6.6. Add `Checkpoint.expires_at` so an expired review checkpoint can be

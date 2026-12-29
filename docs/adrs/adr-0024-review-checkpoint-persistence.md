@@ -4,7 +4,7 @@
 
 Accepted, 2026-10-21.
 
-> **Amended by ADR-0035 (2026-12-20):** a scheduled recovery sweep now calls
+> **Amended by ADR-0040 (2026-12-20):** a scheduled recovery sweep now calls
 > lease reclamation and preserves the review-checkpoint guard; see
 > [Amendments](#amendments).
 
@@ -231,7 +231,7 @@ well as a mixin would.
 ### Scheduled lease reclamation (2026-12-20)
 
 Amended by
-[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+[ADR-0040](adr-0040-generation-run-execution-deadline-and-recovery-sweep.md).
 The decision that nothing schedules lease reclamation is superseded. The
 recovery sweep, run as a Kubernetes CronJob through
 `episodic-run-recovery sweep`, is now the production caller of

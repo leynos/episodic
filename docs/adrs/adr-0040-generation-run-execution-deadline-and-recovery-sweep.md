@@ -1,4 +1,6 @@
-# ADR-0035: Generation-run execution deadline and recovery sweep
+# ADR-0040: Generation-run execution deadline and recovery sweep
+
+Renumbered from 0035 on 2026-12-29 (duplicate number).
 
 ## Status
 

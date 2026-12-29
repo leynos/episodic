@@ -332,7 +332,7 @@ table is empty.
 ### Draft pricing-pin transaction boundary (2026-12-29)
 
 Amended by
-[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+[ADR-0040](adr-0040-generation-run-execution-deadline-and-recovery-sweep.md).
 The decision above is unchanged. A generation draft now commits
 `draft.generated` before its pricing snapshot is pinned in a separate
 transaction immediately afterwards. A pin failure or cancellation therefore

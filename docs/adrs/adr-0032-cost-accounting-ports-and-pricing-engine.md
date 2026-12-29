@@ -6,7 +6,7 @@ Renumbered from 0015 on 2026-11-23 (duplicate number).
 
 Accepted.
 
-> **Amended by ADR-0035 (2026-12-20):** failure, cancellation, and reclamation
+> **Amended by ADR-0040 (2026-12-20):** failure, cancellation, and reclamation
 > now write the ledger entries for a run's drafts; see
 > [Amendments](#amendments).
 
@@ -231,7 +231,7 @@ reservation recorded above is a live shape rather than a reserved name.
 ### Cost entries on failure, cancellation, and reclamation (2026-12-20)
 
 Amended by
-[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+[ADR-0040](adr-0040-generation-run-execution-deadline-and-recovery-sweep.md).
 The decision above is unchanged. The cost ledger now also holds a run's draft
 entries when the run ends in failure, cancellation, timeout, escalation, or
 reclamation after a `draft.generated` event. Each terminal path writes the
@@ -267,7 +267,7 @@ planning records costs under the request's correlation identifier.
 ### Captured draft instant for pricing and billing (2026-12-28)
 
 Amended by
-[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+[ADR-0040](adr-0040-generation-run-execution-deadline-and-recovery-sweep.md).
 The decision above is unchanged; this amendment records how a delayed terminal
 write prices a draft. `CostRecorderPort.pin_run_pricing` gains an optional
 keyword-only `at` instant and `finalize_run` gains an optional keyword-only
@@ -286,7 +286,7 @@ recovery retry, and a terminal path reuses the existing pin and does not
 consult the catalogue. `pinned_at` remains the wall-clock instant at which the
 pin row is created and is metadata, not the pricing instant. The terminal run
 status, `ended_at`, and `run.failed` event still use the reclaiming
-transaction's sweep or database instant under ADR-0035's `L-INSTANT`.
+transaction's sweep or database instant under ADR-0040's `L-INSTANT`.
 
 ## References
 

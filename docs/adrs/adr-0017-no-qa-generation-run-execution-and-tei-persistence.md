@@ -4,7 +4,7 @@
 
 Accepted for roadmap item `4.3.2`.
 
-> **Amended by ADR-0035 (2026-12-20):** each run now executes under a
+> **Amended by ADR-0040 (2026-12-20):** each run now executes under a
 > lease-derived deadline, and a scheduled recovery sweep reclaims expired
 > leases and reports stuck runs; see [Amendments](#amendments).
 
@@ -140,7 +140,7 @@ Unsupported media types return `406 Not Acceptable`.
 ### Execution deadline and recovery sweep (2026-12-20)
 
 Amended by
-[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+[ADR-0040](adr-0040-generation-run-execution-deadline-and-recovery-sweep.md).
 The decision above is unchanged; this amendment records what superseded its
 manual-only recovery rule. Each run now executes under a lease-derived deadline
 (`lease - margin`) enforced by the launcher with `asyncio.timeout`, and every

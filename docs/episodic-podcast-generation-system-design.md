@@ -1169,7 +1169,7 @@ episode revision update. Run status and append-only events are durable even
 though scheduling is currently in-process. Each run executes under a
 lease-derived deadline, and a scheduled recovery sweep reclaims expired leases
 once while reporting other stuck states without changing them; see
-[ADR-0035](adrs/adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+[ADR-0040](adrs/adr-0040-generation-run-execution-deadline-and-recovery-sweep.md).
 Launch offers are deduplicated by a process-local `RunOfferRegistry`; the
 supported topology is one API process at a time, and the chart uses a
 `Recreate` rollout so a deploy never overlaps two scheduling processes. See

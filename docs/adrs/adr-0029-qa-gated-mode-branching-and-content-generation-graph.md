@@ -7,7 +7,7 @@ a compiled content-generation graph whose quality branch either persists a
 no-QA draft directly or evaluates a QA-gated candidate before persistence or
 escalation.
 
-> **Amended by ADR-0035 (2026-12-20):** the execution deadline bounds
+> **Amended by ADR-0040 (2026-12-20):** the execution deadline bounds
 > evaluation nested inside the run, and a reclaimed run with an open checkpoint
 > stays guarded; see [Amendments](#amendments).
 
@@ -207,7 +207,7 @@ detail without changing the decision:
 ### Execution deadline and evaluation (2026-12-20)
 
 Amended by
-[ADR-0035](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md).
+[ADR-0040](adr-0040-generation-run-execution-deadline-and-recovery-sweep.md).
 The decision above is unchanged. Each run now executes under a lease-derived
 deadline of `lease - margin`, enforced by the launcher with `asyncio.timeout`;
 the evaluator node refuses an evaluator whose timeout cannot fit in the

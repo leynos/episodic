@@ -209,5 +209,5 @@ lag.
 
 - ExecPlan: `docs/execplans/2-6-5-lease-reclamation-and-stuck-run-detection.md`
 - [ADR-0025: Central logging port](adr-0025-central-logging-port.md)
-- [ADR-0035: Generation-run execution deadline and recovery sweep](adr-0035-generation-run-execution-deadline-and-recovery-sweep.md)
+- [ADR-0040: Generation-run execution deadline and recovery sweep](adr-0040-generation-run-execution-deadline-and-recovery-sweep.md)
 - [Roadmap](../roadmap.md)
