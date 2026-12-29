@@ -93,19 +93,23 @@ process stop, pin failure, or later card edit or removal therefore cannot
 change the draft's cost while a pin failure or cancellation still leaves the
 committed event's usage durable for retry. A terminal write that cannot price a
 committed draft rolls back rather than committing a terminal state that omits
-its cost. The public event response omits the embedded `pricing_snapshot` while
-the stored event keeps it for recovery. A reclaimed run has no session, so the
-sweep reads `draft.generated` events and records their costs inside the
-reclaiming transaction. Pricing and billing use the captured call start when
-the provider recorded one and the event's `occurred_at` otherwise, while
-`pinned_at` remains wall-clock pin-creation metadata and the terminal run and
-failure event keep the sweep instant (`L-INSTANT`). The event persists the
-provider call's detailed `provider_call_usage` metrics so reclamation prices
-the draft with the same cached and audio details as the in-process path; legacy
-events fall back to aggregate usage, and a malformed usage object is counted as
-`unledgered_drafts` rather than invented. A missing or unpriceable legacy event
-is counted the same way. Each path is atomic with the one terminal transition a
-run can have.
+its cost. When a terminal failure write fails while holding an in-memory
+billable draft, the failure writer commits a snapshotless `draft.generated`
+event carrying the provider response and usage in a separate best-effort
+transaction unless a committed event already names that response, so recovery
+still costs or counts the returned usage. The public event response omits the
+embedded `pricing_snapshot` while the stored event keeps it for recovery. A
+reclaimed run has no session, so the sweep reads `draft.generated` events and
+records their costs inside the reclaiming transaction. Pricing and billing use
+the captured call start when the provider recorded one and the event's
+`occurred_at` otherwise, while `pinned_at` remains wall-clock pin-creation
+metadata and the terminal run and failure event keep the sweep instant
+(`L-INSTANT`). The event persists the provider call's detailed
+`provider_call_usage` metrics so reclamation prices the draft with the same
+cached and audio details as the in-process path; legacy events fall back to
+aggregate usage, and a malformed usage object is counted as `unledgered_drafts`
+rather than invented. A missing or unpriceable legacy event is counted the same
+way. Each path is atomic with the one terminal transition a run can have.
 
 **Scheduling and at-most-once reclamation (D2, D4, D5).** The sweep is a
 one-shot application command run by a Kubernetes `CronJob`, not an API

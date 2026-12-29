@@ -438,7 +438,10 @@ cancellation or deadline that arrives while the `draft.generated` write is
 still in progress also keeps the returned usage: the terminal write costs the
 in-memory draft when its event never committed, and a committed event whose
 embedded snapshot is malformed refuses the in-process terminal write, leaving
-the run non-terminal for recovery to report as unledgered.
+the run non-terminal for recovery to report as unledgered. If that terminal
+cost write itself fails, the returned usage is still recorded in a
+`draft.generated` event before the failure is reported, so a later recovery
+sweep costs it or reports it as an unledgered draft rather than losing it.
 
 Stuck detection is read-only. A run left `pending` for at least four hours is
 reported as `pending_unclaimed` and is never failed automatically, because it

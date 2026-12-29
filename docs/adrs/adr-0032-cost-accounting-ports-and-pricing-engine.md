@@ -300,9 +300,13 @@ transaction costs the in-memory draft when no committed event carries its
 provider response identifier. A committed `draft.generated` event that cannot
 be decoded raises `DraftCostDecodeError` and rolls the terminal transaction
 back rather than committing a terminal state without that draft's cost, leaving
-the run non-terminal for recovery to count and alert. The events API omits the
-embedded `pricing_snapshot` from the serialized payload; the stored event keeps
-it for recovery.
+the run non-terminal for recovery to count and alert. If that terminal
+transaction fails while holding the in-memory draft, the failure writer commits
+a snapshotless `draft.generated` event carrying the provider response and usage
+in a separate best-effort transaction unless a committed event already names
+that response, so recovery still costs or counts the paid usage. The events API
+omits the embedded `pricing_snapshot` from the serialized payload; the stored
+event keeps it for recovery.
 
 ## References
 

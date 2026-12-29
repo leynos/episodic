@@ -20,6 +20,7 @@ import typing as typ
 from episodic.canonical.domain import GenerationRunStatus
 from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotFound
 from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
+from episodic.generation.draft_usage_preservation import preserve_draft_usage
 from episodic.generation.launcher_quality import qa_result_payload
 from episodic.generation.launcher_support import (
     BillableDraft,
@@ -154,6 +155,34 @@ class GenerationRunFailurePersistence:
         ClaimToken | None
             The authorizing token when the write committed, or ``None`` when
             this invocation does not own the run or it is already terminal.
+        """
+        try:
+            return await self._commit_failure(
+                run_id,
+                failure,
+                claim=claim,
+                billable=billable,
+            )
+        except Exception:  # Keep draft usage before propagating terminal failure.
+            if billable is not None:
+                await self._preserve_draft_usage(run_id, billable)
+            raise
+
+    async def _commit_failure(
+        self,
+        run_id: uuid.UUID,
+        failure: Failure,
+        *,
+        claim: RunClaim,
+        billable: BillableDraft | None,
+    ) -> ClaimToken | None:
+        """Commit the failure transaction, rolling back a lost run.
+
+        Returns
+        -------
+        ClaimToken | None
+            The authorizing token when the write committed, or ``None`` when
+            this invocation does not own the run or it is already terminal.
 
         Raises
         ------
@@ -197,6 +226,14 @@ class GenerationRunFailurePersistence:
                 await uow.rollback()
                 return None
         return token
+
+    async def _preserve_draft_usage(
+        self,
+        run_id: uuid.UUID,
+        billable: BillableDraft,
+    ) -> None:
+        """Persist usage for an uncommitted draft when pricing fails."""
+        await preserve_draft_usage(self.runtime, run_id, billable)
 
     async def _failure_authority(
         self,

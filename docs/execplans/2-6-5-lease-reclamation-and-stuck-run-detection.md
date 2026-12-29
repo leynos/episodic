@@ -434,6 +434,25 @@ deploying the deadline-bearing release before enabling the CronJob.
   and migration docs, and this plan were updated. Conformance check: the three
   findings are addressed within the approved scope with no new milestone,
   dependency, or schema change; the recorded interface exceptions are unchanged.
+- [x] (2026-12-29) Assessment repair round for
+  `EP480-4e3a5c58-20261229T140300Z`. A terminal cost write that fails after a
+  draft's event write was interrupted could roll back and leave the returned
+  usage only in memory, so recovery could reclaim the run without recording or
+  counting it. `GenerationRunFailurePersistence._write_failure` now preserves
+  an in-memory `BillableDraft` when the terminal transaction fails: it commits
+  a snapshotless `draft.generated` event carrying the provider response and
+  usage in a separate best-effort transaction unless a committed event already
+  names that response, then re-raises, leaving the run non-terminal for
+  recovery to cost or count the draft. Test
+  `test_failed_terminal_pricing_preserves_usage_for_recovery` in
+  `tests/test_generation_run_draft_usage_preservation.py` blocks the draft
+  event write, cancels the run, makes terminal pricing fail with an empty
+  pricing directory, and runs a recovery sweep, asserting the usage is costed
+  with `unledgered_drafts == 0`; the negative control removed this repair and
+  the test failed with only `run.started`. Code, tests, ADRs, guides, design
+  and migration docs, and this plan were updated. Conformance check: the
+  finding is addressed within the approved scope with no new milestone,
+  dependency, or schema change; the recorded interface exceptions are unchanged.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -699,26 +718,31 @@ deploying the deadline-bearing release before enabling the CronJob.
   cancellation or deadline, so the terminal transaction costs the in-memory
   draft when its event never committed; a committed event that cannot be
   decoded raises and rolls the terminal write back rather than omitting its
-  cost. A reclaimed run has no session, so the sweep reads the usage back from
-  the run's `draft.generated` events and records it in the reclaiming
-  transaction. Pricing and billing use the captured call start when the
-  provider recorded one and the event's `occurred_at` otherwise; only the
-  terminal run and event transition uses the reclaiming sweep's instant.
-  `pinned_at` remains the wall-clock time the pin row was created. The event
-  payload stores the provider call's detailed usage as `provider_call_usage`
-  (metrics such as cached and audio tokens, source, completeness, start
-  instant, and latency), so a reclaimed draft is priced from the same facts as
-  an in-process path. Events written before that field fall back to the
-  aggregate `usage` tokens; a malformed usage object is counted as unledgered
-  rather than guessed. Each path is atomic with the one terminal transition a
-  run can have, so the cost is recorded exactly once. Writing the ledger
-  immediately after the provider call was rejected: it would split cost from
-  outcome across two transactions and need its own idempotency. Date/Author:
-  2026-12-18, planning agent, on the user's review; amended 2026-12-28 after
-  assessment `EP480-06fdf9f7-20261228T170234Z`; amended 2026-12-29 after
-  assessments `EP480-27e83b8a-20261229T000000Z`,
-  `EP480-f8e478dd-20261229T000000Z`, `EP480-49679d95-20261229T063100Z`, and
-  `EP480-97e58eff-20261229T111500Z`.
+  cost. When that terminal transaction fails while holding an in-memory
+  billable draft, the failure writer commits a snapshotless `draft.generated`
+  event carrying the provider response and usage in a separate best-effort
+  transaction unless a committed event already names that response, so a failed
+  pricing write cannot leave the returned usage only in memory; the run stays
+  non-terminal for recovery to cost or count it. A reclaimed run has no
+  session, so the sweep reads the usage back from the run's `draft.generated`
+  events and records it in the reclaiming transaction. Pricing and billing use
+  the captured call start when the provider recorded one and the event's
+  `occurred_at` otherwise; only the terminal run and event transition uses the
+  reclaiming sweep's instant. `pinned_at` remains the wall-clock time the pin
+  row was created. The event payload stores the provider call's detailed usage
+  as `provider_call_usage` (metrics such as cached and audio tokens, source,
+  completeness, start instant, and latency), so a reclaimed draft is priced
+  from the same facts as an in-process path. Events written before that field
+  fall back to the aggregate `usage` tokens; a malformed usage object is
+  counted as unledgered rather than guessed. Each path is atomic with the one
+  terminal transition a run can have, so the cost is recorded exactly once.
+  Writing the ledger immediately after the provider call was rejected: it would
+  split cost from outcome across two transactions and need its own idempotency.
+  Date/Author: 2026-12-18, planning agent, on the user's review; amended
+  2026-12-28 after assessment `EP480-06fdf9f7-20261228T170234Z`; amended
+  2026-12-29 after assessments `EP480-27e83b8a-20261229T000000Z`,
+  `EP480-f8e478dd-20261229T000000Z`, `EP480-49679d95-20261229T063100Z`,
+  `EP480-97e58eff-20261229T111500Z`, and `EP480-4e3a5c58-20261229T140300Z`.
 - D15. Decision: define reclaimability once, in the domain, and test the SQL
   against it. Rationale: two statements of one rule had already drifted (see
   `Surprises`). `is_reclaimable` states the rule: status `running`, a lease
@@ -826,12 +850,17 @@ draft usage, and rejected `..` pricing and mount paths in the enabled recovery
 CronJob. The latest 2026-12-29 repair records the billable draft before the
 `draft.generated` event write can be interrupted, strips the embedded pricing
 snapshot from public event responses, and refuses an in-process terminal write
-whose committed draft event cannot be decoded. Lessons: admission before
-instrumentation needs a send-boundary recheck and explicit headroom; separate
-findings and heartbeat-finish phase budgets keep one slow delivery path from
-starving the other; cost chronology must follow the captured call instant, not
-the delayed terminal transaction; a side effect that must not lose an
-already-paid event belongs in a separate transaction after that event commits.
+whose committed draft event cannot be decoded. The follow-up repair preserves
+an in-memory billable draft's provider response and usage in a snapshotless
+`draft.generated` event when the terminal transaction fails, so recovery still
+costs or counts it. Lessons: admission before instrumentation needs a
+send-boundary recheck and explicit headroom; separate findings and
+heartbeat-finish phase budgets keep one slow delivery path from starving the
+other; cost chronology must follow the captured call instant, not the delayed
+terminal transaction; a side effect that must not lose an already-paid event
+belongs in a separate transaction after that event commits; when a terminal
+transaction that prices an in-memory draft fails, preserve that draft's usage
+in durable event state before propagating the failure.
 
 What went well: one eligibility rule is shared between Python and SQL and
 checked by a property test; transactional batch reclamation kept stop and
@@ -1148,13 +1177,17 @@ alert. Each phase can fail without undoing an earlier one.
   terminal transaction costs that in-memory draft when no committed event
   carries its provider response identifier; a committed draft event that cannot
   be decoded refuses the terminal write so the run stays non-terminal for
-  recovery to count and alert. The public event response omits the embedded
-  `pricing_snapshot` while the stored event keeps it. The entries' pricing card
-  selection, billing period, and `recorded_at` values use the captured call
-  start instant when the provider recorded one and the event's `occurred_at`
-  otherwise; the billing period is that instant's UTC calendar month. A delayed
-  reclamation therefore does not reprice an old draft with a later card or
-  billing month.
+  recovery to count and alert. If that terminal cost write fails while holding
+  the in-memory draft, a snapshotless `draft.generated` event carrying its
+  provider response and usage is committed in a separate best-effort
+  transaction (unless a committed event already names that response) so
+  recovery still costs or counts the paid call. The public event response omits
+  the embedded `pricing_snapshot` while the stored event keeps it. The entries'
+  pricing card selection, billing period, and `recorded_at` values use the
+  captured call start instant when the provider recorded one and the event's
+  `occurred_at` otherwise; the billing period is that instant's UTC calendar
+  month. A delayed reclamation therefore does not reprice an old draft with a
+  later card or billing month.
 - `INV-REVIEW`: a run with an open checkpoint is never reclaimed.
 - `INV-SKIP` (`GAP-blocked-sweep`): a candidate whose row another transaction
   has locked does not delay or prevent reclamation of the other candidates.
@@ -1322,10 +1355,13 @@ alert. Each phase can fail without undoing an earlier one.
   in-memory draft is supplied; `tests/test_cost_recorder_instants.py` verifies
   the recorder's explicit pricing and roll-up instants;
   `tests/canonical_storage/test_generation_run_recovery_cost_instants.py`
-  exercises a rate change and month boundary during delayed reclamation.
-  Negative control: pass `session.draft` (set after validation) instead of the
-  billable draft; the mutation was run and its failing assertions are recorded
-  in the 2026-12-28 assessment repair note.
+  exercises a rate change and month boundary during delayed reclamation;
+  `tests/test_generation_run_draft_usage_preservation.py` blocks the draft
+  event write, cancels the run, fails terminal pricing, and runs recovery,
+  verifying the paid usage is costed rather than lost. Negative control: pass
+  `session.draft` (set after validation) instead of the billable draft; the
+  mutation was run and its failing assertions are recorded in the 2026-12-28
+  assessment repair note.
 - Obligation: `INV-TOTAL`. Method: Hypothesis over observations, policies, and
   instants, with a parameterized table for each boundary (one second below, at,
   and above each threshold) and for each nullable field. Artefact:
@@ -1604,12 +1640,17 @@ durable. The failure and cancellation writers reconcile committed
 `draft.generated` events in their terminal transaction, so a draft is billed
 even if the hand-off was lost, and a terminal write that cannot price a
 committed draft rolls back rather than committing a terminal state without its
-cost. The public events API omits the embedded `pricing_snapshot` from its
-serialized payload while the stored event keeps it for recovery. Record the
-cost at the captured call start, falling back to the event instant, and use the
-terminal sweep's instant only for the run and event transition.
-`_write_failure` already refuses to write twice for one run, so a failure
-raised after an escalation adds nothing.
+cost. When a terminal failure write fails while holding an in-memory billable
+draft, the failure writer commits a snapshotless `draft.generated` event
+carrying that draft's provider response and usage in a separate best-effort
+transaction unless a committed event already names it, so the returned usage
+survives a failed pricing write and recovery can cost or count it. The public
+events API omits the embedded `pricing_snapshot` from its serialized payload
+while the stored event keeps it for recovery. Record the cost at the captured
+call start, falling back to the event instant, and use the terminal sweep's
+instant only for the run and event transition. `_write_failure` already refuses
+to write twice for one run, so a failure raised after an escalation adds
+nothing.
 
 Green, then refactor. Run the gates. This milestone changes no scheduling and
 is safe to deploy alone.
@@ -2526,6 +2567,39 @@ unfiltering the serialized payload made the API test fail on the exposed
 snapshot; and reverting strict decoding to skip undecodable events made the two
 malformed-snapshot tests fail (`2 failed`).
 
+### `EP-M1` failed-terminal-cost-write usage preservation repair (2026-12-29)
+
+The follow-up assessment `EP480-4e3a5c58-20261229T140300Z` found one remaining
+cost-retention gap: when cancellation interrupted `draft.generated` before
+commit, the terminal transaction priced the in-memory `BillableDraft`, and if
+that pricing failed (for example a missing card) the transaction rolled back
+with no committed draft event or ledger entry; a later recovery sweep read only
+committed draft events and could reclaim the run without recording or counting
+the paid usage.
+
+`GenerationRunFailurePersistence._write_failure` now wraps its terminal
+transaction via `episodic/generation/draft_usage_preservation.py`: when it
+raises while a `BillableDraft` is held, it commits a snapshotless
+`draft.generated` event carrying the provider response and usage in a separate
+best-effort transaction unless a committed event already names that response
+identifier, then re-raises so the run remains non-terminal. The best-effort
+write lives in `episodic/generation/draft_usage_preservation.py`
+(`preserve_draft_usage`) so the failure writer keeps its original code
+complexity within CodeScene's file limit. A later sweep costs that event (or
+counts it as unledgered) instead of losing the returned usage; a failure while
+preserving is logged as
+`generation_run_launcher.draft_usage_preservation_failed` without masking the
+terminal failure.
+
+New test `test_failed_terminal_pricing_preserves_usage_for_recovery` in
+`tests/test_generation_run_draft_usage_preservation.py` blocks the
+`draft.generated` append with `DraftWriteGate`, cancels the run, makes terminal
+pricing fail with an empty pricing directory, and runs a recovery sweep,
+asserting the run is reclaimed with two ledger rows, one pricing pin, and
+`unledgered_drafts == 0`. Negative control (2026-12-29): reverting
+`launcher_failure.py` to the pre-repair version made the test fail with
+`AssertionError: ['run.started']` (no preserved draft event).
+
 ### `EP-M5` normalized and dot-dot-free pricing paths (2026-12-29)
 
 The earlier repair normalized `/srv/./pricing` and `/srv/pricing` and rejected
@@ -2834,8 +2908,11 @@ captured instant for terminal writers, `FailureSteps.record_failure` and
 `episodic.generation.draft_cost_reconciliation` exports `DraftCostSource`,
 `DraftCostDecodeError`, `draft_cost_from_committed_event`, and
 `record_run_draft_costs`, and `serialize_generation_event` omits the
-server-private `pricing_snapshot` key from its payload. All existing callers
-remain valid.
+server-private `pricing_snapshot` key from its payload. The failed-terminal
+usage-preservation repair adds no public interface: it changes only the failure
+writer's internal fallback, which writes an existing `draft.generated` payload
+shape through the internal `episodic.generation.draft_usage_preservation`
+module. All existing callers remain valid.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -3460,6 +3537,18 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   Covered by the blocked-write cancellation test, the API event-payload test,
   and the malformed-snapshot refusal tests, with negative controls recorded
   under `EP-M1`.
+- 2026-12-29 (assessment repair for `EP480-4e3a5c58-20261229T140300Z`): when a
+  terminal failure write fails while holding an in-memory `BillableDraft`, the
+  failure writer now commits a snapshotless `draft.generated` event carrying
+  its provider response and usage in a separate best-effort transaction unless
+  a committed event already names that response, so recovery costs or counts
+  the paid usage instead of losing it; the failure is still re-raised and the
+  run remains non-terminal. Covered by
+  `test_failed_terminal_pricing_preserves_usage_for_recovery` in
+  `tests/test_generation_run_draft_usage_preservation.py`, with the negative
+  control recorded under `EP-M1`; D14, `INV-COST`, the EP-M1 conformance note,
+  interfaces, ADR-0032/ADR-0040, developer and user guides, and the design and
+  migration docs were updated.
 - 2026-12-29 (rebase onto `c34cf2dd`): `main` then advanced one Dependabot
   commit (`c34cf2dd`, a `setup-uv` SHA bump in `.github/actions/*/action.yml`);
   the branch was rebased again onto `c34cf2dd` with no conflicts (36 commits,

@@ -3776,7 +3776,15 @@ write that cannot price a committed draft, including one whose committed event
 cannot be decoded (which raises `DraftCostDecodeError` before any cost is
 recorded), rolls back rather than committing a terminal state that omits its
 cost; the run remains non-terminal with the committed usage for recovery to
-retry or count. Captured call or event instants drive pricing and billing,
+retry or count. When a terminal failure write fails while holding an in-memory
+`BillableDraft`, `GenerationRunFailurePersistence` commits a snapshotless
+`draft.generated` event carrying its provider response and usage in a separate
+best-effort transaction (unless a committed event already names that response)
+before re-raising, so a failed pricing write cannot leave the returned usage
+only in memory; recovery then costs that event or counts it as unledgered. A
+preservation failure is logged as
+`generation_run_launcher.draft_usage_preservation_failed` without masking the
+original failure. Captured call or event instants drive pricing and billing,
 while terminal run timestamps keep the terminal transaction instant.
 `episodic/generation/draft_cost_recording.py` holds the shared
 `DraftCostRecord`, `record_draft_cost`, `pin_draft_pricing`,
@@ -3784,17 +3792,20 @@ while terminal run timestamps keep the terminal transaction instant.
 `draft_cost_from_event` used by the launcher and the sweep, while
 `episodic/generation/draft_cost_reconciliation.py` holds the
 terminal-transaction reconciliation (`DraftCostSource`, `DraftCostDecodeError`,
-`draft_cost_from_committed_event`, and `record_run_draft_costs`). A reclaimed
-run has no session, so the sweep reads its `draft.generated` events and records
-each cost inside the reclaiming transaction. An event that lacks the provider
-fields, or a draft that cannot be costed, increments `unledgered_drafts` rather
-than guessing a price; events written before the provider fields were added are
-the expected legacy case. Events without `provider_call_usage` but with the
-provider fields fall back to the aggregate `usage` tokens, while a malformed
-usage object is counted as unledgered. Each path records at most once because
-the terminal write is single-shot. The failure and cancellation writers keep
-the same terminal transaction semantics and `record_costs` authority; a failure
-raised after an escalation adds nothing.
+`draft_cost_from_committed_event`, and `record_run_draft_costs`), and
+`episodic/generation/draft_usage_preservation.py` holds `preserve_draft_usage`,
+the best-effort event write the failure writer calls after a failed terminal
+transaction. A reclaimed run has no session, so the sweep reads its
+`draft.generated` events and records each cost inside the reclaiming
+transaction. An event that lacks the provider fields, or a draft that cannot be
+costed, increments `unledgered_drafts` rather than guessing a price; events
+written before the provider fields were added are the expected legacy case.
+Events without `provider_call_usage` but with the provider fields fall back to
+the aggregate `usage` tokens, while a malformed usage object is counted as
+unledgered. Each path records at most once because the terminal write is
+single-shot. The failure and cancellation writers keep the same terminal
+transaction semantics and `record_costs` authority; a failure raised after an
+escalation adds nothing.
 
 #### The recovery sweep and its phases
 

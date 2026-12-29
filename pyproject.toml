@@ -594,11 +594,14 @@ full_name = [
     "episodic.generation.launcher.InProcessGenerationRunLauncher._read_quality_mode",
     "episodic.generation.launcher.InProcessGenerationRunLauncher._record_cancellation",
     "episodic.generation.launcher_failure.GenerationRunFailurePersistence._append_failure_events",
+    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._commit_failure",
     "episodic.generation.launcher_failure.GenerationRunFailurePersistence._failure_authority",
+    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._preserve_draft_usage",
     "episodic.generation.launcher_failure.GenerationRunFailurePersistence._write_failure",
     "episodic.generation.launcher_failure.GenerationRunFailurePersistence.record_failure",
+    "episodic.generation.draft_usage_preservation.preserve_draft_usage",
 ]
-reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run on the same class, with _execution_deadline deriving the deadline it passes down."
+reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. _write_failure delegates to _commit_failure and, when the terminal transaction fails with an in-memory draft held, to _preserve_draft_usage, which delegates to draft_usage_preservation.preserve_draft_usage. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run on the same class, with _execution_deadline deriving the deadline it passes down."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"
