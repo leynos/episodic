@@ -82,8 +82,9 @@ The `episodic/` package is grouped by feature and boundary:
   adapters, pagination, generation-run liveness policy and ports, ingestion
   services, profile templates, and reference document functionality.
 - `episodic/cost/` contains cost-accounting ports, the pricing engine, exact
-  metered rates, content-addressed pricing snapshots and their SQLAlchemy
-  store, the file-backed pricing catalogue, and the cost recorder.
+  metered rates, content-addressed pricing snapshots, their event payload codec
+  and SQLAlchemy store, the file-backed pricing catalogue, the cost recorder,
+  and its value objects and ports (`recorder_types.py`).
 - `episodic/generation/` contains generation services for show notes, chapter
   markers, guest biographies, draft scripts, generation-run launching, the
   recovery sweep and report, draft cost recording, and Text Encoding Initiative

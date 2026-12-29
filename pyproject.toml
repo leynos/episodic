@@ -1033,7 +1033,7 @@ top = 0
 [tool.duplication_gate]
 
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/launcher_claim.py", "episodic/generation/run_creation.py", "episodic/canonical/generation_persistence.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_support.py"]
+members = ["episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/launcher_claim.py", "episodic/generation/run_creation.py", "episodic/canonical/generation_persistence.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_support.py", "episodic/api/resources/generation_run_checkpoints.py"]
 reason = "Annotation-only TYPE_CHECKING import blocks: each module imports the domain, port and typing names its own signatures use; an import list cannot be factored into a shared helper."
 
 
@@ -1143,7 +1143,7 @@ reason = "Each helper validates a JSON object for a different layer and raises t
 members = ["episodic/canonical/domain_validation.py::_validate_non_empty_text", "episodic/generation/draft_script_types.py::_require_non_empty_text", "episodic/qa/pedante/types.py::_require_non_empty_string_field"]
 reason = "The three validators raise different messages ('must be a non-empty string.' against 'must be non-empty.') that their own tests assert, in three layers. Unifying them would change observable messages."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/generation_run_ports.py::GenerationEventLog", "episodic/canonical/object_store.py::ObjectStorePort", "episodic/cost/recorder.py::CostRecorderPort"]
+members = ["episodic/canonical/generation_run_ports.py::GenerationEventLog", "episodic/canonical/object_store.py::ObjectStorePort", "episodic/cost/recorder_types.py::CostRecorderPort"]
 reason = "Three unrelated ports share documentation layout and abstract-method shape, not logic."
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/storage/generation_run_port_adapter.py::list_checkpoints", "episodic/canonical/storage/generation_run_port_adapter.py::list_events", "episodic/canonical/storage/generation_run_port_adapter.py::list_runs"]
@@ -1164,7 +1164,7 @@ reason = "Instance-of guards narrowed to a different expected type: the snapshot
 members = ["episodic/cost/storage/adapters.py::record_call", "episodic/cost/storage/adapters.py::record_task_rollup"]
 reason = "Both defer to the same _insert_ledger_row helper; what remains is the values builder each ledger row kind supplies."
 [[tool.duplication_gate.allow]]
-members = ["episodic/cost/pricing_snapshot.py::subject", "episodic/cost/recorder.py::subject"]
+members = ["episodic/cost/pricing_snapshot.py::subject", "episodic/cost/recorder_types.py::subject"]
 reason = "Each type exposes the property its own port requires; both delegate to pricing_subject_of."
 [[tool.duplication_gate.allow]]
 unit = "episodic/canonical/reference_documents/_binding_queries.py"
@@ -1432,7 +1432,7 @@ reason = "The graph node and checkpoint files import shared orchestration types.
 members = ["episodic/orchestration/prometheus.py::__init__", "episodic/orchestration/prometheus.py::_observe", "episodic/orchestration/prometheus.py::_render_lines"]
 reason = "Registration, measurement and exposition each traverse the bounded metric family and sample maps for a distinct operation."
 [[tool.duplication_gate.allow]]
-members = ["episodic/cost/ports.py", "episodic/cost/recorder.py"]
+members = ["episodic/cost/ports.py", "episodic/cost/recorder_types.py"]
 reason = "The pricing request and persisted ledger entry have separate lifecycles. Both carry call identity and usage, and share the timestamp validator."
 [[tool.duplication_gate.allow]]
 members = ["episodic/alerting/fanout.py", "episodic/alerting/structured_log.py", "episodic/generation/run_recovery_alert_delivery.py"]
@@ -1589,6 +1589,7 @@ prefixes = [
     "episodic.cost.pricing_snapshot",
     "episodic.cost.pricing_snapshot_hash",
     "episodic.cost.pricing_snapshot_ports",
+    "episodic.cost.pricing_snapshot_payload",
     "episodic.cost.pricing_snapshot_values",
     "episodic.cost.engine",
     "episodic.cost.primitives",
@@ -1668,6 +1669,7 @@ prefixes = [
     "episodic.canonical.qa_artefact_service",
     "episodic.canonical.reference_documents",
     "episodic.cost.recorder",
+    "episodic.cost.recorder_types",
     "episodic.generation",
     "episodic.qa.chrono",
     "episodic.qa.chrono_langgraph",

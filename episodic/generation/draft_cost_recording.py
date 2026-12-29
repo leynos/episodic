@@ -20,7 +20,10 @@ from episodic.cost.ports import (
     PricingModel,
     UsageSource,
 )
-from episodic.cost.pricing_snapshot import PricedService
+from episodic.cost.pricing_snapshot import (
+    PricedService,
+    PricingSnapshot,
+)
 from episodic.cost.primitives import billing_period_key_for
 from episodic.cost.recorder import (
     CostProviderOperation,
@@ -46,7 +49,9 @@ class DraftCostRecord:
     ``recorded_at`` is the captured call or event instant used for pricing,
     billing, and ledger timestamps, not the terminal transition's sweep
     instant. ``provider_call_usage`` carries provider usage details when
-    supplied.
+    supplied. ``pricing_snapshot`` is the immutable snapshot embedded when the
+    draft event committed, when available; a present snapshot pins its own
+    price without resolving the current catalogue.
     """
 
     run_id: uuid.UUID
@@ -57,6 +62,7 @@ class DraftCostRecord:
     provider_response_id: str
     recorded_at: dt.datetime
     provider_call_usage: ProviderCallUsage | None = None
+    pricing_snapshot: PricingSnapshot | None = None
 
 
 def draft_captured_instant(
@@ -111,6 +117,29 @@ def draft_cost_record_for_result(
     )
 
 
+def draft_provider_operation(record: DraftCostRecord) -> CostProviderOperation:
+    """Build the provider operation a draft cost record pins.
+
+    Parameters
+    ----------
+    record : DraftCostRecord
+        Draft cost facts whose model, provider, and operation identify the
+        pricing subject and, when present, carry the embedded snapshot.
+
+    Returns
+    -------
+    CostProviderOperation
+        Provider operation carrying any embedded snapshot so pinning reuses it.
+    """
+    return CostProviderOperation(
+        service_kind=PricedService.LLM,
+        provider_name=record.provider_name,
+        model=record.model,
+        operation=record.provider_operation,
+        selected_snapshot=record.pricing_snapshot,
+    )
+
+
 async def pin_draft_pricing(
     recorder: CostRecorderPort,
     record: DraftCostRecord,
@@ -124,7 +153,9 @@ async def pin_draft_pricing(
         ending the run.
     record : DraftCostRecord
         Draft cost facts whose model, provider, operation, and recorded instant
-        select and pin the pricing snapshot.
+        select and pin the pricing snapshot. When the record carries an
+        embedded snapshot, that snapshot is pinned without resolving the
+        catalogue again.
 
     Returns
     -------
@@ -134,14 +165,7 @@ async def pin_draft_pricing(
     billing_period_key = billing_period_key_for(record.recorded_at)
     await recorder.pin_run_pricing(
         str(record.run_id),
-        (
-            CostProviderOperation(
-                service_kind=PricedService.LLM,
-                provider_name=record.provider_name,
-                model=record.model,
-                operation=record.provider_operation,
-            ),
-        ),
+        (draft_provider_operation(record),),
         billing_period_key,
         at=record.recorded_at,
     )
@@ -245,6 +269,7 @@ def draft_cost_from_event(
             fallback=event_occurred_at,
         ),
         provider_call_usage=parsed.provider_call_usage,
+        pricing_snapshot=parsed.pricing_snapshot,
     )
 
 
@@ -253,6 +278,7 @@ __all__ = [
     "draft_captured_instant",
     "draft_cost_from_event",
     "draft_cost_record_for_result",
+    "draft_provider_operation",
     "pin_draft_pricing",
     "record_draft_cost",
 ]

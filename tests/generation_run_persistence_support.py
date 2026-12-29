@@ -15,6 +15,7 @@ from episodic.canonical.domain import (
 from episodic.canonical.domain_enums import ApprovalState, EpisodeStatus
 from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.cost.ports import BillingPeriodKey, CostLedgerEntryId
+from episodic.cost.recorder import ResolvedProviderPricing
 from episodic.generation.launcher_persistence import (
     GenerationRunPersistence,
     PersistenceContext,
@@ -27,6 +28,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.cost.recorder import CostProviderOperation, ProviderCallRecord
     from episodic.generation.draft_script import DraftScriptResult
 
@@ -228,6 +230,27 @@ class RecordingCostRecorder:
     finalized: list[tuple[str, str | None]] = dc.field(default_factory=list)
     finalized_instants: list[dt.datetime | None] = dc.field(default_factory=list)
     pin_error: Exception | None = None
+    snapshot: PricingSnapshot | None = None
+    resolve_error: Exception | None = None
+    resolved_instants: list[dt.datetime | None] = dc.field(default_factory=list)
+
+    async def resolve_pricing_snapshot(
+        self,
+        provider: CostProviderOperation,
+        *,
+        at: dt.datetime | None = None,
+    ) -> ResolvedProviderPricing:
+        """Select the configured snapshot, or raise the configured failure."""
+        if self.resolve_error is not None:
+            raise self.resolve_error
+        if self.snapshot is None:
+            msg = "RecordingCostRecorder needs a snapshot to resolve"
+            raise AssertionError(msg)
+        self.resolved_instants.append(at)
+        return ResolvedProviderPricing(
+            operation=provider,
+            snapshot=self.snapshot,
+        )
 
     async def pin_run_pricing(
         self,

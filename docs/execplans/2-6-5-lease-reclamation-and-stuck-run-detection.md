@@ -402,8 +402,20 @@ deploying the deadline-bearing release before enabling the CronJob.
   chart docs, and this plan were updated. Conformance check: both findings are
   addressed within the approved scope with no new milestone, dependency, or
   schema change; the recorded interface exceptions are unchanged.
-
-## Surprises & discoveries
+- [x] (2026-12-29) Assessment repair round for
+  `EP480-49679d95-20261229T063100Z`. The finding was that a crash or pin
+  failure between the `draft.generated` commit and the separate pin transaction
+  left an event with no pin, so a later card edit or removal changed the cost
+  or rolled back reclamation. `record_draft_generated` now resolves and embeds
+  the immutable snapshot in the event payload before the event commits, and pin
+  and recovery paths pin that embedded snapshot rather than resolving the
+  catalogue; a present but invalid snapshot is counted as unledgered rather
+  than repriced. Tests cover a stop between the two commits with the card
+  removed or edited, and the codec round trip and tamper rejection. Code,
+  tests, ADRs, guides, design/migration docs, and this plan were updated.
+  Conformance check: the finding is addressed within the approved scope with no
+  new milestone, dependency, or schema change; the recorded interface
+  exceptions are unchanged.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -654,14 +666,17 @@ deploying the deadline-bearing release before enabling the CronJob.
   durable, before validation and before unit-of-work cleanup can be cancelled.
   The failure and cancellation writers reconcile committed `draft.generated`
   events inside their terminal transaction, so a committed draft is billed even
-  when the in-memory hand-off is missing. The draft's pricing pin and the
-  immutable snapshot it references are committed in a separate transaction
-  immediately after `draft.generated`, before a rate card can be edited or
-  removed; a pin failure or cancellation keeps the committed event's durable
-  usage intact for terminal or recovery retry, and terminal paths reuse an
-  existing pin. A terminal write that cannot price a committed draft rolls back
-  rather than committing a terminal state that loses the cost. A reclaimed run
-  has no session, so the sweep reads the usage back from the run's
+  when the in-memory hand-off is missing. The draft's selected immutable
+  pricing snapshot is resolved and embedded in the `draft.generated` payload
+  before that event commits, and its pricing pin is committed in a separate
+  transaction immediately after `draft.generated`, using the embedded snapshot
+  instead of resolving the catalogue again; a process stop between the two
+  commits, a pin failure or cancellation, or a later rate card edit or removal
+  therefore cannot change the draft's cost, while the committed event's durable
+  usage stays intact for terminal or recovery retry, and terminal paths reuse
+  an existing pin. A terminal write that cannot price a committed draft rolls
+  back rather than committing a terminal state that loses the cost. A reclaimed
+  run has no session, so the sweep reads the usage back from the run's
   `draft.generated` events and records it in the reclaiming transaction.
   Pricing and billing use the captured call start when the provider recorded
   one and the event's `occurred_at` otherwise; only the terminal run and event
@@ -678,7 +693,8 @@ deploying the deadline-bearing release before enabling the CronJob.
   and need its own idempotency. Date/Author: 2026-12-18, planning agent, on the
   user's review; amended 2026-12-28 after assessment
   `EP480-06fdf9f7-20261228T170234Z`; amended 2026-12-29 after assessments
-  `EP480-27e83b8a-20261229T000000Z` and `EP480-f8e478dd-20261229T000000Z`.
+  `EP480-27e83b8a-20261229T000000Z`, `EP480-f8e478dd-20261229T000000Z`, and
+  `EP480-49679d95-20261229T063100Z`.
 - D15. Decision: define reclaimability once, in the domain, and test the SQL
   against it. Rationale: two statements of one rule had already drifted (see
   `Surprises`). `is_reclaimable` states the rule: status `running`, a lease
@@ -1092,17 +1108,19 @@ alert. Each phase can fail without undoing an earlier one.
   reached a terminal status, the cost ledger holds exactly one set of entries,
   committed in the transaction that made the run terminal. This holds for
   success, escalation, failure, deadline, cancellation, and reclamation. The
-  draft's pricing pin and immutable snapshot are committed in a separate
-  transaction immediately after the `draft.generated` event, so later card
-  edits or removal cannot change what the draft resolves to, while a pin
-  failure or cancellation leaves the committed event's usage durable for
-  terminal or recovery retry; a terminal path reuses that pin when present and
-  rolls back rather than committing a terminal state without the cost. The
-  entries' pricing card selection, billing period, and `recorded_at` values use
-  the captured call start instant when the provider recorded one and the event's
-  `occurred_at` otherwise; the billing period is that instant's UTC calendar
-  month. A delayed reclamation therefore does not reprice an old draft with a
-  later card or billing month.
+  draft's selected immutable pricing snapshot is embedded in the
+  `draft.generated` payload before that event commits, and its pricing pin is
+  committed in a separate transaction immediately after the event, so a process
+  stop between the commits and later card edits or removal cannot change what
+  the draft resolves to, while a pin failure or cancellation leaves the
+  committed event's usage durable for terminal or recovery retry; pinning and
+  recovery reuse the embedded snapshot, a terminal path reuses that pin when
+  present, and it rolls back rather than committing a terminal state without
+  the cost. The entries' pricing card selection, billing period, and
+  `recorded_at` values use the captured call start instant when the provider
+  recorded one and the event's `occurred_at` otherwise; the billing period is
+  that instant's UTC calendar month. A delayed reclamation therefore does not
+  reprice an old draft with a later card or billing month.
 - `INV-REVIEW`: a run with an open checkpoint is never reclaimed.
 - `INV-SKIP` (`GAP-blocked-sweep`): a candidate whose row another transaction
   has locked does not delay or prevent reclamation of the other candidates.
@@ -1137,10 +1155,11 @@ alert. Each phase can fail without undoing an earlier one.
   that sweep's `now`. Cost-ledger, provider-call, and roll-up timestamps and
   pricing-card selection and billing period use the draft's captured call or
   event instant instead; a pin row's `pinned_at` remains wall-clock
-  pin-creation metadata rather than a pricing instant. The draft's pricing pin
-  and immutable snapshot are committed in a separate transaction immediately
-  after `draft.generated`, so a later card edit or removal cannot change the
-  selected card and a pin failure cannot roll back the draft event.
+  pin-creation metadata rather than a pricing instant. The draft's selected
+  immutable pricing snapshot is embedded in `draft.generated` and its pricing
+  pin is committed in a separate transaction immediately after that event, so a
+  process stop between the commits and a later card edit or removal cannot
+  change the selected card and a pin failure cannot roll back the draft event.
 - `L-CONFIG`: start-up accepts a configuration only if one provider attempt
   plus its start headroom fits: `provider timeout + 1s <= lease - margin`. It
   logs a warning when the full retry schedule (each attempt plus headroom) does
@@ -1534,22 +1553,23 @@ attempts still fit and its retries are not declined. Record
 `episodic/generation/launcher_session.py`, keep `billable_draft` set by a
 synchronous post-commit hand-off from `record_draft_generated`, before
 unit-of-work cleanup can be cancelled and before TEI validation; `draft` keeps
-its present meaning. Add `provider_name`, `provider_operation`, and the
-provider call's detailed `provider_call_usage` facts to
-`draft_generated_payload`, so that the event alone is enough to reconstruct the
-call's pricing inputs later. Commit `draft.generated` first, run the
-synchronous hand-off, and persist the draft's pricing pin and immutable
-snapshot in a separate transaction immediately afterwards so a later card edit
-or removal cannot invalidate a delayed terminal or reclamation path while a pin
-failure or cancellation cannot roll back the committed draft usage. The failure
-and cancellation writers reconcile committed `draft.generated` events in their
-terminal transaction, so a draft is billed even if the hand-off was lost, and a
-terminal write that cannot price a committed draft rolls back rather than
-committing a terminal state without its cost. Record the cost at the captured
-call start, falling back to the event instant, and use the terminal sweep's
-instant only for the run and event transition. `_write_failure` already refuses
-to write twice for one run, so a failure raised after an escalation adds
-nothing.
+its present meaning. Add `provider_name`, `provider_operation`, the provider
+call's detailed `provider_call_usage` facts, and the selected immutable
+`pricing_snapshot` to `draft_generated_payload`, so that the event alone is
+enough to reconstruct the call's pricing inputs later. Commit `draft.generated`
+first, run the synchronous hand-off, and persist the draft's pricing pin in a
+separate transaction immediately afterwards, pinning the embedded snapshot
+instead of resolving the catalogue again, so a process stop between the
+commits, a later card edit or removal, or a pin failure or cancellation cannot
+invalidate a delayed terminal or reclamation path while the committed draft
+usage stays durable. The failure and cancellation writers reconcile committed
+`draft.generated` events in their terminal transaction, so a draft is billed
+even if the hand-off was lost, and a terminal write that cannot price a
+committed draft rolls back rather than committing a terminal state without its
+cost. Record the cost at the captured call start, falling back to the event
+instant, and use the terminal sweep's instant only for the run and event
+transition. `_write_failure` already refuses to write twice for one run, so a
+failure raised after an escalation adds nothing.
 
 Green, then refactor. Run the gates. This milestone changes no scheduling and
 is safe to deploy alone.
@@ -2375,6 +2395,52 @@ before the failure, the missing-card launch ended `failed` with no draft event,
 cancellation omitted `draft.generated`, and the failed-pin recovery seed left
 no events.
 
+### `EP-M1` embedded pricing-snapshot repair (2026-12-29)
+
+The follow-up assessment `EP480-49679d95-20261229T063100Z` found that a crash
+or pin failure between the `draft.generated` commit and the separate pricing
+pin transaction left a durable event with no pin. If the card was then edited
+or removed, recovery re-resolved the captured instant against the current
+catalogue: a removed card rolled back the reclamation batch, and an edited card
+changed the cost. The card-change test only edited the card after confirming a
+pin existed.
+
+`GenerationRunPersistence.record_draft_generated` now resolves the draft's
+immutable snapshot with `CostRecorder.resolve_pricing_snapshot` before the
+event commits (using the active event unit of work, and tolerating a resolution
+failure so it cannot block the event), embeds it in the `draft.generated`
+payload through `episodic.cost.pricing_snapshot_payload`, then pins it from the
+embedded snapshot in the second transaction. `CostProviderOperation` carries an
+optional `selected_snapshot` validated to price the operation's own subject, and
+`CostRecorder.pin_run_pricing` pins that snapshot directly instead of
+resolving the catalogue. `draft_cost_payload.parse_draft_cost_payload` decodes
+the embedded snapshot strictly: an event without a `pricing_snapshot` key is
+legacy and still resolves the catalogue at its captured instant, while a
+present but malformed, hash-mismatched, or mismatched-subject snapshot is
+counted as unledgered rather than repriced. `draft_provider_operation` and
+`draft_cost_from_event` carry the embedded snapshot through every terminal and
+recovery path, and
+`CostProviderOperation`/`CostRecorderPort`/`ProviderCallRecord` moved to
+`episodic.cost.recorder_types` (application group) and
+`PersistenceRuntime`/`PersistenceContext` to
+`episodic.generation.launcher_persistence_runtime` to stay within the 400-line
+module ceiling; the new payload codec module is grouped as `domain_ports`.
+
+New tests: `test_stop_between_event_and_pin_keeps_embedded_snapshot` (`removed`
+and `edited` variants) in
+`tests/canonical_storage/test_generation_run_recovery_pricing_pin.py`, which
+fails the pin transaction after the event commits, asserts the embedded
+snapshot, changes or removes the card, and asserts reclamation still produces
+the captured 80-minor-unit cost; `test_cost_pricing_snapshot_payload.py` for
+the codec round trip and tamper rejection; updated persistence and recorder
+tests for the embedded payload, resolution failure fallback, and direct pinning
+from `selected_snapshot`. Negative control (2026-12-29): with
+`_embedded_pricing_snapshot` in `draft_cost_payload.py` temporarily reduced to
+returning no snapshot while the rest of the repair stayed in place, both new
+storage cases failed — `[removed]` at `report.reclaimed == 1` (observed `0`,
+the draft was left un-reclaimed once the card was gone) and `[edited]` at
+`rows[0].computed_cost_minor == 80` (observed `5000`, the edited rate).
+
 ### `EP-M5` normalized and dot-dot-free pricing paths (2026-12-29)
 
 The earlier repair normalized `/srv/./pricing` and `/srv/pricing` and rejected
@@ -2666,8 +2732,16 @@ instants so pricing card selection and billing use the captured draft instant,
 `episodic/generation/draft_cost_recording.py`, the draft payload decoder lives
 in `episodic/generation/draft_cost_payload.py`, `billing_period_key_for` is a
 public helper in `episodic/cost/primitives.py`, and the recovery CronJob
-rejects relative and `..` pricing paths when enabled. All existing callers
-remain valid.
+rejects relative and `..` pricing paths when enabled. Additional additive
+interfaces from the embedded-snapshot repair: `CostProviderOperation` gains an
+optional `selected_snapshot` field, `CostRecorder.resolve_pricing_snapshot`
+returns a `ResolvedProviderPricing` pairing an operation with its selected
+snapshot, `episodic.cost.pricing_snapshot_payload` exports
+`pricing_snapshot_payload` and `pricing_snapshot_from_payload`, the
+`draft.generated` payload gains an optional `pricing_snapshot` key, and
+`draft_provider_operation` is a public helper in
+`episodic/generation/draft_cost_recording.py`. All existing callers remain
+valid.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 

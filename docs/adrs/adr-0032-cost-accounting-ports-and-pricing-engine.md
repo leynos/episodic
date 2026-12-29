@@ -283,10 +283,15 @@ separate transaction immediately after the `draft.generated` event commits,
 before a source card can be edited or removed; a pin failure or cancellation
 leaves the committed draft event and its usage durable for a terminal or
 recovery retry, and a terminal path reuses the existing pin and does not
-consult the catalogue. `pinned_at` remains the wall-clock instant at which the
-pin row is created and is metadata, not the pricing instant. The terminal run
-status, `ended_at`, and `run.failed` event still use the reclaiming
-transaction's sweep or database instant under ADR-0040's `L-INSTANT`.
+consult the catalogue. The snapshot selected at the captured instant is also
+embedded in the `draft.generated` payload before the event commits, so a
+process stop between the two transactions cannot make recovery resolve a
+changed or removed card; `CostProviderOperation.selected_snapshot` carries it to
+`pin_run_pricing`, and `CostRecorder.resolve_pricing_snapshot` returns the
+selection paired with its operation. `pinned_at` remains the wall-clock instant
+at which the pin row is created and is metadata, not the pricing instant. The
+terminal run status, `ended_at`, and `run.failed` event still use the
+reclaiming transaction's sweep or database instant under ADR-0040's `L-INSTANT`.
 
 ## References
 

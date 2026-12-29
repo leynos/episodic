@@ -20,12 +20,14 @@ from episodic.canonical.generation_quality import QaStatus
 from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotFound
 from episodic.cost.ports import BillingPeriodKey
 from episodic.cost.pricing_snapshot import PricedService
+from episodic.cost.pricing_snapshot_payload import pricing_snapshot_payload
 from episodic.generation.launcher_failure import GenerationRunFailurePersistence
 from episodic.generation.launcher_persistence import (
     GenerationRunPersistence,
     PersistenceContext,
 )
 from episodic.generation.launcher_support import ClaimToken, Failure, RunClaim
+from tests.fixtures.cost import v1_pricing_snapshot
 from tests.generation_run_launcher_support import valid_tei
 from tests.generation_run_persistence_support import (
     EPISODE_ID,
@@ -84,9 +86,10 @@ async def test_record_draft_generated_writes_event_with_clock() -> None:
 
 @pytest.mark.asyncio
 async def test_record_draft_generated_pins_pricing_at_captured_instant() -> None:
-    """The draft event and its pricing pin commit in separate transactions."""
+    """The draft event embeds its snapshot and pins it in a second transaction."""
     uow = unit_of_work()
-    recorder = RecordingCostRecorder()
+    snapshot = v1_pricing_snapshot()
+    recorder = RecordingCostRecorder(snapshot=snapshot)
     run_persistence = GenerationRunPersistence(
         runtime=dc.replace(
             persistence_context(uow),
@@ -97,6 +100,10 @@ async def test_record_draft_generated_pins_pricing_at_captured_instant() -> None
     await run_persistence.record_draft_generated(RUN_ID, result())
 
     expected_instant = _draft_call_instant()
+    assert recorder.resolved_instants == [expected_instant], recorder.resolved_instants
+    assert len(uow.generation_runs.events) == 1, uow.generation_runs.events
+    payload = uow.generation_runs.events[0][2]
+    assert payload["pricing_snapshot"] == pricing_snapshot_payload(snapshot), payload
     assert len(recorder.pins) == 1, recorder.pins
     pinned_run_id, providers, billing_period = recorder.pins[0]
     assert pinned_run_id == str(RUN_ID), recorder.pins
@@ -104,6 +111,7 @@ async def test_record_draft_generated_pins_pricing_at_captured_instant() -> None
         recorder.pins
     )
     operation = providers[0]
+    assert operation.selected_snapshot == snapshot, operation
     assert operation.service_kind is PricedService.LLM, operation
     assert operation.provider_name == "openai", operation
     assert operation.model == "gpt-4o-mini", operation
@@ -117,9 +125,13 @@ async def test_record_draft_generated_pins_pricing_at_captured_instant() -> None
 
 @pytest.mark.asyncio
 async def test_record_draft_generated_commits_event_before_pin_failure() -> None:
-    """A pin failure must leave the draft event committed and hand off usage."""
+    """A pin failure must leave the embedded event committed and hand off usage."""
     uow = unit_of_work()
-    recorder = RecordingCostRecorder(pin_error=LookupError("No pricing snapshot"))
+    snapshot = v1_pricing_snapshot()
+    recorder = RecordingCostRecorder(
+        snapshot=snapshot,
+        pin_error=LookupError("No pricing snapshot"),
+    )
     run_persistence = GenerationRunPersistence(
         runtime=dc.replace(
             persistence_context(uow),
@@ -139,7 +151,33 @@ async def test_record_draft_generated_commits_event_before_pin_failure() -> None
     assert [kind for _, kind, _, _ in uow.generation_runs.events] == [
         "draft.generated"
     ], uow.generation_runs.events
+    payload = uow.generation_runs.events[0][2]
+    assert payload["pricing_snapshot"] == pricing_snapshot_payload(snapshot), payload
     assert handed_off == [NOW], handed_off
+
+
+@pytest.mark.asyncio
+async def test_record_draft_generated_embeds_no_snapshot_on_resolution_failure() -> (
+    None
+):
+    """A resolution failure must not block the event and must leave a legacy payload."""
+    uow = unit_of_work()
+    recorder = RecordingCostRecorder(resolve_error=LookupError("No pricing snapshot"))
+    run_persistence = GenerationRunPersistence(
+        runtime=dc.replace(
+            persistence_context(uow),
+            cost_recorder_factory=lambda _uow: recorder,
+        )
+    )
+
+    await run_persistence.record_draft_generated(RUN_ID, result())
+
+    assert uow.commits == 2, uow.commits
+    payload = uow.generation_runs.events[0][2]
+    assert "pricing_snapshot" not in payload, payload
+    assert len(recorder.pins) == 1, recorder.pins
+    assert recorder.pins[0][1][0].selected_snapshot is None, recorder.pins
+    assert not recorder.provider_calls, recorder.provider_calls
 
 
 @pytest.mark.asyncio

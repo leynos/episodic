@@ -342,6 +342,17 @@ draft rolls back rather than committing a terminal state without its cost. The
 earlier known risk that a pricing failure inside the success transaction rolls
 back an already-paid draft is superseded for the committed draft event.
 
+The selected immutable snapshot is embedded in the `draft.generated` payload
+(`episodic.cost.pricing_snapshot_payload`) before that event commits, and
+pinning and recovery pass it to `CostRecorder.pin_run_pricing` as the
+operation's `selected_snapshot` instead of resolving the catalogue again. A
+process stop, pin failure, or card edit or removal between the event commit and
+the pin transaction therefore cannot change the draft's cost. Decoding is
+strict: an event without a `pricing_snapshot` key predates embedding and may
+still resolve the catalogue at its captured instant, while an event whose
+present snapshot is malformed, fails its content-hash check, or prices another
+subject is counted as unledgered rather than repriced.
+
 ## Outstanding decisions
 
 - Whether `plan_name` and snapshot listing belong on the catalogue port in

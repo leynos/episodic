@@ -329,10 +329,14 @@ event log keep the provider call's detailed `provider_call_usage`, allowing the
 recovery sweep to price reclaimed drafts with the same cached and audio metrics
 as in-process paths; pricing and billing use the captured call start or event
 instant rather than the later sweep instant, while the terminal run and failure
-event use the sweep instant. A draft's `draft.generated` event commits before
-its pricing pin is written in a separate transaction, so a pin failure leaves
-the returned usage durable for a terminal or recovery retry. Legacy events fall
-back to aggregate usage, and malformed usage is reported as unledgered.
+event use the sweep instant. A draft's `draft.generated` event embeds its
+selected immutable pricing snapshot and commits before its pricing pin is
+written in a separate transaction, so a pin failure or process stop between the
+commits leaves the returned usage and selected price durable for a terminal or
+recovery retry. Legacy events without an embedded snapshot still resolve the
+catalogue at their captured instant, events without detailed usage fall back to
+aggregate usage, and malformed usage or an invalid embedded snapshot is
+reported as unledgered.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

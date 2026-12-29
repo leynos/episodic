@@ -34,6 +34,7 @@ from episodic.cost.ports import (
     UsageSource,
 )
 from episodic.cost.pricing_snapshot import PricedService
+from episodic.cost.pricing_snapshot_payload import pricing_snapshot_payload
 from episodic.cost.pricing_snapshot_ports import PricingSnapshotError
 from episodic.cost.recorder import ProviderCallRecord
 from episodic.generation.draft_script import (
@@ -54,6 +55,7 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.canonical.domain import JsonMapping
+    from episodic.cost.pricing_snapshot import PricingSnapshot
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -127,12 +129,15 @@ def draft_generated_payload(
     *,
     provider_name: str,
     provider_operation: str,
+    pricing_snapshot: PricingSnapshot | None = None,
 ) -> JsonMapping:
     """Build the draft-generated event payload.
 
     The provider metadata is recorded alongside the response so the event
     alone is enough to price the call later, even if the run fails before a
-    successful persistence transaction.
+    successful persistence transaction. When ``pricing_snapshot`` is supplied,
+    it is embedded immutably so later pinning or recovery uses that snapshot
+    instead of resolving the catalogue again.
 
     Returns
     -------
@@ -155,6 +160,8 @@ def draft_generated_payload(
     provider_usage = _provider_call_usage_payload(result)
     if provider_usage is not None:
         payload["provider_call_usage"] = provider_usage
+    if pricing_snapshot is not None:
+        payload["pricing_snapshot"] = pricing_snapshot_payload(pricing_snapshot)
     return payload
 
 

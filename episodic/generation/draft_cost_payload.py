@@ -1,10 +1,12 @@
 """Decode persisted ``draft.generated`` payloads into draft cost facts.
 
-The launcher writes provider and usage fields into each ``draft.generated``
-event so a later failure, cancellation, or recovery sweep can price the call
-without the in-memory result. This module validates that payload without
-guesswork: missing legacy fields or malformed usage details return ``None`` so
-the caller can count the draft as unledgered.
+The launcher writes provider, usage, and the selected immutable pricing
+snapshot into each ``draft.generated`` event so a later failure, cancellation,
+or recovery sweep can price the call without the in-memory result. This module
+validates that payload without guesswork: missing legacy fields, malformed
+usage details, or a present but corrupt snapshot return ``None`` so the caller
+can count the draft as unledgered instead of repricing it from the current
+catalogue.
 """
 
 import collections.abc as cabc
@@ -14,6 +16,12 @@ import typing as typ
 
 from episodic.cost._time import parse_instant
 from episodic.cost.ports import UsageSource
+from episodic.cost.pricing_snapshot import (
+    PricedService,
+    PricingSnapshot,
+    PricingSubject,
+)
+from episodic.cost.pricing_snapshot_payload import pricing_snapshot_from_payload
 from episodic.llm import LLMUsage, ProviderCallUsage
 
 
@@ -35,6 +43,10 @@ class ParsedDraftCost:
         Normalized aggregate token usage.
     provider_call_usage : ProviderCallUsage | None
         Detailed provider usage when the event recorded it.
+    pricing_snapshot : PricingSnapshot | None
+        Immutable pricing snapshot embedded at event time, when the event
+        recorded one. A present snapshot pins its own price without consulting
+        the current catalogue.
     """
 
     provider_name: str
@@ -43,6 +55,7 @@ class ParsedDraftCost:
     provider_response_id: str
     usage: LLMUsage
     provider_call_usage: ProviderCallUsage | None
+    pricing_snapshot: PricingSnapshot | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -85,6 +98,17 @@ def parse_draft_cost_payload(
     )
     if not has_usage:
         return None
+    has_snapshot, pricing_snapshot = _embedded_pricing_snapshot(
+        payload,
+        subject=PricingSubject(
+            service_kind=PricedService.LLM,
+            provider_name=provider_name,
+            model=model,
+            operation=provider_operation,
+        ),
+    )
+    if not has_snapshot:
+        return None
     return ParsedDraftCost(
         provider_name=provider_name,
         provider_operation=provider_operation,
@@ -92,7 +116,37 @@ def parse_draft_cost_payload(
         provider_response_id=provider_response_id,
         usage=usage,
         provider_call_usage=provider_call_usage,
+        pricing_snapshot=pricing_snapshot,
     )
+
+
+def _embedded_pricing_snapshot(
+    payload: cabc.Mapping[str, object],
+    *,
+    subject: PricingSubject,
+) -> tuple[bool, PricingSnapshot | None]:
+    """Decode the embedded snapshot, separating legacy absence from corruption.
+
+    An event written without a snapshot predates snapshot embedding and may
+    still resolve the catalogue at its captured instant. An event that carries
+    the key but whose snapshot is malformed, fails its hash check, or prices a
+    different subject must not fall back to the current catalogue, because that
+    could silently reprice the draft; the caller treats it as unledgered
+    instead.
+
+    Returns
+    -------
+    tuple[bool, PricingSnapshot | None]
+        Whether the event is decodable and, when present, the rebuilt
+        snapshot. A legacy event returns ``(True, None)``; a corrupt or
+        mispriced snapshot returns ``(False, None)``.
+    """
+    if "pricing_snapshot" not in payload:
+        return True, None
+    snapshot = pricing_snapshot_from_payload(payload.get("pricing_snapshot"))
+    if snapshot is None or snapshot.subject != subject:
+        return False, None
+    return True, snapshot
 
 
 def _required_fields(

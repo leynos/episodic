@@ -1724,14 +1724,16 @@ The enforced groups are:
   states a domain rule or a port rather than an adapter:
   `episodic.cost.primitives` holds the value types, `episodic.cost.ports` the
   ledger and usage contracts, `episodic.cost.engine` the pricing arithmetic,
-  `episodic.cost.pricing_snapshot` and its `_hash`, `_ports`, and `_values`
-  siblings the snapshot identity and integrity rules, and
-  `episodic.json_canonicalization` the shared canonical encoding those hashes
-  depend on. `tests/test_production_hecate_cost_config.py` is the regression
-  guard: it asserts each of those modules is still grouped as `domain_ports`,
-  that the group may depend only on itself and `logging_port`, that it is
-  matched before `outbound_adapter`, and that every cost module — adapters and
-  the catalogue included — keeps its intended group.
+  `episodic.cost.pricing_snapshot` and its `_hash`, `_payload`, `_ports`, and
+  `_values` siblings the snapshot identity, payload codec, and integrity rules,
+  and `episodic.json_canonicalization` the shared canonical encoding those
+  hashes depend on. `episodic.cost.recorder_types` holds the recorder value
+  objects and ports and belongs to the `application` group beside
+  `episodic.cost.recorder`. `tests/test_production_hecate_cost_config.py` is
+  the regression guard: it asserts each of those modules is still grouped as
+  intended, that the `domain_ports` group may depend only on itself and
+  `logging_port`, that it is matched before `outbound_adapter`, and that every
+  cost module — adapters and the catalogue included — keeps its intended group.
 - `application`: canonical services, profile/template workflows,
   reference-document workflows, generation services, and the QA evaluator
   runtimes (`episodic.qa.chrono` with its LangGraph adapters), which adapt
@@ -3393,14 +3395,17 @@ captured call start (`provider_call_usage.started_at`) when present or the
 instant's UTC calendar month), and ledger timestamps use that captured instant,
 while `pinned_at` remains the wall-clock pin-creation instant and the terminal
 run and failure event keep the terminal transaction instant. When a draft is
-recorded, `record_draft_generated` commits `draft.generated` in one transaction
-and pins the draft's pricing snapshot immediately afterwards in a separate
-transaction (when a cost recorder is configured), using the captured instant
-and UTC billing month. The event and its usage therefore survive a pin failure
-or cancellation, while the pin still precedes any later rate-card edit or
-removal; a terminal path reuses the existing pin, and a terminal write that
-cannot price the committed draft rolls back rather than committing a terminal
-state without its cost. `PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
+recorded, `record_draft_generated` resolves and embeds the draft's immutable
+pricing snapshot in the `draft.generated` payload, commits the event in one
+transaction, and pins the embedded snapshot immediately afterwards in a
+separate transaction (when a cost recorder is configured), using the captured
+instant and UTC billing month. The event and its usage therefore survive a pin
+failure or cancellation, a process stop between the two commits, and a later
+rate-card edit or removal, because pinning and recovery reuse the embedded
+snapshot instead of resolving the catalogue again; a terminal path reuses the
+existing pin, and a terminal write that cannot price the committed draft rolls
+back rather than committing a terminal state without its cost.
+`PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
 `config/pricing-snapshots`; a configured relative path is resolved from the
 repository root, and startup rejects a path that is not an existing directory.
 The runtime constructs `FilePricingCatalogue` from the validated directory, so
@@ -3738,25 +3743,32 @@ before unit-of-work cleanup can be cancelled and before TEI validation, while
 `draft` keeps its validation meaning. The callback runs after the
 `draft.generated` commit and before the separate pricing-pin transaction, so a
 pin failure or cancellation cannot lose the handed-off draft. The event payload
-includes `provider_name`, `provider_operation`, and the provider call's detailed
+includes `provider_name`, `provider_operation`, the provider call's detailed
 `provider_call_usage` facts (`usage_metrics`, `usage_source`, `usage_complete`,
-`started_at`, and `latency_ms`), so the event alone is enough to cost a later
-reclamation with the same cached, audio, and other metrics as the in-process
-path. `record_draft_generated` commits the `draft.generated` event first and
-then pins its immutable pricing snapshot in a separate transaction immediately
-afterwards, preserving the selected card before a source card can be edited or
-removed; if that pin fails or is cancelled, the committed event keeps the
+`started_at`, and `latency_ms`), and the selected immutable `pricing_snapshot`
+serialized by `episodic.cost.pricing_snapshot_payload`, so the event alone is
+enough to cost a later reclamation with the same cached, audio, and other
+metrics as the in-process path. `record_draft_generated` resolves that snapshot
+before the event commits, embeds it in the payload, commits the
+`draft.generated` event, and then pins the embedded snapshot in a separate
+transaction immediately afterwards; a process stop between the commits, or a
+card edit or removal later, cannot change the cost because pinning and recovery
+pass the embedded snapshot as `selected_snapshot` rather than resolving the
+catalogue. If that pin fails or is cancelled, the committed event keeps the
 returned usage for a terminal or recovery retry. The payload decoder lives in
-`episodic/generation/draft_cost_payload.py`. Success records costs through
-`GenerationRunPersistence`; escalation, failure, cancellation, and execution
-timeout write costs in their terminal transaction, and the failure and
-cancellation writers reconcile committed `draft.generated` events when no
-in-memory draft was handed off, so a cancelled cleanup after commit cannot
-leave a draft unbilled. A terminal write that cannot price a committed draft
-rolls back rather than committing a terminal state that omits its cost; the run
-remains non-terminal with the committed usage for recovery to retry. Captured
-call or event instants drive pricing and billing, while terminal run timestamps
-keep the terminal transaction instant.
+`episodic/generation/draft_cost_payload.py`; an event without a
+`pricing_snapshot` key is a legacy event that still resolves the catalogue at
+its captured instant, while a present but malformed, hash-mismatched, or
+mismatched-subject snapshot is counted as unledgered rather than repriced.
+Success records costs through `GenerationRunPersistence`; escalation, failure,
+cancellation, and execution timeout write costs in their terminal transaction,
+and the failure and cancellation writers reconcile committed `draft.generated`
+events when no in-memory draft was handed off, so a cancelled cleanup after
+commit cannot leave a draft unbilled. A terminal write that cannot price a
+committed draft rolls back rather than committing a terminal state that omits
+its cost; the run remains non-terminal with the committed usage for recovery to
+retry. Captured call or event instants drive pricing and billing, while
+terminal run timestamps keep the terminal transaction instant.
 `episodic/generation/draft_cost_recording.py` holds the shared
 `DraftCostRecord`, `record_draft_cost`, `pin_draft_pricing`,
 `draft_cost_record_for_result`, `draft_captured_instant`, and
@@ -4539,9 +4551,12 @@ offset and `TypeError` for a value that is not a `datetime`.
 `CostRecorder.finalize_run(recorded_at=...)` validate their optional captured
 instants the same way; draft cost paths pass the captured provider call start or
 `draft.generated` event instant, while terminal run and failure-event
-timestamps keep the terminal transaction or sweep instant. ISO-8601 strings are
-parsed only at the pricing-catalogue file boundary, where `parse_instant` reads
-rate cards and the loader names the offending file.
+timestamps keep the terminal transaction or sweep instant. The embedded
+`pricing_snapshot` payload encodes `retrieved_at` and `effective_from` as
+ISO-8601 strings and `pricing_snapshot_from_payload` parses them through
+`parse_instant`, rejecting a naive or malformed instant as an unledgered draft.
+ISO-8601 strings are parsed only at the pricing-catalogue file boundary, where
+`parse_instant` reads rate cards and the loader names the offending file.
 
 `ProviderCallRecord.provider_type` and `ProviderCallLedgerEntry.provider_type`
 are `PricedService` members. Construction raises `ValueError` for a plain
@@ -4552,8 +4567,10 @@ string converts it with `PricedService(value)` before constructing the record.
 
 `tests/fixtures/cost.py` provides `v1_pricing_snapshot()` for store and
 recorder tests. `tests/steps/pricing_snapshots_support.py` writes temporary
-cards and drives the real recorder over py-pglite for the behavioural
-scenarios, and `tests/test_shipped_pricing_cards.py` loads the shipped
+cards and drives the real recorder over py-pglite for the behavioural scenarios,
+`tests/test_cost_pricing_snapshot_payload.py` covers the
+`pricing_snapshot_payload` / `pricing_snapshot_from_payload` round trip and
+tamper rejection, and `tests/test_shipped_pricing_cards.py` loads the shipped
 directory and asserts the corrected cached-input rate.
 
 ## LLM adapter boundary
