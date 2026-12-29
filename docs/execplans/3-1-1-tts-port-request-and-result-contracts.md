@@ -672,10 +672,13 @@ cause stay visible.
   adapter supports a `mismatched_pending` behaviour that fails on premature
   resume, and a regression test proves a synthesized mismatched handle is
   refused for `submission_mismatch`. The documentation total is corrected to
-  491 lines. No production code changed. The measured counts at this head are
-  80 files, 13,251 net code lines (3,049 production), 46 configuration lines,
-  and 491 documentation lines, all within D25's ceilings; focused speech suites
-  collect 491 tests.
+  491 lines. No production code changed. `make check-fmt`, `make typecheck`,
+  `make lint`, `make markdownlint`, `make nixie`, and `make test`
+  (`4,002 passed, 16 skipped` in 946.67 seconds) pass locally on this tree, and
+  `cs check` and `cs delta 4b8bbd55` report no issues. The measured counts at
+  this head are 80 files, 13,251 net code lines (3,049 production), 46
+  configuration lines, and 491 documentation lines, all within D25's ceilings;
+  focused speech suites collect 491 tests.
 
 - [x] (2026-12-29) Pre-merge reconciliation conformance docstring repair.
   CodeRabbit's pre-merge reconciliation reply on `81a428c6` resolved the
