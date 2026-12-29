@@ -3268,4 +3268,18 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `0035`. A rebased typecheck failure in
   `tests/test_generation_run_request_correlation.py` (the no-op cancellation
   recorder predated the draft argument) was fixed by accepting the draft
-  parameter.
+  parameter. Full sequential gates on rebased head `15119240`: `check-fmt` pass
+  (1281 files formatted, 146 unchanged), `typecheck` pass (`ty 0.0.32`), `lint`
+  pass (coverage 100.0%, Hecate, Skylos, duplication 191 exceptions, three
+  Pylint 10.00/10 profiles, Ruff, actionlint), `test` pass
+  (`3740 passed, 19 skipped, 106 snapshots`), `markdownlint` pass (0 issues in
+  146 files), `nixie` pass (all diagrams validated), and `cs delta 314d6d2e` no
+  issues; logs under
+  `/tmp/{check-fmt,typecheck,lint,test,markdownlint,nixie,cs-delta}-episodic-2-6-5-lease-reclamation-and-stuck-run-detection.out`.
+  Real-PostgreSQL on this head with PostgreSQL 17 (`postgres:17-alpine`) on
+  `127.0.0.1:55432`: recovery concurrency `3 passed`, SIGTERM held-batch
+  rollback `1 passed` (logs
+  `/tmp/pg-episodic-2-6-5-lease-reclamation-and-stuck-run-detection-recovery-concurrency-rebased.out`
+  and
+  `/tmp/pg-episodic-2-6-5-lease-reclamation-and-stuck-run-detection-sigterm-rebased.out`),
+  container removed afterwards.
