@@ -1,8 +1,9 @@
 """Caller-side conformance policy for speech outcomes.
 
-The policy compares a validated outcome with the immutable submission alone
-and never raises on constructed values. The caller applies it at submission
-and at resumption, so one definition serves every adapter.
+The policy compares a validated outcome with the immutable submission and, on
+resumption, compares the outcome's route with the supplied ``resumed_from``
+handle. It never raises on constructed values. The caller applies it at
+submission and at resumption, so one definition serves every adapter.
 """
 
 import typing as typ

@@ -2,8 +2,9 @@
 
 A submission holds every request field except the script text, which is
 replaced by its hash and length. The digests, the artefact key, and the
-conformance policy are functions of the submission alone, so a worker that
-resumes a queued render can judge it without the original text.
+conformance checks are functions of the submission (on resumption the route is
+also compared with the supplied handle), so a worker that resumes a queued
+render can judge it without the original text.
 """
 
 import dataclasses as dc

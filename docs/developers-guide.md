@@ -1904,14 +1904,14 @@ hashing or `not_checked`.
 The caller persists the submission and any pending handle, and applies
 `require_conformant_outcome(submission, outcome, resumed_from=...)` to every
 outcome. At resumption pass `pending.submission` and the handle as
-`resumed_from`; the policy compares the outcome with the submission alone, so a
-script edit or discarded request cannot weaken the check. A violation raises
-`SpeechContractViolationError` carrying the rejected outcome for cost
-recording. Inspect `speech_result_deviations` for reuse: a stored render stands
-in only when render keys match, the route's provider and model (and reported
-model revision) match the selector's choice, and a `render_not_pinned` result
-is within the run policy's freshness bound measured from
-`provenance.completed_at`.
+`resumed_from`; the policy compares the outcome with the submission and, from
+the handle, the route, so a script edit or discarded request cannot weaken the
+check. A violation raises `SpeechContractViolationError` carrying the rejected
+outcome for cost recording. Inspect `speech_result_deviations` for reuse: a
+stored render stands in only when render keys match, the route's provider and
+model (and reported model revision) match the selector's choice, and a
+`render_not_pinned` result is within the run policy's freshness bound measured
+from `provenance.completed_at`.
 
 ### Evidence order, failures, and billing
 

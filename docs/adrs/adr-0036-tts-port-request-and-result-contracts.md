@@ -122,8 +122,9 @@ normalization actually applied, whether the language hint was applied, and
 whether the render path is verbatim. The caller applies
 `require_conformant_outcome(submission, outcome, resumed_from=...)` at
 submission and at resumption. The policy compares a result or handle with the
-submission alone, never with the request, returns violations in enum order, and
-never raises on constructed values; a violation raises
+submission, never with the request (on resumption it also compares the
+outcome's route with the supplied `resumed_from` handle), returns violations in
+enum order, and never raises on constructed values; a violation raises
 `SpeechContractViolationError` that keeps the rejected outcome for the cost
 ledger. `speech_result_deviations` reports conformant differences a reuse and
 cost policy must consider, including `render_not_pinned`.
