@@ -728,9 +728,13 @@ cause stay visible.
   it receives `None`; the rejection and outcome evidence are kept until an
   explicit new request or retry decision. The regression test asserts
   `assert_provider_calls(ctx, 1)` after the two refused `resume_pending` calls.
-  No production code changed. The measured counts at this head are 80 files,
-  13,253 net code lines (3,049 production), 46 configuration lines, and 491
-  documentation lines, all within D25's ceilings.
+  No production code changed. `make fmt`, `make check-fmt`, `make typecheck`,
+  `make lint`, `make markdownlint`, and `make nixie` pass locally on this tree,
+  focused speech suites pass 491 tests, `cs check` reports 10.00 for both
+  changed files, `cs delta 4b8bbd55` reports no issues, and `make test` passes
+  (`4,002 passed, 16 skipped` in 1,292.67 seconds). The measured counts at this
+  head are 80 files, 13,253 net code lines (3,049 production), 46 configuration
+  lines, and 491 documentation lines, all within D25's ceilings.
 
 ## Surprises & discoveries
 
@@ -1534,17 +1538,19 @@ eleventh-assessment repairs (`3,736 passed, 16 skipped` in 646.41 seconds), and
 on the rebased tree at `4b8bbd55` after the twelfth-assessment repairs
 (`4,001 passed, 16 skipped` in 697.98 seconds, including main's
 request-correlation tests), and after the fourteenth- and fifteenth-assessment
-repairs (`4,002 passed, 16 skipped` in 946.67 and 1,376.74 seconds); focused
-speech suites pass 491 tests, and all lint, typecheck, format, Markdown,
-spelling, and Mermaid gates passed. The twelfth-assessment docstring expansions
-added no production logic and no test case; they added 295 net documentation
-lines inside the existing modules, bringing test and acceptance evidence to
-10,178 lines and production code to 3,049 lines; the fourteenth-assessment
-test-harness repair added 24 test lines, bringing test and acceptance evidence
-to 10,202 lines; the fifteenth-assessment test-harness repair added 1 test line
-and the sixteenth-assessment test-harness repair added 1 test line, bringing it
-to 10,204 lines. `docs/users-guide.md` needed no change because this item adds
-internal contracts only and changes no user-visible behaviour.
+repairs (`4,002 passed, 16 skipped` in 946.67 and 1,376.74 seconds) and after
+the sixteenth-assessment repair (`4,002 passed, 16 skipped` in 1,292.67
+seconds); focused speech suites pass 491 tests, and all lint, typecheck,
+format, Markdown, spelling, and Mermaid gates passed. The twelfth-assessment
+docstring expansions added no production logic and no test case; they added 295
+net documentation lines inside the existing modules, bringing test and
+acceptance evidence to 10,178 lines and production code to 3,049 lines; the
+fourteenth-assessment test-harness repair added 24 test lines, bringing test
+and acceptance evidence to 10,202 lines; the fifteenth-assessment test-harness
+repair added 1 test line and the sixteenth-assessment test-harness repair added
+1 test line, bringing it to 10,204 lines. `docs/users-guide.md` needed no
+change because this item adds internal contracts only and changes no
+user-visible behaviour.
 
 ## Context and orientation
 
