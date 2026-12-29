@@ -16,15 +16,17 @@ from episodic.request_correlation import (
 )
 
 if typ.TYPE_CHECKING:
+    from episodic.generation.draft_script import DraftScriptResult
     from episodic.generation.launcher_support import ClaimToken
 
 
 async def _record_no_cancellation(  # ruff: ignore[unused-async] - scheduler awaits the recorder.
     run_id: uuid.UUID,
     claim: object,
+    draft: DraftScriptResult | None = None,
 ) -> ClaimToken | None:
     """Return no cancellation authority for a successful run."""
-    del run_id, claim
+    del run_id, claim, draft
     return None
 
 
