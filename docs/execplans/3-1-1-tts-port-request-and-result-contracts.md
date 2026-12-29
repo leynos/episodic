@@ -295,12 +295,14 @@ documentation lines, the twelfth-assessment repairs and rebase onto
 (3,047 production), 46 configuration lines, and 490 documentation lines, and
 the pre-merge reconciliation conformance docstring repair took the counts to 80
 files, 13,227 code lines (3,049 production), 46 configuration lines, and 491
-documentation lines, and the fourteenth-assessment test-harness repair took the
-final counts to 80 files, 13,251 code lines (3,049 production), 46
-configuration lines, and 491 documentation lines, still within 13,254, 3,293,
-56, and 528 respectively. The exception clears the tolerance criterion for this
-item; the unrevised limits above remain recorded so the original breach and its
-cause stay visible.
+documentation lines, the fourteenth-assessment test-harness repair took the
+counts to 80 files, 13,251 code lines (3,049 production), 46 configuration
+lines, and 491 documentation lines, and the fifteenth-assessment test-harness
+repair took the final counts to 80 files, 13,252 code lines (3,049 production),
+46 configuration lines, and 491 documentation lines, still within 13,254,
+3,293, 56, and 528 respectively. The exception clears the tolerance criterion
+for this item; the unrevised limits above remain recorded so the original
+breach and its cause stay visible.
 
 ## Risks
 
@@ -693,6 +695,22 @@ cause stay visible.
   production), 46 configuration lines, and 491 documentation lines, all within
   D25's ceilings. Fresh lint-test verification on the new head is still
   required.
+- [x] (2026-12-29) Fifteenth-assessment test-harness repair. CodeRabbit's
+  fifteenth assessment on `b660da58` found no new production defect and one
+  test-harness gap: `_judge` in `tests/steps/speech_port_contract_support.py`
+  recorded `ctx.pending` before running `require_conformant_outcome`, so a
+  rejected queued handle stayed resumable and a later `resume_pending` call
+  would clear the rejection and call `resume` with it. `_judge` now stores
+  `ctx.pending` only after a conformant verdict; a rejected handle remains only
+  as `ctx.outcome` evidence and the refusal error. `_ensure_pending` returns
+  `None` after a rejection and `resume_pending` stops when it receives `None`.
+  The regression test now renders a queued turn through the fake adapter's
+  `mismatched_pending` behaviour and calls `resume_pending` twice, proving each
+  queued handle is refused for `submission_mismatch` and that `resume` is never
+  called (it raises if reached). No production code changed. The measured
+  counts at this head are 80 files, 13,252 net code lines (3,049 production),
+  46 configuration lines, and 491 documentation lines, all within D25's
+  ceilings.
 
 ## Surprises & discoveries
 
@@ -1366,18 +1384,18 @@ line counts but counted as files:
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
   probe support, conformance cases and format table, BDD steps, assertions, and
   wire payload are separate modules.
-- Code: 13,251 net lines including tests (11,045 when the exception was
+- Code: 13,252 net lines including tests (11,045 when the exception was
   authorized, plus 188 from the pre-merge test strengthening, 487 from the
   formal-review repairs, 49 from the serialization follow-up, 268 from the
   seventh-assessment repairs, 212 from the eighth-assessment repairs, 541 from
   the ninth-assessment repairs, 90 from the tenth-assessment repairs, 36 from
   the eleventh-assessment repairs, 309 from the twelfth-assessment docstring
   expansions, 2 from the pre-merge reconciliation conformance docstring repair,
-  and 24 from the fourteenth-assessment test-harness repair), against the
-  original limit of 4,700; 3,049 net lines under `episodic/`, against the
-  original limit of 1,800 (a breach of about 1.7 times in the production
-  package and 2.8 times including tests), within the authorized ceilings of
-  13,254 and 3,293.
+  24 from the fourteenth-assessment test-harness repair, and 1 from the
+  fifteenth-assessment test-harness repair), against the original limit of
+  4,700; 3,049 net lines under `episodic/`, against the original limit of 1,800
+  (a breach of about 1.7 times in the production package and 2.8 times
+  including tests), within the authorized ceilings of 13,254 and 3,293.
 - Configuration: 46 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
@@ -1412,7 +1430,7 @@ exact-type checks, and the D29 state checks; `results.py` 313, `failures.py`
 `audio.py` 88, `_deviation_checks.py` 90, `_conformance_helpers.py` 82,
 `provider_text.py` 68, `source.py` 72, `_reduction.py` 35,
 `_conformance_enums.py` 44, and `episodic/speech/__init__.py` contributes 11.
-Test and acceptance evidence (10,202 net lines in 46 files) is the larger half:
+Test and acceptance evidence (10,203 net lines in 46 files) is the larger half:
 the BDD feature and step modules plus the fake adapter and probe support
 (2,784), the shared scenarios, conformance cases, format table, mutations,
 strategies, reduction support, and support modules (2,168), request,
@@ -1500,9 +1518,10 @@ twelfth-assessment docstring expansions added no production logic and no test
 case; they added 295 net documentation lines inside the existing modules,
 bringing test and acceptance evidence to 10,178 lines and production code to
 3,049 lines; the fourteenth-assessment test-harness repair added 24 test lines,
-bringing test and acceptance evidence to 10,202 lines. `docs/users-guide.md`
-needed no change because this item adds internal contracts only and changes no
-user-visible behaviour.
+bringing test and acceptance evidence to 10,202 lines; the fifteenth-assessment
+test-harness repair added 1 test line, bringing it to 10,203 lines.
+`docs/users-guide.md` needed no change because this item adds internal
+contracts only and changes no user-visible behaviour.
 
 ## Context and orientation
 
@@ -3295,3 +3314,14 @@ modules. No dependency is added or changed.
   runtime behaviour is unchanged. The measured counts at this head are 80
   files, 13,227 code lines (3,049 production), 46 configuration lines, and 491
   documentation lines, all within the D25 ceilings.
+- 2026-12-29 (fifteenth-assessment test-harness repair): CodeRabbit's
+  fifteenth assessment on `b660da58` found no new production defect and one
+  test-harness gap: `_judge` stored `ctx.pending` before checking the outcome,
+  so a rejected queued handle stayed resumable. `_judge` now stores
+  `ctx.pending` only after a conformant verdict, `_ensure_pending` returns
+  `None` after a rejection, and `resume_pending` stops on that result. The
+  regression test renders a queued turn through the mismatched-handle fake and
+  calls `resume_pending` twice, proving each handle is refused for
+  `submission_mismatch` and `resume` is never called. The measured counts at
+  this head are 80 files, 13,252 code lines (3,049 production), 46
+  configuration lines, and 491 documentation lines, all within the D25 ceilings.

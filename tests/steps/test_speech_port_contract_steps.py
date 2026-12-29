@@ -11,7 +11,7 @@ import typing as typ
 import pytest
 from pytest_bdd import given, parsers, scenarios
 
-from episodic.speech.contracts import SpeechContractViolation
+from episodic.speech.contracts import SpeechContractViolation, SpeechExecutionMode
 from tests.steps import speech_port_contract_assertions as assertions
 from tests.steps import speech_port_contract_support as contract
 
@@ -129,11 +129,13 @@ def test_resume_pending_judges_synthesized_queued_handle(
     tmp_path: pathlib.Path,
     _function_scoped_runner: asyncio.Runner,  # ruff: ignore[pytest-fixture-parameter-without-value]  # Supplies the runner.
 ) -> None:
-    """A synthesized mismatched handle is refused before resume is called."""
+    """A rejected queued handle is never resumed."""
     ctx = contract.SpeechContractContext(tmp_path, _function_scoped_runner)
     contract.use_behaviour(ctx, mismatched_pending=True)
-    contract.resume_pending(ctx)
-    assertions.assert_refused(ctx, SpeechContractViolation.SUBMISSION_MISMATCH)
+    contract.render_turn(ctx, execution_mode=SpeechExecutionMode.QUEUED)
+    for _ in range(2):
+        contract.resume_pending(ctx)
+        assertions.assert_refused(ctx, SpeechContractViolation.SUBMISSION_MISMATCH)
 
 
 @given("a speech adapter whose queued job has expired")

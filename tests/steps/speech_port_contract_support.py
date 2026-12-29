@@ -219,8 +219,6 @@ def _judge(
 ) -> None:
     """Apply the caller-side policy to *outcome* and record the verdict."""
     ctx.outcome = outcome
-    if isinstance(outcome, SpeechPending):
-        ctx.pending = outcome
     submission = resumed_from.submission if resumed_from is not None else ctx.submission
     assert submission is not None, (
         "Apply the caller-side policy to *outcome* and record the verdict"
@@ -236,6 +234,8 @@ def _judge(
         ctx.result = None
         return
     ctx.error = None
+    if isinstance(outcome, SpeechPending):
+        ctx.pending = outcome
     ctx.result = verdict if isinstance(verdict, SpeechResult) else None
 
 
@@ -301,7 +301,7 @@ def advance_script(ctx: SpeechContractContext) -> None:
     discard_request(ctx)
 
 
-def _ensure_pending(ctx: SpeechContractContext) -> SpeechPending:
+def _ensure_pending(ctx: SpeechContractContext) -> SpeechPending | None:
     """Return the pending handle, rendering and judging a queued turn if needed."""
     if ctx.pending is None:
         request = dc.replace(
@@ -314,7 +314,6 @@ def _ensure_pending(ctx: SpeechContractContext) -> SpeechPending:
         outcome = ctx.runner.run(_active_adapter(ctx).synthesize(request))
         assert isinstance(outcome, SpeechPending), "speech contract assertion failed"
         _judge(ctx, outcome, resumed_from=None)
-    assert ctx.pending is not None, "speech contract assertion failed"
     return ctx.pending
 
 
@@ -328,7 +327,7 @@ def resume_pending(ctx: SpeechContractContext, *, from_failure: bool = False) ->
         pending = ctx.error.failure.pending
     if pending is None:
         pending = _ensure_pending(ctx)
-        if ctx.error is not None:
+        if pending is None:
             return
     ctx.resumed_from = pending
     ctx.result = None
