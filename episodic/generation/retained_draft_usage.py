@@ -13,7 +13,7 @@ An exhausted attempt keeps the draft and its hold; only a terminal, missing,
 or foreign-claimed run ends retries without durable usage. Once durable, hold
 and draft are released. Shutdown makes one final bounded attempt; a stalled
 call logs ``generation_run_launcher.draft_usage_close_timeout`` and leaves
-the draft and hold for ``start_loops`` to retry.
+the draft and hold for the restarted loop to retry.
 
 Each retained draft is also offered to a durable usage spool on retain, after
 an exhausted attempt, and on shutdown while its save can confirm the row, so a
@@ -179,36 +179,25 @@ class RetainedDraftUsage:
         init=False,
         repr=False,
     )
-    _covered: set[uuid.UUID] = dc.field(default_factory=set, init=False, repr=False)
-    _restarting: set[uuid.UUID] = dc.field(default_factory=set, init=False, repr=False)
     _is_closed: bool = dc.field(default=False, init=False, repr=False)
 
-    def schedule_retry(self, run_id: uuid.UUID | None = None) -> None:
-        """Start a preservation loop unless a loop covers *run_id*'s draft."""
-        if self._should_skip_schedule(run_id):
-            return
-        self._start_loop()
-
-    def _should_skip_schedule(self, run_id: uuid.UUID | None) -> bool:
-        """Return whether an existing loop or restart already covers *run_id*."""
-        if run_id is None:
-            return not self._retained
-        return run_id in self._covered or run_id in self._restarting
+    def schedule_retry(self) -> None:
+        """Start a preservation loop unless nothing is retained or one runs."""
+        if self._retained and not self._loop_running():
+            task = asyncio.create_task(self._retry_loop())
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
 
     def start_loops(self) -> None:
-        """Start loops for drafts retained after shutdown stopped the earlier."""
-        if self._retained:
-            self._restarting |= self._retained.keys()
-            self._covered.clear()
-            self._start_loop()
+        """Restart a loop for drafts left after shutdown stopped the earlier."""
+        if self._retained and not self._loop_running():
+            task = asyncio.create_task(self._retry_loop())
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
 
-    def _start_loop(self) -> None:
-        """Start the background loop unless one is still running."""
-        if any(not task.done() for task in self._tasks):
-            return
-        task = asyncio.create_task(self._retry_loop())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+    def _loop_running(self) -> bool:
+        """Return whether a non-cancelled preservation loop is still running."""
+        return any(not task.done() and not task.cancelled() for task in self._tasks)
 
     @property
     def retained_count(self) -> int:
@@ -223,13 +212,8 @@ class RetainedDraftUsage:
         it retains must stay protected until the spool confirms it.
         """
         self._retained[request.run_id] = request
-        if self._is_closed:
-            # Shutdown finished its final pass; pre-mark the draft so
-            # start_loops still gives it a loop after a bounded close.
-            self._restarting |= {request.run_id}
         await self._offer_spool(request.run_id)
-        if not self._is_closed:
-            self.schedule_retry(request.run_id)
+        self.schedule_retry()
 
     def has_draft(self, run_id: uuid.UUID) -> bool:
         """Return whether *run_id* has a draft retained for retry."""
@@ -271,15 +255,14 @@ class RetainedDraftUsage:
     async def _retry_loop(self) -> None:
         """Preserve retained drafts until each is durable or final.
 
-        Each round works on the drafts retained when it started; the loop
-        then checks the live set again, so a draft retained mid-round stays.
-        ``close`` cancels the loop and finishes the round's work itself; the
+        Each round works on the drafts retained when it started; the loop then
+        checks the live set again, so a draft retained mid-round stays. The
         loop keeps no stop flag of its own, so a draft retained after
-        ``close`` is still preserved when ``start_loops`` starts it.
+        ``close`` is still preserved by the loop ``retain`` or ``start_loops``
+        starts.
         """
         delay = self.retry_delay_seconds
         while self._retained:
-            self._covered.update(self._retained)
             await asyncio.sleep(delay)
             await self._preserve_all(tuple(self._retained.values()))
             delay = min(delay * 2, self.max_retry_delay_seconds)
@@ -373,15 +356,12 @@ class RetainedDraftUsage:
         if deadline_seconds is None:
             await self._close_unbounded()
             return
-        async with asyncio.timeout(deadline_seconds):
-            try:
+        try:
+            async with asyncio.timeout(deadline_seconds):
                 await self._close_unbounded()
-            except TimeoutError:
-                log_info(
-                    logger,
-                    "generation_run_launcher.draft_usage_close_timeout",
-                )
-                raise
+        except TimeoutError:
+            log_info(logger, "generation_run_launcher.draft_usage_close_timeout")
+            raise
 
     async def _close_unbounded(self) -> None:
         """Drain the loop, then make a final preservation and spool pass."""

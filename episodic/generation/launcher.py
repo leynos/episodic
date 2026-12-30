@@ -250,8 +250,10 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         await self._close_retained_usage()
         self._retained_usage.start_loops()
         holds = shared_holds(self.usage_hold_session_factory)
+        busy = self._scheduler.active_run_ids
         for owner in tuple(self._hold_owners):
-            if not self._retained_usage.has_draft(owner.run_id):
+            run_id = owner.run_id
+            if run_id not in busy and not self._retained_usage.has_draft(run_id):
                 await holds.release_owned(owner)
 
     async def _close_retained_usage(self) -> None:
@@ -303,9 +305,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         try:
             return await self._drive_run(run_id, claim, session, deadline)
         finally:
-            # Release whatever hold this invocation still owns (durable usage,
-            # retention took over, or nothing was returned to preserve) and
-            # record committed-write observations.
+            # Release the hold still owned and record write observations.
             await session.release_usage_hold(nowait=True)
             self._retained_usage.schedule_retry()
             record_run_observations(self.metrics, session.observations)

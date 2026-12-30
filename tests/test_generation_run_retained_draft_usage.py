@@ -104,6 +104,12 @@ async def test_close_deadline_bounds_stalled_preservation(
     """A stalled final preservation is cut off at the close deadline."""
     run_id = uuid.uuid7()
     stalled = asyncio.Event()
+    logged: list[str] = []
+    monkeypatch.setattr(
+        retention,
+        "log_info",
+        lambda _logger, message, *args: logged.append(message),
+    )
 
     async def never_preserve(
         runtime: object,
@@ -135,6 +141,7 @@ async def test_close_deadline_bounds_stalled_preservation(
     elapsed = loop.time() - started
     assert elapsed < 4.0, f"close outran its deadline: {elapsed:.2f}s"
     assert usage.has_draft(run_id), "the unspooled draft stays retained"
+    assert "generation_run_launcher.draft_usage_close_timeout" in logged, logged
 
 
 @pytest.mark.asyncio
@@ -186,9 +193,57 @@ async def test_late_draft_gets_a_preservation_loop_after_bounded_close(
     try:
         await usage.close()
         await usage.retain(_retained(run_id))
-        usage.start_loops()
+        # No explicit start_loops: the late retain itself starts the loop.
         await asyncio.wait_for(preserved.wait(), 5.0)
         await asyncio.wait_for(usage.drain(), 5.0)
-        assert usage.retained_count == 0, "the restarted loop preserved the draft"
+        assert usage.retained_count == 0, "the late draft's loop preserved it"
+    finally:
+        await usage.close()
+
+
+@pytest.mark.asyncio
+async def test_late_draft_retries_a_failed_spool_save(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A late draft whose first spool save fails is retried by its own loop."""
+    run_id = uuid.uuid7()
+    saved: list[uuid.UUID] = []
+    attempts: list[uuid.UUID] = []
+
+    async def flaky_spool(runtime: object, retained: RetainedDraft) -> bool:
+        """Fail the first spool save, then report the retry committed."""
+        del runtime
+        await asyncio.sleep(0)
+        attempts.append(retained.run_id)
+        if len(attempts) == 1:
+            return False
+        saved.append(retained.run_id)
+        return True
+
+    async def fake_preserve(
+        runtime: object,
+        target: uuid.UUID,
+        billable: object,
+        claim: object,
+    ) -> str:
+        """Keep preservation failing so the spool retry is the only save."""
+        del runtime, target, billable, claim
+        await asyncio.sleep(0)
+        return "exhausted"
+
+    monkeypatch.setattr(retention, "preserve_draft_usage", fake_preserve)
+    monkeypatch.setattr(retention, "spool_retained_draft", flaky_spool)
+    usage = RetainedDraftUsage(retry_delay_seconds=0.01, max_retry_delay_seconds=0.01)
+    try:
+        await usage.close()
+        await usage.retain(_retained(run_id))
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while saved != [run_id]:
+            if asyncio.get_running_loop().time() >= deadline:
+                msg = f"late draft's spool save was not retried; {attempts}"
+                raise AssertionError(msg)
+            await asyncio.sleep(0.01)
+        await asyncio.wait_for(usage.close(), 5.0)
+        assert usage.retained_count == 0, "the spooled draft was dropped"
     finally:
         await usage.close()

@@ -340,16 +340,17 @@ after a row was stranded; the store refuses a terminal transition while a
 suspended spool row exists and the failure writer replays suspended rows before
 its terminal write. A cancelled task's draft is retained and spooled before the
 scheduler would write a fallback cancellation, the hold stays open while a
-draft is retained, and launcher shutdown releases a hold only when its run has
-no retained draft; each launcher invocation owns its hold through its own owner
-object. A draft retained after shutdown's final pass (a cancellation write
-finishing after `close`) is still kept and spooled, shutdown bounds its cleanup
-with `deadline_seconds` and logs
-`generation_run_launcher.draft_usage_close_timeout` when it expires, and the
-only accepted gap is a database outage in which neither preservation nor any
-spool save can commit before the hold lapses and the process exits. The events
-API omits the embedded `pricing_snapshot` from the serialized payload; the
-stored event keeps it for recovery.
+draft is retained or a cancellation write is still pending, and launcher
+shutdown releases a hold only when its run has no retained draft and is not
+still active or awaiting a cancellation write; each launcher invocation owns
+its hold through its own owner object. A draft retained after shutdown's final
+pass (a cancellation write finishing after `close`) is still kept and spooled
+and starts its own retry loop, shutdown bounds its cleanup with
+`deadline_seconds` and logs `generation_run_launcher.draft_usage_close_timeout`
+when it expires, and the only accepted gap is a database outage in which
+neither preservation nor any spool save can commit before the hold lapses and
+the process exits. The events API omits the embedded `pricing_snapshot` from
+the serialized payload; the stored event keeps it for recovery.
 
 ## References
 

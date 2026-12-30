@@ -129,12 +129,14 @@ suspended spool row exists, so a save can never commit behind a completed
 reclamation or be stranded against a terminal run. A cancelled task keeps its
 draft: the executor's cancellation write hands the draft to retention and the
 scheduler skips its fallback write for a claim with a recorded outcome;
-shutdown keeps a draft whose spool save fails and releases a hold only when no
-draft is retained. Shutdown bounds `RetainedDraftUsage.close` with
-`deadline_seconds`, logs `generation_run_launcher.draft_usage_close_timeout`
-when a stalled database call exceeds it, and restarts retention loops through
-`start_loops()` so a draft retained after `close` (a cancellation write that
-finished after shutdown's wait) is still retried and spooled. Each launcher
+shutdown keeps a draft whose spool save fails, and releases a hold only when no
+draft is retained and the run is neither still executing nor awaiting a
+cancellation write. Shutdown bounds `RetainedDraftUsage.close` with
+`deadline_seconds` and logs `generation_run_launcher.draft_usage_close_timeout`
+when a stalled database call exceeds it; a draft retained after `close` (a
+cancellation write that finished after shutdown's wait) is still kept and
+spooled and starts its own retention loop through `retain`, and `start_loops()`
+restarts loops for drafts that survive a bounded `close`. Each launcher
 invocation owns its hold through its own `LauncherHoldOwner`, so a duplicate
 invocation on the same launcher cannot release it. The public event response
 omits the embedded `pricing_snapshot` while the stored event keeps it for

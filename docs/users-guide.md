@@ -460,9 +460,12 @@ the timeout. One launcher's shutdown releases only the holds that launcher
 owns, so it never releases a hold another launcher sharing the database is
 still protecting. Shutdown bounds its final draft cleanup to the cancellation
 write timeout: if preservation or the spool save stalls, the draft and its hold
-stay behind and the spool is retried after restart. If the database is
-unavailable long enough for the hold to lapse and the process to exit, the
-draft cannot be recovered and the sweep fails the run without costing it.
+stay behind and the spool is retried after restart. A cancellation write that
+finishes after shutdown returned still keeps and spools its draft and gets its
+own retry loop, and shutdown keeps the hold of a run whose write is still in
+flight. If the database is unavailable long enough for the hold to lapse and
+the process to exit, the draft cannot be recovered and the sweep fails the run
+without costing it.
 
 Stuck detection is read-only. A run left `pending` for at least four hours is
 reported as `pending_unclaimed` and is never failed automatically, because it

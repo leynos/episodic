@@ -734,6 +734,22 @@ deploying the deadline-bearing release before enabling the CronJob.
   dependency, or schema change; additive interfaces are recorded under
   `Interfaces and dependencies`, and the storage-failure limit is recorded in
   ADR-0040.
+- [x] (2026-12-30) Assessment repair round for the three findings on
+  `77a69bbb` (`EP480-77a69bbb-20261230T211500Z`). (1) Shutdown released an
+  owner's hold while a shielded cancellation write was still in flight before
+  `retain`; `GenerationRunScheduler.active_run_ids` now reports unfinished and
+  pending-write runs, and shutdown keeps such holds. (2) A late-retained draft
+  whose first spool save failed had no retry loop; `retain` always calls
+  `schedule_retry`, which starts a loop whenever drafts remain and no live loop
+  runs. (3) `RetainedDraftUsage.close` caught `TimeoutError` inside
+  `asyncio.timeout`, so the timeout log never fired; the handler is now outside
+  the context manager. New and extended tests:
+  `test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft` now
+  sweeps while the write is still in flight and asserts the hold is kept;
+  `test_late_draft_with_failed_spool_save_is_retried`; and the stalled-bound
+  tests. Negative controls recorded under `EP-M1`. Conformance check: all three
+  findings are addressed within the approved scope with no new milestone,
+  dependency, or schema change.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -3041,6 +3057,53 @@ returning early from `retain` after `close` dropped the late draft and left the
 spool empty; removing the deadline from `close` let the stalled spool save
 block shutdown past its bound. No schema migration was added.
 
+### `EP-M1` in-flight cancellation hold, late-draft retry, and close-timeout log repair (2026-12-30)
+
+The assessment on `77a69bbb` found three remaining gaps. (1) Launcher shutdown
+released an owner's hold as soon as `has_draft` was false, but a shielded
+cancellation write could still be in flight before it called `retain`, so a
+sweep immediately after shutdown could reclaim the run and let the write's late
+draft die with no hold protecting it. `GenerationRunScheduler` now exposes
+`active_run_ids` (run ids of unfinished tasks plus
+`CancellationWrites.pending_run_ids`), and shutdown releases an owner's hold
+only when its run is not active and has no retained draft. (2) A draft retained
+after `close` by such a write was kept and offered to the spool, but if its
+first spool save failed there was no retry loop because `start_loops` had
+already run. `retain` now always calls `schedule_retry`, which starts a
+retention loop whenever drafts remain and no non-cancelled loop is running;
+`start_loops()` remains for drafts that survive a bounded `close`. (3)
+`RetainedDraftUsage.close` caught `TimeoutError` inside `asyncio.timeout`, but
+the context manager converts the cancellation into `TimeoutError` on exit, so
+the handler never ran and the timeout was never logged. The `try`/`except` is
+now outside the `async with`, so the timeout is logged before it is re-raised.
+The stalled-final-preservation test now genuinely stalls its patched
+preservation call instead of having it return `"exhausted"`.
+
+Extended and new real-PostgreSQL tests:
+`test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft` in
+`tests/canonical_storage/test_generation_run_cancellation_preservation_race.py`
+now sweeps while the blocked cancellation write is still in flight after
+shutdown returns and asserts the hold is kept (`reclaimed == 0`), then releases
+the write, lets the spool commit, lapses the hold, and asserts the sweep
+reclaims the run with the draft costed;
+`test_late_draft_with_failed_spool_save_is_retried` in the same module fails
+the late draft's first spool save, asserts a retry loop persists the draft
+after storage recovers without another `start_loops` call, and costs it;
+`test_shutdown_bounds_a_stalled_final_preservation` now waits on a stall event
+and asserts the `generation_run_launcher.draft_usage_close_timeout` log is
+emitted, then releases the stall and verifies the restarted loop preserves the
+draft and the sweep costs it. Unit tests
+`test_close_deadline_bounds_stalled_preservation`,
+`test_late_draft_gets_a_preservation_loop_after_bounded_close`, and
+`test_late_draft_retries_a_failed_spool_save` in
+`tests/test_generation_run_retained_draft_usage.py` cover the log emission, the
+late loop without an explicit `start_loops`, and retry of a failed late spool
+save. Negative controls (2026-12-30): without the active-run guard, shutdown
+released the hold while the write was blocked and the sweep reclaimed the run;
+without the retry schedule in `retain`, the failed late spool save stayed
+unspooled; and moving the timeout handler back inside `asyncio.timeout` dropped
+the log. No schema migration was added.
+
 ### `EP-M1` pre-acquisition hold, preservation retry, and Unix-socket repair (2026-12-30)
 
 The assessment on `e707fb0e` found three remaining gaps. (1) The usage hold was
@@ -3700,8 +3763,10 @@ missing or terminal or the save does not commit;
 `replay_spooled_usage(run_id)` on `PersistenceRuntime`, `PersistenceContext`,
 and `_LauncherPersistenceRuntime`, backed by the module helpers
 `read_claim_token` and `replay_suspended_usage`; and
-`RetainedDraftUsage.has_draft(run_id)`, `start_loops()`,
-`close(deadline_seconds: float | None = None)`, and the
+`RetainedDraftUsage.has_draft(run_id)`, `start_loops()`, `schedule_retry()`,
+`close(deadline_seconds: float | None = None)`, the
+`GenerationRunScheduler.active_run_ids` property (run ids of unfinished tasks
+plus pending cancellation writes, so shutdown keeps their holds), and the
 `spool_retained_draft(runtime, retained) -> bool` helper.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
@@ -4464,6 +4529,17 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_generation_run_usage_hold_lifecycle_race.py`; negative controls are
   recorded under `EP-M1`. Interfaces, ADR-0032, ADR-0040, the developer and
   user guides, and the migration doc were updated.
+- 2026-12-30 (assessment repair for the three findings on `77a69bbb`): shutdown
+  keeps an owner's hold while a shielded cancellation write is still in flight
+  or a run task has not finished; a late-retained draft always gets a retry
+  loop and retries a transiently failed spool save; and
+  `RetainedDraftUsage.close` logs its deadline timeout from outside
+  `asyncio.timeout`. Covered by real-PostgreSQL tests in
+  `test_generation_run_cancellation_preservation_race.py` and unit tests in
+  `tests/test_generation_run_retained_draft_usage.py`, with negative controls
+  recorded under `EP-M1`; the EP-M1 repair section, progress bullet,
+  interfaces, ADR-0032, ADR-0040, the developer and user guides, and the
+  migration doc were updated.
 - 2026-12-30 (assessment repair for the three findings on `cd93da8c`): a draft
   retained after `close()` -- a cancellation write that outlived shutdown's
   wait -- is still kept and offered to the spool, and `start_loops()` restarts

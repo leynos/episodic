@@ -148,13 +148,18 @@ class _StallingSaveSpool:
         assert inner is not None, "the faulting launcher has a usage spool"
         self._inner = inner
         self.stall_next_save = False
+        self.fail_next_save = False
         self.stalled = asyncio.Event()
         self.release = asyncio.Event()
         self.saves = 0
 
     async def save(self, record: UsageSpoolRecord) -> None:
-        """Stall the next save once, then delegate saving."""
+        """Stall or fail the next save once, then delegate saving."""
         self.saves += 1
+        if self.fail_next_save:
+            self.fail_next_save = False
+            msg = "injected transient spool save failure"
+            raise RuntimeError(msg)
         if self.stall_next_save:
             self.stall_next_save = False
             self.stalled.set()

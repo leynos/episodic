@@ -179,6 +179,11 @@ class GenerationRunScheduler:
         """Shielded cancellation writes still in flight (delegated)."""
         return self._writes.tasks
 
+    @property
+    def active_run_ids(self) -> set[uuid.UUID]:
+        """Runs still executing or awaiting a cancellation write."""
+        return set(self._task_run_ids.values()) | self._writes.pending_run_ids
+
     async def launch(self, run_id: uuid.UUID) -> None:
         """Schedule a background task for one generation run."""
         self._admit()

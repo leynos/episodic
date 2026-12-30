@@ -23,12 +23,15 @@ from episodic.generation import retained_draft_usage as retention
 from episodic.generation.launcher_scheduling import (
     DEFAULT_CANCELLATION_WRITE_TIMEOUT_SECONDS,
 )
-from episodic.generation.usage_hold import shared_holds
+from episodic.generation.usage_hold import UsageHoldToken, shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
 from tests.canonical_storage import (
     test_generation_run_usage_hold_lifecycle_race as lifecycle_race,
+)
+from tests.canonical_storage import (
+    test_generation_run_usage_spool_recovery_race as spool_race,
 )
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
 from tests.generation_run_launcher_draft_gate_support import (
@@ -139,6 +142,35 @@ async def test_shutdown_cancellation_keeps_the_retained_draft(
     await failed_race._assert_costed_failed_run(factory, run_id)
 
 
+async def _draft_preserved(
+    factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> bool:
+    """Wait one tick, then report whether the draft event is preserved."""
+    await asyncio.sleep(0)
+    return await failed_race._draft_event_count(factory, run_id) == 1
+
+
+async def _hold_released(
+    factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> bool:
+    """Wait one tick, then report whether *run_id*'s hold is released."""
+    await asyncio.sleep(0)
+    return not shared_holds(factory).is_held(run_id)
+
+
+async def _lapse_hold(
+    factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> None:
+    """End *run_id*'s server-side hold the way its idle timeout would."""
+    holds = shared_holds(factory)
+    owned = holds._holds.get(run_id)
+    if owned is not None:
+        await holds.release(UsageHoldToken(run_id, next(iter(owned.owners))))
+
+
 @pytest.mark.asyncio
 async def test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft(
     postgres_factory: async_sessionmaker[AsyncSession],
@@ -160,6 +192,14 @@ async def test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft(
     # in preservation, so shutdown returns once its wait expires.
     await asyncio.wait_for(run_launcher.shutdown(), _TIMEOUT_SECONDS)
     assert run_launcher._retained_usage.retained_count == 0, "not retained yet"
+    # The write is still in flight and has not reached retain: shutdown must
+    # keep its hold, so a sweep now cannot reclaim the run.
+    holds = shared_holds(factory)
+    assert holds.is_held(run_id), "shutdown kept the in-flight write's hold"
+    report = await asyncio.wait_for(
+        failed_race._recovery(factory).sweep(), _TIMEOUT_SECONDS
+    )
+    assert report.reclaimed == 0, report
     gate.rollback_ready.set()
     # The stalled write now exhausts preservation and retains its draft after
     # close(): the draft is kept and spooled rather than dropped.
@@ -170,12 +210,61 @@ async def test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft(
     assert run_launcher._retained_usage.retained_count == 1, "draft kept"
     # The fault stays live; a sweep reclaims the run once the hold expires
     # and costs the draft from the spool.
+    await _lapse_hold(factory, run_id)
     report = await asyncio.wait_for(
         failed_race._recovery(factory).sweep(), _TIMEOUT_SECONDS
     )
     assert report.reclaimed == 1, report
     assert report.unledgered_drafts == 0, report
     await failed_race._assert_costed_failed_run(factory, run_id)
+
+
+@pytest.mark.asyncio
+async def test_late_draft_with_failed_spool_save_is_retried(
+    postgres_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A late draft whose spool save fails once is still retried by a loop."""
+    factory = postgres_factory
+    run_id, _ = await prepare_pending_run(factory)
+    fault = failed_race._PreservationFault()
+    gate = DraftWriteGate(fail=True, pause_after_rollback=True)
+    base = _faulting_launcher(
+        factory, fault, gate, cancellation_write_timeout_seconds=0.2
+    )
+    spool = spool_race._StallingSaveSpool(base.usage_spool)
+    run_launcher = dc.replace(base, usage_spool=spool)
+
+    await lifecycle_race._pause_after_rollback(run_id, run_launcher, gate)
+    await asyncio.wait_for(run_launcher.shutdown(), _TIMEOUT_SECONDS)
+    # The write exhausts preservation after close; its first spool save
+    # fails transiently and no explicit start_loops runs after. The fault
+    # stays live, so the late draft's own loop retries the spool save.
+    spool.fail_next_save = True
+    gate.rollback_ready.set()
+    await failed_race._wait_for(
+        functools.partial(_spool_saves, spool, 2),
+        description="the late draft's own loop retried the spool save",
+    )
+    assert run_launcher._retained_usage.retained_count == 1, "draft kept"
+    assert shared_holds(factory).is_held(run_id), "hold kept with the draft"
+    # Once the fault clears, that loop preserves the draft and a sweep
+    # reclaims and costs the run after the hold is released.
+    fault.active = False
+    await failed_race._wait_for(
+        functools.partial(_draft_preserved, factory, run_id),
+        description="the late draft's own loop preserved the usage",
+    )
+    await failed_race._wait_for(
+        functools.partial(_hold_released, factory, run_id),
+        description="preservation released the hold",
+    )
+    await run_launcher.shutdown()
+
+
+async def _spool_saves(spool: spool_race._StallingSaveSpool, count: int) -> bool:
+    """Wait one tick, then report whether *spool* saved *count* records."""
+    await asyncio.sleep(0)
+    return spool.saves >= count
 
 
 REAL_PRESERVATION: PreservationCall = typ.cast(
@@ -188,13 +277,19 @@ class _PreservationStall:
     """Patch the retention's preservation to stall once *fault* is cleared."""
 
     monkeypatch: pytest.MonkeyPatch
-    fault: failed_race._PreservationFault
     hit: asyncio.Event = dc.field(default_factory=asyncio.Event)
+    release: asyncio.Event = dc.field(default_factory=asyncio.Event)
     cleared: bool = False
+    logged: list[str] = dc.field(default_factory=list)
 
     def __post_init__(self) -> None:
-        """Install the patched preservation."""
+        """Install the patched preservation and timeout logger."""
         self.monkeypatch.setattr(retention, "preserve_draft_usage", self._stalling)
+        self.monkeypatch.setattr(
+            retention,
+            "log_info",
+            lambda _logger, message, *args: self.logged.append(message),
+        )
 
     def clear(self) -> None:
         """Arm the stall for the next preservation."""
@@ -211,9 +306,7 @@ class _PreservationStall:
         await asyncio.sleep(0)
         if self.cleared:
             self.hit.set()
-            # Let the test tear the loop down: a failed pass falls back to
-            # the spool, so the draft stays recoverable either way.
-            return "exhausted"
+            await self.release.wait()
         return await REAL_PRESERVATION(runtime, target, billable, claim)
 
 
@@ -236,14 +329,15 @@ async def test_shutdown_bounds_a_stalled_final_preservation(
     run_launcher = _faulting_launcher(
         factory, fault, gate, cancellation_write_timeout_seconds=1.0
     )
-    stall = _PreservationStall(monkeypatch, fault)
+    stall = _PreservationStall(monkeypatch)
     await run_launcher.launch(run_id)
     await asyncio.wait_for(gate.started.wait(), failed_race._TIMEOUT_SECONDS)
     gate.release.set()
     await asyncio.wait_for(run_launcher.drain(), failed_race._TIMEOUT_SECONDS)
     assert await failed_race._draft_event_count(factory, run_id) == 0, "fault live"
-    # With the fault cleared, shutdown's final preservation stalls: close must
-    # cut it off at the deadline and fall back to the spool.
+    # With the fault cleared, shutdown's final preservation stalls inside
+    # close: close must cut it off at the deadline, log it, and keep the
+    # draft and its hold while its spool row is offered.
     fault.active = False
     stall.clear()
     started = asyncio.get_running_loop().time()
@@ -251,11 +345,27 @@ async def test_shutdown_bounds_a_stalled_final_preservation(
     elapsed = asyncio.get_running_loop().time() - started
     assert stall.hit.is_set(), "shutdown reached the stalled preservation"
     assert elapsed < 8.0, f"shutdown outran its bound: {elapsed:.2f}s"
+    assert "generation_run_launcher.draft_usage_close_timeout" in stall.logged, (
+        f"close timed out without logging: {stall.logged}"
+    )
     assert await _is_spooled(factory, run_id), "the draft was spooled"
-    assert not shared_holds(factory).is_held(run_id), "the spooled hold released"
+    assert run_launcher._retained_usage.retained_count == 1, "draft kept"
+    assert shared_holds(factory).is_held(run_id), "hold kept with the draft"
+    # Releasing the stall lets the restarted loop preserve the draft, after
+    # which a later sweep reclaims and costs it.
+    stall.release.set()
+    await failed_race._wait_for(
+        functools.partial(_draft_preserved, factory, run_id),
+        description="the restarted loop preserved the retained draft",
+    )
+    await failed_race._wait_for(
+        functools.partial(_hold_released, factory, run_id),
+        description="preservation released the hold",
+    )
     report = await asyncio.wait_for(
         failed_race._recovery(factory).sweep(), _TIMEOUT_SECONDS
     )
     assert report.reclaimed == 1, report
     assert report.unledgered_drafts == 0, report
     await failed_race._assert_costed_failed_run(factory, run_id)
+    await run_launcher.shutdown()
