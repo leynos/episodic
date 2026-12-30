@@ -12,9 +12,13 @@ recovery uses that immutable price rather than resolving an edited catalogue.
 The whole transaction runs under the run's row lock, so the claim proof is
 compared with the durable claim while the append is protected. When the run
 has already reached a terminal status no usage needs to be preserved: the
-terminal path already costed or refused the draft.
+terminal path already costed or refused the draft. A failed attempt is retried
+a bounded number of times so a transient database fault does not discard the
+only copy of the usage; while a retry is pending the caller's usage hold keeps
+a reclamation sweep away from the run.
 """
 
+import asyncio
 import dataclasses as dc
 import typing as typ
 
@@ -36,8 +40,6 @@ if typ.TYPE_CHECKING:
     from episodic.generation.launcher_persistence_runtime import PersistenceRuntime
     from episodic.generation.launcher_support import BillableDraft, RunClaim
 
-type _Outcome = typ.Literal["preserved", "refused", "terminal", "missing"]
-
 
 @dc.dataclass(frozen=True, slots=True)
 class _PreservationRequest:
@@ -46,6 +48,28 @@ class _PreservationRequest:
     run_id: uuid.UUID
     billable: BillableDraft
     claim: RunClaim
+
+
+type _Outcome = typ.Literal[
+    "preserved",
+    "already-committed",
+    "refused",
+    "terminal",
+    "missing",
+]
+
+_DURABLE_OUTCOMES: frozenset[_Outcome] = frozenset({
+    "preserved",
+    "already-committed",
+})
+
+#: Attempts made before a failed preservation gives up.
+_DEFAULT_ATTEMPTS = 3
+#: Delay before the first retry; each later retry waits twice as long.
+_RETRY_DELAY_SECONDS = 0.25
+
+
+type _AttemptResult = typ.Literal["retry"] | _Outcome
 
 
 async def preserve_draft_usage(
@@ -62,8 +86,10 @@ async def preserve_draft_usage(
     or absent is left untouched. The payload carries
     ``billable.pricing_snapshot`` when resolution selected one before the
     original write was interrupted, keeping that immutable price for recovery.
-    A preservation failure is logged without masking the terminal failure that
-    triggered it.
+    A transient failure is retried a bounded number of times, and each failed
+    attempt is logged without masking the terminal failure that triggered it.
+    While retries run, and until a later attempt preserves the usage, the
+    caller's usage hold keeps a reclamation sweep away from the run.
 
     Parameters
     ----------
@@ -83,11 +109,13 @@ async def preserve_draft_usage(
     Returns
     -------
     bool
-        ``True`` when the invoking claim holds the run after this call, either
-        because the usage was just preserved or a committed event already
-        covered it, so a terminal write can proceed. ``False`` when the run is
-        terminal, absent, or has no durable claim matching the caller, or
-        when preserving the usage failed.
+        ``True`` when the usage is durable after this call, either because it
+        was just preserved or because a committed event already carried the
+        draft, so a terminal write can proceed and the usage hold can end.
+        ``False`` when the run is terminal, absent, or has no durable claim
+        matching the caller, or when every attempt to preserve the usage
+        failed. A failed call leaves the caller's usage hold open, so the
+        usage can still be preserved by a later attempt.
     """
     return await _run_preservation(
         runtime,
@@ -99,8 +127,24 @@ async def _run_preservation(
     runtime: PersistenceRuntime,
     request: _PreservationRequest,
 ) -> bool:
+    """Retry preservation until usage is durable or the attempts run out."""
+    delay = _RETRY_DELAY_SECONDS
+    for attempt in range(1, _DEFAULT_ATTEMPTS + 1):
+        outcome = await _attempt_preservation(runtime, request)
+        if outcome != "retry":
+            return outcome in _DURABLE_OUTCOMES
+        if attempt < _DEFAULT_ATTEMPTS:
+            await asyncio.sleep(delay)
+            delay *= 2
+    return False
+
+
+async def _attempt_preservation(
+    runtime: PersistenceRuntime,
+    request: _PreservationRequest,
+) -> _AttemptResult:
     """Open one transaction, preserve usage under its lock, and commit it."""
-    outcome: _Outcome = "missing"
+    outcome: _AttemptResult = "missing"
     try:
         async with runtime.uow_factory() as uow:
             outcome = await _preserve_locked(uow, runtime, request)
@@ -112,8 +156,8 @@ async def _run_preservation(
             request.run_id,
             error,
         )
-        return False
-    return outcome not in {"terminal", "missing", "refused"}
+        return "retry"
+    return outcome
 
 
 async def _preserve_locked(
@@ -148,7 +192,7 @@ async def _preserve_locked(
         == billable.result.provider_response_id
         for event in committed
     ):
-        return "preserved"
+        return "already-committed"
     await uow.generation_runs.append_event(
         run_id,
         kind="draft.generated",

@@ -444,7 +444,8 @@ cost write is attempted, the returned usage is still recorded in a
 an expired-lease sweep cannot reclaim the run without it and a later card edit
 or removal cannot reprice it; a later recovery sweep costs it or reports it as
 an unledgered draft rather than losing it. While that usage is only in memory,
-the worker holds the run row so an expired-lease sweep skips it.
+the worker holds the run row from before the claim commits so an expired-lease
+sweep skips it, and a failed preservation is retried before the hold ends.
 
 Stuck detection is read-only. A run left `pending` for at least four hours is
 reported as `pending_unclaimed` and is never failed automatically, because it

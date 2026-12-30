@@ -3792,15 +3792,23 @@ terminal transaction retries preservation before propagating, and recovery
 costs the preserved snapshot rather than a changed catalogue. Preservation
 locks the run (`GenerationRunRepository.lock_mutable_run`) and compares the
 caller's claim proof with the stored claim under that lock; a mismatch logs
-`generation_run_launcher.draft_usage_preservation_failed` and refuses. The
-worker also holds a `FOR KEY SHARE` row lock on its run in a dedicated
-transaction from the moment the provider returns
-(`episodic/generation/usage_hold.py`) until the usage is durable; the sweep's
-`FOR UPDATE SKIP LOCKED` skips the held row, while the worker's own appends and
-status transitions lock `FOR NO KEY UPDATE` so they stay compatible with the
-hold. Holds are shared per session factory, bounded by a lease-derived
-`idle_in_transaction_session_timeout`, skipped on single-connection (StaticPool
-or Unix-socket) databases, and best-effort: a hold failure logs
+`generation_run_launcher.draft_usage_preservation_failed` and refuses. A failed
+preservation is retried a bounded number of times (three attempts with short
+backoff), and the worker's usage hold stays open while the retries run and
+after they exhaust, so a sweep skips the run until a later attempt preserves
+the usage or the hold expires. The worker opens the hold on a dedicated
+transaction in `initialize`, before it claims the run
+(`episodic/generation/usage_hold.py`), and releases it once the usage is
+durable; the sweep's `FOR UPDATE SKIP LOCKED` skips the held row, while the
+worker's own appends and status transitions lock `FOR NO KEY UPDATE` so they
+stay compatible with the hold. While the row is `pending` the guard is
+`FOR KEY SHARE`; a missing, terminal, or already-running row refuses the hold,
+so that worker stops before claiming. Whether a session factory can serve two
+concurrent sessions is probed once per factory rather than inferred from the
+connection URL, so a regular PostgreSQL Unix-socket server is held while a
+serializing test backend such as py-pglite is left unheld. Holds are shared per
+session factory, bounded by a lease-derived
+`idle_in_transaction_session_timeout`, and best-effort: a hold failure logs
 `generation_run_launcher.usage_hold_failed` without failing the draft. A
 preservation failure is logged as
 `generation_run_launcher.draft_usage_preservation_failed` without masking the

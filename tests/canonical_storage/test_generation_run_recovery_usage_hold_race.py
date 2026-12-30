@@ -171,7 +171,6 @@ async def test_sweep_cannot_overtake_usage_held_in_memory(
         assert status is GenerationRunStatus.RUNNING, (status, kinds)
         assert kinds == ["run.started"], kinds
         holds = shared_holds(factory)
-        assert holds.is_available, "real PostgreSQL must allow concurrent sessions"
         assert holds.is_held(run_id), "the worker must hold the run row"
 
         report = await asyncio.wait_for(_recovery(factory).sweep(), _TIMEOUT_SECONDS)

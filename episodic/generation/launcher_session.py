@@ -188,7 +188,12 @@ class _LauncherRunSession:
     usage_hold_ttl_seconds: float | None = None
 
     async def initialize(self) -> None:
-        """Claim and hydrate the run.
+        """Hold, claim, and hydrate the run.
+
+        The usage hold is taken before the claim so the claim commits under
+        its guard: the claim's ``UPDATE`` stays compatible with ``FOR KEY
+        SHARE``, and every later sweep skips the row until the returned usage
+        is durable.
 
         Raises
         ------
@@ -196,8 +201,14 @@ class _LauncherRunSession:
             If the run is absent or was claimed by another worker, so the
             graph must stop before spending inference.
         """
+        holds = shared_holds(self.usage_hold_session_factory)
+        is_held = await holds.hold(self.run_id, self.usage_hold_ttl_seconds)
+        if not is_held:
+            msg = f"generation run {self.run_id} was reclaimed before it was claimed"
+            raise RunNotClaimedError(msg)
         claimed = await self.claimer.claim(self.run_id, self.claim)
         if claimed is None:
+            await holds.release_nowait(self.run_id)
             msg = f"generation run {self.run_id} was not claimed"
             raise RunNotClaimedError(msg)
         self.claimed = claimed
@@ -217,6 +228,9 @@ class _LauncherRunSession:
             invalid TEI, and persistence would reject it anyway.
         """
         claimed = self._require_claimed()
+        # The usage hold taken in initialize() stays open across the provider
+        # call and the draft event write, so a sweep cannot reclaim the run
+        # while the returned usage is only in memory.
         result = await self.claimer.generate(claimed, deadline=self.deadline)
         # The provider call is billable from this point, whether or not the
         # draft event commits: a cancellation or deadline that interrupts the
@@ -224,16 +238,6 @@ class _LauncherRunSession:
         # still cost the returned usage. The committed event instant replaces
         # this provisional clock reading through the hand-off below.
         self.billable = BillableDraft(result, self.clock())
-        # Hold the run against an expired-lease sweep until this usage is
-        # durable. Without the hold a sweep that wins the row between an
-        # interrupted event write and the preservation append reclaims the
-        # run without seeing the draft. A hold that cannot be taken is
-        # logged and skipped; it must never fail a paid draft.
-        hold_ttl = self.usage_hold_ttl_seconds
-        await shared_holds(
-            self.usage_hold_session_factory,
-            ttl_seconds=hold_ttl,
-        ).hold(claimed.run.id)
         selected_snapshot: PricingSnapshot | None = None
 
         def remember_snapshot(snapshot: PricingSnapshot) -> None:
@@ -251,6 +255,8 @@ class _LauncherRunSession:
             """Retain the committed draft and its event instant."""
             self.billable = BillableDraft(_result, occurred_at, selected_snapshot)
 
+        # If the write does not commit, the hold stays so a sweep cannot
+        # overtake the preservation that the failure path performs.
         occurred_at = await self.persistence.record_draft_generated(
             claimed.run.id,
             result,

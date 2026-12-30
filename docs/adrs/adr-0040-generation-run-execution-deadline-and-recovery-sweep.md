@@ -101,11 +101,14 @@ invoking claim (unless a committed event already names that response), so the
 usage is durable before an expired-lease sweep can reclaim the run; a failed
 terminal transaction retries preservation before propagating, and recovery
 costs the preserved snapshot rather than a changed catalogue. A worker also
-holds its run row `FOR KEY SHARE` in a dedicated transaction while returned
-usage is only in memory, so the sweep's `FOR UPDATE SKIP LOCKED` query skips
-it; the worker's own appends and status transitions use `FOR NO KEY UPDATE` to
-stay compatible with that hold, and preservation compares the claim proof with
-the stored claim under the row lock. The public event response omits the
+holds its run row `FOR KEY SHARE` in a dedicated transaction from before the
+claim commits while returned usage is only in memory, so the sweep's
+`FOR UPDATE SKIP LOCKED` query skips it; the worker's own appends and status
+transitions use `FOR NO KEY UPDATE` to stay compatible with that hold, and
+preservation compares the claim proof with the stored claim under the row lock.
+A failed preservation is retried a bounded number of times with the hold open,
+and whether a session factory can serve concurrent sessions is probed rather
+than inferred from a Unix-socket URL. The public event response omits the
 embedded `pricing_snapshot` while the stored event keeps it for recovery. A
 reclaimed run has no session, so the sweep reads `draft.generated` events and
 records their costs inside the reclaiming transaction. Pricing and billing use

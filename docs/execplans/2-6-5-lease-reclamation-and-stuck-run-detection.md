@@ -511,6 +511,39 @@ deploying the deadline-bearing release before enabling the CronJob.
   this plan were updated. Conformance check: both findings are addressed within
   the approved scope with no new milestone, dependency, or schema change;
   additive interfaces are recorded under `Interfaces and dependencies`.
+- [x] (2026-12-30) Assessment repair round for the three findings on
+  `e707fb0e` (`EP480-e707fb0e-20261230T000000Z`). (1) The usage hold is now
+  opened in `initialize` before the claim commits, closing the pre-acquisition
+  window: a sweep that runs before the claim sees the held pending row and
+  skips it, a sweep that already holds the row makes the guard wait and is
+  refused after the sweep commits. New real-PostgreSQL test
+  `test_sweep_after_provider_return_skips_the_held_run` in
+  `tests/canonical_storage/test_generation_run_recovery_hold_acquisition_race.py`
+  pauses the worker after the provider returns and before the draft event
+  append, runs a sweep, and asserts the sweep reclaims nothing and the draft is
+  costed after release; `test_sweep_after_claim_commit_skips_the_held_run` in
+  the same module pauses immediately after the claim commit and asserts the
+  same. (2) Preservation is retried three times with short backoff, and the
+  hold stays open while retries run and after they exhaust; new real-PostgreSQL
+  test `test_sweep_skips_run_after_failed_preservation_then_costs_retry` in
+  `tests/canonical_storage/test_generation_run_recovery_failed_preservation_race.py`
+  fails the original `draft.generated` append and every preservation attempt,
+  asserts the sweep skips the held run, then lets preservation succeed and
+  asserts a later sweep reclaims the run and costs the preserved draft.
+  Negative control: releasing the hold before the first sweep reclaimed the run
+  with only `run.started` and `run.failed`. (3) `_allows_concurrent_sessions`
+  URL sniffing was replaced by `episodic/generation/usage_hold_concurrency.py`,
+  which probes once per session factory whether a second session answers while
+  the first is open; regular PostgreSQL Unix-socket servers are held, and
+  serializing test backends are not. New real-PostgreSQL Unix-socket test
+  `test_unix_socket_usage_hold_skips_the_sweep` in
+  `tests/canonical_storage/test_generation_run_recovery_unix_socket_hold_race.py`
+  connects with a `?host=<socket dir>` DSN, pauses after the draft rollback,
+  and asserts the hold is taken and the sweep skips the run. Code, tests, ADRs,
+  guides, design and migration docs, and this plan were updated. Conformance
+  check: all three findings are addressed within the approved scope with no new
+  milestone, dependency, or schema change; additive interfaces are recorded
+  under `Interfaces and dependencies`.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -780,26 +813,31 @@ deploying the deadline-bearing release before enabling the CronJob.
   billable draft, the failure writer commits a `draft.generated` event carrying
   the provider response, usage, and any pricing snapshot selected before an
   interrupted event write, in a separate best-effort transaction guarded by the
-  invoking claim, so the usage is durable before an expired-lease sweep can
-  terminate the run; a failure of that terminal transaction retries the
-  preservation before propagating. A reclaimed run has no session, so the sweep
-  reads the usage back from the run's `draft.generated` events and records it
-  in the reclaiming transaction. Pricing and billing use the captured call
-  start when the provider recorded one and the event's `occurred_at` otherwise;
-  only the terminal run and event transition uses the reclaiming sweep's
-  instant. `pinned_at` remains the wall-clock time the pin row was created. The
-  event payload stores the provider call's detailed usage as
-  `provider_call_usage` (metrics such as cached and audio tokens, source,
-  completeness, start instant, and latency), so a reclaimed draft is priced
-  from the same facts as an in-process path. Events written before that field
-  fall back to the aggregate `usage` tokens; a malformed usage object is
-  counted as unledgered rather than guessed. Each path is atomic with the one
-  terminal transition a run can have, so the cost is recorded exactly once.
-  Writing the ledger immediately after the provider call was rejected: it would
-  split cost from outcome across two transactions and need its own idempotency.
-  Date/Author: 2026-12-18, planning agent, on the user's review; amended
-  2026-12-28 after assessment `EP480-06fdf9f7-20261228T170234Z`; amended
-  2026-12-29 after assessments `EP480-27e83b8a-20261229T000000Z`,
+  invoking claim under the run's row lock, so the usage is durable before an
+  expired-lease sweep can terminate the run; a failed preservation is retried a
+  bounded number of times with the worker's usage hold kept open. The worker
+  opens that hold on the run row in `initialize` before it claims the run, so a
+  sweep cannot overtake the window before hold acquisition; the hold is
+  released once the usage is durable, and whether a session factory can serve
+  two concurrent sessions is probed rather than inferred from the connection
+  URL. A reclaimed run has no session, so the sweep reads the usage back from
+  the run's `draft.generated` events and records it in the reclaiming
+  transaction. Pricing and billing use the captured call start when the
+  provider recorded one and the event's `occurred_at` otherwise; only the
+  terminal run and event transition uses the reclaiming sweep's instant.
+  `pinned_at` remains the wall-clock time the pin row was created. The event
+  payload stores the provider call's detailed usage as `provider_call_usage`
+  (metrics such as cached and audio tokens, source, completeness, start
+  instant, and latency), so a reclaimed draft is priced from the same facts as
+  an in-process path. Events written before that field fall back to the
+  aggregate `usage` tokens; a malformed usage object is counted as unledgered
+  rather than guessed. Each path is atomic with the one terminal transition a
+  run can have, so the cost is recorded exactly once. Writing the ledger
+  immediately after the provider call was rejected: it would split cost from
+  outcome across two transactions and need its own idempotency. Date/Author:
+  2026-12-18, planning agent, on the user's review; amended 2026-12-28 after
+  assessment `EP480-06fdf9f7-20261228T170234Z`; amended 2026-12-29 after
+  assessments `EP480-27e83b8a-20261229T000000Z`,
   `EP480-f8e478dd-20261229T000000Z`, `EP480-49679d95-20261229T063100Z`,
   `EP480-97e58eff-20261229T111500Z`, `EP480-4e3a5c58-20261229T140300Z`, and the
   two findings on `f3e2384f`.
@@ -1430,11 +1468,18 @@ alert. Each phase can fail without undoing an earlier one.
   `tests/canonical_storage/test_generation_run_recovery_preservation_race.py`
   holds a worker after its failed terminal transaction rolls back on real
   PostgreSQL, lets a recovery sweep run between rollback and preservation, and
-  asserts the draft event and cost survive. Negative control: pass
-  `session.draft` (set after validation) instead of the billable draft, place
-  preservation after the terminal transaction, or drop the embedded snapshot;
-  the mutations were run and their failing assertions are recorded in the
-  assessment repair notes.
+  asserts the draft event and cost survive. The usage-hold race tests in
+  `tests/canonical_storage/test_generation_run_recovery_usage_hold_race.py`,
+  `test_generation_run_recovery_hold_acquisition_race.py`,
+  `test_generation_run_recovery_failed_preservation_race.py`, and
+  `test_generation_run_recovery_unix_socket_hold_race.py` hold a worker across
+  the post-claim, post-provider-return, post-rollback, and Unix-socket windows
+  and assert a sweep skips the held run; the failed-preservation case then lets
+  a later attempt preserve and a later sweep cost the draft. Negative control:
+  pass `session.draft` (set after validation) instead of the billable draft,
+  place preservation after the terminal transaction, or drop the embedded
+  snapshot; the mutations were run and their failing assertions are recorded in
+  the assessment repair notes.
 - Obligation: `INV-TOTAL`. Method: Hypothesis over observations, policies, and
   instants, with a parameterized table for each boundary (one second below, at,
   and above each threshold) and for each nullable field. Artefact:
@@ -2675,6 +2720,48 @@ asserting the run is reclaimed with two ledger rows, one pricing pin, and
 `launcher_failure.py` to the pre-repair version made the test fail with
 `AssertionError: ['run.started']` (no preserved draft event).
 
+### `EP-M1` pre-acquisition hold, preservation retry, and Unix-socket repair (2026-12-30)
+
+The assessment on `e707fb0e` found three remaining gaps. (1) The usage hold was
+acquired after the provider returned, so a sweep that locked the run during
+that interval could commit a terminal state before the hold existed. The hold
+is now opened in `initialize` before the claim commits; while the row is
+`pending` the guard takes `FOR KEY SHARE`, and the claim's later `UPDATE` stays
+compatible with it, so the claim commits under the guard and every later sweep
+skips the held row. A row already claimed or reclaimed refuses the hold, so
+that worker stops before claiming. (2) A failed preservation attempt returned
+without a retry, so a transient database fault could discard the only copy of
+the usage once the hold's server-side timeout or launcher shutdown ended the
+hold. The preservation transaction now retries a bounded three attempts with
+short backoff; the hold stays open while the attempts run and after they
+exhaust, so a sweep skips the run until a later attempt preserves the usage or
+the hold expires. (3) `_allows_concurrent_sessions` treated every Unix-socket
+bind as a single-session backend, so a regular PostgreSQL server reached over a
+Unix socket silently lost the hold. The URL sniffing is replaced by a one-time
+capability probe in `episodic/generation/usage_hold_concurrency.py`: a second
+session must answer while the first is open. Regular PostgreSQL over a Unix
+socket is held; a serializing test backend such as py-pglite is not.
+
+New tests, all on real PostgreSQL 17:
+`test_sweep_after_provider_return_skips_the_held_run` and
+`test_sweep_after_claim_commit_skips_the_held_run` in
+`tests/canonical_storage/test_generation_run_recovery_hold_acquisition_race.py`
+pause the worker at the pre-append point and immediately after the claim commit
+respectively, run a sweep, and assert it reclaims nothing and the hold is
+released after the draft is costed;
+`test_sweep_skips_run_after_failed_preservation_then_costs_retry` in
+`tests/canonical_storage/test_generation_run_recovery_failed_preservation_race.py`
+fails the original append and every preservation attempt, asserts the sweep
+skips the held run, then lets preservation succeed and asserts a later sweep
+reclaims the run and costs the preserved draft;
+`test_unix_socket_usage_hold_skips_the_sweep` in
+`tests/canonical_storage/test_generation_run_recovery_unix_socket_hold_race.py`
+connects with a `?host=<socket dir>` DSN and asserts the hold is taken and the
+sweep skips the run. Negative controls (2026-12-30): releasing the hold after
+the failed preservation made the sweep reclaim the run with only `run.started`
+and `run.failed`; forcing the concurrency probe false on the Unix-socket
+connection made the Unix-socket test fail at the hold assertion.
+
 ### `EP-M1` usage-hold and claim-proof repair (2026-12-30)
 
 The assessment on `b4f5f1b5` found two remaining gaps. (1) Preservation ran
@@ -3075,7 +3162,10 @@ gains `usage_hold_session_factory`; `_LauncherRunSession` gains
 `usage_hold_session_factory` and `usage_hold_ttl_seconds`;
 `episodic.generation.launcher_support` exports `log_launcher_failure`; and
 `episodic.generation.usage_hold` exports `RunUsageHolds` and `shared_holds`.
-All existing callers remain valid.
+The pre-acquisition, retry, and Unix-socket repair adds
+`episodic.generation.usage_hold_concurrency.sessions_are_concurrent` and gives
+`RunUsageHolds.hold` an optional `ttl_seconds` and a `bool` return, refusing a
+missing, terminal, or no-longer-pending row. All existing callers remain valid.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -3762,3 +3852,28 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `127.0.0.1:55432`: recovery concurrency `3 passed`, SIGTERM held-batch
   rollback `1 passed` (logs `/tmp/postgres-concurrency-episodic-2-6-5.out` and
   `/tmp/postgres-sigterm-episodic-2-6-5.out`), container removed afterwards.
+- 2026-12-30 (assessment repair for the three findings on `e707fb0e`): the
+  usage hold is opened in `initialize` before the claim commits, so a sweep
+  cannot win before hold acquisition; preservation is retried a bounded three
+  attempts with the hold kept open, so a transient preservation fault does not
+  discard the only copy of the usage; and the session-factory concurrency
+  capability is probed instead of sniffing Unix-socket URLs, so regular
+  PostgreSQL over a Unix socket keeps the hold. Covered by real-PostgreSQL
+  tests in `test_generation_run_recovery_hold_acquisition_race.py`,
+  `test_generation_run_recovery_failed_preservation_race.py`, and
+  `test_generation_run_recovery_unix_socket_hold_race.py`, with negative
+  controls recorded under `EP-M1`; `INV-COST`, the EP-M1 cost text, interfaces,
+  ADR-0032/ADR-0040, developer and user guides, and the migration doc were
+  updated. Full sequential gates on the final repair tree: `check-fmt` pass
+  (1298 files formatted, 146 Markdown unchanged), `typecheck` pass
+  (`ty 0.0.32`), `lint` pass (Ruff, Pylint 10.00/10 profiles, df12 lints
+  10.00/10, duplication gate 191 reasoned exceptions, Hecate, Skylos 4.33.2,
+  ambrleaks, interrogate 100%, yamllint, actionlint), `make test`
+  `3768 passed, 25 skipped, 1 warning, 106 snapshots` in 578.96s,
+  `markdownlint` 0 issues in 146 files, `nixie` all diagrams validated, and
+  `cs delta c34cf2dd` no issues; logs under
+  `/tmp/{check-fmt,typecheck,lint,test,markdownlint,nixie}-episodic-2-6-5-lease-reclamation-and-stuck-run-detection.out`.
+  Real PostgreSQL 17 (`postgres:17-alpine`, `127.0.0.1:55434`) on the final
+  tree: the five recovery race test files (hold acquisition, usage hold,
+  preservation, failed preservation, Unix-socket hold) `6 passed`, plus the
+  SIGTERM held-batch rollback test `1 passed`.

@@ -607,9 +607,10 @@ full_name = [
     "episodic.generation.usage_hold.RunUsageHolds.release_all",
     "episodic.generation.usage_hold.RunUsageHolds.drain",
     "episodic.generation.usage_hold.RunUsageHolds.close",
+    "episodic.generation.usage_hold._RowLockHold.set_timeout",
     "episodic.generation.usage_hold.shared_holds",
 ]
-reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. _write_failure delegates to _commit_failure and, when an in-memory draft is held, to _preserve_draft_usage, which delegates to draft_usage_preservation.preserve_draft_usage. _commit_failure delegates to _draft_cost_source. _LauncherRunSession.generate_draft takes a usage hold through usage_hold.shared_holds and releases it after the draft event commits; the launcher's _release_usage_hold and shutdown use the same shared registry. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run on the same class, with _execution_deadline deriving the deadline it passes down."
+reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. _write_failure delegates to _commit_failure and, when an in-memory draft is held, to _preserve_draft_usage, which delegates to draft_usage_preservation.preserve_draft_usage. _commit_failure delegates to _draft_cost_source. _LauncherRunSession.generate_draft takes a usage hold through usage_hold.shared_holds and releases it after the draft event commits; the launcher's _release_usage_hold and shutdown use the same shared registry. RunUsageHolds.hold re-arms a held run through _RowLockHold.set_timeout, which Skylos does not follow through the dataclass field. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run on the same class, with _execution_deadline deriving the deadline it passes down."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"

@@ -88,10 +88,11 @@ class GenerationRunFailurePersistence:
     Attributes
     ----------
     on_usage_durable : cabc.Callable[[uuid.UUID], cabc.Awaitable[None]] | None
-        Optional hook awaited with the run's identifier after preservation
-        commits the draft's usage, so the caller can release the usage hold
-        that kept the run from being reclaimed while the draft was only in
-        memory.
+        Optional hook awaited with the run's identifier once preservation has
+        committed the draft's usage, so the caller can release the usage hold
+        taken before the provider call. It is not awaited when preservation
+        fails, so the hold stays with the claim until a later attempt preserves
+        the usage or the hold's timeout ends.
     """
 
     runtime: PersistenceRuntime
@@ -168,11 +169,16 @@ class GenerationRunFailurePersistence:
         # roll back, so an expired-lease sweep cannot reclaim the run without
         # seeing the paid call. A caller without authority for the run, or a
         # run that is already terminal, must not reach the terminal
-        # transaction either.
-        if billable is not None and not await self._preserve_draft_usage(
-            run_id, billable, claim
-        ):
-            return None
+        # transaction either. A preservation failure leaves the caller's
+        # usage hold open: the usage is still only in memory, and a later
+        # attempt (or the hold's timeout) decides when a sweep may reclaim.
+        if billable is not None:
+            if not await self._preserve_draft_usage(run_id, billable, claim):
+                return None
+            # Preservation committed the usage, so the hold taken before the
+            # provider call has nothing left to protect.
+            if self.on_usage_durable is not None:
+                await self.on_usage_durable(run_id)
         try:
             return await self._commit_failure(
                 run_id,
@@ -260,10 +266,7 @@ class GenerationRunFailurePersistence:
         claim: RunClaim,
     ) -> bool:
         """Persist usage for an uncommitted draft before a terminal write."""
-        preserved = await preserve_draft_usage(self.runtime, run_id, billable, claim)
-        if preserved and self.on_usage_durable is not None:
-            await self.on_usage_durable(run_id)
-        return preserved
+        return await preserve_draft_usage(self.runtime, run_id, billable, claim)
 
     async def _failure_authority(
         self,
