@@ -63,6 +63,14 @@ class GenerationUsageSpoolPort(typ.Protocol):
         """Mark the spool record for one response resolved."""
         raise NotImplementedError
 
+    async def is_spooled(
+        self,
+        run_id: uuid.UUID,
+        provider_response_id: str,
+    ) -> bool:
+        """Return whether a spool record for one response is committed."""
+        raise NotImplementedError
+
 
 __all__ = [
     "USAGE_SPOOL_STEP_NAME",

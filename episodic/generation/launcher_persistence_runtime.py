@@ -14,7 +14,9 @@ from episodic.observability import NoopValueMetrics, ValueMetricsPort
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import uuid
 
+    from episodic.canonical.generation_usage_spool_ports import GenerationUsageSpoolPort
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.launcher_support import Clock, CostRecorderFactory
 
@@ -50,6 +52,16 @@ class PersistenceRuntime(typ.Protocol):
     def metrics(self) -> ValueMetricsPort:
         """Sink for terminal-state and draft-error metrics."""
 
+    @property
+    def usage_spool(self) -> GenerationUsageSpoolPort | None:
+        """Durable spool storing a retained draft's usage for recovery."""
+
+    async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the stored claim proof owning a run, if any."""
+
+    async def replay_spooled_usage(self, run_id: uuid.UUID) -> int:
+        """Replay suspended spooled usage for *run_id* in its own transaction."""
+
 
 @dc.dataclass(frozen=True, slots=True)
 class PersistenceContext:
@@ -70,6 +82,8 @@ class PersistenceContext:
         Provider operation recorded in pinned pricing and provider-call costs.
     metrics : ValueMetricsPort
         Sink for terminal-state and draft-error metrics.
+    usage_spool : GenerationUsageSpoolPort | None
+        Durable spool storing a retained draft's usage for recovery.
     """
 
     uow_factory: cabc.Callable[[], CanonicalUnitOfWork]
@@ -78,6 +92,44 @@ class PersistenceContext:
     provider_name: str = "openai"
     provider_operation: str = "chat_completions"
     metrics: ValueMetricsPort = dc.field(default_factory=NoopValueMetrics)
+    usage_spool: GenerationUsageSpoolPort | None = None
+
+    async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the stored claim proof owning a run, if any."""
+        return await read_claim_token(self.uow_factory, run_id)
+
+    async def replay_spooled_usage(self, run_id: uuid.UUID) -> int:
+        """Replay suspended spooled usage for *run_id* in its own transaction."""
+        return await replay_suspended_usage(self.uow_factory, run_id)
 
 
-__all__ = ["PersistenceContext", "PersistenceRuntime"]
+async def read_claim_token(
+    uow_factory: cabc.Callable[[], CanonicalUnitOfWork],
+    run_id: uuid.UUID,
+) -> uuid.UUID | None:
+    """Read a run's claim proof in a unit of work of its own."""
+    async with uow_factory() as uow:
+        return await uow.generation_runs.claim_token_for(run_id)
+
+
+async def replay_suspended_usage(
+    uow_factory: cabc.Callable[[], CanonicalUnitOfWork],
+    run_id: uuid.UUID,
+) -> int:
+    """Replay suspended spooled usage in a unit of work of its own."""
+    async with uow_factory() as uow:
+        store = uow.generation_runs
+        replay = getattr(store, "replay_suspended_usage", None)
+        if replay is None:
+            return 0
+        count = await replay(run_id)
+        await uow.commit()
+        return count
+
+
+__all__ = [
+    "PersistenceContext",
+    "PersistenceRuntime",
+    "read_claim_token",
+    "replay_suspended_usage",
+]

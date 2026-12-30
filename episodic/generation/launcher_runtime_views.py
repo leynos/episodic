@@ -13,11 +13,17 @@ patchable seam at call time, because existing tests replace that seam.
 import dataclasses as dc
 import typing as typ
 
+from episodic.generation.launcher_persistence_runtime import (
+    read_claim_token,
+    replay_suspended_usage,
+)
 from episodic.generation.launcher_support import BoundedSourceLoader
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import uuid
 
+    from episodic.canonical.generation_usage_spool_ports import GenerationUsageSpoolPort
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import DraftScriptGenerator
@@ -145,6 +151,10 @@ class _PersistenceHost(typ.Protocol):
     def metrics(self) -> ValueMetricsPort:
         """Sink for terminal-state metrics."""
 
+    @property
+    def usage_spool(self) -> GenerationUsageSpoolPort | None:
+        """Durable spool storing a retained draft's usage for recovery."""
+
 
 @typ.runtime_checkable
 class _SourceLoadHost(typ.Protocol):
@@ -230,6 +240,19 @@ class _LauncherPersistenceRuntime:
     def metrics(self) -> ValueMetricsPort:
         """The launcher's current metrics sink."""
         return self.launcher.metrics
+
+    @property
+    def usage_spool(self) -> GenerationUsageSpoolPort | None:
+        """The launcher's current durable usage spool."""
+        return self.launcher.usage_spool
+
+    async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the stored claim proof owning a run, if any."""
+        return await read_claim_token(self.launcher.uow_factory, run_id)
+
+    async def replay_spooled_usage(self, run_id: uuid.UUID) -> int:
+        """Replay suspended spooled usage for *run_id* in its own transaction."""
+        return await replay_suspended_usage(self.launcher.uow_factory, run_id)
 
 
 @dc.dataclass(frozen=True, slots=True)

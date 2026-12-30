@@ -248,7 +248,7 @@ async def test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool(
     )
     holds = shared_holds(factory)
     assert await failed_race._draft_event_count(factory, run_id) == 0, (
-        "shutdown must leave the draft only in the spool"
+        "the fault must keep the draft out of the run"
     )
     report = await asyncio.wait_for(
         failed_race._recovery(factory).sweep(), failed_race._TIMEOUT_SECONDS
@@ -256,8 +256,8 @@ async def test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool(
     assert report.reclaimed == 1, report
     assert report.unledgered_drafts == 0, report
     await failed_race._assert_costed_failed_run(factory, run_id)
+    # The sweep costed the spooled usage while the hold's row lock had lapsed;
+    # whatever the worker still owns is now stale, and shutdown releases it.
     await asyncio.wait_for(run_launcher.shutdown(), failed_race._TIMEOUT_SECONDS)
-    await failed_race._wait_for(
-        functools.partial(failed_race._is_not_held, holds, run_id),
-        description="the launcher released the hold after shutdown",
-    )
+    assert not holds.is_held(run_id), "shutdown released the stale hold"
+    assert run_launcher._retained_usage.retained_count == 0, "draft dropped"

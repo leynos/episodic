@@ -24,6 +24,13 @@ if typ.TYPE_CHECKING:
 __all__: tuple[str, ...] = ()
 
 
+async def _no_spool(runtime: object, retained: RetainedDraft) -> bool:
+    """Pretend the draft was spooled without touching persistence."""
+    await asyncio.sleep(0)
+    del runtime, retained
+    return True
+
+
 def _retained(run_id: uuid.UUID) -> RetainedDraft:
     """Build a retained draft carrying minimal test collaborators."""
     return RetainedDraft(
@@ -68,6 +75,7 @@ async def test_retry_loop_keeps_retrying_a_draft_added_during_a_round(
         return "preserved"
 
     monkeypatch.setattr(retention, "preserve_draft_usage", fake_preserve)
+    monkeypatch.setattr(retention, "spool_retained_draft", _no_spool)
     usage = RetainedDraftUsage(
         retry_delay_seconds=0.01,
         max_retry_delay_seconds=0.01,

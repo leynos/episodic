@@ -355,13 +355,18 @@ with an exhausted retry keeping the draft for a later attempt. Each retained
 draft is also stored in a durable usage spool in the existing
 `workflow_checkpoints` table (no schema change), so usage from a fault that
 outlasts the hold or is lost at shutdown is replayed into the reclaiming
-transaction and costed by the sweep. A hold belongs to the invocation that took
-it, so a duplicate invocation cannot release the owner's hold, a launcher's
-shutdown releases only its own holds, and an invocation that ends with no
-returned usage releases its own hold at once. Whether a session factory can
-serve concurrent sessions is probed at doubling deadlines, and when three
-probes all time out the run stays pending and is not claimed rather than being
-claimed without a hold.
+transaction and costed by the sweep; a save locks the run row and refuses a
+terminal run, and a run with a suspended spool row refuses a terminal
+transition until recovery replays it. A cancelled task keeps its retained draft
+and spool row rather than getting a draft-free cancellation write, and shutdown
+keeps a draft whose spool save fails. A hold belongs to the invocation that
+took it, so a duplicate invocation, even on the same launcher, cannot release
+the owner's hold; a launcher's shutdown releases only its own holds while their
+drafts are unretained; and an invocation that ends with no returned usage
+releases its own hold at once. Whether a session factory can serve concurrent
+sessions is probed at doubling deadlines, and when three probes all time out
+the run stays pending and is not claimed rather than being claimed without a
+hold.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

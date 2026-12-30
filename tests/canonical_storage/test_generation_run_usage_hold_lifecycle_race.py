@@ -4,17 +4,9 @@ py-pglite serves one connection, so a sweep, a second invocation, or a probe
 that outlasts its deadline cannot interleave there. These tests run only when
 ``EPISODIC_TEST_POSTGRES_DSN`` names a disposable PostgreSQL server.
 
-The first test drives repeated provider failures through one launcher and
-checks that every invocation releases its hold at once.
-
-The second test runs two invocations that share one session factory against
-one run: the owner's draft write has rolled back with its usage only in
-memory while a duplicate exits, and a sweep after the duplicate exits must
-still skip the held row.
-
-The third test delays a probe's second session on a concurrent server, so
-its first attempt times out, and checks that the retry confirms concurrency
-and a later run on the same registry is still started under a hold.
+The tests cover hold release on provider failure, a duplicate invocation
+sharing one session factory, a delayed probe confirming concurrency, and
+repeated probe timeouts deferring the claim until a later hold.
 """
 
 import asyncio
@@ -42,6 +34,7 @@ from episodic.cost.storage import CostLedgerEntryRecord, RunPricingPinRecord
 from episodic.generation.run_recovery import RunRecoveryService
 from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
 from episodic.generation.usage_hold import RunUsageHolds, shared_holds
+from episodic.observability import RecordingTracer
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
 from tests.canonical_storage._usage_hold_probe_support import DelayedProbeFactory
 from tests.generation_run_launcher_draft_gate_support import (
@@ -325,24 +318,32 @@ async def _assert_launcher_defers_unheld_run(
     factory: async_sessionmaker[AsyncSession],
     delayed_factory: async_sessionmaker[AsyncSession],
     run_id: uuid.UUID,
+    *,
+    tracer: RecordingTracer | None = None,
 ) -> None:
-    """Assert a launcher leaves *run_id* pending when no hold is established."""
+    """Assert *run_id* stays pending and unheld when no hold is established."""
     holds = shared_holds(delayed_factory)
     refusing = _gated_launcher(factory, DraftWriteGate(), delayed_factory)
+    if tracer is not None:
+        refusing.tracer = tracer
+    released: list[uuid.UUID] = []
+    refusing._scheduler.on_task_done = released.append
     probe_budget = 60.0
     try:
         await refusing.launch(run_id)
         await asyncio.wait_for(refusing.drain(), probe_budget)
+        await asyncio.sleep(0)
         status, kinds = await _load(factory, run_id)
         assert status is GenerationRunStatus.PENDING, (status, kinds)
         assert kinds == [], kinds
         assert not holds.is_held(run_id), "an inconclusive probe takes no hold"
+        assert released == [run_id], "the offer is released for retry"
     finally:
         await asyncio.wait_for(refusing.shutdown(), probe_budget)
 
 
 @pytest.mark.asyncio
-async def test_repeated_probe_timeouts_defer_the_claim_until_a_hold_is_established(
+async def test_probe_timeouts_defer_the_claim_until_a_hold_is_established(
     postgres_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """A run whose probe keeps timing out waits unclaimed, then claims held."""
@@ -352,11 +353,16 @@ async def test_repeated_probe_timeouts_defer_the_claim_until_a_hold_is_establish
     # deadlines) past its deadline.
     delayed = DelayedProbeFactory(factory, 8.5, delayed_indexes=frozenset({2, 4, 6}))
     delayed_factory = typ.cast("async_sessionmaker[AsyncSession]", delayed)
-    await _assert_launcher_defers_unheld_run(factory, delayed_factory, first_id)
+    tracer = RecordingTracer()
+    await _assert_launcher_defers_unheld_run(
+        factory, delayed_factory, first_id, tracer=tracer
+    )
     assert delayed._opened == 6, "three probe attempts opened six sessions"
-    # The repeated timeouts must not cache a serializing answer: the next
-    # hold probes again, confirms concurrency, and lets the deferred run
-    # claim under a hold through a failed draft write and a guarded sweep.
+    attrs = tracer.spans[0].attributes
+    assert attrs["outcome"] == "not_claimed", attrs
+    assert "failure_category" not in attrs, attrs
+    # Timeouts must not cache a serializing answer: the next hold probes
+    # again, confirms concurrency, and claims the deferred run under a hold.
     holds = shared_holds(delayed_factory)
     gate = DraftWriteGate(fail=True, pause_after_rollback=True)
     owner = _gated_launcher(factory, gate, delayed_factory)

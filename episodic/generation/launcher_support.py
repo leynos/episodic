@@ -188,6 +188,17 @@ class RunClaim:
     token: ClaimToken | None = None
     proof: uuid.UUID | None = None
     proof_factory: ProofFactory = uuid.uuid4
+    #: Set once this invocation's cancellation write has run, so the
+    #: scheduler does not repeat it without the invocation's draft.
+    cancellation_recorded: bool = False
+    #: Set when a failure write retained this invocation's draft and left
+    #: the run for retention, so later writes must not terminalize it.
+    usage_retained: bool = False
+
+    @property
+    def has_recorded_outcome(self) -> bool:
+        """Whether a cancellation or retained draft already settled this claim."""
+        return self.cancellation_recorded or self.usage_retained
 
     def __post_init__(self) -> None:
         """Generate the proof from the factory when none was supplied."""

@@ -135,6 +135,9 @@ class GenerationRunScheduler:
     runtime: SchedulerRuntimeView = dc.field(default_factory=NoopSchedulerRuntimeView)
     on_task_done: cabc.Callable[[uuid.UUID], None] | None = None
     _tasks: TaskSet = dc.field(default_factory=set, init=False)
+    _run_claims: dict[asyncio.Task[None], RunClaim] = dc.field(
+        default_factory=dict, init=False, repr=False
+    )
     _task_run_ids: dict[asyncio.Task[None], uuid.UUID] = dc.field(
         default_factory=dict,
         init=False,
@@ -190,6 +193,8 @@ class GenerationRunScheduler:
             raise
         self._tasks.add(task)
         self._task_run_ids[task] = run_id
+        claim = RunClaim()
+        self._run_claims[task] = claim
         task.add_done_callback(self._discard_task)
         log_info(logger, "generation_run_launcher.scheduled run_id=%s", run_id)
 
@@ -266,12 +271,20 @@ class GenerationRunScheduler:
             task.cancel()
         await self.drain()
         for task, run_id in cancelled_tasks:
-            if task.cancelled() and run_id not in self._pending_cancellation_ids:
-                await self.record_cancellation_owned(run_id, RunClaim())
+            if not task.cancelled() or run_id in self._pending_cancellation_ids:
+                continue
+            claim = self._run_claims.get(task)
+            if claim is not None and claim.has_recorded_outcome:
+                # The executor already recorded this invocation's cancellation
+                # with its draft, or kept the draft for retry; a later write
+                # would terminalize the run without that usage.
+                continue
+            await self.record_cancellation_owned(run_id, RunClaim())
 
     def _discard_task(self, task: asyncio.Task[None]) -> None:
         """Remove finished tasks and notify the owner of their run."""
         self._tasks.discard(task)
+        self._run_claims.pop(task, None)
         run_id = self._task_run_ids.pop(task, None)
         self._admitted_run_count -= 1
         self._record_pending_depth()
@@ -304,18 +317,22 @@ class GenerationRunScheduler:
             "generation_run.execute",
             attributes={"operation": "generation_run.execute", "run_id": str(run_id)},
         ) as span:
-            claim = RunClaim()
+            claim = self._claim_for_current_task()
             try:
                 async with self._semaphore:
                     outcome = await self.execute_run(run_id, claim)
             except asyncio.CancelledError:
                 span.set_attribute("outcome", "cancelled")
                 span.set_attribute("failure_category", "launcher.shutdown")
-                token = await self.record_cancellation_owned(run_id, claim)
-                if token is not None:
-                    # The scheduling task is the claim's one owner, so it,
-                    # not a component, decides to keep this authority.
-                    claim.adopt(token)
+                if not claim.has_recorded_outcome:
+                    # Record only when the executor did not already make a
+                    # write for this invocation: repeating it here would
+                    # terminalize the run without the draft it retained.
+                    token = await self.record_cancellation_owned(run_id, claim)
+                    if token is not None:
+                        # The scheduling task is the claim's one owner, so
+                        # it, not a component, decides to keep this authority.
+                        claim.adopt(token)
                 raise
             span.set_attribute("outcome", outcome.outcome)
             if outcome.failure_category is not None:
@@ -324,6 +341,12 @@ class GenerationRunScheduler:
                 span.set_attribute("quality_branch", outcome.quality_branch)
             if outcome.terminal is not None:
                 span.set_attribute("terminal", outcome.terminal)
+
+    def _claim_for_current_task(self) -> RunClaim:
+        """Return the run claim recorded for the executing task."""
+        task = asyncio.current_task()
+        claim = None if task is None else self._run_claims.get(task)
+        return RunClaim() if claim is None else claim
 
     async def record_cancellation_owned(
         self,

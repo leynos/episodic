@@ -334,7 +334,15 @@ the process's hold or the process itself is spooled to a suspended
 `workflow_checkpoints` row with its claim proof and pricing snapshot and
 replayed into the reclaiming transaction before `run.failed`, so the sweep
 costs it exactly once; the spool reuses the existing table and adds no schema
-migration. The events API omits the embedded `pricing_snapshot` from the
+migration. A spool save locks the run row `FOR KEY SHARE` and refuses a missing
+or terminal run, so a run cannot turn terminal while a save is uncommitted or
+after a row was stranded; the store refuses a terminal transition while a
+suspended spool row exists and the failure writer replays suspended rows before
+its terminal write. A cancelled task's draft is retained and spooled before the
+scheduler would write a fallback cancellation, the hold stays open while a
+draft is retained, and launcher shutdown releases a hold only when its run has
+no retained draft; each launcher invocation owns its hold through its own owner
+object. The events API omits the embedded `pricing_snapshot` from the
 serialized payload; the stored event keeps it for recovery.
 
 ## References

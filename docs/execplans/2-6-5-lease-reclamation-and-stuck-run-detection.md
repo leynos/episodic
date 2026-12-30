@@ -640,6 +640,64 @@ deploying the deadline-bearing release before enabling the CronJob.
   replay avoids. Conformance check: all four findings are addressed within the
   approved scope with no new milestone, dependency, or schema change; additive
   interfaces are recorded under `Interfaces and dependencies`.
+- [x] (2026-12-30) Assessment repair round for the four findings on
+  `5fa940ff` (`EP480-5fa940ff-20261230T181500Z`). (1) A task cancelled after
+  its draft write rolled back was terminalized by the scheduler's fallback
+  cancellation write without its draft, even when the executor's own
+  cancellation write had handed the draft to retention. `_drive_run` now
+  records the executor's cancellation with the session's draft and sets
+  `RunClaim.cancellation_recorded`; `record_failure` sets
+  `RunClaim.usage_retained` when a write newly retained a draft; the scheduler
+  keeps each task's `RunClaim` in `_run_claims`, and both its `CancelledError`
+  handler and its shutdown fallback skip the write when
+  `RunClaim.has_recorded_outcome` is set. `_release_hold` keeps the hold while
+  a draft is retained, so a draft retained during a cancelled `retain` still
+  has protection until its spool row is confirmed or shutdown releases it. New
+  real-PostgreSQL test `test_shutdown_cancellation_keeps_the_retained_draft` in
+  `tests/canonical_storage/test_generation_run_cancellation_preservation_race.py`
+  cancels a task paused after its failed draft append and failed preservation
+  lock, asserts the run stays `running` with only `run.started` at shutdown,
+  and asserts a later sweep reclaims it with the draft costed from the spool.
+  (2) A spool save was not guaranteed before shutdown cleared the draft or a
+  sweep could reclaim the run: `save` now locks the run row `FOR KEY SHARE` and
+  refuses a missing or terminal run, and raises when its transaction does not
+  commit; `close` keeps a draft whose spool save fails (and does not drop it
+  when shutdown cannot confirm the row), and launcher shutdown releases an
+  owner's hold only when no draft is retained.
+  `RetainedDraftUsage._offer_spool` checks the committed row after a failed
+  save; `SqlAlchemyGenerationRunStore.update_run_status` refuses any terminal
+  transition while a suspended spool row exists (`count_suspended_spool_rows`,
+  `RunStatusConflict`), while the failure writer replays spooled usage
+  (`PersistenceRuntime.replay_spooled_usage`) before its terminal write. New
+  real-PostgreSQL tests `test_shutdown_keeps_the_draft_when_spool_save_fails`
+  and `test_sweep_skips_a_run_while_a_spool_save_is_uncommitted` in
+  `tests/canonical_storage/test_generation_run_usage_spool_recovery_race.py`
+  fail every spool save at shutdown and hold a save's transaction open while a
+  sweep runs, asserting the draft and hold survive and the sweep reclaims
+  nothing until the save commits, after which it reclaims and costs the draft.
+  (3) Duplicate invocations of one run on one launcher shared the launcher as
+  hold owner, so the loser's release could drop the owner's hold.
+  `episodic/generation/usage_hold.py` now creates a per-invocation
+  `LauncherHoldOwner` that is the hold owner, and the launcher tracks its
+  owners in a weak set; shutdown releases only owners whose run has no retained
+  draft. New real-PostgreSQL test
+  `test_duplicate_on_same_launcher_cannot_release_the_owners_hold` in
+  `tests/canonical_storage/test_generation_run_usage_hold_same_launcher_race.py`
+  runs two invocations on one launcher, lets the loser exit while the owner is
+  paused and sweeps, and asserts the owner's hold survives. (4) `_drive_run`
+  awaited `acquire_usage_hold` before the `try` that catches
+  `RunNotClaimedError`, so a refused hold raised out of the task instead of
+  producing `not_claimed`. Acquisition and the quality-mode read now sit inside
+  that `try`; the test asserts the span reports `not_claimed` with no
+  `failure_category` and that `on_task_done` released the run's offer so a
+  retry can offer it again. Negative controls (2026-12-30): restoring the
+  scheduler's unconditional cancellation write terminalized the cancelled run
+  without its draft; removing the terminal guard let a run go terminal with a
+  suspended spool row; restoring the shared launcher owner let the duplicate
+  release the owner's hold; and moving acquisition outside the `try` raised out
+  of the task. Conformance check: all four findings are addressed within the
+  approved scope with no new milestone, dependency, or schema change; additive
+  interfaces are recorded under `Interfaces and dependencies`.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -2820,6 +2878,79 @@ asserting the run is reclaimed with two ledger rows, one pricing pin, and
 `launcher_failure.py` to the pre-repair version made the test fail with
 `AssertionError: ['run.started']` (no preserved draft event).
 
+### `EP-M1` cancellation retention, spool hand-off, and per-invocation hold repair (2026-12-30)
+
+The assessment on `5fa940ff` found four remaining gaps. (1) The scheduler's
+`CancelledError` handler and shutdown fallback wrote a second cancellation after
+`_drive_run` had already recorded one with the draft, and that second write
+passed no draft: when the executor's write had retained the draft, the fallback
+terminalized the run without it. `RunClaim` now carries `cancellation_recorded`,
+`usage_retained`, and `has_recorded_outcome`; `_drive_run` sets the first
+before its own write, and `GenerationRunFailurePersistence.record_failure` sets
+the second when a failed write newly retained a draft. The scheduler stores
+each task's claim in `_run_claims`, removes it when the task finishes, and
+skips both its handler write and its shutdown fallback when the claim already
+has a recorded outcome. `_release_hold` does not release a hold while a draft
+is retained, so a draft retained by a cancelled `retain` keeps its protection
+until the retention confirms the spool row or shutdown decides from the
+retained drafts. `RetainedDraftUsage` gained `has_draft` and
+`restart_after_close` and a `_covered` set so a draft retained after `close`
+gets a retry loop, and `spool_retained_draft` returns whether the save
+committed. (2) The spool save was best effort: shutdown cleared retained drafts
+even after a failed save, and a delayed save could commit against a run a sweep
+had already reclaimed. `SqlAlchemyGenerationUsageSpool.save` now locks the run
+`FOR KEY SHARE` and refuses a missing or terminal run, wrapping its transaction
+so a save that does not commit raises; the port gained `is_spooled`, and
+retention reconciles a failed save against the committed row. `close` keeps
+drafts it could not spool and launcher shutdown releases an owner's hold only
+when that run has no retained draft.
+`SqlAlchemyGenerationRunStore.update_run_status` refuses a terminal transition
+while a suspended spool row exists (`RunStatusConflict`), the failure writer
+replays spooled usage before its terminal transaction through the new
+`PersistenceRuntime.replay_spooled_usage` hook (implemented by
+`PersistenceContext` and `_LauncherPersistenceRuntime` over
+`SqlAlchemyGenerationRunStore.replay_suspended_usage`), and the reclamation
+path keeps its in-transaction replay. (3) Duplicate invocations on one launcher
+shared the launcher as hold owner, so the loser's exit could discard the
+owner's ownership. `LauncherHoldOwner` in `episodic/generation/usage_hold.py`
+is now created per invocation and used as the hold owner; the launcher keeps
+its owners in a weak set and shutdown releases each owner only when its run has
+no retained draft, while `release_owned` still releases every hold that owner
+owns. (4) `_drive_run` awaited `acquire_usage_hold()` before its `try`, so a
+refused hold escaped the task as an exception instead of becoming
+`ExecutionOutcome(outcome="not_claimed")`. Acquisition and the quality-mode
+read now sit inside the `try` that catches `RunNotClaimedError`.
+
+New real-PostgreSQL tests:
+`test_shutdown_cancellation_keeps_the_retained_draft` in
+`tests/canonical_storage/test_generation_run_cancellation_preservation_race.py`
+pauses the failed draft append and every preservation lock, starts shutdown,
+waits for the cancelled executor to spool the draft, releases the rollback
+gate, asserts the run stays `running` with only `run.started` and keeps its
+hold, and asserts a later sweep reclaims it with the draft costed.
+`test_shutdown_keeps_the_draft_when_spool_save_fails` and
+`test_sweep_skips_a_run_while_a_spool_save_is_uncommitted` in
+`tests/canonical_storage/test_generation_run_usage_spool_recovery_race.py` fail
+every spool save at shutdown and hold a spool save's flush open past the hold
+timeout while a sweep runs, asserting the draft and hold survive and the sweep
+reclaims nothing until the save is released, after which a sweep reclaims and
+costs it. `test_duplicate_on_same_launcher_cannot_release_the_owners_hold` in
+`tests/canonical_storage/test_generation_run_usage_hold_same_launcher_race.py`
+runs a duplicate invocation on the owner's launcher while the owner is paused
+after its draft rollback, waits for the duplicate task to exit, sweeps, and
+asserts the owner's hold still skips the run.
+`test_probe_timeouts_defer_the_claim_until_a_hold_is_established` in
+`tests/canonical_storage/test_generation_run_usage_hold_lifecycle_race.py`
+asserts the deferred run's span reports `not_claimed` with no
+`failure_category` and that `on_task_done` released the offer so the run can be
+offered again. Negative controls (2026-12-30): restoring the unconditional
+scheduler write terminalized the cancelled run without its draft event;
+removing the store's suspended-usage guard let a run go terminal while its
+spool row was suspended; restoring the launcher-as-owner let the duplicate
+release the owner's hold; and moving acquisition outside the `try` raised out
+of the task. No schema migration was added; the spool reuses
+`workflow_checkpoints`.
+
 ### `EP-M1` pre-acquisition hold, preservation retry, and Unix-socket repair (2026-12-30)
 
 The assessment on `e707fb0e` found three remaining gaps. (1) The usage hold was
@@ -3462,7 +3593,25 @@ bounded-argument cleanup in the same repair replaces the separate `billable` and
 `record_cancellation_owned`, `CancellationWrites.record_owned`, and
 `CancellationRecorder` with one `DraftFailure` value (`billable`, `hold`), so
 every caller passes `draft=DraftFailure(...)` or omits it; the
-`launcher_support` module re-exports `DraftFailure` and `NO_DRAFT`.
+`launcher_support` module re-exports `DraftFailure` and `NO_DRAFT`. The
+cancellation-retention and spool hand-off repair adds: per-invocation
+`LauncherHoldOwner(run_id)` in `episodic/generation/usage_hold.py` (the
+launcher keeps its owners in a weak set and shutdown releases each owner's
+holds through `release_owned` only while its run has no retained draft);
+`RunClaim.cancellation_recorded`, `RunClaim.usage_retained`, and
+`RunClaim.has_recorded_outcome` (`episodic/generation/launcher_support.py`);
+`GenerationUsageSpoolPort.is_spooled(run_id, provider_response_id)` and a
+`RuntimeError` from `SqlAlchemyGenerationUsageSpool.save` when the run is
+missing or terminal or the save does not commit;
+`episodic.canonical.storage.usage_spool.count_suspended_spool_rows`;
+`SqlAlchemyGenerationRunStore.replay_suspended_usage(run_id)` and its terminal
+`RunStatusConflict` guard in `update_run_status`;
+`PersistenceRuntime.usage_spool`, `claim_token_for(run_id)`, and
+`replay_spooled_usage(run_id)` on `PersistenceRuntime`, `PersistenceContext`,
+and `_LauncherPersistenceRuntime`, backed by the module helpers
+`read_claim_token` and `replay_suspended_usage`; and
+`RetainedDraftUsage.has_draft(run_id)`, `restart_after_close()`, and the
+`spool_retained_draft(runtime, retained) -> bool` helper.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -4208,3 +4357,19 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   recorded under `EP-M1`; `INV-COST`, the EP-M1 repair sections, interfaces,
   ADR-0032, ADR-0040, the developer and user guides, and the migration doc were
   updated.
+- 2026-12-30 (assessment repair for the four findings on `5fa940ff`): a
+  cancelled task no longer gets a draft-free second cancellation write (the
+  scheduler and its shutdown fallback skip a claim with a recorded outcome, and
+  the hold survives while a draft is retained); spool saves lock the run row,
+  refuse missing or terminal runs, and are confirmed before shutdown drops a
+  draft or releases its hold; store-level terminal transitions are refused
+  while a suspended spool row exists and the failure writer replays suspended
+  rows before its terminal write; each launcher invocation has its own hold
+  owner; and `_drive_run` acquires the usage hold inside the handler that maps
+  `RunNotClaimedError` to `not_claimed`. Covered by real-PostgreSQL tests in
+  `test_generation_run_cancellation_preservation_race.py`,
+  `test_generation_run_usage_spool_recovery_race.py`,
+  `test_generation_run_usage_hold_same_launcher_race.py`, and
+  `test_generation_run_usage_hold_lifecycle_race.py`; negative controls are
+  recorded under `EP-M1`. Interfaces, ADR-0032, ADR-0040, the developer and
+  user guides, and the migration doc were updated.

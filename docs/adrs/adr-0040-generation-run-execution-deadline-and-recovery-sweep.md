@@ -123,19 +123,28 @@ claiming the run unheld. A retained draft is spooled to a suspended
 `draft.generated` payload; a fault beyond the hold's server timeout or a
 shutdown that cannot preserve the draft leaves that row for lease reclamation,
 which replays it into the reclaiming transaction before `run.failed` and costs
-the draft exactly once. The public event response omits the embedded
-`pricing_snapshot` while the stored event keeps it for recovery. A reclaimed
-run has no session, so the sweep reads `draft.generated` events and records
-their costs inside the reclaiming transaction. Pricing and billing use the
-captured call start when the provider recorded one and the event's
-`occurred_at` otherwise, while `pinned_at` remains wall-clock pin-creation
-metadata and the terminal run and failure event keep the sweep instant
-(`L-INSTANT`). The event persists the provider call's detailed
-`provider_call_usage` metrics so reclamation prices the draft with the same
-cached and audio details as the in-process path; legacy events fall back to
-aggregate usage, and a malformed usage object is counted as `unledgered_drafts`
-rather than invented. A missing or unpriceable legacy event is counted the same
-way. Each path is atomic with the one terminal transition a run can have.
+the draft exactly once. A spool save locks the run row key-share and refuses a
+missing or terminal run, and the store refuses a terminal transition while a
+suspended spool row exists, so a save can never commit behind a completed
+reclamation or be stranded against a terminal run. A cancelled task keeps its
+draft: the executor's cancellation write hands the draft to retention and the
+scheduler skips its fallback write for a claim with a recorded outcome;
+shutdown keeps a draft whose spool save fails and releases a hold only when no
+draft is retained. Each launcher invocation owns its hold through its own
+`LauncherHoldOwner`, so a duplicate invocation on the same launcher cannot
+release it. The public event response omits the embedded `pricing_snapshot`
+while the stored event keeps it for recovery. A reclaimed run has no session,
+so the sweep reads `draft.generated` events and records their costs inside the
+reclaiming transaction. Pricing and billing use the captured call start when
+the provider recorded one and the event's `occurred_at` otherwise, while
+`pinned_at` remains wall-clock pin-creation metadata and the terminal run and
+failure event keep the sweep instant (`L-INSTANT`). The event persists the
+provider call's detailed `provider_call_usage` metrics so reclamation prices
+the draft with the same cached and audio details as the in-process path; legacy
+events fall back to aggregate usage, and a malformed usage object is counted as
+`unledgered_drafts` rather than invented. A missing or unpriceable legacy event
+is counted the same way. Each path is atomic with the one terminal transition a
+run can have.
 
 **Scheduling and at-most-once reclamation (D2, D4, D5).** The sweep is a
 one-shot application command run by a Kubernetes `CronJob`, not an API

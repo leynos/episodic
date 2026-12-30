@@ -13,6 +13,7 @@ from episodic.canonical.domain import (
 from episodic.canonical.generation_run_errors import (
     RunAlreadyTerminal,
     RunNotFound,
+    RunStatusConflict,
     require_expected_status,
 )
 from episodic.canonical.generation_run_ports import (
@@ -36,6 +37,7 @@ from .generation_run_queries import (
     run_predicates,
 )
 from .generation_run_storage_runtime import generation_run_storage_runtime
+from .usage_spool import count_suspended_spool_rows, replay_spooled_usage
 
 if typ.TYPE_CHECKING:
     import uuid
@@ -241,16 +243,22 @@ class SqlAlchemyGenerationRunStore(
         """Update lifecycle fields for a run.
 
         A conditional update checks ``expected_status`` under the row lock. A
-        terminal transition must also name the claim that owns the run: the
-        stored ``claim_token`` is compared inside the same locked transaction,
-        so a caller cannot terminate a run another invocation claimed.
+        terminal transition must name the claim that owns the run: the stored
+        ``claim_token`` is compared inside the same locked transaction, so a
+        caller cannot terminate a run another invocation claimed. A terminal
+        transition is refused while suspended spooled usage exists, because
+        recovery must replay and cost it first.
 
         Returns
         -------
         GenerationRun
-            The updated run. A stale conditional status raises
-            ``RunStatusConflict``; a terminal transition that omits the token,
-            or names another claim, raises ``RunClaimMismatch``.
+            The updated run.
+
+        Raises
+        ------
+        RunStatusConflict
+            If ``expected_status`` does not match, or the run still has
+            suspended spooled usage on a terminal transition.
         """
         record = await self._require_mutable_run(run_id, lock=True)
         require_expected_status(
@@ -259,6 +267,14 @@ class SqlAlchemyGenerationRunStore(
             expected=update.expected_status,
         )
         require_terminal_claim(run_id, update, record.claim_token)
+        if update.status.is_terminal() and await self._has_suspended_usage(run_id):
+            # A run cannot turn terminal outside this store while usage the
+            # worker already returned is still suspended in the spool.
+            raise RunStatusConflict(
+                run_id,
+                expected=GenerationRunStatus.RUNNING,
+                actual=record.status,
+            )
         resolved = apply_status_update(run_from_record(record), update)
         record.status = resolved.status
         record.current_node = resolved.current_node
@@ -345,3 +361,28 @@ class SqlAlchemyGenerationRunStore(
         """Return the token of the claim that owns a run, if any."""
         record = await self._get_record(run_id)
         return None if record is None else record.claim_token
+
+    async def _has_suspended_usage(self, run_id: uuid.UUID) -> bool:
+        """Return whether suspended spooled usage exists for *run_id*."""
+        return await count_suspended_spool_rows(self._session, run_id) > 0
+
+    async def replay_suspended_usage(self, run_id: uuid.UUID) -> int:
+        """Replay suspended spooled usage under the run's row lock.
+
+        Used by the failure writer inside its terminal transaction so a run
+        never becomes terminal while usage a worker already returned is still
+        suspended in the spool. Rows are deduplicated against committed
+        ``draft.generated`` events and marked resumed in the same transaction.
+
+        Returns
+        -------
+        int
+            The number of suspended spool rows replayed or retired.
+        """
+        record = await self._require_mutable_run(run_id, lock=True)
+        return await replay_spooled_usage(
+            self._session,
+            run_id,
+            claim_token=record.claim_token,
+            append_event=self.append_event,
+        )

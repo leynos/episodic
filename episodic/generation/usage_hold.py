@@ -38,9 +38,11 @@ without costing returned usage. A launcher with no session factory at all
 
 Holds are kept in a process-wide registry keyed by the session factory they
 lock, so the launcher, its failure writer, and every run session it creates
-address the same holds for that database. A launcher's hold tokens share one
-owner, so its shutdown releases only the holds that launcher owns and never
-the holds of another launcher sharing the factory.
+address the same holds for that database. Each invocation owns its hold
+through its own owner object, so a duplicate invocation from any launcher,
+including the one that started the owner, can release only its own ownership;
+a launcher keeps its invocation owners in a weak set so its shutdown releases
+exactly the holds its own invocations opened.
 """
 
 import asyncio
@@ -149,7 +151,9 @@ class RunUsageHolds:
         A duplicate invocation that finds the run already held joins the
         existing hold under its own *owner* and can release only its own
         ownership, never the earlier holder's; a caller without *owner* owns
-        a hold only through the default sentinel.
+        a hold only through the default sentinel. Each launcher invocation
+        passes its own owner object, so even a duplicate started by the same
+        launcher is a separate owner.
 
         Parameters
         ----------
@@ -279,9 +283,9 @@ class RunUsageHolds:
     async def release_owned(self, owner: object) -> None:
         """Release every hold still owned by *owner* and await scheduled releases.
 
-        A launcher's shutdown calls this with its own owner so it releases
-        only the holds its invocations took, never the holds another launcher
-        sharing the session factory still owns.
+        A launcher's shutdown calls this once per invocation owner so it
+        releases only the holds its own invocations took, never the holds
+        another launcher sharing the session factory still owns.
         """
         key = _owner_key(owner)
         for run_id, owned in tuple(self._holds.items()):
@@ -299,8 +303,23 @@ def _owner_key(owner: object) -> object:
     match owner:
         case None | str() | bytes() | int() | float() | bool() | tuple() | frozenset():
             return owner
+        case LauncherHoldOwner():
+            return owner
         case _:
             return ("owner", id(owner))
+
+
+@dc.dataclass(eq=False, slots=True, weakref_slot=True)
+class LauncherHoldOwner:
+    """One launcher invocation's identity as a usage-hold owner.
+
+    Each invocation creates its own owner, so a duplicate invocation (even
+    from the same launcher) can release only its own ownership; a launcher
+    keeps its invocation owners in a weak set so shutdown releases exactly
+    the holds those invocations still own.
+    """
+
+    run_id: uuid.UUID
 
 
 @dc.dataclass(slots=True)
@@ -322,4 +341,9 @@ async def _release_tracked(
         log_launcher_failure("generation_run_launcher.usage_hold_failed", run_id, error)
 
 
-__all__ = ["RunUsageHolds", "UsageHoldToken", "shared_holds"]
+__all__ = [
+    "LauncherHoldOwner",
+    "RunUsageHolds",
+    "UsageHoldToken",
+    "shared_holds",
+]

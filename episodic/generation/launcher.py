@@ -16,6 +16,7 @@ import asyncio
 import dataclasses as dc
 import datetime as dt
 import typing as typ
+import weakref
 
 from episodic.canonical.execution_deadline import ExecutionDeadline
 from episodic.canonical.generation_graph_ports import (
@@ -74,7 +75,7 @@ from episodic.generation.launcher_support import (
     terminal_outcome_name,
 )
 from episodic.generation.retained_draft_usage import RetainedDraftUsage
-from episodic.generation.usage_hold import shared_holds
+from episodic.generation.usage_hold import LauncherHoldOwner, shared_holds
 from episodic.observability import (
     MonotonicClockPort,
     NoopTracer,
@@ -123,9 +124,8 @@ async def _load_source_document(
 ) -> DraftScriptSource:
     """Load one source document through this module's patchable binding.
 
-    Resolving ``source_from_document`` here, rather than capturing it when the
-    launcher is constructed, preserves the pre-split patch point at hydration
-    time.
+    Resolving ``source_from_document`` here preserves the pre-split patch
+    point at hydration time.
 
     Returns
     -------
@@ -160,10 +160,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         Session factory for holds stopping a sweep reclaiming a run whose
         returned usage is only in memory.
     usage_spool : GenerationUsageSpoolPort | None
-        Durable spool that keeps returned usage recoverable past the hold
-        or the process for recovery to replay before reclaiming the run.
-    on_run_task_done : cabc.Callable[[uuid.UUID], None] | None
-        Notification invoked as each scheduled task ends.
+        Durable spool replaying returned usage before reclamation costs it.
     """
 
     uow_factory: cabc.Callable[[], CanonicalUnitOfWork]
@@ -201,6 +198,10 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     _retained_usage: RetainedDraftUsage = dc.field(init=False)
     _scheduler: GenerationRunScheduler = dc.field(init=False)
 
+    _hold_owners: weakref.WeakSet[LauncherHoldOwner] = dc.field(
+        default_factory=weakref.WeakSet, init=False
+    )
+
     def __post_init__(self) -> None:
         """Compose the long-lived components over the launcher's ports."""
         claimer = GenerationRunClaimer(runtime=_LauncherClaimerRuntime(self))
@@ -208,7 +209,8 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             runtime=_LauncherPersistenceRuntime(self)
         )
         self._retained_usage = RetainedDraftUsage(
-            release_hold=self._release_token, spool=self.usage_spool
+            release_hold=self._release_token,
+            spool=self.usage_spool,
         )
         self._components = (
             claimer,
@@ -245,20 +247,22 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         """Cancel and drain all scheduled generation tasks."""
         await self._scheduler.shutdown()
         await self._retained_usage.close()
-        # Release only this launcher's holds; another launcher sharing the
-        # factory may protect a run whose usage is still only in memory.
-        await shared_holds(self.usage_hold_session_factory).release_owned(self)
+        self._retained_usage.restart_after_close()
+        holds = shared_holds(self.usage_hold_session_factory)
+        for owner in tuple(self._hold_owners):
+            if not self._retained_usage.has_draft(owner.run_id):
+                await holds.release_owned(owner)
 
     async def _release_usage_hold(
         self, _run_id: uuid.UUID, hold: UsageHoldToken | None
     ) -> None:
-        """Release *hold* once its usage is durable or has nothing to protect."""
-        if hold is not None:
-            await self._release_token(hold)
+        """Release *hold* once the usage is durable or nothing remains."""
+        await self._release_token(hold)
 
-    async def _release_token(self, hold: UsageHoldToken) -> None:
+    async def _release_token(self, hold: UsageHoldToken | None) -> None:
         """Release one usage hold token through the shared registry."""
-        await shared_holds(self.usage_hold_session_factory).release_nowait(hold)
+        if hold is not None:
+            await shared_holds(self.usage_hold_session_factory).release_nowait(hold)
 
     @property
     def _failures(self) -> GenerationRunFailurePersistence:
@@ -279,6 +283,8 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         """Execute one generation run through the content-generation graph."""
         claimer, persistence, failures = self._components
         deadline = self._execution_deadline()
+        hold_owner = LauncherHoldOwner(run_id)
+        self._hold_owners.add(hold_owner)
         session = _LauncherRunSession(
             claimer=claimer,
             persistence=persistence,
@@ -290,14 +296,14 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             deadline=deadline,
             usage_hold_session_factory=self.usage_hold_session_factory,
             usage_hold_ttl_seconds=self.lease.usage_hold_seconds,
-            usage_hold_owner=self,
+            usage_hold_owner=hold_owner,
         )
         try:
             return await self._drive_run(run_id, claim, session, deadline)
         finally:
             # Release whatever hold this invocation still owns (durable usage,
-            # retention took over the draft, or nothing was returned to
-            # preserve) and record committed-write observations.
+            # retention took over, or nothing was returned to preserve) and
+            # record committed-write observations.
             await session.release_usage_hold(nowait=True)
             self._retained_usage.schedule_retry()
             record_run_observations(self.metrics, session.observations)
@@ -310,8 +316,8 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         deadline: ExecutionDeadline,
     ) -> ExecutionOutcome:
         """Run the graph for *session* and record its terminal outcome."""
-        await session.acquire_usage_hold()
         try:
+            await session.acquire_usage_hold()
             quality_mode = await self._read_quality_mode(run_id)
             if quality_mode is None:
                 return ExecutionOutcome(outcome="not_claimed")
@@ -328,6 +334,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             # cancellation so the write is a holder's, not a duplicate.
             if session.token is not None:
                 claim.adopt(session.token)
+            claim.cancellation_recorded = True
             await self._scheduler.record_cancellation_owned(
                 run_id,
                 claim,

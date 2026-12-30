@@ -3814,28 +3814,34 @@ for the run it has locked inside `_fail_run`, before `run.failed`,
 deduplicating against committed draft events. A sweep therefore skips a held
 run until a retry preserves the usage, the run is terminated elsewhere, or the
 hold expires; usage that outlives the hold or the process is costed from the
-spool when the sweep reclaims the run. The worker opens the hold on a dedicated
-transaction before it claims the run (`episodic/generation/usage_hold.py`), and
-releases it once the usage is durable or the invocation ends with no returned
-usage to preserve. A terminal or cancellation write receives the returned draft
-and the invocation's hold together as a `DraftFailure`
-(`episodic/generation/launcher_support.py`), so the failure writer releases the
-hold exactly when preservation makes the usage durable, resolves it without
-retry, or when no draft was returned to preserve; the sweep's
-`FOR UPDATE SKIP LOCKED` skips the held row, while the worker's own appends and
-status transitions lock `FOR NO KEY UPDATE` so they stay compatible with the
-hold. While the row is `pending` the guard is `FOR KEY SHARE`; a missing,
-terminal, or already-running row refuses the hold, so that worker stops before
-claiming. A hold belongs to the invocation that took it: `RunUsageHolds.hold`
-returns a `UsageHoldToken` (`episodic/generation/usage_hold_token.py`), and a
-release naming another invocation's token is ignored, so a duplicate invocation
-that loses the claim cannot release the owner's hold. A launcher's own tokens
-share that launcher as their owner, and its shutdown calls
-`RunUsageHolds.release_owned`, so one launcher's shutdown never releases a hold
-another launcher sharing the session factory owns. Whether a session factory
-can serve two concurrent sessions is probed rather than inferred from the
-connection URL, so a regular PostgreSQL Unix-socket server is held while a
-serializing test backend such as py-pglite is left unheld. The probe
+spool when the sweep reclaims the run. A spool save locks the run row
+`FOR KEY SHARE` and refuses a missing or terminal run, a run with a suspended
+spool row refuses terminal transitions, and the failure writer replays
+suspended spool rows before its terminal write; shutdown keeps a draft whose
+spool save fails and releases an owner's hold only when no draft is retained.
+The worker opens the hold on a dedicated transaction before it claims the run
+(`episodic/generation/usage_hold.py`), and releases it once the usage is
+durable or the invocation ends with no returned usage to preserve. A terminal
+or cancellation write receives the returned draft and the invocation's hold
+together as a `DraftFailure` (`episodic/generation/launcher_support.py`), so
+the failure writer releases the hold exactly when preservation makes the usage
+durable, resolves it without retry, or when no draft was returned to preserve;
+the sweep's `FOR UPDATE SKIP LOCKED` skips the held row, while the worker's own
+appends and status transitions lock `FOR NO KEY UPDATE` so they stay compatible
+with the hold. While the row is `pending` the guard is `FOR KEY SHARE`; a
+missing, terminal, or already-running row refuses the hold, so that worker
+stops before claiming. A hold belongs to the invocation that took it:
+`RunUsageHolds.hold` returns a `UsageHoldToken`
+(`episodic/generation/usage_hold_token.py`), and a release naming another
+invocation's token is ignored, so a duplicate invocation that loses the claim
+cannot release the owner's hold. Each invocation owns its hold through its own
+`LauncherHoldOwner`, and the launcher keeps its owners in a weak set: shutdown
+calls `RunUsageHolds.release_owned` for each owner whose run has no retained
+draft, so one invocation on the same launcher and one launcher's shutdown never
+release another's hold. Whether a session factory can serve two concurrent
+sessions is probed rather than inferred from the connection URL, so a regular
+PostgreSQL Unix-socket server is held while a serializing test backend such as
+py-pglite is left unheld. The probe
 (`episodic/generation/usage_hold_concurrency.py`) treats a timeout as
 inconclusive and retries at doubling deadlines; with a configured session
 factory, three inconclusive probes make `RunUsageHolds.hold` return `None`, and

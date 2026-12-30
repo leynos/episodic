@@ -25,8 +25,9 @@ class UsageHoldToken:
     run_id : uuid.UUID
         The run the hold covers.
     owner : object
-        The invocation that took or reused the hold. Two tokens with the same
-        owner and run compare equal; another invocation's token never does.
+        The ownership key naming the invocation that took or reused the hold.
+        Two tokens with the same owner and run compare equal; another
+        invocation's token never does.
     """
 
     run_id: uuid.UUID
