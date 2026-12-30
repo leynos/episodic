@@ -369,13 +369,14 @@ belongs to the invocation that took it, so a duplicate invocation, even on the
 same launcher, cannot release the owner's hold; a launcher's shutdown releases
 only its own holds while their drafts are unretained, bounding its hold-release
 wait to the cancellation write timeout and leaving a stalled commit logged and
-protected; concurrent first hold acquisitions reconcile rather than overwrite
-an owner; one absolute execution deadline covers hold acquisition, the
-quality-mode read, and the graph; and an invocation that ends with no returned
-usage releases its own hold at once. Whether a session factory can serve
-concurrent sessions is probed at doubling deadlines, and when three probes all
-time out the run stays pending and is not claimed rather than being claimed
-without a hold.
+protected; each invocation's hold is its own row-lock transaction tracked per
+`(run, owner)`, so a later claimant's hold outlives an earlier holder's lapse
+and no join touches another owner's session; one absolute execution deadline
+covers hold acquisition, the quality-mode read, and the graph; and an
+invocation that ends with no returned usage releases its own hold at once.
+Whether a session factory can serve concurrent sessions is probed at doubling
+deadlines, and when three probes all time out the run stays pending and is not
+claimed rather than being claimed without a hold.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

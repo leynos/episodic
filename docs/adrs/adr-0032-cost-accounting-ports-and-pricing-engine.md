@@ -342,10 +342,11 @@ its terminal write. A cancelled task's draft is retained and spooled before the
 scheduler would write a fallback cancellation, the hold stays open while a
 draft is retained or a cancellation write is still pending, and launcher
 shutdown releases a hold only when its run has no retained draft and is not
-still active or awaiting a cancellation write; each launcher invocation owns
-its hold through its own owner object, concurrent first acquisitions reconcile
-after opening, and shutdown bounds its hold-release wait with
-`deadline_seconds`, logging
+still active or awaiting a cancellation write; each invocation opens its own
+row-lock transaction under its own owner and lifetime, tracked per
+`(run, owner)` so a later claimant's hold outlives an earlier holder's lapse
+without touching another owner's session, and shutdown bounds its hold-release
+wait with `deadline_seconds`, logging
 `generation_run_launcher.usage_hold_release_timeout` without cancelling a
 stalled commit. One absolute execution deadline bounds hold acquisition, the
 quality-mode read, and the graph. A draft retained after shutdown's final pass

@@ -90,9 +90,8 @@ async def _lapse_hold(
 ) -> None:
     """End *run_id*'s server-side hold the way its idle timeout would."""
     holds = shared_holds(factory)
-    owned = holds._holds.get(run_id)
-    if owned is not None:
-        await holds.release(UsageHoldToken(run_id, next(iter(owned.owners))))
+    for owner in holds.owners_of(run_id):
+        await holds.release(UsageHoldToken(run_id, owner))
 
 
 @pytest.mark.asyncio

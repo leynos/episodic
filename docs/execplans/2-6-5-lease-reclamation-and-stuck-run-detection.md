@@ -2944,14 +2944,31 @@ the first hold and its owner; if the later invocation lost the claim and
 released its hold, the claimant's hold was no longer tracked.
 `RunUsageHolds.hold` now re-checks `_holds` after opening, joins the registered
 hold under its own owner, and releases its redundant transaction instead of
-replacing it. `_join_hold` adds the owner before any await and drops that
-ownership on a failed or cancelled `set_timeout`. The PostgreSQL test
-`test_concurrent_first_acquisitions_keep_both_owners` in
-`tests/canonical_storage/test_generation_run_usage_hold_concurrent_acquisition_race.py`
-uses `GatedHoldSessionFactory` to pause both invocations inside their first
-hold guard and asserts both owners remain registered. (2) Launcher shutdown
-awaited `release_owned` outside the retention-close bound, and `release_owned`
-awaited every hold commit without a timeout. `RunUsageHolds.release_owned` takes
+replacing it. A follow-up assessment on `ecd9720a` found that the joining
+invocation ran `set_timeout` on the owner's shared `AsyncSession`, which
+cancellation could invalidate (dropping the owner's row lock) and which
+SQLAlchemy does not support concurrently; joining now only registers ownership
+in the registry, never touches the hold session, and `set_timeout` is removed.
+A further assessment on `47548b3b` found that a joining invocation inherited
+the first holder's remaining lifetime, so a later claimant could own the run
+while the shared hold lapsed, and that a stale hold's failed commit revisited
+the owner's session. Each invocation now opens its own row-lock transaction
+under its own lifetime (`HeldRows` in
+`episodic/generation/usage_hold_registry.py` tracks each `(run, owner)` row),
+so a later claimant is protected for its own full lease plus margin; a join
+never shares the earlier holder's connection, and the registry never runs SQL
+on another owner's session. A commit that fails on a lapsed transaction is
+logged and its connection discarded. The PostgreSQL tests
+`test_concurrent_first_acquisitions_keep_both_owners` (both paused first
+acquisitions stay owned),
+`test_cancelled_and_concurrent_joins_keep_the_owners_lock` (cancelled and
+concurrent joins leave the owner's row lock held) in
+`tests/canonical_storage/test_generation_run_usage_hold_concurrent_acquisition_race.py`,
+and `test_later_claimants_hold_lasts_past_the_first_owners_lapse` (a later
+claimant's own hold outlives the first owner's lapse and a sweep still skips
+the row until that hold releases). (2) Launcher shutdown awaited
+`release_owned` outside the retention-close bound, and `release_owned` awaited
+every hold commit without a timeout. `RunUsageHolds.release_owned` takes
 `deadline_seconds`, schedules each owner's releases concurrently, and
 `drain(deadline_seconds=...)` waits with `asyncio.wait` without cancelling a
 stalled commit, logging `generation_run_launcher.usage_hold_release_timeout`;
@@ -2972,8 +2989,11 @@ invocation's `ExecutionDeadline`; `run_within_lease` accepts an optional
 `tests/test_generation_run_deadline_pre_graph.py` cover a blocked pre-claim
 read and a delayed read followed by graph work. Negative controls (2026-12-31):
 the delayed-read test would pass with a fresh graph window; a paused pre-claim
-read without the shared scope stayed pending until released. No schema
-migration was added.
+read without the shared scope stayed pending until released; and restoring the
+joiner's `set_timeout` call on the owner's session made
+`test_cancelled_and_concurrent_joins_never_touch_the_owners_session` fail with
+`AssertionError: joins must not touch the owner session`, reverted afterwards
+(`2 passed`). No schema migration was added.
 
 ### `EP-M1` cancellation retention, spool hand-off, and per-invocation hold repair (2026-12-30)
 
@@ -3757,8 +3777,13 @@ pre-graph deadline repair adds
 `RunUsageHolds.drain(*, deadline_seconds=None)`, and `log_info` emission of
 `generation_run_launcher.usage_hold_release_timeout`;
 `run_within_lease(work, settings, *, deadline=None)`; and
-`InProcessGenerationRunLauncher._attempt_run`. The pre-acquisition, retry, and
-Unix-socket repair adds
+`InProcessGenerationRunLauncher._attempt_run`; it removes
+`_RowLockHold.set_timeout` because joining holds no longer touch the owner's
+session. The per-owner hold repair adds
+`episodic.generation.usage_hold_registry.HeldRows` (per-`(run, owner)` row
+bookkeeping behind `RunUsageHolds.rows`), and gives `RunUsageHolds.hold` a
+per-invocation row-lock transaction under each owner's own lifetime. The
+pre-acquisition, retry, and Unix-socket repair adds
 `episodic.generation.usage_hold_concurrency.probe_session_concurrency`
 (returning `True`, or `None` for an inconclusive timeout) and
 `next_probe_seconds`, and gives `RunUsageHolds.hold` an optional `ttl_seconds`
@@ -4593,6 +4618,24 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   recorded under `EP-M1`; the EP-M1 repair section, progress bullet,
   interfaces, ADR-0032, ADR-0040, the developer and user guides, and the
   migration doc were updated.
+- 2026-12-31 (assessment repair for the finding on `ecd9720a`): joining a
+  hold never touches the owner's `AsyncSession`; `set_timeout` is removed, so a
+  cancelled or concurrent join cannot invalidate the owner's connection or row
+  lock. Covered by the real-PostgreSQL test
+  `test_cancelled_and_concurrent_joins_never_touch_the_owners_session` with
+  negative control recorded under `EP-M1`; the EP-M1 repair section,
+  interfaces, ADR-0032, ADR-0040, the developer and user guides, and the
+  migration note were updated.
+- 2026-12-31 (assessment repair for the finding on `47548b3b`): each
+  invocation opens its own row-lock transaction under its own lifetime, tracked
+  per `(run, owner)` by `HeldRows` in
+  `episodic/generation/usage_hold_registry.py`, so a later claimant's hold
+  outlives an earlier holder's lapse and no join or stale commit touches
+  another owner's session. Covered by the real-PostgreSQL tests
+  `test_cancelled_and_concurrent_joins_keep_the_owners_lock` and
+  `test_later_claimants_hold_lasts_past_the_first_owners_lapse` with negative
+  controls recorded under `EP-M1`; the EP-M1 repair section, interfaces,
+  ADR-0032, ADR-0040, the developer guide, and the migration note were updated.
 - 2026-12-31 (assessment repair for the three findings on `13182350`):
   concurrent first hold acquisitions reconcile after opening so a later holder
   joins the registered hold under its own owner and releases its redundant

@@ -11,7 +11,7 @@ import typing as typ
 
 import pytest
 
-from episodic.generation import usage_hold as usage_hold_module
+from episodic.generation import usage_hold_registry as registry_module
 from episodic.generation.usage_hold import shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
@@ -135,7 +135,7 @@ async def test_shutdown_bounds_a_stalled_hold_release_commit(
     setup = _stall_setup(postgres_factory)
     run_id, _ = await prepare_pending_run(setup.factory)
     logged: list[str] = []
-    monkeypatch.setattr(usage_hold_module, "log_info", _record_messages(logged))
+    monkeypatch.setattr(registry_module, "log_info", _record_messages(logged))
     try:
         await _retain_draft(setup, run_id)
         loop = asyncio.get_running_loop()

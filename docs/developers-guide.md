@@ -3858,23 +3858,25 @@ cancellation-write timeout, so one invocation on the same launcher and one
 launcher's shutdown never release another's hold, and a stalled hold commit logs
 `generation_run_launcher.usage_hold_release_timeout` without being cancelled
 (its transaction keeps protecting the row until the commit lands or the
-server-side idle timeout lapses). Concurrent first acquisitions reconcile after
-opening: the later holder joins the registered hold under its own owner and
-releases its redundant transaction instead of replacing the earlier owner.
-Whether a session factory can serve two concurrent sessions is probed rather
-than inferred from the connection URL, so a regular PostgreSQL Unix-socket
-server is held while a serializing test backend such as py-pglite is left
-unheld. The probe (`episodic/generation/usage_hold_concurrency.py`) treats a
-timeout as inconclusive and retries at doubling deadlines; with a configured
-session factory, three inconclusive probes make `RunUsageHolds.hold` return
-`None`, and `_LauncherRunSession.acquire_usage_hold` raises
-`RunNotClaimedError` so the run stays `pending` and unclaimed rather than being
-claimed unheld. Pool contention on a concurrent server therefore never disables
-holds for the registry's life. Holds are shared per session factory in a
-weak-keyed registry, bounded by a lease-derived
-`idle_in_transaction_session_timeout`, and best-effort: a hold failure logs
-`generation_run_launcher.usage_hold_failed` without failing the draft. A
-preservation failure is logged as
+server-side idle timeout lapses). Every invocation opens its own row-lock
+transaction under its own owner and lifetime, tracked per `(run, owner)` by
+`HeldRows` (`episodic/generation/usage_hold_registry.py`), so a later
+claimant's hold outlives an earlier holder's lapse and no join shares or
+touches another owner's session; a commit that fails on a lapsed transaction is
+logged and its connection discarded. Whether a session factory can serve two
+concurrent sessions is probed rather than inferred from the connection URL, so
+a regular PostgreSQL Unix-socket server is held while a serializing test
+backend such as py-pglite is left unheld. The probe
+(`episodic/generation/usage_hold_concurrency.py`) treats a timeout as
+inconclusive and retries at doubling deadlines; with a configured session
+factory, three inconclusive probes make `RunUsageHolds.hold` return `None`, and
+`_LauncherRunSession.acquire_usage_hold` raises `RunNotClaimedError` so the run
+stays `pending` and unclaimed rather than being claimed unheld. Pool contention
+on a concurrent server therefore never disables holds for the registry's life.
+Holds are shared per session factory in a weak-keyed registry, bounded by a
+lease-derived `idle_in_transaction_session_timeout`, and best-effort: a hold
+failure logs `generation_run_launcher.usage_hold_failed` without failing the
+draft. A preservation failure is logged as
 `generation_run_launcher.draft_usage_preservation_failed` without masking the
 original failure. Captured call or event instants drive pricing and billing,
 while terminal run timestamps keep the terminal transaction instant.

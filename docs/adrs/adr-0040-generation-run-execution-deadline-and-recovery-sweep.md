@@ -138,9 +138,10 @@ cancellation write that finished after shutdown's wait) is still kept and
 spooled and starts its own retention loop through `retain`, and `start_loops()`
 restarts loops for drafts that survive a bounded `close`. Each launcher
 invocation owns its hold through its own `LauncherHoldOwner`, so a duplicate
-invocation on the same launcher cannot release it. Concurrent first
-acquisitions reconcile after opening, joining the registered hold and releasing
-the redundant transaction; shutdown bounds its hold-release wait with
+invocation on the same launcher cannot release it. Each invocation opens its
+own row-lock transaction under its own lifetime, tracked per `(run, owner)`, so
+a later claimant's hold outlives an earlier holder's lapse and no join touches
+another owner's session; shutdown bounds its hold-release wait with
 `deadline_seconds` and logs
 `generation_run_launcher.usage_hold_release_timeout` without cancelling a
 stalled commit. One absolute execution deadline bounds hold acquisition, the

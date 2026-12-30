@@ -1,13 +1,10 @@
 """Per-run session through which content-generation nodes reach run state.
 
 The launcher creates one session per run and hands it to the graph as the
-step port. Every method runs inline in the run's own launcher task, which
-keeps the launcher the single writer of that run's events and status: nodes
-never open a unit of work and never touch a repository directly.
+step port. Every method runs in the run's own launcher task, keeping the
+launcher the single writer of that run's events and status.
 
-The session holds the claimed run and the generated draft; nothing here is
-persisted between steps until roadmap item 4.4.4 introduces a durable draft
-artefact.
+The session holds the claimed run and the draft in memory only.
 """
 
 import dataclasses as dc
@@ -132,16 +129,11 @@ class RunNotClaimedError(Exception):
 class _LauncherRunSession:
     """Step port implementation for one claimed run.
 
-    Attributes
-    ----------
-    claim : RunClaim
-        Per-invocation claim record shared with the scheduling task.
-    billable : BillableDraft | None
-        Draft whose provider call is billable, set when the provider returns.
-    usage_hold : UsageHoldToken | None
-        This invocation's usage hold, set by :meth:`initialize`; cleared when
-        released, or handed to the failure writer as part of a
-        :class:`~episodic.generation.launcher_support.DraftFailure`.
+    ``claim`` is the per-invocation claim record shared with the scheduling
+    task, ``billable`` the draft whose provider call is billable once the
+    provider returns, and ``usage_hold`` this invocation's usage hold, taken
+    by :meth:`acquire_usage_hold` and cleared on release or when handed to
+    the failure writer in a ``DraftFailure``.
     """
 
     claimer: ClaimerSteps
@@ -163,12 +155,7 @@ class _LauncherRunSession:
     usage_hold: UsageHoldToken | None = None
 
     async def acquire_usage_hold(self) -> None:
-        """Take this invocation's usage hold without claiming the run yet.
-
-        The launcher takes the hold before the graph starts so a run whose
-        quality-mode read fails is still protected by the hold its
-        ``initialize`` would have taken. Calling it again is a no-op once the
-        hold is held.
+        """Take this invocation's usage hold before the claim; defer if none.
 
         Raises
         ------
@@ -205,10 +192,6 @@ class _LauncherRunSession:
 
     async def initialize(self) -> None:
         """Hold, claim, and hydrate the run.
-
-        The usage hold is taken before the claim so the claim commits under
-        its guard and every later sweep skips the row until the returned
-        usage is durable.
 
         Raises
         ------
@@ -275,7 +258,8 @@ class _LauncherRunSession:
         # The event is durable; release the hold without waiting for its
         # transaction to commit, because the next step may open a transaction
         # on a single-connection database as soon as cleanup returns.
-        await self._release_usage_hold_if_owned(claimed.run.id)
+        if self.usage_hold is not None:
+            await self._release_usage_hold_if_owned(claimed.run.id)
         # Cancellation during unit-of-work cleanup still cannot leave a
         # committed draft unbilled: the callback ran before cleanup awaited.
         self.billable = BillableDraft(result, occurred_at, selected_snapshot)
@@ -286,13 +270,7 @@ class _LauncherRunSession:
         self.draft = result
 
     async def _release_usage_hold_if_owned(self, run_id: uuid.UUID) -> None:
-        """Release the usage hold once the draft event is durable and owned.
-
-        Reads the durable proof through the persistence component and
-        schedules the release without waiting, because the next step may open
-        a transaction immediately and waiting would deadlock behind the hold's
-        own commit on a single-connection database.
-        """
+        """Release the usage hold once the draft event is durable and owned."""
         proof = self.token.proof if self.token is not None else self.claim.proof
         resolve = getattr(self.persistence, "claim_token_for", None)
         if resolve is None:
