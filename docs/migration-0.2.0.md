@@ -350,12 +350,14 @@ While returned usage is only in memory, the worker also holds its run row
 `FOR UPDATE SKIP LOCKED` query skips it, preservation compares the claim proof
 with the stored claim under the row lock, a failed preservation is retried a
 bounded number of times with the hold open, and a draft that still cannot be
-preserved is retained in memory and retried on a timer while the hold stays
-open. A hold belongs to the invocation that took it, so a duplicate invocation
-cannot release the owner's hold, and an invocation that ends with no returned
-usage releases its own hold at once. Whether a session factory can serve
-concurrent sessions is probed, with a timed-out probe retried once before a
-serializing backend is assumed.
+preserved is retained in memory and retried in the background while the hold
+stays open, with an exhausted retry keeping the draft for a later attempt and
+shutdown making one final attempt. A hold belongs to the invocation that took
+it, so a duplicate invocation cannot release the owner's hold, a launcher's
+shutdown releases only its own holds, and an invocation that ends with no
+returned usage releases its own hold at once. Whether a session factory can
+serve concurrent sessions is probed, with a timed-out probe retried once and
+repeated timeouts left inconclusive rather than disabling later holds.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

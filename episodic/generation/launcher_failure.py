@@ -13,7 +13,11 @@ from episodic.canonical.domain import GenerationRunStatus
 from episodic.canonical.generation_run_errors import RunAlreadyTerminal, RunNotFound
 from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
 from episodic.generation.draft_cost_reconciliation import DraftCostSource
-from episodic.generation.draft_usage_preservation import preserve_draft_usage
+from episodic.generation.draft_usage_preservation import (
+    PreservationResult,
+    is_durable_preservation,
+    preserve_draft_usage,
+)
 from episodic.generation.launcher_quality import qa_result_payload
 from episodic.generation.launcher_support import (
     NO_DRAFT,
@@ -90,12 +94,11 @@ class GenerationRunFailurePersistence:
         Awaited with the run identifier and usage hold token once the hold has
         nothing left to protect: preservation committed the draft's usage, or
         the invocation ended with no returned usage to preserve. Not awaited
-        when preservation fails and the draft is retained, because the
-        retention releases the hold once a retry makes the usage durable.
+        when preservation exhausts and the draft is retained, because the
+        retention releases the hold once a retry resolves the draft.
     retained_usage : RetainedDraftUsage | None
-        Optional store of drafts whose preservation failed; a failed
-        preservation retries the draft in the background while the hold keeps
-        protecting it.
+        Optional store of drafts whose preservation failed transiently;
+        retention retries the draft while the hold keeps protecting it.
     """
 
     runtime: PersistenceRuntime
@@ -162,17 +165,21 @@ class GenerationRunFailurePersistence:
         hold = draft.hold
         # Make the draft's usage durable before the terminal transaction can
         # roll back, so a sweep cannot reclaim the run without the paid call.
-        # A retained preservation failure keeps the hold until a retry commits.
         if billable is not None:
-            if not await self._preserve_draft_usage(run_id, billable, claim):
+            result = await self._preserve_draft_usage(run_id, billable, claim)
+            if result == "exhausted":
                 if self.retained_usage is not None:
-                    # Keep the only copy of the paid call and retry it from a
-                    # timer while the hold keeps a sweep off the run.
+                    # Retain the only copy of the paid call from a timer while
+                    # the hold keeps a sweep off the run.
                     self.retained_usage.retain(
                         RetainedDraft(self.runtime, run_id, billable, claim, hold),
                     )
                 return None
             await self._release_hold(run_id, hold)
+            if not is_durable_preservation(result):
+                # Terminal, missing, or a foreign claim: no later retry can
+                # make the usage durable and this invocation owns no outcome.
+                return None
             try:
                 return await self._commit_failure(
                     run_id,
@@ -185,10 +192,7 @@ class GenerationRunFailurePersistence:
                 raise
         try:
             return await self._commit_failure(
-                run_id,
-                failure,
-                claim=claim,
-                billable=None,
+                run_id, failure, claim=claim, billable=None
             )
         finally:
             # Nothing was returned to preserve, so the hold has nothing left
@@ -274,7 +278,7 @@ class GenerationRunFailurePersistence:
         run_id: uuid.UUID,
         billable: BillableDraft,
         claim: RunClaim,
-    ) -> bool:
+    ) -> PreservationResult:
         """Persist usage for an uncommitted draft before a terminal write."""
         return await preserve_draft_usage(self.runtime, run_id, billable, claim)
 

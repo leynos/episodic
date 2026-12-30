@@ -27,10 +27,7 @@ class UsageHoldToken:
     owner : object
         The invocation that took or reused the hold. Two tokens with the same
         owner and run compare equal; another invocation's token never does.
-    is_forced : bool
-        Whether this token releases every owner, used only by shutdown.
     """
 
     run_id: uuid.UUID
     owner: object = dc.field(repr=False)
-    is_forced: bool = dc.field(default=False, compare=False, repr=False)

@@ -447,8 +447,12 @@ an unledgered draft rather than losing it. While that usage is only in memory,
 the worker holds the run row from before the claim commits so an expired-lease
 sweep skips it, a failed preservation is retried before the hold ends, and a
 draft whose preservation still fails is retained and retried while that hold
-stays open. An invocation that ends without returned usage releases its hold at
-once, so repeated provider failures do not leave runs held until the timeout.
+stays open; a background retry that keeps failing keeps the draft and hold for
+a later attempt, and launcher shutdown tries once more before dropping it. An
+invocation that ends without returned usage releases its hold at once, so
+repeated provider failures do not leave runs held until the timeout. One
+launcher's shutdown releases only the holds that launcher owns, so it never
+releases a hold another launcher sharing the database is still protecting.
 
 Stuck detection is read-only. A run left `pending` for at least four hours is
 reported as `pending_unclaimed` and is never failed automatically, because it

@@ -3794,10 +3794,17 @@ locks the run (`GenerationRunRepository.lock_mutable_run`) and compares the
 caller's claim proof with the stored claim under that lock; a mismatch logs
 `generation_run_launcher.draft_usage_preservation_failed` and refuses. A failed
 preservation is retried a bounded number of times (three attempts with short
-backoff). When even those attempts fail, the launcher keeps the real
-`BillableDraft` in `episodic/generation/retained_draft_usage.py`
-(`RetainedDraftUsage`) and retries preservation on a timer while the worker's
-usage hold stays open, so a sweep skips the run until a retry preserves the
+backoff) and returns one of `PreservationResult`'s outcomes: durable usage
+(`"preserved"` or `"already-committed"`), a run some other writer owns
+(`"terminal"`, `"missing"`, or `"refused"`), or `"exhausted"` when every
+attempt failed transiently. When even those attempts fail, the launcher keeps
+the real `BillableDraft` in `episodic/generation/retained_draft_usage.py`
+(`RetainedDraftUsage`) and retries preservation in the background while the
+worker's usage hold stays open. An exhausted background attempt keeps the draft
+and its hold, so a later attempt can still preserve the usage; only a terminal,
+missing, or foreign-claimed run ends the retries without durable usage, and a
+shutdown final attempt tries once more before dropping drafts that still could
+not be preserved. A sweep therefore skips the run until a retry preserves the
 usage, the run is terminated elsewhere, or the hold expires. The worker opens
 the hold on a dedicated transaction before it claims the run
 (`episodic/generation/usage_hold.py`), and releases it once the usage is
@@ -3805,25 +3812,30 @@ durable or the invocation ends with no returned usage to preserve. A terminal
 or cancellation write receives the returned draft and the invocation's hold
 together as a `DraftFailure` (`episodic/generation/launcher_support.py`), so
 the failure writer releases the hold exactly when preservation makes the usage
-durable or when no draft was returned to preserve; the sweep's
-`FOR UPDATE SKIP LOCKED` skips the held row, while the worker's own appends and
-status transitions lock `FOR NO KEY UPDATE` so they stay compatible with the
-hold. While the row is `pending` the guard is `FOR KEY SHARE`; a missing,
-terminal, or already-running row refuses the hold, so that worker stops before
-claiming. A hold belongs to the invocation that took it: `RunUsageHolds.hold`
-returns a `UsageHoldToken` (`episodic/generation/usage_hold_token.py`), and a
-release naming another invocation's token is ignored, so a duplicate invocation
-that loses the claim cannot release the owner's hold. Whether a session factory
-can serve two concurrent sessions is probed rather than inferred from the
-connection URL, so a regular PostgreSQL Unix-socket server is held while a
-serializing test backend such as py-pglite is left unheld. The probe
-(`episodic/generation/usage_hold_concurrency.py`) treats a timeout as
-inconclusive and retries once at twice the deadline before it caches a
-serializing answer, so pool contention on a concurrent server does not disable
-holds for the registry's life. Holds are shared per session factory, bounded by
-a lease-derived `idle_in_transaction_session_timeout`, and best-effort: a hold
-failure logs `generation_run_launcher.usage_hold_failed` without failing the
-draft. A preservation failure is logged as
+durable, resolves it without retry, or when no draft was returned to preserve;
+the sweep's `FOR UPDATE SKIP LOCKED` skips the held row, while the worker's own
+appends and status transitions lock `FOR NO KEY UPDATE` so they stay compatible
+with the hold. While the row is `pending` the guard is `FOR KEY SHARE`; a
+missing, terminal, or already-running row refuses the hold, so that worker
+stops before claiming. A hold belongs to the invocation that took it:
+`RunUsageHolds.hold` returns a `UsageHoldToken`
+(`episodic/generation/usage_hold_token.py`), and a release naming another
+invocation's token is ignored, so a duplicate invocation that loses the claim
+cannot release the owner's hold. A launcher's own tokens share that launcher as
+their owner, and its shutdown calls `RunUsageHolds.release_owned`, so one
+launcher's shutdown never releases a hold another launcher sharing the session
+factory owns. Whether a session factory can serve two concurrent sessions is
+probed rather than inferred from the connection URL, so a regular PostgreSQL
+Unix-socket server is held while a serializing test backend such as py-pglite
+is left unheld. The probe (`episodic/generation/usage_hold_concurrency.py`)
+treats a timeout as inconclusive and retries once at twice the deadline;
+repeated timeouts stay inconclusive instead of caching a serializing answer, so
+pool contention on a concurrent server does not disable holds for the
+registry's life and a later hold probes again. Holds are shared per session
+factory in a weak-keyed registry, bounded by a lease-derived
+`idle_in_transaction_session_timeout`, and best-effort: a hold failure logs
+`generation_run_launcher.usage_hold_failed` without failing the draft. A
+preservation failure is logged as
 `generation_run_launcher.draft_usage_preservation_failed` without masking the
 original failure. Captured call or event instants drive pricing and billing,
 while terminal run timestamps keep the terminal transaction instant.

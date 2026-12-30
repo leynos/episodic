@@ -8,13 +8,13 @@ would expire or shutdown would release it, and a sweep could reclaim the run
 without costing or counting the usage.
 
 A launcher keeps such drafts in a :class:`RetainedDraftUsage` and retries
-preservation on a timer while the failing invocation's usage hold stays open.
-Once the usage is durable -- because a retry preserved it, the run reached a
-terminal status some other way, or the claim is no longer the run's -- the
-hold is released and the retained draft dropped. A retry that keeps failing
-stops after a bounded number of attempts and leaves the hold to its
-server-side timeout, so a later sweep can only see the run once the hold is
-gone.
+preservation in the background while the failing invocation's usage hold
+stays open. An exhausted attempt keeps the draft and its hold so a later
+attempt can still preserve the usage; only a terminal run, a missing run, or
+a foreign claim ends the retries without durable usage. Once the usage is
+durable the hold is released and the retained draft dropped. Shutdown makes
+one final best-effort attempt before dropping any draft that could not be
+preserved, so a fault that cleared during shutdown still saves the usage.
 """
 
 import asyncio
@@ -72,17 +72,16 @@ class RetainedDraftUsage:
     ----------
     release_hold : ReleaseHoldHook | None
         Releases the usage hold once a retry makes the usage durable.
-    retry_attempts : int
-        Attempts one scheduled retry makes before giving up until the next
-        trigger (a new retained draft, or an invocation finishing).
     retry_delay_seconds : float
-        Delay before the first scheduled retry; later retries wait twice as
-        long.
+        Delay before the first background retry; each later retry waits twice
+        as long, up to ``max_retry_delay_seconds``.
+    max_retry_delay_seconds : float
+        Longest delay between background retries while any draft remains.
     """
 
     release_hold: ReleaseHoldHook | None = None
-    retry_attempts: int = 3
     retry_delay_seconds: float = 0.25
+    max_retry_delay_seconds: float = 5.0
     _retained: dict[uuid.UUID, RetainedDraft] = dc.field(
         default_factory=dict,
         init=False,
@@ -103,10 +102,6 @@ class RetainedDraftUsage:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    def has_retained(self, run_id: uuid.UUID) -> bool:
-        """Return whether *run_id* still has a draft whose usage is unproven."""
-        return run_id in self._retained
-
     @property
     def retained_count(self) -> int:
         """The number of billable drafts still awaiting preservation."""
@@ -125,39 +120,22 @@ class RetainedDraftUsage:
         self._retained[request.run_id] = request
         self.schedule_retry()
 
-    async def retry_pending(self) -> None:
-        """Try once to preserve every retained draft now."""
-        for run_id in tuple(self._retained):
-            await self._try_preserve(run_id)
-
     async def _retry_loop(self) -> None:
-        """Retry a retained draft until preserved or a round fails."""
+        """Retry retained drafts until each is durable, final, or closed."""
+        delay = self.retry_delay_seconds
         while not self._is_closed:
             retained = tuple(self._retained.values())
             if not retained:
                 return
-            if not await self._retry_round(retained):
-                return
-
-    async def _retry_round(self, retained: tuple[RetainedDraft, ...]) -> bool:
-        """Retry *retained* once each, returning whether any draft stayed."""
-        delay = self.retry_delay_seconds
-        for _ in range(self.retry_attempts):
-            if self._is_closed:
-                return False
             await asyncio.sleep(delay)
+            if self._is_closed:
+                return
             if not await self._preserve_all(retained):
-                return False
-            delay *= 2
-        # A whole round failed: leave the drafts (and their holds) to the
-        # next trigger, so a later sweep sees the run only once the hold's
-        # server-side timeout has expired.
-        return False
+                return
+            delay = min(delay * 2, self.max_retry_delay_seconds)
 
     async def _preserve_all(self, retained: tuple[RetainedDraft, ...]) -> bool:
         """Try each retained draft once; return whether any must be retried."""
-        if self._is_closed:
-            return False
         outcomes = await asyncio.gather(
             *(
                 self._try_preserve(draft.run_id)
@@ -173,7 +151,7 @@ class RetainedDraftUsage:
         if retained is None:
             return False
         try:
-            preserved = await preserve_draft_usage(
+            result = await preserve_draft_usage(
                 retained.runtime,
                 run_id,
                 retained.billable,
@@ -186,19 +164,21 @@ class RetainedDraftUsage:
                 error,
             )
             return self._retained.get(run_id) is retained
-        superseded = self._retained.get(run_id) is not retained
-        if not superseded:
-            del self._retained[run_id]
-        if not preserved:
-            # The run is terminal, absent, or no longer this claim's; either
-            # way some other path owns its outcome, so stop retrying.
+        if self._retained.get(run_id) is not retained:
+            # A newer draft for the same run superseded this one.
             return False
-        if not superseded:
-            await self._release(retained.hold)
+        if result == "exhausted":
+            # The attempts failed transiently; the draft and its hold stay so
+            # a later retry can still preserve the usage.
+            return True
+        del self._retained[run_id]
+        # Durable usage, or a terminal, absent, or foreign-claimed run that no
+        # later retry can write to: the hold has nothing left to protect.
+        await self._release(retained.hold)
         return False
 
     async def _release(self, hold: UsageHoldToken | None) -> None:
-        """Release *hold* once a retry made the retained usage durable."""
+        """Release *hold* once a retry resolved the retained draft."""
         if hold is not None and self.release_hold is not None:
             await self.release_hold(hold)
 
@@ -207,13 +187,15 @@ class RetainedDraftUsage:
         await drain_tasks(tuple(self._tasks))
 
     async def close(self) -> None:
-        """Stop retrying, drop retained drafts, and wait for the loop."""
+        """Stop retrying, try once more to preserve, and drop retained drafts."""
         self._is_closed = True
         for task in tuple(self._tasks):
             if not task.done():
                 task.cancel()
-        self._retained.clear()
         await self.drain()
+        if self._retained:
+            await self._preserve_all(tuple(self._retained.values()))
+        self._retained.clear()
 
 
 __all__ = ["RetainedDraft", "RetainedDraftUsage"]

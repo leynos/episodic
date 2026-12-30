@@ -10,8 +10,9 @@ while the first is open.
 A probe that times out does not prove the backend serializes: pool contention
 or a slow query on a real server can outlast the probe's timeout too. Such a
 probe is inconclusive, so the answer is ``None`` rather than ``False``, the
-caller tries again with a longer deadline, and only a repeated timeout is
-treated as a confirmed serializing backend.
+caller tries again with a longer deadline, and a factory that keeps timing out
+is left to probe again on the next hold rather than being cached as
+serializing.
 """
 
 import asyncio

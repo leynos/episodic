@@ -605,15 +605,29 @@ full_name = [
     "episodic.generation.launcher_failure.GenerationRunFailurePersistence._write_failure",
     "episodic.generation.launcher_failure.GenerationRunFailurePersistence.record_failure",
     "episodic.generation.draft_usage_preservation.preserve_draft_usage",
+    "episodic.generation.draft_usage_preservation.is_durable_preservation",
     "episodic.generation.usage_hold.RunUsageHolds.hold",
     "episodic.generation.usage_hold.RunUsageHolds.release_nowait",
-    "episodic.generation.usage_hold.RunUsageHolds.release_all",
+    "episodic.generation.usage_hold.RunUsageHolds.release_owned",
     "episodic.generation.usage_hold.RunUsageHolds.drain",
-    "episodic.generation.usage_hold.RunUsageHolds.close",
+    "episodic.generation.usage_hold.RunUsageHolds.release",
+    "episodic.generation.usage_hold.RunUsageHolds._discard",
+    "episodic.generation.usage_hold.RunUsageHolds._can_hold",
+    "episodic.generation.usage_hold.RunUsageHolds._sessions_are_concurrent",
+    "episodic.generation.usage_hold.RunUsageHolds.is_held",
+    "episodic.generation.usage_hold._release_tracked",
     "episodic.generation.usage_hold_row_lock._RowLockHold.set_timeout",
     "episodic.generation.usage_hold.shared_holds",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.schedule_retry",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.retain",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.close",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._try_preserve",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._preserve_all",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._retry_loop",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._release",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.retained_count",
 ]
-reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. _write_failure delegates to _commit_failure and, when an in-memory draft is held, to _preserve_draft_usage, which delegates to draft_usage_preservation.preserve_draft_usage. _commit_failure delegates to _draft_cost_source. _LauncherRunSession.generate_draft takes a usage hold through usage_hold.shared_holds and releases it after the draft event commits; the launcher's _release_usage_hold and shutdown use the same shared registry. RunUsageHolds.hold re-arms a held run through _RowLockHold.set_timeout, which Skylos does not follow through the dataclass field. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run or _drive_run on the same class, with _execution_deadline deriving the deadline it passes down. _release_token is passed as the RetainedDraftUsage release hook."
+reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. _write_failure delegates to _commit_failure and, when an in-memory draft is held, to _preserve_draft_usage, which delegates to draft_usage_preservation.preserve_draft_usage and is_durable_preservation. _commit_failure delegates to _draft_cost_source. _LauncherRunSession.generate_draft takes a usage hold through usage_hold.shared_holds and releases it after the draft event commits; the launcher's _release_usage_hold and shutdown use the same shared registry, with shutdown calling release_owned. RunUsageHolds.hold re-arms a held run through _RowLockHold.set_timeout, which Skylos does not follow through the dataclass field. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run or _drive_run on the same class, with _execution_deadline deriving the deadline it passes down. _release_token is passed as the RetainedDraftUsage release hook, and RetainedDraftUsage.retain is called by _write_failure while its background task calls the other private methods."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"
@@ -1135,7 +1149,7 @@ reason = "Protocol classes for different aggregates share only the async abstrac
 members = ["episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/adapters/generation_runs.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/review_checkpoints.py"]
 reason = "The in-memory adapters and the SQLAlchemy stores implement the same generation-run port twice. The matching signatures and validation preludes are the port contract, enforced by the shared contract scenarios; one side filters a list and the other builds a query."
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/resources/generation_run_checkpoints.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/source_idempotency.py", "episodic/api/source_intake_support.py", "episodic/canonical/generation_persistence.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/repositories.py", "episodic/canonical/storage/source_intake_repositories.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/draft_cost_recording.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_session.py", "episodic/generation/launcher_support.py", "episodic/generation/launcher_support_events.py", "episodic/generation/run_creation.py", "episodic/generation/run_recovery.py", "episodic/orchestration/_graph_builder.py"]
+members = ["episodic/api/resources/generation_run_checkpoints.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/source_idempotency.py", "episodic/api/source_intake_support.py", "episodic/canonical/generation_persistence.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/repositories.py", "episodic/canonical/storage/source_intake_repositories.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/draft_cost_recording.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_session.py", "episodic/generation/launcher_support.py", "episodic/generation/launcher_support_events.py", "episodic/generation/run_creation.py", "episodic/generation/run_recovery.py", "episodic/orchestration/_graph_builder.py", "episodic/orchestration/_planning_orchestrator.py"]
 reason = "Annotation-only import blocks, each naming its own types; import lists cannot be shared."
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/resources/generation_runs_events.py", "episodic/api/resources/qa_artefacts.py"]

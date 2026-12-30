@@ -43,6 +43,7 @@ from episodic.generation.run_recovery import RunRecoveryService
 from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
 from episodic.generation.usage_hold import RunUsageHolds, shared_holds
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
+from tests.canonical_storage._usage_hold_probe_support import DelayedProbeFactory
 from tests.generation_run_launcher_draft_gate_support import (
     DraftWriteGate,
     DraftWriteGateUnitOfWork,
@@ -232,7 +233,7 @@ async def _assert_paused_run_skips_sweep(
 async def test_duplicate_invocation_exit_cannot_release_the_owners_hold(
     postgres_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """A duplicate exits mid-preservation; the owner's hold still blocks a sweep."""
+    """A duplicate exits and shuts down mid-preservation; the owner's hold holds."""
     factory = postgres_factory
     run_id, _ = await prepare_pending_run(factory)
     gate = DraftWriteGate(fail=True, pause_after_rollback=True)
@@ -244,11 +245,14 @@ async def test_duplicate_invocation_exit_cannot_release_the_owners_hold(
         await duplicate.launch(run_id)
         await asyncio.wait_for(duplicate.drain(), _TIMEOUT_SECONDS)
         assert holds.is_held(run_id), "the duplicate must not release the owner's hold"
+        # The duplicate launcher shares the session factory's registry; its
+        # shutdown must release only the holds its own invocations own.
+        await asyncio.wait_for(duplicate.shutdown(), _TIMEOUT_SECONDS)
+        assert holds.is_held(run_id), "duplicate shutdown released the owner's hold"
         await _assert_paused_run_skips_sweep(factory, holds, run_id)
     finally:
         gate.rollback_ready.set()
         await asyncio.wait_for(owner.drain(), _TIMEOUT_SECONDS)
-        await duplicate.shutdown()
         await owner.shutdown()
     await _assert_owner_costs_draft(factory, run_id)
 
@@ -268,64 +272,10 @@ async def _assert_owner_costs_draft(
     assert len(pin_rows) == 1, pin_rows
 
 
-class _DelayedSession:
-    """Session proxy that delays the probe query once, as pool wait would."""
-
-    def __init__(self, inner: AsyncSession, delay: float, index: int) -> None:
-        """Wrap a real session; the second opened session answers slowly."""
-        self._inner = inner
-        self._delay = delay
-        self._index = index
-        self._is_delayed = False
-
-    def __getattr__(self, name: str) -> object:
-        """Delegate every other attribute to the real session."""
-        return getattr(self._inner, name)
-
-    async def execute(self, *args: object, **kwargs: object) -> object:
-        """Delay the probe session's first query, then run it for real."""
-        if self._index == 2 and not self._is_delayed:
-            self._is_delayed = True
-            await asyncio.sleep(self._delay)
-        return await typ.cast("typ.Any", self._inner.execute)(*args, **kwargs)
-
-    async def __aenter__(self) -> AsyncSession:
-        """Enter the real session and return this proxy."""
-        await self._inner.__aenter__()
-        return typ.cast("AsyncSession", self)
-
-    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
-        """Exit the real session."""
-        await self._inner.__aexit__(
-            typ.cast("typ.Any", exc_type),
-            typ.cast("typ.Any", exc),
-            typ.cast("typ.Any", tb),
-        )
-
-
-class _DelayedProbeFactory:
-    """Session factory whose probe session answers slower than the first probe."""
-
-    def __init__(self, inner: async_sessionmaker[AsyncSession], delay: float) -> None:
-        """Wrap *inner* and delay the second opened session's first query."""
-        self._inner = inner
-        self._delay = delay
-        self._opened = 0
-
-    def __call__(self) -> AsyncSession:
-        """Open a real session, delaying the probe's first query."""
-        self._opened += 1
-        session = self._inner()
-        return typ.cast(
-            "AsyncSession",
-            _DelayedSession(session, self._delay, self._opened),
-        )
-
-
 async def _hold_after_delayed_probe(
     holds: RunUsageHolds,
     run_id: uuid.UUID,
-    delayed: _DelayedProbeFactory,
+    delayed: DelayedProbeFactory,
 ) -> None:
     """Hold *run_id* after the delayed first probe retries and succeeds."""
     token = await holds.hold(run_id, 30.0, owner="invocation")
@@ -336,7 +286,7 @@ async def _hold_after_delayed_probe(
 
 async def _assert_each_run_held(
     factory: async_sessionmaker[AsyncSession],
-    delayed: _DelayedProbeFactory,
+    delayed: DelayedProbeFactory,
     holds: RunUsageHolds,
     run_ids: list[uuid.UUID],
 ) -> None:
@@ -354,7 +304,6 @@ async def _assert_each_run_held(
             await asyncio.wait_for(run_launcher.drain(), _TIMEOUT_SECONDS)
         for run_launcher, _ in launched:
             await run_launcher.shutdown()
-        await holds.release_all()
 
 
 @pytest.mark.asyncio
@@ -363,13 +312,34 @@ async def test_delayed_probe_on_concurrent_postgres_leaves_later_runs_guarded(
 ) -> None:
     """A timed-out probe is retried and confirmed concurrent, not cached false."""
     factory = postgres_factory
-    delayed = _DelayedProbeFactory(factory, 2.5)
+    delayed = DelayedProbeFactory(factory, 2.5)
     delayed_factory = typ.cast("async_sessionmaker[AsyncSession]", delayed)
     holds = shared_holds(delayed_factory)
     first_id, _ = await prepare_pending_run(factory)
     await _hold_after_delayed_probe(holds, first_id, delayed)
     run_ids = [first_id, await _additional_pending_run(factory, first_id)]
     await _assert_each_run_held(factory, delayed, holds, run_ids)
+
+
+@pytest.mark.asyncio
+async def test_repeated_probe_timeouts_do_not_disable_later_holds(
+    postgres_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Contention past both probe deadlines leaves later runs guarded."""
+    factory = postgres_factory
+    first_id, _ = await prepare_pending_run(factory)
+    # Delay the second session of the first probe (2s deadline) and of its
+    # retry (4s deadline) past both deadlines.
+    delayed = DelayedProbeFactory(factory, 6.0, delayed_indexes=frozenset({2, 4}))
+    delayed_factory = typ.cast("async_sessionmaker[AsyncSession]", delayed)
+    holds = shared_holds(delayed_factory)
+    token = await holds.hold(first_id, 30.0, owner="invocation")
+    assert token is not None, "the registry still returns an inert token"
+    assert not holds.is_held(first_id), "an inconclusive probe takes no hold"
+    # The repeated timeouts must not cache a serializing answer: the next
+    # hold probes again, confirms concurrency, and guards its run.
+    second_id = await _additional_pending_run(factory, first_id)
+    await _assert_each_run_held(factory, delayed, holds, [second_id])
 
 
 def _gated_pair(

@@ -15,7 +15,9 @@ has already reached a terminal status no usage needs to be preserved: the
 terminal path already costed or refused the draft. A failed attempt is retried
 a bounded number of times so a transient database fault does not discard the
 only copy of the usage; while a retry is pending the caller's usage hold keeps
-a reclamation sweep away from the run.
+a reclamation sweep away from the run. The result distinguishes durable usage
+and a run some other writer owns from a failure whose bounded attempts ran out,
+so a caller can retain a draft whose usage is still unproven.
 """
 
 import asyncio
@@ -56,9 +58,19 @@ type _Outcome = typ.Literal[
     "refused",
     "terminal",
     "missing",
+    "failed",
 ]
 
-_DURABLE_OUTCOMES: frozenset[_Outcome] = frozenset({
+type PreservationResult = typ.Literal[
+    "preserved",
+    "already-committed",
+    "refused",
+    "terminal",
+    "missing",
+    "exhausted",
+]
+
+_DURABLE_RESULTS: frozenset[PreservationResult] = frozenset({
     "preserved",
     "already-committed",
 })
@@ -77,7 +89,7 @@ async def preserve_draft_usage(
     run_id: uuid.UUID,
     billable: BillableDraft,
     claim: RunClaim,
-) -> bool:
+) -> PreservationResult:
     """Persist usage for an uncommitted draft before a terminal write.
 
     A committed event that already carries the draft's provider response
@@ -108,35 +120,54 @@ async def preserve_draft_usage(
 
     Returns
     -------
-    bool
-        ``True`` when the usage is durable after this call, either because it
-        was just preserved or because a committed event already carried the
-        draft, so a terminal write can proceed and the usage hold can end.
-        ``False`` when the run is terminal, absent, or has no durable claim
-        matching the caller, or when every attempt to preserve the usage
-        failed. A failed call leaves the caller's usage hold open, so the
-        usage can still be preserved by a later attempt.
+    PreservationResult
+        ``"preserved"`` when this call just made the usage durable, or
+        ``"already-committed"`` when a committed event already carried the
+        draft; either way a terminal write can proceed and the usage hold can
+        end. ``"terminal"``, ``"missing"``, or ``"refused"`` when the run is
+        terminal, absent, or has no durable claim matching the caller, so no
+        later retry can make the usage durable. ``"exhausted"`` when every
+        attempt failed transiently, leaving the caller's usage hold open so a
+        later attempt can still preserve the usage.
     """
-    return await _run_preservation(
+    outcome = await _run_preservation(
         runtime,
         _PreservationRequest(run_id, billable, claim),
     )
+    return "exhausted" if outcome == "failed" else outcome
+
+
+def is_durable_preservation(result: PreservationResult) -> bool:
+    """Return whether *result* shows the draft's usage is durable.
+
+    Parameters
+    ----------
+    result : PreservationResult
+        Outcome returned by :func:`preserve_draft_usage`.
+
+    Returns
+    -------
+    bool
+        ``True`` for ``"preserved"`` and ``"already-committed"``; ``False``
+        for a terminal, missing, or refused run and for exhausted attempts.
+    """
+    return result in _DURABLE_RESULTS
 
 
 async def _run_preservation(
     runtime: PersistenceRuntime,
     request: _PreservationRequest,
-) -> bool:
+) -> _Outcome:
     """Retry preservation until usage is durable or the attempts run out."""
     delay = _RETRY_DELAY_SECONDS
     for attempt in range(1, _DEFAULT_ATTEMPTS + 1):
         outcome = await _attempt_preservation(runtime, request)
         if outcome != "retry":
-            return outcome in _DURABLE_OUTCOMES
+            return outcome
         if attempt < _DEFAULT_ATTEMPTS:
             await asyncio.sleep(delay)
             delay *= 2
-    return False
+    return "failed"
 
 
 async def _attempt_preservation(
@@ -217,4 +248,8 @@ async def _claim_matches(
     return stored is not None and stored == proof
 
 
-__all__ = ["preserve_draft_usage"]
+__all__ = [
+    "PreservationResult",
+    "is_durable_preservation",
+    "preserve_draft_usage",
+]

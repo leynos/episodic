@@ -28,19 +28,24 @@ ever.
 A serializing backend (such as py-pglite's single WebAssembly backend) cannot
 run a second session while a hold is open, so it is left unheld. Whether a
 factory can serve a second session is probed on first use, with a timeout
-retried once at a longer deadline before the backend is treated as
-serializing. A hold that cannot be taken is logged and ignored: the hold
+retried once at a longer deadline. Repeated timeouts leave the capability
+inconclusive rather than caching a serializing answer, because pool contention
+or a slow query on a concurrent server can outlast both deadlines; a later
+hold probes again. A hold that cannot be taken is logged and ignored: the hold
 narrows a race window and must never turn a successful provider response into
 a failure.
 
 Holds are kept in a process-wide registry keyed by the session factory they
 lock, so the launcher, its failure writer, and every run session it creates
-address the same holds for that database.
+address the same holds for that database. A launcher's hold tokens share one
+owner, so its shutdown releases only the holds that launcher owns and never
+the holds of another launcher sharing the factory.
 """
 
 import asyncio
 import dataclasses as dc
 import typing as typ
+import weakref
 
 from episodic.generation.launcher_support import drain_tasks, log_launcher_failure
 from episodic.generation.usage_hold_concurrency import (
@@ -57,12 +62,16 @@ if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 _DEFAULT_HOLD_SECONDS = 960.0
-_UNREACHABLE_PROBE_SECONDS = 300.0
-#: Probe attempts before a repeatedly timing-out factory is confirmed serializing.
+#: Probe attempts made before one hold call gives up without a hold.
 _PROBE_ATTEMPTS = 2
 
-#: Process-wide holds keyed by id of the session factory they were opened on.
-_SHARED_HOLDS: dict[int, RunUsageHolds] = {}
+#: Process-wide holds keyed by the session factory they were opened on. A weak
+#: key lets a disposed factory's registry be collected instead of leaking or
+#: handing a later factory with a reused id the dead factory's holds.
+_SHARED_HOLDS: weakref.WeakKeyDictionary[
+    async_sessionmaker[AsyncSession],
+    RunUsageHolds,
+] = weakref.WeakKeyDictionary()
 
 
 def shared_holds(
@@ -87,19 +96,16 @@ def shared_holds(
     RunUsageHolds
         The shared holds for that factory.
     """
-    key = id(session_factory)
-    shared = _SHARED_HOLDS.get(key)
-    if shared is None or shared.is_closed:
+    if session_factory is None:
+        return _NO_FACTORY_HOLDS
+    shared = _SHARED_HOLDS.get(session_factory)
+    if shared is None:
         shared = RunUsageHolds(
             session_factory,
             ttl_seconds=_DEFAULT_HOLD_SECONDS if ttl_seconds is None else ttl_seconds,
-            probe_seconds=(
-                _UNREACHABLE_PROBE_SECONDS
-                if session_factory is None
-                else _PROBE_SECONDS
-            ),
+            probe_seconds=_PROBE_SECONDS,
         )
-        _SHARED_HOLDS[key] = shared
+        _SHARED_HOLDS[session_factory] = shared
     return shared
 
 
@@ -119,18 +125,12 @@ class RunUsageHolds:
         self._probe_seconds = probe_seconds
         self._holds: dict[uuid.UUID, _OwnedHold] = {}
         self._release_tasks: set[asyncio.Task[None]] = set()
-        self._is_closed = False
-        self._is_concurrent: bool | None = None
+        self._is_concurrent = False
 
     @property
     def session_factory(self) -> async_sessionmaker[AsyncSession] | None:
         """The session factory holds open dedicated sessions on, if any."""
         return self._session_factory
-
-    @property
-    def is_closed(self) -> bool:
-        """Whether this registry has been retired by a launcher shutdown."""
-        return self._is_closed
 
     def is_held(self, run_id: uuid.UUID) -> bool:
         """Return whether *run_id* currently has an open usage hold."""
@@ -198,8 +198,6 @@ class RunUsageHolds:
         factory: async_sessionmaker[AsyncSession],
     ) -> bool:
         """Return whether this registry may open holds on *factory*."""
-        if self._is_closed:
-            return False
         return await self._sessions_are_concurrent(factory)
 
     async def _sessions_are_concurrent(
@@ -211,42 +209,36 @@ class RunUsageHolds:
         A serializing pool would make an open hold wait behind the worker's own
         next transaction, so a backend that cannot serve a second session is
         left unheld. A timeout is inconclusive and probed again with a longer
-        deadline; only repeated timeouts confirm a serializing backend, and the
-        conclusive answer is cached for the registry's life.
+        deadline; repeated timeouts stay inconclusive rather than caching a
+        serializing answer, because pool contention or a slow query on a
+        concurrent server can outlast both deadlines. Only a conclusive
+        ``True`` is cached; the next hold probes again after repeated timeouts.
 
         Returns
         -------
         bool
             ``True`` when a second session can run while the first is open.
         """
-        if self._is_concurrent is not None:
-            return self._is_concurrent
+        if self._is_concurrent:
+            return True
         timeout = self._probe_seconds
         for attempt in range(_PROBE_ATTEMPTS):
             is_concurrent = await probe_session_concurrency(factory, timeout)
-            if is_concurrent is not None:
-                self._is_concurrent = is_concurrent
-                return is_concurrent
+            if is_concurrent:
+                self._is_concurrent = True
+                return True
             if attempt + 1 == _PROBE_ATTEMPTS:
                 break
             timeout = next_probe_seconds(timeout)
-        # Every attempt timed out: a serializing backend always does, and
-        # retrying any longer would treat a genuinely serializing database as
-        # usable. Pool contention on a concurrent server clears within the
-        # longer second deadline.
-        self._is_concurrent = False
         return False
 
     def _discard(self, token: UsageHoldToken) -> _RowLockHold | None:
         """Drop *token*'s ownership and return the hold when none remains."""
         owned = self._holds.get(token.run_id)
-        if owned is None:
-            return None
-        is_owner = token.is_forced or token.owner in owned.owners
-        if not is_owner:
+        if owned is None or token.owner not in owned.owners:
             return None
         owned.owners.discard(token.owner)
-        if owned.owners and not token.is_forced:
+        if owned.owners:
             return None
         del self._holds[token.run_id]
         return owned.row_hold
@@ -278,20 +270,22 @@ class RunUsageHolds:
         """Await every scheduled hold release."""
         await drain_tasks(tuple(self._release_tasks))
 
-    async def release_all(self) -> None:
-        """Release every hold still held and await scheduled releases."""
-        for run_id in tuple(self._holds):
-            await self.release(
-                UsageHoldToken(run_id, None, is_forced=True),
-            )
+    async def release_owned(self, owner: object) -> None:
+        """Release every hold still owned by *owner* and await scheduled releases.
+
+        A launcher's shutdown calls this with its own owner so it releases
+        only the holds its invocations took, never the holds another launcher
+        sharing the session factory still owns.
+        """
+        key = _owner_key(owner)
+        for run_id, owned in tuple(self._holds.items()):
+            if key in owned.owners:
+                await self.release(UsageHoldToken(run_id, key))
         await self.drain()
 
-    def close(self) -> None:
-        """Stop opening new holds and retire this registry after shutdown."""
-        self._is_closed = True
-        key = id(self._session_factory)
-        if _SHARED_HOLDS.get(key) is self:
-            del _SHARED_HOLDS[key]
+
+#: Holds shared by every launcher with no session factory; inert.
+_NO_FACTORY_HOLDS = RunUsageHolds(None)
 
 
 def _owner_key(owner: object) -> object:

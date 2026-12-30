@@ -245,8 +245,10 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         await self._scheduler.shutdown()
         await self._retained_usage.close()
         holds = shared_holds(self.usage_hold_session_factory)
-        await holds.release_all()
-        holds.close()
+        # Release only the holds this launcher's invocations own: another
+        # launcher sharing the session factory may still be protecting a run
+        # whose returned usage is only in memory.
+        await holds.release_owned(self)
 
     async def _release_usage_hold(
         self,
@@ -291,6 +293,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             deadline=deadline,
             usage_hold_session_factory=self.usage_hold_session_factory,
             usage_hold_ttl_seconds=self.lease.usage_hold_seconds,
+            usage_hold_owner=self,
         )
         try:
             return await self._drive_run(run_id, claim, session, deadline)

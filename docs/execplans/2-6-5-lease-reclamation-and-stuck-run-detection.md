@@ -2807,6 +2807,50 @@ the failed preservation made the sweep reclaim the run with only `run.started`
 and `run.failed`; forcing the concurrency probe false on the Unix-socket
 connection made the Unix-socket test fail at the hold assertion.
 
+### `EP-M1` shutdown scope, retention retry, and repeated-probe repair (2026-12-30)
+
+The assessment on `26b622f3` found three remaining gaps. (1)
+`preserve_draft_usage` returned one boolean for retry exhaustion and for a
+terminal or foreign claim, so a background retry that kept failing deleted the
+retained draft and lost the only copy of the usage; `RetainedDraftUsage.close`
+also dropped retained drafts without a final attempt. The outcome is now a
+`PreservationResult` (`"preserved"`, `"already-committed"`, `"refused"`,
+`"terminal"`, `"missing"`, `"exhausted"`), and `_try_preserve` keeps the draft
+and its hold while the outcome is `"exhausted"`, releasing them only once the
+usage is durable or no later retry can write. The background loop retries while
+any draft remains (delay doubling to a five-second cap), and `close` makes one
+final attempt before clearing drafts that still cannot be preserved. (2)
+`_sessions_are_concurrent` cached `False` after two timeouts, so pool
+contention or a slow query that outlasted both deadlines disabled holds for the
+registry's life. Repeated timeouts are now inconclusive: only a conclusive
+`True` is cached and the next hold probes again. (3) Launchers sharing a
+session factory share one registry, and `shutdown` called `release_all`, so a
+duplicate launcher's shutdown released the owner's hold. A launcher's hold
+tokens now carry the launcher itself as their owner, and shutdown calls
+`release_owned` to release only its own holds; the shared registry is keyed by
+session factory in a weak-keyed mapping so a disposed factory's holds do not
+leak into a later registry and `close` no longer retires the shared registry
+for other launchers. The duplicate-invocation test now shuts the duplicate
+launcher down while the owner stays paused before sweeping.
+
+New real-PostgreSQL tests:
+`test_failed_background_rounds_keep_the_draft_for_a_later_retry` and
+`test_shutdown_preserves_a_retained_draft_after_the_fault_clears` in
+`tests/canonical_storage/test_generation_run_usage_hold_retention_race.py`
+drive the production launcher through two whole background retry rounds before
+clearing the fault, and clear the fault immediately before shutdown, asserting
+the draft is preserved and later costed; and
+`test_repeated_probe_timeouts_do_not_disable_later_holds` in
+`tests/canonical_storage/test_generation_run_usage_hold_lifecycle_race.py`
+delays both the first probe and its retry past their deadlines and asserts a
+later run is still held. Negative controls (2026-12-30): caching `False` after
+repeated probe timeouts failed
+`test_repeated_probe_timeouts_do_not_disable_later_holds`; dropping the
+retained draft on an exhausted retry failed both retention tests; releasing
+every owner's holds at shutdown failed
+`test_duplicate_invocation_exit_cannot_release_the_owners_hold` at the shutdown
+assertion.
+
 ### `EP-M1` hold ownership, retention, and probe repair (2026-12-30)
 
 The assessment on `32314437` found four remaining gaps. (1) When the bounded
@@ -3265,7 +3309,15 @@ and an `owner`, refusing a missing, terminal, or no-longer-pending row. The
 ownership and retention repair makes `RunUsageHolds.hold` return a
 `UsageHoldToken | None` (`episodic/generation/usage_hold_token.py`); `release`,
 `release_nowait`, and `release_all` take tokens, and a release naming another
-invocation's token is ignored. It also extracts `_RowLockHold` into
+invocation's token is ignored. The shutdown-scope, retention, and probe repair
+replaces `release_all` and `close` with `release_owned(owner)`, giving each
+launcher's invocations that launcher as their hold owner so its shutdown
+releases only its own holds; keys the shared registry by session factory in a
+weak-keyed mapping; makes `preserve_draft_usage` return `PreservationResult`
+(`"preserved"`, `"already-committed"`, `"refused"`, `"terminal"`, `"missing"`,
+`"exhausted"`), with `is_durable_preservation` deciding durable outcomes; and
+leaves repeated probe timeouts inconclusive instead of caching a serializing
+answer. It also extracts `_RowLockHold` into
 `episodic/generation/usage_hold_row_lock.py`, adds `RetainedDraft` and
 `RetainedDraftUsage` in `episodic/generation/retained_draft_usage.py`, and gives
 `GenerationRunFailurePersistence` an optional `retained_usage`. The
@@ -3994,6 +4046,16 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   timed-out concurrency probe is retried once before caching a serializing
   answer. Covered by real-PostgreSQL tests in
   `test_generation_run_recovery_failed_preservation_race.py` and
+  `test_generation_run_usage_hold_lifecycle_race.py`, with negative controls
+  recorded under `EP-M1`; the EP-M1 repair section, interfaces, ADR-0032,
+  ADR-0040, the developer and user guides, and the migration doc were updated.
+- 2026-12-30 (assessment repair for the three findings on `26b622f3`): an
+  exhausted background retry keeps the retained draft and its hold for a later
+  attempt, and shutdown makes one final preservation attempt; repeated probe
+  timeouts stay inconclusive instead of caching a serializing answer; and a
+  launcher's shutdown releases only the holds that launcher owns, never another
+  launcher's holds in the shared registry. Covered by real-PostgreSQL tests in
+  `test_generation_run_usage_hold_retention_race.py` and
   `test_generation_run_usage_hold_lifecycle_race.py`, with negative controls
   recorded under `EP-M1`; the EP-M1 repair section, interfaces, ADR-0032,
   ADR-0040, the developer and user guides, and the migration doc were updated.
