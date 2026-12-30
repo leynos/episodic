@@ -343,14 +343,19 @@ scheduler would write a fallback cancellation, the hold stays open while a
 draft is retained or a cancellation write is still pending, and launcher
 shutdown releases a hold only when its run has no retained draft and is not
 still active or awaiting a cancellation write; each launcher invocation owns
-its hold through its own owner object. A draft retained after shutdown's final
-pass (a cancellation write finishing after `close`) is still kept and spooled
-and starts its own retry loop, shutdown bounds its cleanup with
-`deadline_seconds` and logs `generation_run_launcher.draft_usage_close_timeout`
-when it expires, and the only accepted gap is a database outage in which
-neither preservation nor any spool save can commit before the hold lapses and
-the process exits. The events API omits the embedded `pricing_snapshot` from
-the serialized payload; the stored event keeps it for recovery.
+its hold through its own owner object, concurrent first acquisitions reconcile
+after opening, and shutdown bounds its hold-release wait with
+`deadline_seconds`, logging
+`generation_run_launcher.usage_hold_release_timeout` without cancelling a
+stalled commit. One absolute execution deadline bounds hold acquisition, the
+quality-mode read, and the graph. A draft retained after shutdown's final pass
+(a cancellation write finishing after `close`) is still kept and spooled and
+starts its own retry loop, shutdown bounds its cleanup with `deadline_seconds`
+and logs `generation_run_launcher.draft_usage_close_timeout` when it expires,
+and the only accepted gap is a database outage in which neither preservation
+nor any spool save can commit before the hold lapses and the process exits. The
+events API omits the embedded `pricing_snapshot` from the serialized payload;
+the stored event keeps it for recovery.
 
 ## References
 

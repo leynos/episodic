@@ -392,12 +392,13 @@ Non-terminal runs may report their current orchestration node, and clients
 should continue polling until a terminal status is returned.
 
 Terminal failures include `launcher.execution_timeout` when a run reaches its
-lease-derived execution deadline (or a provider or evaluator attempt would not
-finish before it) and `launcher.lease_expired` when the scheduled recovery
-sweep fails a run whose worker disappeared and whose lease then expired. An
-operator who fails an abandoned pending run records `operator.abandoned`. A
-failed run is final and keeps its idempotency key, so start a new attempt with
-a new key; see
+lease-derived execution deadline — one absolute deadline covering hold
+acquisition, the quality-mode read, and the graph (or a provider or evaluator
+attempt would not finish before it) — and `launcher.lease_expired` when the
+scheduled recovery sweep fails a run whose worker disappeared and whose lease
+then expired. An operator who fails an abandoned pending run records
+`operator.abandoned`. A failed run is final and keeps its idempotency key, so
+start a new attempt with a new key; see
 [Recover abandoned generation runs](#recover-abandoned-generation-runs).
 
 #### Recover abandoned generation runs
@@ -460,10 +461,12 @@ the timeout. One launcher's shutdown releases only the holds that launcher
 owns, so it never releases a hold another launcher sharing the database is
 still protecting. Shutdown bounds its final draft cleanup to the cancellation
 write timeout: if preservation or the spool save stalls, the draft and its hold
-stay behind and the spool is retried after restart. A cancellation write that
-finishes after shutdown returned still keeps and spools its draft and gets its
-own retry loop, and shutdown keeps the hold of a run whose write is still in
-flight. If the database is unavailable long enough for the hold to lapse and
+stay behind and the spool is retried after restart, and a stalled hold-release
+commit is logged and left to finish without holding shutdown open, so its row
+stays protected until the commit lands or the hold lapses. A cancellation write
+that finishes after shutdown returned still keeps and spools its draft and gets
+its own retry loop, and shutdown keeps the hold of a run whose write is still
+in flight. If the database is unavailable long enough for the hold to lapse and
 the process to exit, the draft cannot be recovered and the sweep fails the run
 without costing it.
 

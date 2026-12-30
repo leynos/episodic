@@ -3704,15 +3704,18 @@ exceed the execution window. A retry schedule that needs more than the window
 logs a warning, because later attempts will be refused at the deadline rather
 than started. The execution claim writes the lease expiry that covers the run.
 
-`run_within_lease` awaits the content-generation graph inside
-`asyncio.timeout(execution_seconds)` and converts an expired scope into
-`GenerationExecutionTimeoutError`; an inner timeout or external cancellation
-passes through unchanged. The deadline also travels as an `ExecutionDeadline`
-(`episodic/canonical/execution_deadline.py`), a reading of the monotonic clock
-that answers `remaining()` and `admits(seconds)`. The launcher creates one
-deadline and attaches it to `ContentGenerationRequest`, the draft `LLMRequest`,
-and each evaluator's `EvaluationSubject`. Every provider and evaluator request
-made for a run must carry that deadline:
+`run_within_lease` awaits the complete run invocation — hold acquisition, the
+quality-mode read, and the content-generation graph — inside one
+`asyncio.timeout` scope bounded by the invocation's `ExecutionDeadline` (or by
+`execution_seconds` when no deadline is passed) and converts an expired scope
+into `GenerationExecutionTimeoutError`; an inner timeout or external
+cancellation passes through unchanged. The deadline also travels as an
+`ExecutionDeadline` (`episodic/canonical/execution_deadline.py`), a reading of
+the monotonic clock that answers `remaining()` and `admits(seconds)`. The
+launcher creates one deadline and attaches it to `ContentGenerationRequest`,
+the draft `LLMRequest`, and each evaluator's `EvaluationSubject`, so a slow
+pre-graph step shortens the graph's remaining window. Every provider and
+evaluator request made for a run must carry that deadline:
 
 - The OpenAI-compatible adapter checks
   `deadline.admits(timeout_seconds + PROVIDER_START_HEADROOM_SECONDS)`
@@ -3849,22 +3852,29 @@ stops before claiming. A hold belongs to the invocation that took it:
 invocation's token is ignored, so a duplicate invocation that loses the claim
 cannot release the owner's hold. Each invocation owns its hold through its own
 `LauncherHoldOwner`, and the launcher keeps its owners in a weak set: shutdown
-calls `RunUsageHolds.release_owned` for each owner whose run has no retained
-draft, so one invocation on the same launcher and one launcher's shutdown never
-release another's hold. Whether a session factory can serve two concurrent
-sessions is probed rather than inferred from the connection URL, so a regular
-PostgreSQL Unix-socket server is held while a serializing test backend such as
-py-pglite is left unheld. The probe
-(`episodic/generation/usage_hold_concurrency.py`) treats a timeout as
-inconclusive and retries at doubling deadlines; with a configured session
-factory, three inconclusive probes make `RunUsageHolds.hold` return `None`, and
-`_LauncherRunSession.acquire_usage_hold` raises `RunNotClaimedError` so the run
-stays `pending` and unclaimed rather than being claimed unheld. Pool contention
-on a concurrent server therefore never disables holds for the registry's life.
-Holds are shared per session factory in a weak-keyed registry, bounded by a
-lease-derived `idle_in_transaction_session_timeout`, and best-effort: a hold
-failure logs `generation_run_launcher.usage_hold_failed` without failing the
-draft. A preservation failure is logged as
+calls `RunUsageHolds.release_owned(owner, deadline_seconds=...)` for each owner
+whose run has no retained draft and is not active, bounded by the remaining
+cancellation-write timeout, so one invocation on the same launcher and one
+launcher's shutdown never release another's hold, and a stalled hold commit logs
+`generation_run_launcher.usage_hold_release_timeout` without being cancelled
+(its transaction keeps protecting the row until the commit lands or the
+server-side idle timeout lapses). Concurrent first acquisitions reconcile after
+opening: the later holder joins the registered hold under its own owner and
+releases its redundant transaction instead of replacing the earlier owner.
+Whether a session factory can serve two concurrent sessions is probed rather
+than inferred from the connection URL, so a regular PostgreSQL Unix-socket
+server is held while a serializing test backend such as py-pglite is left
+unheld. The probe (`episodic/generation/usage_hold_concurrency.py`) treats a
+timeout as inconclusive and retries at doubling deadlines; with a configured
+session factory, three inconclusive probes make `RunUsageHolds.hold` return
+`None`, and `_LauncherRunSession.acquire_usage_hold` raises
+`RunNotClaimedError` so the run stays `pending` and unclaimed rather than being
+claimed unheld. Pool contention on a concurrent server therefore never disables
+holds for the registry's life. Holds are shared per session factory in a
+weak-keyed registry, bounded by a lease-derived
+`idle_in_transaction_session_timeout`, and best-effort: a hold failure logs
+`generation_run_launcher.usage_hold_failed` without failing the draft. A
+preservation failure is logged as
 `generation_run_launcher.draft_usage_preservation_failed` without masking the
 original failure. Captured call or event instants drive pricing and billing,
 while terminal run timestamps keep the terminal transaction instant.

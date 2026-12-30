@@ -138,14 +138,20 @@ cancellation write that finished after shutdown's wait) is still kept and
 spooled and starts its own retention loop through `retain`, and `start_loops()`
 restarts loops for drafts that survive a bounded `close`. Each launcher
 invocation owns its hold through its own `LauncherHoldOwner`, so a duplicate
-invocation on the same launcher cannot release it. The public event response
-omits the embedded `pricing_snapshot` while the stored event keeps it for
-recovery. A reclaimed run has no session, so the sweep reads `draft.generated`
-events and records their costs inside the reclaiming transaction. Pricing and
-billing use the captured call start when the provider recorded one and the
-event's `occurred_at` otherwise, while `pinned_at` remains wall-clock
-pin-creation metadata and the terminal run and failure event keep the sweep
-instant (`L-INSTANT`). The event persists the provider call's detailed
+invocation on the same launcher cannot release it. Concurrent first
+acquisitions reconcile after opening, joining the registered hold and releasing
+the redundant transaction; shutdown bounds its hold-release wait with
+`deadline_seconds` and logs
+`generation_run_launcher.usage_hold_release_timeout` without cancelling a
+stalled commit. One absolute execution deadline bounds hold acquisition, the
+quality-mode read, and the graph. The public event response omits the embedded
+`pricing_snapshot` while the stored event keeps it for recovery. A reclaimed
+run has no session, so the sweep reads `draft.generated` events and records
+their costs inside the reclaiming transaction. Pricing and billing use the
+captured call start when the provider recorded one and the event's
+`occurred_at` otherwise, while `pinned_at` remains wall-clock pin-creation
+metadata and the terminal run and failure event keep the sweep instant
+(`L-INSTANT`). The event persists the provider call's detailed
 `provider_call_usage` metrics so reclamation prices the draft with the same
 cached and audio details as the in-process path; legacy events fall back to
 aggregate usage, and a malformed usage object is counted as `unledgered_drafts`

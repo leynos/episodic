@@ -367,11 +367,15 @@ If every database write path fails past the hold timeout and the process exits,
 the draft is lost and the sweep fails the run without costing it. A hold
 belongs to the invocation that took it, so a duplicate invocation, even on the
 same launcher, cannot release the owner's hold; a launcher's shutdown releases
-only its own holds while their drafts are unretained; and an invocation that
-ends with no returned usage releases its own hold at once. Whether a session
-factory can serve concurrent sessions is probed at doubling deadlines, and when
-three probes all time out the run stays pending and is not claimed rather than
-being claimed without a hold.
+only its own holds while their drafts are unretained, bounding its hold-release
+wait to the cancellation write timeout and leaving a stalled commit logged and
+protected; concurrent first hold acquisitions reconcile rather than overwrite
+an owner; one absolute execution deadline covers hold acquisition, the
+quality-mode read, and the graph; and an invocation that ends with no returned
+usage releases its own hold at once. Whether a session factory can serve
+concurrent sessions is probed at doubling deadlines, and when three probes all
+time out the run stays pending and is not claimed rather than being claimed
+without a hold.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

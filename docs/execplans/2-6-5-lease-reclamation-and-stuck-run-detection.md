@@ -1898,12 +1898,16 @@ It converts a caught `TimeoutError` to `GenerationExecutionTimeoutError` only
 when the scope reports `expired()`; any other exception, including
 `CancelledError`, passes through untouched.
 
-In `_execute_run`, wrap only the `content_graph.run(...)` call. The existing
-`except Exception` branch then records the failure with the session's claim.
-Add the error to `_FAILURE_CATEGORIES` as `launcher.execution_timeout`; import
-it from the new leaf module so that no import cycle forms. If the deadline
-fires before the claim commits, the existing failure path claims the pending
-run and fails it, exactly as it does for any other pre-claim fault.
+In `_drive_run`, wrap `_attempt_run` (hold acquisition, the quality-mode read,
+and the `content_graph.run(...)` call) in one `run_within_lease` call passing
+the invocation's `ExecutionDeadline`, so the whole invocation shares one
+absolute deadline (amended 2026-12-31; originally only the graph call was
+wrapped). The existing `except Exception` branch then records the failure with
+the session's claim. Add the error to `_FAILURE_CATEGORIES` as
+`launcher.execution_timeout`; import it from the new leaf module so that no
+import cycle forms. If the deadline fires before the claim commits, the
+existing failure path claims the pending run and fails it, exactly as it does
+for any other pre-claim fault.
 
 Replace `lease_seconds: int` with `lease: LeaseSettings` on
 `InProcessGenerationRunLauncher`, `ClaimerRuntime`, `ClaimerContext`
@@ -2931,6 +2935,46 @@ asserting the run is reclaimed with two ledger rows, one pricing pin, and
 `launcher_failure.py` to the pre-repair version made the test fail with
 `AssertionError: ['run.started']` (no preserved draft event).
 
+### `EP-M1` concurrent hold reconciliation, bounded hold release, and pre-graph deadline repair (2026-12-31)
+
+The assessment on `13182350` found three remaining gaps. (1) Two invocations
+that both found no registered hold before awaiting `_RowLockHold.open` could
+both open compatible `FOR KEY SHARE` locks, and the later registration replaced
+the first hold and its owner; if the later invocation lost the claim and
+released its hold, the claimant's hold was no longer tracked.
+`RunUsageHolds.hold` now re-checks `_holds` after opening, joins the registered
+hold under its own owner, and releases its redundant transaction instead of
+replacing it. `_join_hold` adds the owner before any await and drops that
+ownership on a failed or cancelled `set_timeout`. The PostgreSQL test
+`test_concurrent_first_acquisitions_keep_both_owners` in
+`tests/canonical_storage/test_generation_run_usage_hold_concurrent_acquisition_race.py`
+uses `GatedHoldSessionFactory` to pause both invocations inside their first
+hold guard and asserts both owners remain registered. (2) Launcher shutdown
+awaited `release_owned` outside the retention-close bound, and `release_owned`
+awaited every hold commit without a timeout. `RunUsageHolds.release_owned` takes
+`deadline_seconds`, schedules each owner's releases concurrently, and
+`drain(deadline_seconds=...)` waits with `asyncio.wait` without cancelling a
+stalled commit, logging `generation_run_launcher.usage_hold_release_timeout`;
+launcher shutdown passes the remaining cancellation-write budget. The
+PostgreSQL test `test_shutdown_bounds_a_stalled_hold_release_commit` in
+`tests/canonical_storage/test_generation_run_usage_hold_shutdown_commit_race.py`
+stalls the hold commit, asserts shutdown returns bounded and a sweep cannot
+reclaim the protected row, then releases the commit and sweeps successfully. (3)
+`_drive_run` started a fresh full-duration timeout only after hold acquisition
+and the quality-mode read, so pre-graph work was unbounded and a delayed read
+let the graph run past the previously calculated deadline contrary to
+`INV-BOUND`. `_drive_run` now wraps `_attempt_run` (hold acquisition,
+quality-mode read, and graph) in one `run_within_lease` call bounded by the
+invocation's `ExecutionDeadline`; `run_within_lease` accepts an optional
+`deadline` and uses its remaining time. New tests
+`test_blocked_pre_claim_read_fails_with_the_execution_deadline` and
+`test_delayed_read_shortens_the_graphs_remaining_deadline` in
+`tests/test_generation_run_deadline_pre_graph.py` cover a blocked pre-claim
+read and a delayed read followed by graph work. Negative controls (2026-12-31):
+the delayed-read test would pass with a fresh graph window; a paused pre-claim
+read without the shared scope stayed pending until released. No schema
+migration was added.
+
 ### `EP-M1` cancellation retention, spool hand-off, and per-invocation hold repair (2026-12-30)
 
 The assessment on `5fa940ff` found four remaining gaps. (1) The scheduler's
@@ -3707,7 +3751,13 @@ has nothing left to protect; `GenerationRunPersistence` gains
 `take_usage_hold`, and `release_usage_hold`;
 `episodic.generation.launcher_support` exports `log_launcher_failure` and
 `drain_tasks`; and `episodic.generation.usage_hold` exports `RunUsageHolds`,
-`UsageHoldToken`, and `shared_holds`. The pre-acquisition, retry, and
+`UsageHoldToken`, and `shared_holds`. The concurrent-hold, bounded-release, and
+pre-graph deadline repair adds
+`RunUsageHolds.release_owned(owner, *, deadline_seconds=None)`,
+`RunUsageHolds.drain(*, deadline_seconds=None)`, and `log_info` emission of
+`generation_run_launcher.usage_hold_release_timeout`;
+`run_within_lease(work, settings, *, deadline=None)`; and
+`InProcessGenerationRunLauncher._attempt_run`. The pre-acquisition, retry, and
 Unix-socket repair adds
 `episodic.generation.usage_hold_concurrency.probe_session_concurrency`
 (returning `True`, or `None` for an inconclusive timeout) and
@@ -3787,7 +3837,10 @@ class GenerationExecutionTimeoutError(RuntimeError): ...
 
 
 async def run_within_lease[T](
-    work: cabc.Awaitable[T], settings: LeaseSettings
+    work: cabc.Awaitable[T],
+    settings: LeaseSettings,
+    *,
+    deadline: ExecutionDeadline | None = None,
 ) -> T: ...
 ```
 
@@ -4540,6 +4593,21 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   recorded under `EP-M1`; the EP-M1 repair section, progress bullet,
   interfaces, ADR-0032, ADR-0040, the developer and user guides, and the
   migration doc were updated.
+- 2026-12-31 (assessment repair for the three findings on `13182350`):
+  concurrent first hold acquisitions reconcile after opening so a later holder
+  joins the registered hold under its own owner and releases its redundant
+  transaction; `release_owned` and `drain` take a `deadline_seconds` bound that
+  logs `generation_run_launcher.usage_hold_release_timeout` without cancelling
+  a stalled commit, and launcher shutdown passes the remaining
+  cancellation-write budget; and `_drive_run` wraps hold acquisition, the
+  quality-mode read, and the graph in one `run_within_lease` call over the
+  invocation's `ExecutionDeadline`. Covered by real-PostgreSQL tests
+  `test_concurrent_first_acquisitions_keep_both_owners` and
+  `test_shutdown_bounds_a_stalled_hold_release_commit` and deadline tests
+  `test_blocked_pre_claim_read_fails_with_the_execution_deadline` and
+  `test_delayed_read_shortens_the_graphs_remaining_deadline`, with negative
+  controls recorded under `EP-M1`; interfaces, ADR-0032, ADR-0040, the
+  developer and user guides, and the migration doc were updated.
 - 2026-12-30 (assessment repair for the three findings on `cd93da8c`): a draft
   retained after `close()` -- a cancellation write that outlived shutdown's
   wait -- is still kept and offered to the spool, and `start_loops()` restarts
