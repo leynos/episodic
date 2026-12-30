@@ -327,10 +327,15 @@ Preservation locks the run and compares the caller's claim proof with the
 stored claim under that lock. Whether a session factory can serve two
 concurrent sessions is probed rather than inferred from a Unix-socket URL, so
 regular PostgreSQL servers keep the hold; a timed-out probe is inconclusive and
-retried once at twice the deadline, and repeated timeouts stay inconclusive, so
-pool contention cannot disable holds for the registry's life. The events API
-omits the embedded `pricing_snapshot` from the serialized payload; the stored
-event keeps it for recovery.
+retried once at twice the deadline, and a configured factory's claim is
+deferred when three probes at doubling deadlines all time out, so pool
+contention cannot disable holds for the registry's life. Usage that outlives
+the process's hold or the process itself is spooled to a suspended
+`workflow_checkpoints` row with its claim proof and pricing snapshot and
+replayed into the reclaiming transaction before `run.failed`, so the sweep
+costs it exactly once; the spool reuses the existing table and adds no schema
+migration. The events API omits the embedded `pricing_snapshot` from the
+serialized payload; the stored event keeps it for recovery.
 
 ## References
 

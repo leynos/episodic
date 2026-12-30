@@ -22,18 +22,19 @@ without returned usage to preserve releases only its own hold. A hold taken
 before a failed preservation stays open while the failed invocation retains
 its billable draft and retries preservation on a timer. An open hold is
 bounded by a server-side ``idle_in_transaction_session_timeout`` derived from
-the lease, so an abandoned hold cannot keep paid usage out of recovery for
-ever.
+the lease, so a hold that outlives its timeout lapses; the draft's usage is
+also kept in a durable spool that recovery replays before reclaiming the run,
+so a lapsed hold or a terminated worker never loses the paid call.
 
-A serializing backend (such as py-pglite's single WebAssembly backend) cannot
-run a second session while a hold is open, so it is left unheld. Whether a
-factory can serve a second session is probed on first use, with a timeout
-retried once at a longer deadline. Repeated timeouts leave the capability
-inconclusive rather than caching a serializing answer, because pool contention
-or a slow query on a concurrent server can outlast both deadlines; a later
-hold probes again. A hold that cannot be taken is logged and ignored: the hold
-narrows a race window and must never turn a successful provider response into
-a failure.
+Whether a factory can serve a second session is probed on first use, with a
+timeout retried at growing deadlines. Repeated timeouts leave the capability
+inconclusive rather than caching a serializing answer, because pool
+contention or a slow query on a concurrent server can outlast every deadline;
+a later hold probes again. A configured factory that cannot establish a hold
+within the probe budget is refused: the claim waits until a later invocation
+can hold, so a run never starts unheld and a sweep can never reclaim it
+without costing returned usage. A launcher with no session factory at all
+(in-memory and single-session test backends) keeps its inert token.
 
 Holds are kept in a process-wide registry keyed by the session factory they
 lock, so the launcher, its failure writer, and every run session it creates
@@ -63,7 +64,7 @@ if typ.TYPE_CHECKING:
 
 _DEFAULT_HOLD_SECONDS = 960.0
 #: Probe attempts made before one hold call gives up without a hold.
-_PROBE_ATTEMPTS = 2
+_PROBE_ATTEMPTS = 3
 
 #: Process-wide holds keyed by the session factory they were opened on. A weak
 #: key lets a disposed factory's registry be collected instead of leaking or
@@ -164,14 +165,18 @@ class RunUsageHolds:
         -------
         UsageHoldToken | None
             The token naming this invocation's ownership when the hold is
-            open, or the registry holds no factory or a serializing backend.
+            open, or an inert token when the registry has no session factory.
             ``None`` when the run is missing, terminal, held by another
-            writer, or the hold could not be taken.
+            writer, or a configured factory could not establish the hold
+            (including an inconclusive concurrency probe); the caller must
+            not claim the run unheld.
         """
         factory = self._session_factory
         token = UsageHoldToken(run_id, _owner_key(owner))
-        if factory is None or not await self._can_hold(factory):
+        if factory is None:
             return token
+        if not await self._can_hold(factory):
+            return None
         if run_id in self._holds:
             held = self._holds[run_id]
             if ttl_seconds is not None:
@@ -206,13 +211,14 @@ class RunUsageHolds:
     ) -> bool:
         """Decide whether a second session can run while the first is open.
 
-        A serializing pool would make an open hold wait behind the worker's own
-        next transaction, so a backend that cannot serve a second session is
-        left unheld. A timeout is inconclusive and probed again with a longer
-        deadline; repeated timeouts stay inconclusive rather than caching a
-        serializing answer, because pool contention or a slow query on a
-        concurrent server can outlast both deadlines. Only a conclusive
-        ``True`` is cached; the next hold probes again after repeated timeouts.
+        A timeout is inconclusive and probed again with a longer deadline.
+        Repeated timeouts stay inconclusive rather than caching a serializing
+        answer, because pool contention or a slow query on a concurrent
+        server can outlast every deadline. Only a conclusive ``True`` is
+        cached; the next hold probes again after repeated timeouts. Probes
+        that never conclude within the attempt budget refuse the hold instead
+        of returning an inert token, so the caller leaves its claim for a
+        later invocation rather than running unguarded.
 
         Returns
         -------

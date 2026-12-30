@@ -171,7 +171,7 @@ class GenerationRunFailurePersistence:
                 if self.retained_usage is not None:
                     # Retain the only copy of the paid call from a timer while
                     # the hold keeps a sweep off the run.
-                    self.retained_usage.retain(
+                    await self.retained_usage.retain(
                         RetainedDraft(self.runtime, run_id, billable, claim, hold),
                     )
                 return None

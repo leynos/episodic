@@ -116,12 +116,18 @@ release the owner's hold, a launcher's shutdown releases only its own holds,
 and an invocation that ends with no returned usage releases its own hold at
 once. Whether a session factory can serve concurrent sessions is probed rather
 than inferred from a Unix-socket URL; a timed-out probe is inconclusive and
-retried once at twice the deadline, and repeated timeouts stay inconclusive
-instead of caching a serializing answer. The public event response omits the
-embedded `pricing_snapshot` while the stored event keeps it for recovery. A
-reclaimed run has no session, so the sweep reads `draft.generated` events and
-records their costs inside the reclaiming transaction. Pricing and billing use
-the captured call start when the provider recorded one and the event's
+retried once at twice the deadline, and a configured factory's claim is
+deferred when three probes at doubling deadlines all time out rather than
+claiming the run unheld. A retained draft is spooled to a suspended
+`workflow_checkpoints` row with its claim proof, captured instant, and
+`draft.generated` payload; a fault beyond the hold's server timeout or a
+shutdown that cannot preserve the draft leaves that row for lease reclamation,
+which replays it into the reclaiming transaction before `run.failed` and costs
+the draft exactly once. The public event response omits the embedded
+`pricing_snapshot` while the stored event keeps it for recovery. A reclaimed
+run has no session, so the sweep reads `draft.generated` events and records
+their costs inside the reclaiming transaction. Pricing and billing use the
+captured call start when the provider recorded one and the event's
 `occurred_at` otherwise, while `pinned_at` remains wall-clock pin-creation
 metadata and the terminal run and failure event keep the sweep instant
 (`L-INSTANT`). The event persists the provider call's detailed

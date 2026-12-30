@@ -5,10 +5,9 @@ there. These tests run only when ``EPISODIC_TEST_POSTGRES_DSN`` names a
 disposable PostgreSQL server.
 
 The worker's draft append and every initial preservation attempt fail, leaving
-the returned usage only in memory. The production failure path retains the
-draft and retries preservation on a timer while keeping the hold open, so a
-sweep during the fault skips the run; once the fault clears the retained draft
-itself is preserved, and a sweep after that reclaims and costs it.
+the returned usage only in memory. Production retention spools the draft and
+retries preservation while the hold is open, so a sweep during the fault skips
+the run; once the fault clears, preservation or the spool costs the draft.
 """
 
 import asyncio
@@ -28,6 +27,7 @@ from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.generation_run_liveness import (
     SqlAlchemyGenerationRunLivenessReader,
 )
+from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.cost.engine import PricingEngine
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.cost.recorder import CostRecorder
@@ -223,6 +223,7 @@ def _launcher(
         cost_recorder_factory=_cost_recorder_factory(),
         uow_factory=lambda: FaultingUnitOfWork(factory, fault, gate),
         usage_hold_session_factory=factory,
+        usage_spool=SqlAlchemyGenerationUsageSpool(factory),
     )
     return run_launcher, gate
 
@@ -232,8 +233,7 @@ async def _draft_event_count(
     run_id: uuid.UUID,
 ) -> int:
     """Return the number of committed ``draft.generated`` events so far."""
-    _status, kinds = await _load(factory, run_id)
-    return kinds.count("draft.generated")
+    return (await _load(factory, run_id))[1].count("draft.generated")
 
 
 async def _assert_costed_failed_run(
@@ -323,8 +323,7 @@ async def _is_held(holds: RunUsageHolds, run_id: uuid.UUID) -> bool:
 
 async def _is_not_held(holds: RunUsageHolds, run_id: uuid.UUID) -> bool:
     """Wait one tick, then report whether *run_id* is no longer held."""
-    await asyncio.sleep(0)
-    return not holds.is_held(run_id)
+    return not await _is_held(holds, run_id)
 
 
 async def _record_preserved_failure(

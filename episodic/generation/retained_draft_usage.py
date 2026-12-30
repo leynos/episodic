@@ -15,16 +15,27 @@ a foreign claim ends the retries without durable usage. Once the usage is
 durable the hold is released and the retained draft dropped. Shutdown makes
 one final best-effort attempt before dropping any draft that could not be
 preserved, so a fault that cleared during shutdown still saves the usage.
+
+Each retained draft is also offered to a durable usage spool on retain, after
+an exhausted background attempt, and again on shutdown before it is dropped.
+A fault that outlasts the hold, or a shutdown while preservation still fails,
+therefore leaves the paid call in the spool for recovery to replay before it
+reclaims the run.
 """
 
 import asyncio
 import dataclasses as dc
 import typing as typ
 
+from episodic.canonical.generation_usage_spool_ports import (
+    UsageSpoolRecord,
+)
 from episodic.generation.draft_usage_preservation import preserve_draft_usage
 from episodic.generation.launcher_support import (
     BillableDraft,
+    Clock,
     RunClaim,
+    draft_generated_payload,
     drain_tasks,
     log_launcher_failure,
 )
@@ -33,6 +44,9 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
+    from episodic.canonical.generation_usage_spool_ports import (
+        GenerationUsageSpoolPort,
+    )
     from episodic.generation.launcher_persistence_runtime import PersistenceRuntime
     from episodic.generation.usage_hold_token import UsageHoldToken
 
@@ -64,6 +78,28 @@ class RetainedDraft:
     hold: UsageHoldToken | None
 
 
+def _spool_record(
+    retained: RetainedDraft,
+    *,
+    clock: Clock,
+) -> UsageSpoolRecord:
+    """Build the durable spool record for one retained draft."""
+    claim = retained.claim
+    proof = claim.token.proof if claim.token is not None else claim.proof
+    return UsageSpoolRecord(
+        run_id=retained.run_id,
+        provider_response_id=retained.billable.result.provider_response_id,
+        claim_proof=proof,
+        captured_at=retained.billable.captured_at or clock(),
+        draft_payload=draft_generated_payload(
+            retained.billable.result,
+            provider_name=retained.runtime.provider_name,
+            provider_operation=retained.runtime.provider_operation,
+            pricing_snapshot=retained.billable.pricing_snapshot,
+        ),
+    )
+
+
 @dc.dataclass(slots=True)
 class RetainedDraftUsage:
     """Track billable drafts whose preservation failed and retry them later.
@@ -72,6 +108,9 @@ class RetainedDraftUsage:
     ----------
     release_hold : ReleaseHoldHook | None
         Releases the usage hold once a retry makes the usage durable.
+    spool : GenerationUsageSpoolPort | None
+        Durable spool that keeps a retained draft's usage recoverable when
+        preservation outlasts the hold or the process.
     retry_delay_seconds : float
         Delay before the first background retry; each later retry waits twice
         as long, up to ``max_retry_delay_seconds``.
@@ -80,6 +119,7 @@ class RetainedDraftUsage:
     """
 
     release_hold: ReleaseHoldHook | None = None
+    spool: GenerationUsageSpoolPort | None = None
     retry_delay_seconds: float = 0.25
     max_retry_delay_seconds: float = 5.0
     _retained: dict[uuid.UUID, RetainedDraft] = dc.field(
@@ -107,43 +147,62 @@ class RetainedDraftUsage:
         """The number of billable drafts still awaiting preservation."""
         return len(self._retained)
 
-    def retain(self, request: RetainedDraft) -> None:
+    async def retain(self, request: RetainedDraft) -> None:
         """Keep *request*'s billable draft after its preservation failed.
 
         Retaining a draft replaces any earlier draft for the same run: the
         provider response identifier of the newer draft is the one recovery
         must see, and the earlier one was already superseded or is identical.
-        A retained draft is scheduled for a retry on a timer.
+        A retained draft is offered to the durable spool at once and scheduled
+        for a retry on a timer.
         """
         if self._is_closed:
             return
         self._retained[request.run_id] = request
+        await self._save_to_spool(request)
         self.schedule_retry()
 
+    async def _save_to_spool(self, retained: RetainedDraft) -> None:
+        """Offer *retained* to the durable spool, logging any failure."""
+        if self.spool is None:
+            return
+        try:
+            record = _spool_record(retained, clock=retained.runtime.clock)
+            await self.spool.save(record)
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # The spool save is best-effort beside the in-memory draft.
+            log_launcher_failure(
+                "generation_run_launcher.draft_usage_spool_failed",
+                retained.run_id,
+                error,
+            )
+
     async def _retry_loop(self) -> None:
-        """Retry retained drafts until each is durable, final, or closed."""
+        """Retry retained drafts until each is durable, final, or closed.
+
+        Each round works on the drafts retained when it started. A draft
+        retained while a round is running stays in the retained set after the
+        round, so the loop checks the live set again instead of ending when
+        the round's snapshot resolves.
+        """
         delay = self.retry_delay_seconds
         while not self._is_closed:
-            retained = tuple(self._retained.values())
-            if not retained:
+            if not self._retained:
                 return
             await asyncio.sleep(delay)
             if self._is_closed:
                 return
-            if not await self._preserve_all(retained):
-                return
+            await self._preserve_all(tuple(self._retained.values()))
             delay = min(delay * 2, self.max_retry_delay_seconds)
 
-    async def _preserve_all(self, retained: tuple[RetainedDraft, ...]) -> bool:
-        """Try each retained draft once; return whether any must be retried."""
-        outcomes = await asyncio.gather(
+    async def _preserve_all(self, retained: tuple[RetainedDraft, ...]) -> None:
+        """Try each retained draft once."""
+        await asyncio.gather(
             *(
                 self._try_preserve(draft.run_id)
                 for draft in retained
                 if self._retained.get(draft.run_id) is draft
             ),
         )
-        return any(outcomes)
 
     async def _try_preserve(self, run_id: uuid.UUID) -> bool:
         """Preserve one retained draft, returning whether another retry remains."""
@@ -169,13 +228,34 @@ class RetainedDraftUsage:
             return False
         if result == "exhausted":
             # The attempts failed transiently; the draft and its hold stay so
-            # a later retry can still preserve the usage.
+            # a later retry can still preserve the usage. Re-offer it to the
+            # spool in case the first offer failed during the same fault.
+            await self._save_to_spool(retained)
             return True
         del self._retained[run_id]
         # Durable usage, or a terminal, absent, or foreign-claimed run that no
-        # later retry can write to: the hold has nothing left to protect.
+        # later retry can write to: the spool row has nothing left to replay
+        # and the hold has nothing left to protect.
+        if result != "refused":
+            await self._resolve_spool(retained)
         await self._release(retained.hold)
         return False
+
+    async def _resolve_spool(self, retained: RetainedDraft) -> None:
+        """Resolve *retained*'s spool row once preservation finished it."""
+        if self.spool is None:
+            return
+        try:
+            await self.spool.resolve(
+                retained.run_id,
+                retained.billable.result.provider_response_id,
+            )
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # Resolution is best-effort; sweep retires stale rows.
+            log_launcher_failure(
+                "generation_run_launcher.draft_usage_spool_failed",
+                retained.run_id,
+                error,
+            )
 
     async def _release(self, hold: UsageHoldToken | None) -> None:
         """Release *hold* once a retry resolved the retained draft."""
@@ -195,6 +275,8 @@ class RetainedDraftUsage:
         await self.drain()
         if self._retained:
             await self._preserve_all(tuple(self._retained.values()))
+        for retained in tuple(self._retained.values()):
+            await self._save_to_spool(retained)
         self._retained.clear()
 
 

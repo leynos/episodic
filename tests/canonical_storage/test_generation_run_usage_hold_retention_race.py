@@ -11,15 +11,28 @@ preserved and its hold released, so a later sweep reclaims and costs it.
 The second test clears the fault immediately before shutdown: the final
 preservation attempt in ``RetainedDraftUsage.close`` must save the usage
 before the launcher releases its hold, so a sweep after shutdown costs it.
+
+The third test shuts down while the fault is still live: the retained draft is
+dropped and the hold released, but its usage was written to the durable spool,
+so a later sweep replays it and still costs the run.
+
+The fourth test keeps a preservation fault live past a short usage hold's
+server-side timeout, so the row lock lapses while retries still need the
+usage; the durable spool lets the sweep after that expiry replay the draft and
+cost it.
 """
 
 import asyncio
+import dataclasses as dc
 import functools
 import typing as typ
 
 import pytest
+import sqlalchemy as sa
 
-from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.domain import GenerationRunStatus, WorkflowCheckpointStatus
+from episodic.canonical.storage.models import WorkflowCheckpointRecord
+from episodic.generation.launcher_deadline import LeaseSettings
 from episodic.generation.usage_hold import shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
@@ -28,9 +41,27 @@ from tests.canonical_storage._postgres_claim_race_support import postgres_factor
 from tests.generation_run_launcher_support import prepare_pending_run
 
 if typ.TYPE_CHECKING:
+    import uuid
+
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 __all__ = ["postgres_factory"]
+
+
+def _launcher(
+    factory: async_sessionmaker[AsyncSession],
+    fault: failed_race._PreservationFault,
+) -> tuple[typ.Any, typ.Any]:
+    """Build the shared faulting launcher and its draft gate."""
+    return failed_race._launcher(factory, fault)
+
+
+async def _is_draft_preserved(
+    factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> bool:
+    """Return whether the draft event has been preserved once."""
+    return await failed_race._draft_event_count(factory, run_id) == 1
 
 
 async def _reached_failures(
@@ -42,6 +73,28 @@ async def _reached_failures(
     return fault.failures >= count
 
 
+async def _spool_rows(
+    factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> list[tuple[WorkflowCheckpointStatus, dict[str, object]]]:
+    """Return the spool row status and payload for *run_id*."""
+    async with factory() as session:
+        records = (
+            (
+                await session.execute(
+                    sa.select(WorkflowCheckpointRecord).where(
+                        WorkflowCheckpointRecord.workflow_id == str(run_id),
+                        WorkflowCheckpointRecord.workflow_type
+                        == "generation_run_draft_usage",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return [(record.status, dict(record.payload)) for record in records]
+
+
 @pytest.mark.asyncio
 async def test_failed_background_rounds_keep_the_draft_for_a_later_retry(
     postgres_factory: async_sessionmaker[AsyncSession],
@@ -50,7 +103,7 @@ async def test_failed_background_rounds_keep_the_draft_for_a_later_retry(
     factory = postgres_factory
     run_id, _ = await prepare_pending_run(factory)
     fault = failed_race._PreservationFault()
-    run_launcher, gate = failed_race._launcher(factory, fault)
+    run_launcher, gate = _launcher(factory, fault)
 
     await run_launcher.launch(run_id)
     await asyncio.wait_for(gate.started.wait(), failed_race._TIMEOUT_SECONDS)
@@ -75,7 +128,7 @@ async def test_failed_background_rounds_keep_the_draft_for_a_later_retry(
 
     fault.active = False
     await failed_race._wait_for(
-        functools.partial(failed_race._is_draft_preserved, factory, run_id),
+        functools.partial(_is_draft_preserved, factory, run_id),
         description="the retained draft is preserved after the fault clears",
     )
     await failed_race._wait_for(
@@ -101,7 +154,7 @@ async def test_shutdown_preserves_a_retained_draft_after_the_fault_clears(
     factory = postgres_factory
     run_id, _ = await prepare_pending_run(factory)
     fault = failed_race._PreservationFault()
-    run_launcher, gate = failed_race._launcher(factory, fault)
+    run_launcher, gate = _launcher(factory, fault)
 
     await run_launcher.launch(run_id)
     await asyncio.wait_for(gate.started.wait(), failed_race._TIMEOUT_SECONDS)
@@ -124,3 +177,87 @@ async def test_shutdown_preserves_a_retained_draft_after_the_fault_clears(
     assert report.reclaimed == 1, report
     assert report.unledgered_drafts == 0, report
     await failed_race._assert_costed_failed_run(factory, run_id)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_while_preservation_fails_spools_usage_for_sweep(
+    postgres_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Shutdown with a live fault drops the draft but trails it in the spool."""
+    factory = postgres_factory
+    run_id, _ = await prepare_pending_run(factory)
+    fault = failed_race._PreservationFault()
+    run_launcher, gate = _launcher(factory, fault)
+
+    await run_launcher.launch(run_id)
+    await asyncio.wait_for(gate.started.wait(), failed_race._TIMEOUT_SECONDS)
+    gate.release.set()
+    await asyncio.wait_for(run_launcher.drain(), failed_race._TIMEOUT_SECONDS)
+    assert fault.failures >= 3, "the initial attempts must fail"
+    holds = shared_holds(factory)
+    assert holds.is_held(run_id), "the retained draft must keep the hold"
+    assert await failed_race._draft_event_count(factory, run_id) == 0, "fault live"
+    rows = await _spool_rows(factory, run_id)
+    assert len(rows) == 1, rows
+    assert rows[0][0] is WorkflowCheckpointStatus.SUSPENDED, rows
+
+    # Shutdown keeps the fault live: the final attempt fails, the retained
+    # draft is dropped, and the hold is released, but the spool row remains.
+    await asyncio.wait_for(run_launcher.shutdown(), failed_race._TIMEOUT_SECONDS)
+    assert not holds.is_held(run_id), "shutdown must release the hold"
+    assert await failed_race._draft_event_count(factory, run_id) == 0, (
+        "shutdown must leave the draft only in the spool"
+    )
+    rows = await _spool_rows(factory, run_id)
+    assert len(rows) == 1, rows
+    assert rows[0][0] is WorkflowCheckpointStatus.SUSPENDED, rows
+
+    report = await asyncio.wait_for(
+        failed_race._recovery(factory).sweep(), failed_race._TIMEOUT_SECONDS
+    )
+    assert report.reclaimed == 1, report
+    assert report.unledgered_drafts == 0, report
+    await failed_race._assert_costed_failed_run(factory, run_id)
+    rows = await _spool_rows(factory, run_id)
+    assert rows[0][0] is WorkflowCheckpointStatus.RESUMED, rows
+
+
+@pytest.mark.asyncio
+async def test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool(
+    postgres_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A hold that lapses under a live fault still leaves recoverable usage."""
+    factory = postgres_factory
+    run_id, _ = await prepare_pending_run(factory)
+    fault = failed_race._PreservationFault()
+    base_launcher, gate = _launcher(factory, fault)
+    run_launcher = dc.replace(
+        base_launcher,
+        lease=LeaseSettings(lease_seconds=1.0, margin_seconds=0.5),
+    )
+
+    await run_launcher.launch(run_id)
+    await asyncio.wait_for(gate.started.wait(), failed_race._TIMEOUT_SECONDS)
+    gate.release.set()
+    await asyncio.wait_for(run_launcher.drain(), failed_race._TIMEOUT_SECONDS)
+    # Wait through several background rounds so the 1.5s usage hold's
+    # server-side idle timeout lapses while the fault is still live.
+    await failed_race._wait_for(
+        functools.partial(_reached_failures, fault, 9),
+        description="the fault outlasts the hold's server-side timeout",
+    )
+    holds = shared_holds(factory)
+    assert await failed_race._draft_event_count(factory, run_id) == 0, (
+        "shutdown must leave the draft only in the spool"
+    )
+    report = await asyncio.wait_for(
+        failed_race._recovery(factory).sweep(), failed_race._TIMEOUT_SECONDS
+    )
+    assert report.reclaimed == 1, report
+    assert report.unledgered_drafts == 0, report
+    await failed_race._assert_costed_failed_run(factory, run_id)
+    await asyncio.wait_for(run_launcher.shutdown(), failed_race._TIMEOUT_SECONDS)
+    await failed_race._wait_for(
+        functools.partial(failed_race._is_not_held, holds, run_id),
+        description="the launcher released the hold after shutdown",
+    )

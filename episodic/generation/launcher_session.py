@@ -162,22 +162,22 @@ class _LauncherRunSession:
     usage_hold_owner: object = dc.field(default_factory=object, repr=False)
     usage_hold: UsageHoldToken | None = None
 
-    async def acquire_usage_hold(self) -> bool:
+    async def acquire_usage_hold(self) -> None:
         """Take this invocation's usage hold without claiming the run yet.
 
         The launcher takes the hold before the graph starts so a run whose
         quality-mode read fails is still protected by the hold its
-        ``initialize`` would have taken. Calling it again returns whether the
+        ``initialize`` would have taken. Calling it again is a no-op once the
         hold is held.
 
-        Returns
-        -------
-        bool
-            ``True`` when the hold is held or the registry needs no hold;
-            ``False`` when the run is missing or already terminal.
+        Raises
+        ------
+        RunNotClaimedError
+            If no usage hold can be established, including a missing or
+            already-terminal run, so the claim must be deferred.
         """
         if self.usage_hold is not None:
-            return True
+            return
         holds = shared_holds(self.usage_hold_session_factory)
         token = await holds.hold(
             self.run_id,
@@ -185,9 +185,9 @@ class _LauncherRunSession:
             owner=self.usage_hold_owner,
         )
         if token is None:
-            return False
+            msg = f"generation run {self.run_id} could not take a usage hold"
+            raise RunNotClaimedError(msg)
         self.usage_hold = token
-        return True
 
     def take_usage_hold(self) -> UsageHoldToken | None:
         """Return this invocation's hold token, clearing the session's copy."""
@@ -213,12 +213,11 @@ class _LauncherRunSession:
         Raises
         ------
         RunNotClaimedError
-            If the run is absent or was claimed by another worker, so the
-            graph must stop before spending inference.
+            If no usage hold can be established, or the run is absent or was
+            claimed by another worker, so the graph must stop before spending
+            inference.
         """
-        if not await self.acquire_usage_hold():
-            msg = f"generation run {self.run_id} was reclaimed before it was claimed"
-            raise RunNotClaimedError(msg)
+        await self.acquire_usage_hold()
         claimed = await self.claimer.claim(self.run_id, self.claim)
         if claimed is None:
             await self.release_usage_hold(nowait=True)

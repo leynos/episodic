@@ -589,6 +589,57 @@ deploying the deadline-bearing release before enabling the CronJob.
   this plan were updated. Conformance check: all four findings are addressed
   within the approved scope with no new milestone, dependency, or schema
   change; additive interfaces are recorded under `Interfaces and dependencies`.
+- [x] (2026-12-30) Assessment repair round for the four findings on
+  `5775ae14` (`EP480-5775ae14-20261230T150000Z`). (1) `RunUsageHolds.hold`
+  returned an inert token after two inconclusive concurrency probes, so
+  `initialize` claimed the run unheld; with a configured session factory it now
+  probes three times at doubling deadlines and returns `None` when no hold can
+  be established, and `_LauncherRunSession.acquire_usage_hold` raises
+  `RunNotClaimedError`, leaving the run pending and unclaimed. Real-PostgreSQL
+  test
+  `test_repeated_probe_timeouts_defer_the_claim_until_a_hold_is_established` in
+  `tests/canonical_storage/test_generation_run_usage_hold_lifecycle_race.py`
+  drives a first run whose probes all time out through claim deferral, then a
+  later run through claim, an interrupted `draft.generated` write, a skipping
+  sweep, and a costed failure. (2) `RetainedDraftUsage._retry_loop` exited once
+  its snapshot of retained drafts resolved, so a draft added during a
+  successful round could go unretried; the loop now re-checks the live retained
+  set after each round. Unit test
+  `test_retry_loop_keeps_retrying_a_draft_added_during_a_round` in
+  `tests/test_generation_run_retained_draft_usage.py` adds a second draft while
+  the first round is blocked and asserts both are preserved. (3) A finite
+  `idle_in_transaction_session_timeout` could release the hold while
+  preservation still retried, leaving the run reclaimable without its usage. (4)
+  `RetainedDraftUsage.close` dropped retained drafts when the final
+  preservation attempt failed, and launcher shutdown then released the holds.
+  Both now recover through a durable usage spool: the port
+  `episodic/canonical/generation_usage_spool_ports.py` and the adapter
+  `SqlAlchemyGenerationUsageSpool` in
+  `episodic/canonical/storage/usage_spool.py` store each retained draft in the
+  existing `workflow_checkpoints` table (no schema change) under a
+  deterministic idempotency key, with the claim proof, captured instant, and the
+  `draft.generated` payload including its pricing snapshot.
+  `RetainedDraftUsage.retain` saves the draft to the spool before returning,
+  background rounds re-offer it, durable preservation resolves the spool row,
+  and `close` spools every still-retained draft after its final attempt before
+  clearing memory. Reclamation replays suspended spool rows for the locked run
+  inside the reclaiming transaction before appending `run.failed`, so a held
+  row skipped by `FOR UPDATE SKIP LOCKED` is never replayed early and a
+  reclaimed run is costed exactly once. Real-PostgreSQL tests
+  `test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool` and
+  `test_shutdown_while_preservation_fails_spools_usage_for_sweep` in
+  `tests/canonical_storage/test_generation_run_usage_hold_retention_race.py`
+  keep the fault live past the hold's server timeout and through shutdown, then
+  assert the sweep reclaims once with no unledgered draft and one costed
+  failure. Negative controls (2026-12-30): restoring the inert token after
+  repeated probe timeouts made the deferred-claim test fail on the held
+  assertion; restoring the snapshot loop left the mid-round draft unretried;
+  disabling the spool on shutdown let the sweep reclaim with no draft event;
+  and the first recovery-service pre-pass design replayed a held run's spool
+  row before `fail_expired_leases` skipped it, which the reclamation-time
+  replay avoids. Conformance check: all four findings are addressed within the
+  approved scope with no new milestone, dependency, or schema change; additive
+  interfaces are recorded under `Interfaces and dependencies`.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -1330,13 +1381,17 @@ alert. Each phase can fail without undoing an earlier one.
   names that response), so the usage is durable before an expired-lease sweep
   can reclaim the run; a failed terminal transaction retries that preservation
   before propagating, and recovery costs the preserved snapshot rather than a
-  changed catalogue. The public event response omits the embedded
-  `pricing_snapshot` while the stored event keeps it. The entries' pricing card
-  selection, billing period, and `recorded_at` values use the captured call
-  start instant when the provider recorded one and the event's `occurred_at`
-  otherwise; the billing period is that instant's UTC calendar month. A delayed
-  reclamation therefore does not reprice an old draft with a later card or
-  billing month.
+  changed catalogue. When preservation keeps failing, the launcher retains the
+  draft in `RetainedDraftUsage` and spools it as a suspended
+  `workflow_checkpoints` row with its claim proof and pricing snapshot, so
+  usage that outlives the process's hold or the process itself is replayed into
+  the reclaiming transaction before `run.failed` and costed exactly once. The
+  public event response omits the embedded `pricing_snapshot` while the stored
+  event keeps it. The entries' pricing card selection, billing period, and
+  `recorded_at` values use the captured call start instant when the provider
+  recorded one and the event's `occurred_at` otherwise; the billing period is
+  that instant's UTC calendar month. A delayed reclamation therefore does not
+  reprice an old draft with a later card or billing month.
 - `INV-REVIEW`: a run with an open checkpoint is never reclaimed.
 - `INV-SKIP` (`GAP-blocked-sweep`): a candidate whose row another transaction
   has locked does not delay or prevent reclamation of the other candidates.
@@ -2851,6 +2906,74 @@ every owner's holds at shutdown failed
 `test_duplicate_invocation_exit_cannot_release_the_owners_hold` at the shutdown
 assertion.
 
+### `EP-M1` durable usage spool and deferred-claim repair (2026-12-30)
+
+The assessment on `5775ae14` found four remaining gaps. (1)
+`RunUsageHolds.hold` returned an inert `UsageHoldToken` after two inconclusive
+concurrency probes, so `launcher_session.initialize` accepted it and claimed
+the run unheld; an interrupted draft write could then let a sweep reclaim the
+run without cost. With a configured session factory, `hold` now probes up to
+three times at doubling deadlines (2 s, 4 s, 8 s) and returns `None` when no
+hold is established; `_LauncherRunSession.acquire_usage_hold` raises
+`RunNotClaimedError`, which `_drive_run` maps to `not_claimed` without claiming
+the run or calling the provider, leaving the run `pending`. Only a registry
+with no session factory (in-memory and no-hold tests) still returns the inert
+token. (2) `RetainedDraftUsage._retry_loop` exited once its snapshot of
+retained drafts resolved, so a draft added during a successful retry round was
+never retried. The loop now re-checks the live retained set after each round
+and exits only when it is empty or the usage is closed. (3) A finite
+`idle_in_transaction_session_timeout` can release the hold's server-side row
+lock one second after the hold's own timeout while retention still retries,
+after which a sweep could reclaim the run without costing or counting the
+draft. (4) `RetainedDraftUsage.close` made one final preservation attempt and
+dropped retained drafts that still failed, and launcher shutdown released the
+holds. Usage that outlives the hold or the process now has a durable path:
+`RetainedDraftUsage` is given the optional `GenerationUsageSpoolPort`
+(`episodic/canonical/generation_usage_spool_ports.py`), and
+`SqlAlchemyGenerationUsageSpool` (`episodic/canonical/storage/usage_spool.py`)
+stores each retained draft as a suspended `workflow_checkpoints` row keyed by
+`generation-draft-usage:{run_id}:{sha256(provider_response_id)}` with the run
+id, provider response identifier, claim proof, captured instant, and the
+`draft.generated` payload including its pricing snapshot; no schema or
+migration change is needed. `RetainedDraftUsage.retain` is now `async` and
+saves the draft to the spool before returning; a failed spool save is logged as
+`generation_run_launcher.draft_usage_spool_failed` and leaves the in-memory
+retention intact. Each exhausted background round re-offers the draft to the
+spool, a durable preservation or a non-refused terminal outcome resolves the
+spool row, and `close` spools every still-retained draft after its final
+attempt before clearing memory. Lease reclamation replays suspended spool rows
+for the run it has locked `FOR UPDATE` inside `_fail_run`, before appending
+`run.failed`, deduplicating against committed `draft.generated` events by
+`provider_response_id` and ignoring rows whose claim proof does not match the
+reclaimed claim; rows whose run is still held are never selected by the sweep's
+`FOR UPDATE SKIP LOCKED` query and so are never replayed early.
+
+New real-PostgreSQL tests:
+`test_repeated_probe_timeouts_defer_the_claim_until_a_hold_is_established` in
+`tests/canonical_storage/test_generation_run_usage_hold_lifecycle_race.py`
+delays every probe of a first run past its deadline (2 s, 4 s, 6 s), asserts
+the launcher opens six sessions and leaves the run `pending` with no events and
+no hold, then runs a gated launcher whose draft write fails and rolls back,
+sweeps while held, releases, shuts down, and asserts the owner costs the draft;
+`test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool` and
+`test_shutdown_while_preservation_fails_spools_usage_for_sweep` in
+`tests/canonical_storage/test_generation_run_usage_hold_retention_race.py` keep
+the preservation fault live past the short lease's hold timeout (1.5 s) and
+through shutdown, assert the suspended spool row, release the process's hold,
+and assert a sweep reclaims one run with no unledgered draft, one costed
+failure, and the spool row resumed. Unit test
+`test_retry_loop_keeps_retrying_a_draft_added_during_a_round` in
+`tests/test_generation_run_retained_draft_usage.py` blocks the first retry
+round, retains a second draft, releases the round, and asserts both drafts are
+preserved and the retained count is zero. Negative controls (2026-12-30):
+restoring the inert token after two timeouts left the deferred run claimed and
+unheld; restoring the snapshot loop cleared the retained set after the first
+round while the second draft was still pending; disabling the spool on shutdown
+let the sweep reclaim with no `draft.generated` event; and a recovery-service
+pre-pass that replayed spool rows before reclamation touched a held run's row,
+which the reclamation-time replay avoids. No schema migration was added; the
+spool reuses `workflow_checkpoints`.
+
 ### `EP-M1` hold ownership, retention, and probe repair (2026-12-30)
 
 The assessment on `32314437` found four remaining gaps. (1) When the bounded
@@ -3321,6 +3444,19 @@ answer. It also extracts `_RowLockHold` into
 `episodic/generation/usage_hold_row_lock.py`, adds `RetainedDraft` and
 `RetainedDraftUsage` in `episodic/generation/retained_draft_usage.py`, and gives
 `GenerationRunFailurePersistence` an optional `retained_usage`. The
+deferred-claim and durable-spool repair adds
+`episodic.canonical.generation_usage_spool_ports` (`USAGE_SPOOL_WORKFLOW_TYPE`,
+`USAGE_SPOOL_STEP_NAME`, `UsageSpoolRecord`, and the `GenerationUsageSpoolPort`
+protocol with `save` and `resolve`), the outbound adapter
+`episodic.canonical.storage.usage_spool.SqlAlchemyGenerationUsageSpool`
+(exported from `episodic.canonical.storage`) and the module-level
+`replay_spooled_usage(session, run_id, *, claim_token, append_event)` called by
+`SqlAlchemyGenerationRunStore._fail_run`; it gives
+`InProcessGenerationRunLauncher` an optional `usage_spool` port,
+`RetainedDraftUsage` an optional `spool` port and an asynchronous `retain`,
+`RunUsageHolds.hold` a refusal (`None`) after three inconclusive probes when a
+session factory is configured, and `_LauncherRunSession.acquire_usage_hold` a
+raise of `RunNotClaimedError` when no hold can be established. The
 bounded-argument cleanup in the same repair replaces the separate `billable` and
 `hold` keywords of `record_failure`, `FailureSteps.record_failure`,
 `record_cancellation_owned`, `CancellationWrites.record_owned`, and
@@ -4059,3 +4195,16 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_generation_run_usage_hold_lifecycle_race.py`, with negative controls
   recorded under `EP-M1`; the EP-M1 repair section, interfaces, ADR-0032,
   ADR-0040, the developer and user guides, and the migration doc were updated.
+- 2026-12-30 (assessment repair for the four findings on `5775ae14`): usage
+  holds are refused and the claim deferred when three concurrency probes are
+  all inconclusive; the background retention loop re-checks the live retained
+  set after each round; and retained drafts are persisted to a durable usage
+  spool (a suspended `workflow_checkpoints` row, no schema change) so usage
+  from a fault beyond the hold's server timeout or lost at shutdown is replayed
+  and costed by the reclaiming sweep. Covered by real-PostgreSQL tests in
+  `test_generation_run_usage_hold_lifecycle_race.py` and
+  `test_generation_run_usage_hold_retention_race.py` and the unit test in
+  `tests/test_generation_run_retained_draft_usage.py`, with negative controls
+  recorded under `EP-M1`; `INV-COST`, the EP-M1 repair sections, interfaces,
+  ADR-0032, ADR-0040, the developer and user guides, and the migration doc were
+  updated.

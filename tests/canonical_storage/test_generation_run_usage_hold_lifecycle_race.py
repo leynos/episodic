@@ -321,25 +321,53 @@ async def test_delayed_probe_on_concurrent_postgres_leaves_later_runs_guarded(
     await _assert_each_run_held(factory, delayed, holds, run_ids)
 
 
+async def _assert_launcher_defers_unheld_run(
+    factory: async_sessionmaker[AsyncSession],
+    delayed_factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> None:
+    """Assert a launcher leaves *run_id* pending when no hold is established."""
+    holds = shared_holds(delayed_factory)
+    refusing = _gated_launcher(factory, DraftWriteGate(), delayed_factory)
+    probe_budget = 60.0
+    try:
+        await refusing.launch(run_id)
+        await asyncio.wait_for(refusing.drain(), probe_budget)
+        status, kinds = await _load(factory, run_id)
+        assert status is GenerationRunStatus.PENDING, (status, kinds)
+        assert kinds == [], kinds
+        assert not holds.is_held(run_id), "an inconclusive probe takes no hold"
+    finally:
+        await asyncio.wait_for(refusing.shutdown(), probe_budget)
+
+
 @pytest.mark.asyncio
-async def test_repeated_probe_timeouts_do_not_disable_later_holds(
+async def test_repeated_probe_timeouts_defer_the_claim_until_a_hold_is_established(
     postgres_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Contention past both probe deadlines leaves later runs guarded."""
+    """A run whose probe keeps timing out waits unclaimed, then claims held."""
     factory = postgres_factory
     first_id, _ = await prepare_pending_run(factory)
-    # Delay the second session of the first probe (2s deadline) and of its
-    # retry (4s deadline) past both deadlines.
-    delayed = DelayedProbeFactory(factory, 6.0, delayed_indexes=frozenset({2, 4}))
+    # Delay the probe session of each of the three attempts (2s, 4s, 8s
+    # deadlines) past its deadline.
+    delayed = DelayedProbeFactory(factory, 8.5, delayed_indexes=frozenset({2, 4, 6}))
     delayed_factory = typ.cast("async_sessionmaker[AsyncSession]", delayed)
-    holds = shared_holds(delayed_factory)
-    token = await holds.hold(first_id, 30.0, owner="invocation")
-    assert token is not None, "the registry still returns an inert token"
-    assert not holds.is_held(first_id), "an inconclusive probe takes no hold"
+    await _assert_launcher_defers_unheld_run(factory, delayed_factory, first_id)
+    assert delayed._opened == 6, "three probe attempts opened six sessions"
     # The repeated timeouts must not cache a serializing answer: the next
-    # hold probes again, confirms concurrency, and guards its run.
-    second_id = await _additional_pending_run(factory, first_id)
-    await _assert_each_run_held(factory, delayed, holds, [second_id])
+    # hold probes again, confirms concurrency, and lets the deferred run
+    # claim under a hold through a failed draft write and a guarded sweep.
+    holds = shared_holds(delayed_factory)
+    gate = DraftWriteGate(fail=True, pause_after_rollback=True)
+    owner = _gated_launcher(factory, gate, delayed_factory)
+    try:
+        await _pause_after_rollback(first_id, owner, gate)
+        await _assert_paused_run_skips_sweep(factory, holds, first_id)
+    finally:
+        gate.rollback_ready.set()
+        await asyncio.wait_for(owner.drain(), _TIMEOUT_SECONDS)
+        await asyncio.wait_for(owner.shutdown(), _TIMEOUT_SECONDS)
+    await _assert_owner_costs_draft(factory, first_id)
 
 
 def _gated_pair(

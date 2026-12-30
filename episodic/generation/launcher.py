@@ -2,17 +2,14 @@
 
 :class:`InProcessGenerationRunLauncher` drives the injected content-generation
 graph for each run; its nodes reach persistence through the per-run session
-in :mod:`episodic.generation.launcher_session`. Admission is bounded before
-a task is allocated, leases are inspection and manual-recovery hooks rather
-than restart recovery, and the runtime shuts the launcher down before closing
-the provider and disposing the database engine. Task admission and lifecycle
-live in :class:`~episodic.generation.launcher_scheduling.GenerationRunScheduler`,
-claiming in
-:class:`~episodic.generation.launcher_claim.GenerationRunClaimer`, success
-persistence in
-:class:`~episodic.generation.launcher_persistence.GenerationRunPersistence`,
-and terminal failures in
-:class:`~episodic.generation.launcher_failure.GenerationRunFailurePersistence`.
+in :mod:`episodic.generation.launcher_session`. Admission is bounded before a
+task is allocated, leases are inspection and manual-recovery hooks rather than
+restart recovery, and the runtime shuts the launcher down before closing the
+provider and disposing the database engine. Scheduling lives in
+:mod:`episodic.generation.launcher_scheduling`, claiming in
+:mod:`episodic.generation.launcher_claim`, persistence in
+:mod:`episodic.generation.launcher_persistence`, and failures in
+:mod:`episodic.generation.launcher_failure`.
 """
 
 import asyncio
@@ -25,11 +22,7 @@ from episodic.canonical.generation_graph_ports import (
     ContentGenerationGraphPort,
     ContentGenerationRequest,
 )
-from episodic.canonical.generation_routing import (
-    GenerationTerminal,
-    route_quality_mode,
-    terminal_outcome,
-)
+from episodic.canonical.generation_routing import route_quality_mode
 from episodic.generation.launcher_claim import (
     DEFAULT_RECONCILE_TIMEOUT_SECONDS,
     GenerationRunClaimer,
@@ -78,6 +71,7 @@ from episodic.generation.launcher_support import (
     SourceDocumentLoader,
     classify_failure,
     source_from_document,
+    terminal_outcome_name,
 )
 from episodic.generation.retained_draft_usage import RetainedDraftUsage
 from episodic.generation.usage_hold import shared_holds
@@ -98,6 +92,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.canonical.domain import SourceDocument
     from episodic.canonical.generation_quality import QualityMode
+    from episodic.canonical.generation_usage_spool_ports import GenerationUsageSpoolPort
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import (
@@ -162,8 +157,11 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     lease : LeaseSettings
         Lease length and margin for each started run's claim and deadline.
     usage_hold_session_factory : async_sessionmaker[AsyncSession] | None
-        Session factory for holds that stop a sweep reclaiming a run whose
+        Session factory for holds stopping a sweep reclaiming a run whose
         returned usage is only in memory.
+    usage_spool : GenerationUsageSpoolPort | None
+        Durable spool that keeps returned usage recoverable past the hold
+        or the process for recovery to replay before reclaiming the run.
     on_run_task_done : cabc.Callable[[uuid.UUID], None] | None
         Notification invoked as each scheduled task ends.
     """
@@ -193,6 +191,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     source_document_loader: SourceDocumentLoader = _load_source_document
     on_run_task_done: cabc.Callable[[uuid.UUID], None] | None = None
     usage_hold_session_factory: async_sessionmaker[AsyncSession] | None = None
+    usage_spool: GenerationUsageSpoolPort | None = None
     #: Claim, success and failure components, composed once in __post_init__.
     _components: tuple[
         GenerationRunClaimer,
@@ -208,7 +207,9 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         persistence = GenerationRunPersistence(
             runtime=_LauncherPersistenceRuntime(self)
         )
-        self._retained_usage = RetainedDraftUsage(release_hold=self._release_token)
+        self._retained_usage = RetainedDraftUsage(
+            release_hold=self._release_token, spool=self.usage_spool
+        )
         self._components = (
             claimer,
             persistence,
@@ -244,16 +245,12 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         """Cancel and drain all scheduled generation tasks."""
         await self._scheduler.shutdown()
         await self._retained_usage.close()
-        holds = shared_holds(self.usage_hold_session_factory)
-        # Release only the holds this launcher's invocations own: another
-        # launcher sharing the session factory may still be protecting a run
-        # whose returned usage is only in memory.
-        await holds.release_owned(self)
+        # Release only this launcher's holds; another launcher sharing the
+        # factory may protect a run whose usage is still only in memory.
+        await shared_holds(self.usage_hold_session_factory).release_owned(self)
 
     async def _release_usage_hold(
-        self,
-        _run_id: uuid.UUID,
-        hold: UsageHoldToken | None,
+        self, _run_id: uuid.UUID, hold: UsageHoldToken | None
     ) -> None:
         """Release *hold* once its usage is durable or has nothing to protect."""
         if hold is not None:
@@ -348,7 +345,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             return ExecutionOutcome(outcome="failed", failure_category=failure.category)
         else:
             return ExecutionOutcome(
-                outcome=_terminal_outcome_name(terminal),
+                outcome=terminal_outcome_name(terminal),
                 quality_branch=route_quality_mode(quality_mode).value,
                 terminal=terminal.value,
             )
@@ -392,9 +389,3 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             draft=draft,
         )
         return result.token if result.written else None
-
-
-def _terminal_outcome_name(terminal: GenerationTerminal) -> str:
-    """Name the span outcome a terminal records."""
-    outcome = terminal_outcome(terminal)
-    return "escalated" if outcome.error_category is not None else "completed"

@@ -29,6 +29,10 @@ import typing as typ
 import uuid
 
 from episodic.canonical.episode_errors import EpisodeNotFoundError
+from episodic.canonical.generation_routing import (
+    GenerationTerminal,
+    terminal_outcome,
+)
 from episodic.generation.draft_script import (
     DraftPresenterProfile,
     DraftScriptRequest,
@@ -306,3 +310,9 @@ async def drain_tasks(tasks: cabc.Iterable[asyncio.Task[None]]) -> None:
     pending = tuple(tasks)
     if pending:
         await asyncio.gather(*pending, return_exceptions=True)
+
+
+def terminal_outcome_name(terminal: GenerationTerminal) -> str:
+    """Name the span outcome a terminal records."""
+    outcome = terminal_outcome(terminal)
+    return "escalated" if outcome.error_category is not None else "completed"

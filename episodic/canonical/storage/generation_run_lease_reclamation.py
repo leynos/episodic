@@ -32,6 +32,7 @@ from episodic.logging import log_event as _log_event
 from .generation_run_mappers import run_from_record
 from .generation_run_models import GenerationRunRecord
 from .review_checkpoint_models import ReviewCheckpointRecord
+from .usage_spool import replay_spooled_usage
 
 if typ.TYPE_CHECKING:
     import datetime as dt
@@ -274,6 +275,12 @@ class GenerationRunLeaseReclamationMixin(_MixinBase):
         GenerationRun
             The reclaimed run in its ``failed`` post-transition state.
         """
+        await replay_spooled_usage(
+            self._session,
+            record.id,
+            claim_token=record.claim_token,
+            append_event=self.append_event,
+        )
         await self.append_event(
             record.id,
             kind="run.failed",

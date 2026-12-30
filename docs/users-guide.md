@@ -448,7 +448,11 @@ the worker holds the run row from before the claim commits so an expired-lease
 sweep skips it, a failed preservation is retried before the hold ends, and a
 draft whose preservation still fails is retained and retried while that hold
 stays open; a background retry that keeps failing keeps the draft and hold for
-a later attempt, and launcher shutdown tries once more before dropping it. An
+a later attempt. The draft is also persisted in a durable usage spool backed by
+the existing database, so usage that outlives the hold or is still unpreserved
+at shutdown is costed and counted by the sweep that reclaims the run. When the
+database cannot confirm that a hold can be taken after three probes, the run
+stays pending and is not claimed rather than being claimed without a hold. An
 invocation that ends without returned usage releases its hold at once, so
 repeated provider failures do not leave runs held until the timeout. One
 launcher's shutdown releases only the holds that launcher owns, so it never
