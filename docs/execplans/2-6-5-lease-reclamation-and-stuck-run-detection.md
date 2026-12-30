@@ -3069,13 +3069,13 @@ store, in-memory store, port adapter, and test fakes; raises `RunNotFound` or
 `RunAlreadyTerminal` and locks the row `FOR NO KEY UPDATE`);
 `preserve_draft_usage` returns `bool`; `GenerationRunFailurePersistence`
 accepts an optional `on_usage_durable(run_id)` hook awaited after preservation
-commits; `GenerationRunPersistence` gains
-`claim_token_for(run_id)`; `LeaseSettings` gains `usage_hold_seconds`;
-`InProcessGenerationRunLauncher` gains `usage_hold_session_factory`;
-`_LauncherRunSession` gains `usage_hold_session_factory` and
-`usage_hold_ttl_seconds`; `episodic.generation.launcher_support` exports
-`log_launcher_failure`; and `episodic.generation.usage_hold` exports
-`RunUsageHolds` and `shared_holds`. All existing callers remain valid.
+commits; `GenerationRunPersistence` gains `claim_token_for(run_id)`;
+`LeaseSettings` gains `usage_hold_seconds`; `InProcessGenerationRunLauncher`
+gains `usage_hold_session_factory`; `_LauncherRunSession` gains
+`usage_hold_session_factory` and `usage_hold_ttl_seconds`;
+`episodic.generation.launcher_support` exports `log_launcher_failure`; and
+`episodic.generation.usage_hold` exports `RunUsageHolds` and `shared_holds`.
+All existing callers remain valid.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
