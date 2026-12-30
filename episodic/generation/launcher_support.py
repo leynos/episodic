@@ -54,6 +54,7 @@ from episodic.generation.launcher_support_sources import (
     SourceLoadRuntime,
     source_from_document,
 )
+from episodic.logging import get_logger, log_info
 from episodic.runtime_providers import Clock
 
 if typ.TYPE_CHECKING:
@@ -66,6 +67,8 @@ if typ.TYPE_CHECKING:
     from episodic.cost.recorder import CostRecorderPort
 
 type DraftIdFactoryFactory = cabc.Callable[[], cabc.Callable[[str], str]]
+
+_launcher_logger = get_logger(__name__)
 
 __all__ = [
     "BillableDraft",
@@ -93,6 +96,7 @@ __all__ = [
     "classify_failure",
     "draft_generated_payload",
     "draft_request",
+    "log_launcher_failure",
     "project_presenter_profiles",
     "provider_call_record",
     "require_episode",
@@ -255,6 +259,21 @@ async def require_episode(
     if episode is None:
         raise EpisodeNotFoundError(episode_id)
     return episode
+
+
+def log_launcher_failure(
+    message: str,
+    run_id: uuid.UUID,
+    error: Exception,
+) -> None:
+    """Log one launcher failure event with its run and error type."""
+    log_info(
+        _launcher_logger,
+        "%s run_id=%s error_type=%s",
+        message,
+        run_id,
+        type(error).__name__,
+    )
 
 
 def draft_request(

@@ -145,6 +145,10 @@ class SqlAlchemyGenerationRunPortAdapter:
         """Return the token of the claim that owns a run, if any."""
         return await self._runs.claim_token_for(run_id)
 
+    async def lock_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
+        """Lock a non-terminal run for the rest of the transaction."""
+        return await self._runs.lock_mutable_run(run_id)
+
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
     async def append_event(
         self,

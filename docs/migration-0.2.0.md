@@ -345,6 +345,9 @@ in-memory draft, a `draft.generated` event preserves its provider response,
 usage, and any pricing snapshot selected before an interrupted event write, so
 an expired-lease sweep cannot overtake preservation and later card changes
 cannot reprice it; a later recovery sweep costs or counts the preserved draft.
+While returned usage is only in memory, the worker also holds its run row
+`FOR KEY SHARE` so the sweep's `FOR UPDATE SKIP LOCKED` query skips it, and
+preservation compares the claim proof with the stored claim under the row lock.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

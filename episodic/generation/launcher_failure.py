@@ -84,11 +84,20 @@ class GenerationRunFailurePersistence:
     Observation is a separate notifier, :func:`notify_committed_failure`,
     which runs only on the committed result, so metrics and logging can never
     describe a rolled-back write.
+
+    Attributes
+    ----------
+    on_usage_durable : cabc.Callable[[uuid.UUID], cabc.Awaitable[None]] | None
+        Optional hook awaited with the run's identifier after preservation
+        commits the draft's usage, so the caller can release the usage hold
+        that kept the run from being reclaimed while the draft was only in
+        memory.
     """
 
     runtime: PersistenceRuntime
     claim_for_failure: ClaimAuthority | None = None
     record_costs: RecordCostsAuthority | None = None
+    on_usage_durable: cabc.Callable[[uuid.UUID], cabc.Awaitable[None]] | None = None
 
     async def record_failure(
         self,
@@ -155,11 +164,15 @@ class GenerationRunFailurePersistence:
             The authorizing token when the write committed, or ``None`` when
             this invocation does not own the run or it is already terminal.
         """
-        if billable is not None:
-            # Make the draft's usage durable before the terminal transaction
-            # can roll back, so an expired-lease sweep cannot reclaim the run
-            # without seeing the paid call.
-            await self._preserve_draft_usage(run_id, billable, claim)
+        # Make the draft's usage durable before the terminal transaction can
+        # roll back, so an expired-lease sweep cannot reclaim the run without
+        # seeing the paid call. A caller without authority for the run, or a
+        # run that is already terminal, must not reach the terminal
+        # transaction either.
+        if billable is not None and not await self._preserve_draft_usage(
+            run_id, billable, claim
+        ):
+            return None
         try:
             return await self._commit_failure(
                 run_id,
@@ -245,9 +258,12 @@ class GenerationRunFailurePersistence:
         run_id: uuid.UUID,
         billable: BillableDraft,
         claim: RunClaim,
-    ) -> None:
+    ) -> bool:
         """Persist usage for an uncommitted draft before a terminal write."""
-        await preserve_draft_usage(self.runtime, run_id, billable, claim)
+        preserved = await preserve_draft_usage(self.runtime, run_id, billable, claim)
+        if preserved and self.on_usage_durable is not None:
+            await self.on_usage_durable(run_id)
+        return preserved
 
     async def _failure_authority(
         self,

@@ -308,8 +308,16 @@ best-effort transaction guarded by the invoking claim (unless a committed event
 already names that response), so the usage is durable before an expired-lease
 sweep can terminate the run; a failed terminal transaction retries preservation
 before propagating, and recovery costs the preserved snapshot rather than a
-changed catalogue. The events API omits the embedded `pricing_snapshot` from
-the serialized payload; the stored event keeps it for recovery.
+changed catalogue. To close the remaining window in which a sweep runs between
+the original `draft.generated` rollback and the preservation append, the worker
+holds a `FOR KEY SHARE` lock on its run row in a dedicated transaction as soon
+as the provider returns, released once the usage is durable; the sweep's
+`FOR UPDATE SKIP LOCKED` candidate query skips the held row, and the worker's
+own appends and status transitions lock `FOR NO KEY UPDATE` so they stay
+compatible with the hold. Preservation locks the run and compares the caller's
+claim proof with the stored claim under that lock. The events API omits the
+embedded `pricing_snapshot` from the serialized payload; the stored event keeps
+it for recovery.
 
 ## References
 

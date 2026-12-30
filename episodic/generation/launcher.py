@@ -96,6 +96,7 @@ from episodic.generation.launcher_support import (
     classify_failure,
     source_from_document,
 )
+from episodic.generation.usage_hold import shared_holds
 from episodic.observability import (
     MonotonicClockPort,
     NoopTracer,
@@ -108,6 +109,8 @@ from episodic.observability import (
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
+
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from episodic.canonical.domain import SourceDocument
     from episodic.canonical.generation_quality import QualityMode
@@ -166,51 +169,47 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     uow_factory : cabc.Callable[[], CanonicalUnitOfWork]
         Factory for the detached units of work used by claim and persistence.
     draft_generator : DraftScriptGenerator
-        Generator invoked with each claimed run's hydrated draft request.
+        Generator for claimed runs' hydrated draft requests.
     object_store : ObjectStorePort | None
         Store used to read uploaded source content.
     cost_recorder_factory : CostRecorderFactory | None
-        Factory that binds a cost recorder to a persistence unit of work.
+        Factory binding a cost recorder to a persistence unit of work.
     clock : Clock
         Clock for lifecycle timestamps and draft requests.
     draft_id_factory_factory : DraftIdFactoryFactory
-        Factory for the per-request TEI identifier generator.
+        Factory for per-request TEI identifiers.
     provider_name : str
-        Provider name recorded in pinned pricing and provider-call costs.
+        Provider name recorded in pinned pricing and costs.
     provider_operation : str
         Provider operation recorded in cost records.
     max_concurrency : int
-        Maximum runs allowed to execute concurrently.
+        Maximum runs executing concurrently.
     max_pending_runs : int
-        Maximum runs allowed to wait beyond the execution capacity.
+        Maximum runs waiting beyond the execution capacity.
     cancellation_write_timeout_seconds : float
         Maximum time shutdown waits for one cancellation write. A missed wait
-        is abandoned and counted: a run whose earlier execution claim
-        committed falls back to lease reclamation, while an uncommitted
-        failure-only claim leaves the run pending until its transaction is
-        released.
+        is abandoned and counted: an earlier committed claim falls back to
+        lease reclamation, an uncommitted one stays pending.
     reconcile_timeout_seconds : float
-        Maximum time a cancelled claim waits for its shielded reconciliation.
-        A missed wait leaves the claim unverified and therefore unadopted.
+        Maximum wait for a cancelled claim's shielded reconciliation; a
+        missed wait leaves the claim unverified and unadopted.
     lease : LeaseSettings
-        Lease length and margin used for each started run's claim and
-        execution deadline.
+        Lease length and margin for each started run's claim and deadline.
     source_limits : GenerationSourceLimits
         Count and byte bounds applied to each run's source bundle.
     metrics : ValueMetricsPort
-        Sink for admission, pending-depth, terminal, and latency metrics.
+        Sink for admission, depth, terminal, and latency metrics.
     tracer : TracerPort
         Sink for the per-run execution span.
     monotonic_clock : MonotonicClockPort
-        Clock used to measure draft-generation latency.
+        Clock measuring draft-generation latency.
     source_document_loader : SourceDocumentLoader
-        Loader the claim stage uses for each canonical document. It defaults
-        to this module's ``_load_source_document``, whose own body calls
-        ``source_from_document`` at request time, so the pre-split patch point
-        survives while the dependency itself is injected.
+        Loader the claim stage uses for each canonical document.
     on_run_task_done : cabc.Callable[[uuid.UUID], None] | None
-        Notification invoked as each scheduled task ends, so the composition
-        root can release an offer that must not outlive the task.
+        Notification invoked as each scheduled task ends.
+    usage_hold_session_factory : async_sessionmaker[AsyncSession] | None
+        Session factory for holds that stop a sweep reclaiming a run whose
+        returned usage is only in memory.
     """
 
     uow_factory: cabc.Callable[[], CanonicalUnitOfWork]
@@ -237,6 +236,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     monotonic_clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
     source_document_loader: SourceDocumentLoader = _load_source_document
     on_run_task_done: cabc.Callable[[uuid.UUID], None] | None = None
+    usage_hold_session_factory: async_sessionmaker[AsyncSession] | None = None
     #: Claim, success and failure components, composed once in __post_init__.
     _components: tuple[
         GenerationRunClaimer,
@@ -258,6 +258,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 runtime=_LauncherPersistenceRuntime(self),
                 claim_for_failure=claimer.claim_for_failure,
                 record_costs=persistence.record_costs,
+                on_usage_durable=self._release_usage_hold,
             ),
         )
         self._scheduler = GenerationRunScheduler(
@@ -283,6 +284,13 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     async def shutdown(self) -> None:
         """Cancel and drain all scheduled generation tasks."""
         await self._scheduler.shutdown()
+        holds = shared_holds(self.usage_hold_session_factory)
+        await holds.release_all()
+        holds.close()
+
+    async def _release_usage_hold(self, run_id: uuid.UUID) -> None:
+        """Release *run_id*'s usage hold once its usage is durable."""
+        await shared_holds(self.usage_hold_session_factory).release_nowait(run_id)
 
     def _execution_deadline(self) -> ExecutionDeadline:
         """Derive this run's execution deadline from the configured lease."""
@@ -307,6 +315,8 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             run_id=run_id,
             claim=claim,
             deadline=deadline,
+            usage_hold_session_factory=self.usage_hold_session_factory,
+            usage_hold_ttl_seconds=self.lease.usage_hold_seconds,
         )
         try:
             quality_mode = await self._read_quality_mode(run_id)
@@ -321,10 +331,8 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         except RunNotClaimedError:
             return ExecutionOutcome(outcome="not_claimed")
         except asyncio.CancelledError:
-            # The scheduling task owns the claim, and this runs inside it: if
-            # the session won authority before the cancellation landed, adopt
-            # it here so the cancellation write is recognised as a holder's
-            # write rather than a tokenless duplicate.
+            # The scheduling task owns the claim: adopt a token won before
+            # cancellation so the write is a holder's, not a duplicate.
             if session.token is not None:
                 claim.adopt(session.token)
             await self._scheduler.record_cancellation_owned(
@@ -356,9 +364,8 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             )
         finally:
             # Every observation the session appended follows a committed
-            # write, whether the run then finished, failed or was cancelled.
-            # Recording here, not in the session, keeps metric names and the
-            # sink out of the step port.
+            # write; recording here keeps metric names and the sink out of
+            # the step port.
             record_run_observations(self.metrics, session.observations)
 
     async def _read_quality_mode(self, run_id: uuid.UUID) -> QualityMode | None:

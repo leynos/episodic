@@ -473,6 +473,44 @@ deploying the deadline-bearing release before enabling the CronJob.
   check: both findings are addressed within the approved scope with no new
   milestone, dependency, or schema change; additive optional snapshot fields
   and callback parameters are recorded interface exceptions.
+- [x] (2026-12-30) Assessment repair round for the two findings on `b4f5f1b5`
+  (`EP480-b4f5f1b5-20261229T190441Z`). (1) A sweep could still overtake
+  preservation when the original `draft.generated` transaction rolled back
+  after lease expiry: the sweep acquired the row before the preservation
+  transaction appended, saw no draft event, reclaimed the run, and the later
+  append was refused. The worker now takes a `FOR KEY SHARE` row-lock hold on
+  its run in a dedicated transaction immediately after the provider returns
+  (`episodic/generation/usage_hold.py`), released once the usage is durable
+  through the original event commit, the preservation commit, or the terminal
+  write; the sweep's `FOR UPDATE SKIP LOCKED` query skips the held row, and the
+  worker's own appends and status transitions lock `FOR NO KEY UPDATE` so they
+  stay compatible with the hold. Holds are shared per session factory, bounded
+  by an `idle_in_transaction_session_timeout` derived from the lease, disabled
+  on single-connection (StaticPool or Unix-socket) databases, and best-effort:
+  a hold failure is logged and never fails a paid draft. A new real-PostgreSQL
+  test
+  (`tests/canonical_storage/test_generation_run_recovery_usage_hold_race.py`)
+  pauses after the original event rollback, runs a sweep while the hold is
+  held, and asserts the sweep reclaims nothing; with the hold disabled the
+  sweep reclaims the run and the test fails on the missing hold. Negative
+  controls (2026-12-30): with `usage_hold_session_factory=None` the same sweep
+  failed the run with no `draft.generated` event. (2) `preserve_draft_usage`
+  trusted a cached claim token whose run identifier matched without comparing
+  its proof, so a forged or stale proof could append usage under another claim.
+  Preservation now locks the run with `lock_mutable_run`, a new
+  `GenerationRunRepository` method, and compares the caller's proof with the
+  stored claim under that lock; a mismatch logs
+  `draft_usage_preservation_failed` and returns `False`, so the failure writer
+  writes no terminal state. A new test
+  (`test_matching_run_id_with_mismatched_proof_does_not_preserve` in
+  `tests/test_generation_run_launcher_claim_authority.py`) claims the run,
+  passes a matching run id with a foreign proof, and asserts no
+  `draft.generated`, no `run.failed`, and a still-running run; the negative
+  control restored the old guard and the test failed with `RunClaimMismatch` on
+  the terminal path. Code, tests, ADRs, guides, design and migration docs, and
+  this plan were updated. Conformance check: both findings are addressed within
+  the approved scope with no new milestone, dependency, or schema change;
+  additive interfaces are recorded under `Interfaces and dependencies`.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -2637,6 +2675,44 @@ asserting the run is reclaimed with two ledger rows, one pricing pin, and
 `launcher_failure.py` to the pre-repair version made the test fail with
 `AssertionError: ['run.started']` (no preserved draft event).
 
+### `EP-M1` usage-hold and claim-proof repair (2026-12-30)
+
+The assessment on `b4f5f1b5` found two remaining gaps. (1) Preservation ran
+before the terminal transaction, but a sweep could still overtake it when the
+original `draft.generated` transaction rolled back after lease expiry: the
+sweep acquired the row between the rollback and the preservation append, saw no
+draft event, and reclaimed the run. The worker now takes a `FOR KEY SHARE` lock
+on its run row in a dedicated transaction immediately after the provider
+returns, through `episodic/generation/usage_hold.py`; the sweep's
+`FOR UPDATE SKIP LOCKED` skips the held row. The worker's own appends and
+status transitions lock the row `FOR NO KEY UPDATE`, which remains compatible
+with `FOR KEY SHARE` and still excludes the sweep and other writers. The hold
+is released once usage is durable (the original event commit, the preserved
+usage signal after the preservation commit, or the terminal write), and by
+heavy shutdown. Holds are shared per session factory, bounded by an
+`idle_in_transaction_session_timeout` derived from the lease, skipped on
+single-connection (StaticPool or Unix-socket) databases, and best-effort. (2)
+`preserve_draft_usage` accepted a cached token whose run id matched without
+comparing its proof. It now locks the run through the new
+`GenerationRunRepository.lock_mutable_run` method and compares the proof with
+the stored claim under that lock; a mismatch refuses preservation and leaves
+the run non-terminal.
+
+New tests: `test_sweep_cannot_overtake_usage_held_in_memory` in
+`tests/canonical_storage/test_generation_run_recovery_usage_hold_race.py` (run
+on real PostgreSQL 17) pauses after the original `draft.generated` rollback,
+runs a sweep while the hold is held, and asserts the sweep reclaims nothing and
+the run stays running; after release the run fails with one costed draft event,
+two ledger rows, and one pin.
+`test_matching_run_id_with_mismatched_proof_does_not_preserve` in
+`tests/test_generation_run_launcher_claim_authority.py` claims the run and
+passes a token with the same run id and a foreign proof, asserting no
+`draft.generated`, no `run.failed`, and the run still running. Negative
+controls (2026-12-30): disabling the hold made the sweep in the same window
+reclaim the run with no `draft.generated` event, and restoring the old
+token-run-id guard made the mismatched-proof test fail with `RunClaimMismatch`
+on the terminal path.
+
 ### `EP-M1` reclamation-race and fallback-snapshot repair (2026-12-29)
 
 The follow-up assessment on `f3e2384f` found two remaining gaps. (1)
@@ -2987,7 +3063,19 @@ and callbacks: `BillableDraft`,
 `draft_cost_record_for_source`; `record_draft_generated` and
 `SessionPersistenceSteps.record_draft_generated` accept an optional
 `on_pricing_snapshot`; and `preserve_draft_usage` takes the invoking
-`RunClaim`. All existing callers remain valid.
+`RunClaim`. The usage-hold and claim-proof repair adds:
+`GenerationRunRepository.lock_mutable_run(run_id)` (implemented by the SQL
+store, in-memory store, port adapter, and test fakes; raises `RunNotFound` or
+`RunAlreadyTerminal` and locks the row `FOR NO KEY UPDATE`);
+`preserve_draft_usage` returns `bool`; `GenerationRunFailurePersistence`
+accepts an optional `on_usage_durable(run_id)` hook awaited after preservation
+commits; `GenerationRunPersistence` gains
+`claim_token_for(run_id)`; `LeaseSettings` gains `usage_hold_seconds`;
+`InProcessGenerationRunLauncher` gains `usage_hold_session_factory`;
+`_LauncherRunSession` gains `usage_hold_session_factory` and
+`usage_hold_ttl_seconds`; `episodic.generation.launcher_support` exports
+`log_launcher_failure`; and `episodic.generation.usage_hold` exports
+`RunUsageHolds` and `shared_holds`. All existing callers remain valid.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 

@@ -242,6 +242,18 @@ class GenerationRunRepository(typ.Protocol):  # pragma: no mutate block
     async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
         """Return the owning claim's token, if any."""
 
+    async def lock_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
+        """Lock a non-terminal run for the rest of the transaction.
+
+        Raises
+        ------
+        RunNotFound
+            If no run with ``run_id`` exists.
+        RunAlreadyTerminal
+            If the run has already reached a terminal status.
+        """
+        raise NotImplementedError
+
 
 @typ.runtime_checkable
 class GenerationEventLog(typ.Protocol):  # pragma: no mutate block

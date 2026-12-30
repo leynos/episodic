@@ -94,18 +94,13 @@ class GenerationRunPersistence:
     ) -> dt.datetime:
         """Record that draft generation returned a provider response.
 
-        The ``draft.generated`` event commits with the injected clock's
-        timestamp, then ``on_committed`` runs synchronously before cleanup
-        awaits so a caller can retain a billable draft if cleanup is
-        cancelled. When a cost recorder is configured, the draft's selected
-        pricing snapshot is resolved first and embedded in the committed event
-        payload, then its pin is committed in a separate transaction. A crash,
-        pin failure, or cancellation between the two commits therefore leaves
-        the event carrying its immutable snapshot, so terminal and recovery
-        paths pin that snapshot rather than resolving a changed catalogue.
-        ``on_pricing_snapshot`` runs as soon as resolution succeeds, before
-        the event append can await, so a caller still holds the selection if
-        that write is interrupted. Failures propagate to the caller.
+        The ``draft.generated`` event commits at the clock instant, then
+        ``on_committed`` runs synchronously before cleanup awaits, so
+        cancellation during cleanup keeps the billable draft. With a cost
+        recorder, the selected pricing snapshot is embedded in the event and
+        pinned separately, so a crash between commits leaves it in the event.
+        ``on_pricing_snapshot`` runs once resolution succeeds; failures
+        propagate to the caller.
 
         Returns
         -------
@@ -359,6 +354,17 @@ class GenerationRunPersistence:
             ),
         )
 
+    async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the run's durable claim proof, if it holds one.
+
+        Returns
+        -------
+        uuid.UUID | None
+            The stored claim proof, or ``None`` for an unclaimed run.
+        """
+        async with self.runtime.uow_factory() as uow:
+            return await uow.generation_runs.claim_token_for(run_id)
+
     async def record_costs(
         self,
         uow: CanonicalUnitOfWork,
@@ -373,9 +379,8 @@ class GenerationRunPersistence:
         :class:`DraftCostDecodeError` for a payload that cannot be priced so
         the terminal transaction rolls back instead of omitting the cost.
         """
-        if self.runtime.cost_recorder_factory is None:
-            return
-        recorder = self.runtime.cost_recorder_factory(uow)
+        factory = self.runtime.cost_recorder_factory
+        recorder = None if factory is None else factory(uow)
         if recorder is None:
             return
         await record_run_draft_costs(uow, recorder, run_id, source)

@@ -3785,14 +3785,27 @@ retry or count. Before attempting a terminal failure write while holding an
 in-memory `BillableDraft`, `GenerationRunFailurePersistence` commits a
 `draft.generated` event carrying its provider response, usage, and any pricing
 snapshot selected before an interrupted event write in a separate best-effort
-transaction guarded by the invoking claim (unless a committed event already
-names that response), so an expired-lease sweep cannot overtake the
-preservation and reclaim the run without its draft; a failed terminal
-transaction retries preservation before propagating, and recovery costs the
-preserved snapshot rather than a changed catalogue. A preservation failure is
-logged as `generation_run_launcher.draft_usage_preservation_failed` without
-masking the original failure. Captured call or event instants drive pricing and
-billing, while terminal run timestamps keep the terminal transaction instant.
+transaction guarded by the invoking claim under the run's row lock (unless a
+committed event already names that response), so an expired-lease sweep cannot
+overtake the preservation and reclaim the run without its draft; a failed
+terminal transaction retries preservation before propagating, and recovery
+costs the preserved snapshot rather than a changed catalogue. Preservation
+locks the run (`GenerationRunRepository.lock_mutable_run`) and compares the
+caller's claim proof with the stored claim under that lock; a mismatch logs
+`generation_run_launcher.draft_usage_preservation_failed` and refuses. The
+worker also holds a `FOR KEY SHARE` row lock on its run in a dedicated
+transaction from the moment the provider returns
+(`episodic/generation/usage_hold.py`) until the usage is durable; the sweep's
+`FOR UPDATE SKIP LOCKED` skips the held row, while the worker's own appends and
+status transitions lock `FOR NO KEY UPDATE` so they stay compatible with the
+hold. Holds are shared per session factory, bounded by a lease-derived
+`idle_in_transaction_session_timeout`, skipped on single-connection (StaticPool
+or Unix-socket) databases, and best-effort: a hold failure logs
+`generation_run_launcher.usage_hold_failed` without failing the draft. A
+preservation failure is logged as
+`generation_run_launcher.draft_usage_preservation_failed` without masking the
+original failure. Captured call or event instants drive pricing and billing,
+while terminal run timestamps keep the terminal transaction instant.
 `episodic/generation/draft_cost_recording.py` holds the shared
 `DraftCostRecord`, `record_draft_cost`, `pin_draft_pricing`,
 `draft_cost_record_for_result`, `draft_captured_instant`, and

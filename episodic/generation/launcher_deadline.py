@@ -68,6 +68,23 @@ class LeaseSettings:
         """
         return self.lease_seconds - self.margin_seconds
 
+    @property
+    def usage_hold_seconds(self) -> float:
+        """Maximum time a usage hold may keep a run from being reclaimed.
+
+        A correct worker releases the hold once the draft's usage is durable,
+        usually well inside the execution window. The bound covers a worker
+        that stalled while holding returned usage only in memory: it lets a
+        sweep reclaim the run one margin after the lease would have expired
+        so the paid usage is never held out of recovery indefinitely.
+
+        Returns
+        -------
+        float
+            The lease length plus one safety margin.
+        """
+        return self.lease_seconds + self.margin_seconds
+
 
 class GenerationExecutionTimeoutError(RuntimeError):
     """Raised when a run exceeds the execution deadline derived from its lease."""

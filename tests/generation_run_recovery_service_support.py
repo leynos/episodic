@@ -18,10 +18,7 @@ from episodic.canonical.generation_run_errors import (
     RunNotFound,
 )
 from episodic.canonical.generation_run_liveness import RunObservation
-from episodic.canonical.generation_run_ports import (
-    GenerationRunStatusUpdate,
-    event_seq,
-)
+from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate, event_seq
 from episodic.cost.ports import CostLedgerEntryId
 from tests.canonical_storage._generation_run_support import NOW
 
@@ -201,10 +198,8 @@ class FakeGenerationRunStore:
         return tuple(events[offset : offset + limit])
 
     async def get_run(self, run_id: uuid.UUID) -> GenerationRun | None:
-        """Return a run by identifier."""
-        if run_id in self.runs:
-            return self.runs[run_id]
-        return None
+        """Return one run or None when it was never stored."""
+        return self.runs.get(run_id, None)
 
     async def claim_run_for_execution(
         self,
@@ -233,10 +228,15 @@ class FakeGenerationRunStore:
         return claimed
 
     async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
-        """Return the stored claim token for a run."""
-        if run_id in self.claim_tokens:
-            return self.claim_tokens[run_id]
-        return None
+        """Return the stored claim token for a run, if any."""
+        return self.claim_tokens.get(run_id, None)
+
+    async def lock_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
+        """Return a mutable run; the fake serializes writers already."""
+        run = self._require_mutable_run(run_id)
+        if run.status.is_terminal():
+            raise RunAlreadyTerminal(run_id)
+        return run
 
     def _require_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
         """Return a mutable run or raise its not-found or terminal error."""

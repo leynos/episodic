@@ -33,10 +33,13 @@ from episodic.generation.launcher_support import (
     FailureWriteResult,
     RunClaim,
 )
+from episodic.generation.usage_hold import shared_holds
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
+
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
@@ -160,6 +163,12 @@ class _LauncherRunSession:
     deadline : ExecutionDeadline | None
         Execution deadline enforced by the deadline scope and carried on
         provider and evaluator requests.
+    usage_hold_session_factory : async_sessionmaker[AsyncSession] | None
+        Session factory for the usage holds that keep an expired-lease sweep
+        from reclaiming the run while returned usage is only in memory.
+    usage_hold_ttl_seconds : float | None
+        Maximum lifetime of a usage hold, derived from the lease so an
+        abandoned hold expires after the lease it protects.
     """
 
     claimer: ClaimerSteps
@@ -175,6 +184,8 @@ class _LauncherRunSession:
     token: ClaimToken | None = None
     deadline: ExecutionDeadline | None = None
     observations: list[RunObservation] = dc.field(default_factory=list)
+    usage_hold_session_factory: async_sessionmaker[AsyncSession] | None = None
+    usage_hold_ttl_seconds: float | None = None
 
     async def initialize(self) -> None:
         """Claim and hydrate the run.
@@ -213,6 +224,16 @@ class _LauncherRunSession:
         # still cost the returned usage. The committed event instant replaces
         # this provisional clock reading through the hand-off below.
         self.billable = BillableDraft(result, self.clock())
+        # Hold the run against an expired-lease sweep until this usage is
+        # durable. Without the hold a sweep that wins the row between an
+        # interrupted event write and the preservation append reclaims the
+        # run without seeing the draft. A hold that cannot be taken is
+        # logged and skipped; it must never fail a paid draft.
+        hold_ttl = self.usage_hold_ttl_seconds
+        await shared_holds(
+            self.usage_hold_session_factory,
+            ttl_seconds=hold_ttl,
+        ).hold(claimed.run.id)
         selected_snapshot: PricingSnapshot | None = None
 
         def remember_snapshot(snapshot: PricingSnapshot) -> None:
@@ -236,6 +257,10 @@ class _LauncherRunSession:
             on_committed=hand_off,
             on_pricing_snapshot=remember_snapshot,
         )
+        # The event is durable; release the hold without waiting for the hold
+        # transaction to commit, because the next step may open a transaction
+        # on a single-connection database as soon as cleanup returns.
+        await self._release_usage_hold_if_owned(claimed.run.id)
         # Cancellation during unit-of-work cleanup still cannot leave a
         # committed draft unbilled: the callback above ran before cleanup
         # awaited, and the assignments below cover both the callback path and
@@ -246,6 +271,29 @@ class _LauncherRunSession:
         except (TypeError, ValueError) as exc:
             raise InvalidDraftTeiError(str(exc)) from exc
         self.draft = result
+
+    async def _release_usage_hold_if_owned(self, run_id: uuid.UUID) -> None:
+        """Release the usage hold once the draft event is durable and owned.
+
+        Reads the durable proof through the persistence component, because a
+        custom persistence component may not resolve claims at all. The hold
+        is scheduled for release without waiting: the caller may open another
+        transaction immediately, and on a single-connection database waiting
+        here would deadlock behind the hold's own commit.
+        """
+        proof = self.token.proof if self.token is not None else self.claim.proof
+        resolve = getattr(self.persistence, "claim_token_for", None)
+        if resolve is None:
+            return
+        try:
+            stored = await typ.cast(
+                "cabc.Callable[[uuid.UUID], cabc.Awaitable[uuid.UUID | None]]",
+                resolve,
+            )(run_id)
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # A failed proof read keeps the hold until the run ends.
+            return
+        if stored is None or stored == proof:
+            await shared_holds(self.usage_hold_session_factory).release_nowait(run_id)
 
     async def begin_evaluation(self, evaluator_names: tuple[str, ...]) -> None:
         """Record that evaluation started and expose the current node."""

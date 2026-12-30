@@ -22,7 +22,7 @@ from episodic.cost.storage import CostLedgerEntryRecord, RunPricingPinRecord
 from episodic.generation.draft_script import DraftScriptTransientProviderError
 from episodic.generation.launcher_support import draft_generated_payload
 from episodic.observability import RecordingTracer
-from tests.generation_run_launcher_read_fault_support import (
+from tests.generation_run_launcher_draft_gate_support import (
     DraftWriteGate,
     DraftWriteGateUnitOfWork,
 )

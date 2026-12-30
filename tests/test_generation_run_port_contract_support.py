@@ -136,6 +136,10 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
         _ = run_id
         return None
 
+    async def lock_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
+        """Reject every lock because this implementation stores no runs."""
+        raise RunNotFound(run_id)
+
     async def fail_expired_leases(
         self,
         *,

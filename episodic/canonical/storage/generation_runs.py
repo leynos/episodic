@@ -81,13 +81,34 @@ class SqlAlchemyGenerationRunStore(
         *,
         lock: bool = False,
     ) -> GenerationRunRecord:
-        """Return a non-terminal run record or raise the domain error."""
+        """Return a non-terminal run record or raise the domain error.
+
+        With ``lock=True`` the row is locked ``FOR NO KEY UPDATE``: that
+        excludes every other writer of the run, including the reclamation
+        sweep and any other append or transition, while staying compatible
+        with the ``FOR KEY SHARE`` usage hold a worker takes on its own run
+        while returned usage is still only in memory. A plain ``FOR UPDATE``
+        would conflict with that hold, so the worker's own append would block
+        on itself.
+
+        Returns
+        -------
+        GenerationRunRecord
+            The locked or read record, guaranteed non-terminal.
+
+        Raises
+        ------
+        RunNotFound
+            If no run with ``run_id`` exists.
+        RunAlreadyTerminal
+            If the run has already reached a terminal status.
+        """
         if lock:
             result = await self._session.execute(
                 sa
                 .select(GenerationRunRecord)
                 .where(GenerationRunRecord.id == run_id)
-                .with_for_update()
+                .with_for_update(key_share=True)
                 # Refresh an identity-mapped row: a stale copy could hide a
                 # claim or a terminal status.
                 .execution_options(populate_existing=True)
@@ -100,6 +121,11 @@ class SqlAlchemyGenerationRunStore(
         if record.status.is_terminal():
             raise RunAlreadyTerminal(run_id)
         return record
+
+    async def lock_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
+        """Lock a non-terminal run for the rest of the transaction."""
+        record = await self._require_mutable_run(run_id, lock=True)
+        return run_from_record(record)
 
     async def get_run_by_idempotency_key(
         self,

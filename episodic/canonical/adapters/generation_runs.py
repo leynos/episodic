@@ -166,6 +166,16 @@ class InMemoryGenerationRunStore(
         async with self._lock:
             return self._claim_tokens.tokens.get(run_id)
 
+    async def lock_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
+        """Return a mutable run; the adapter lock serializes all writers."""
+        async with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                raise RunNotFound(run_id)
+            if run.status.is_terminal():
+                raise RunAlreadyTerminal(run_id)
+            return run
+
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
 
     async def list_runs(

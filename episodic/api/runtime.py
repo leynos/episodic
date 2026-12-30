@@ -61,6 +61,7 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from falcon import asgi
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from episodic.canonical.generation_graph_ports import (
         ContentGenerationGraphPort,
@@ -189,6 +190,10 @@ def _build_database_probe(
             runtime=UnitOfWorkRuntime(metrics=metrics, tracer=tracer),
         )
 
+    # The launcher opens usage holds on its own sessions; attaching the
+    # factory keeps the three-value probe contract that tests stub.
+    typ.cast("typ.Any", uow_factory).session_factory = session_factory
+
     return (
         ReadinessProbe(name="database", check=check_database),
         uow_factory,
@@ -244,7 +249,51 @@ def _build_generation_launcher(
         lease=config.generation_run_lease,
         source_limits=config.generation_source_limits,
         on_run_task_done=runtime.on_run_task_done,
+        usage_hold_session_factory=typ.cast(
+            "async_sessionmaker[AsyncSession] | None",
+            getattr(uow_factory, "session_factory", None),
+        ),
     )
+
+
+def _build_configured_launcher(
+    uow_factory: UowFactory,
+    llm_port: OpenAICompatibleLLMAdapter | None,
+    launcher_runtime: _GenerationLauncherRuntime,
+    config: RuntimeConfig,
+) -> InProcessGenerationRunLauncher | None:
+    """Build the launcher only when an LLM port is configured."""
+    return (
+        None
+        if llm_port is None
+        else _build_generation_launcher(
+            uow_factory,
+            llm_port,
+            launcher_runtime,
+            config=config,
+        )
+    )
+
+
+def _with_launcher_shutdown(
+    launcher: InProcessGenerationRunLauncher | None,
+    llm_port: OpenAICompatibleLLMAdapter | None,
+    shutdown_hook: ShutdownHook,
+) -> tuple[InProcessGenerationRunLauncher | None, tuple[ShutdownHook, ...]]:
+    """Return the launcher and its shutdown hooks."""
+
+    async def shutdown_generation() -> None:
+        """Stop generation work before closing its provider client."""
+        if launcher is None or llm_port is None:  # pragma: no cover - paired.
+            return
+        try:
+            await launcher.shutdown()
+        finally:
+            await llm_port.aclose()
+
+    if launcher is None:
+        return None, (shutdown_hook,)
+    return launcher, (shutdown_generation, shutdown_hook)
 
 
 def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Composition root wiring.
@@ -269,31 +318,17 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
         monotonic_clock=monotonic_clock,
     )
     offers = RunOfferRegistry()
-    if llm_port is None:
-        launcher = None
-        shutdown_hooks = (shutdown_hook,)
-    else:
-        launcher = _build_generation_launcher(
-            uow_factory,
-            llm_port,
-            _GenerationLauncherRuntime(
-                metrics=metrics,
-                tracer=tracer,
-                content_graph=content_graph,
-                object_store=object_store,
-                on_run_task_done=offers.release,
-            ),
-            config=config,
-        )
-
-        async def shutdown_generation() -> None:
-            """Stop generation work before closing its provider client."""
-            try:
-                await launcher.shutdown()
-            finally:
-                await llm_port.aclose()
-
-        shutdown_hooks = (shutdown_generation, shutdown_hook)
+    runtime_inputs = _GenerationLauncherRuntime(
+        metrics=metrics,
+        tracer=tracer,
+        content_graph=content_graph,
+        object_store=object_store,
+        on_run_task_done=offers.release,
+    )
+    launcher = _build_configured_launcher(uow_factory, llm_port, runtime_inputs, config)
+    launcher, shutdown_hooks = _with_launcher_shutdown(
+        launcher, llm_port, shutdown_hook
+    )
     return create_app(
         ApiDependencies(
             uow_factory=uow_factory,

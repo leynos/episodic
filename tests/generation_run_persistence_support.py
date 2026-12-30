@@ -173,6 +173,13 @@ class RecordingGenerationRuns:
             events = tuple(event for event in events if event.seq > after_seq)
         return events[offset : offset + limit]
 
+    @staticmethod
+    async def lock_mutable_run(run_id: uuid.UUID) -> object:
+        """Report that no run is stored to lock."""
+        from episodic.canonical.generation_run_errors import RunNotFound
+
+        raise RunNotFound(run_id)
+
     async def update_run_status(
         self,
         run_id: uuid.UUID,
