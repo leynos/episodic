@@ -588,6 +588,7 @@ reason = "Live runtime views constructed by InProcessGenerationRunLauncher._comp
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
+    "episodic.generation.launcher.InProcessGenerationRunLauncher._attempt_run",
     "episodic.generation.launcher.InProcessGenerationRunLauncher._components",
     "episodic.generation.launcher.InProcessGenerationRunLauncher._drive_run",
     "episodic.generation.launcher.InProcessGenerationRunLauncher._execution_deadline",
@@ -611,11 +612,15 @@ full_name = [
     "episodic.generation.usage_hold.RunUsageHolds.release_owned",
     "episodic.generation.usage_hold.RunUsageHolds.drain",
     "episodic.generation.usage_hold.RunUsageHolds.release",
+    "episodic.generation.usage_hold.RunUsageHolds._open_row_hold",
+    "episodic.generation.usage_hold.RunUsageHolds._join_hold",
     "episodic.generation.usage_hold.RunUsageHolds._discard",
+    "episodic.generation.usage_hold.RunUsageHolds._schedule_release",
     "episodic.generation.usage_hold.RunUsageHolds._can_hold",
     "episodic.generation.usage_hold.RunUsageHolds._sessions_are_concurrent",
     "episodic.generation.usage_hold.RunUsageHolds.is_held",
     "episodic.generation.usage_hold._release_tracked",
+    "episodic.generation.usage_hold._log_hold_failure",
     "episodic.generation.usage_hold_row_lock._RowLockHold.set_timeout",
     "episodic.generation.usage_hold.shared_holds",
     "episodic.generation.retained_draft_usage.RetainedDraftUsage.schedule_retry",
@@ -627,7 +632,7 @@ full_name = [
     "episodic.generation.retained_draft_usage.RetainedDraftUsage._release",
     "episodic.generation.retained_draft_usage.RetainedDraftUsage.retained_count",
 ]
-reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. _write_failure delegates to _commit_failure and, when an in-memory draft is held, to _preserve_draft_usage, which delegates to draft_usage_preservation.preserve_draft_usage and is_durable_preservation. _commit_failure delegates to _draft_cost_source. _LauncherRunSession.generate_draft takes a usage hold through usage_hold.shared_holds and releases it after the draft event commits; the launcher's _release_usage_hold and shutdown use the same shared registry, with shutdown calling release_owned. RunUsageHolds.hold re-arms a held run through _RowLockHold.set_timeout, which Skylos does not follow through the dataclass field. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run or _drive_run on the same class, with _execution_deadline deriving the deadline it passes down. _release_token is passed as the RetainedDraftUsage release hook, and RetainedDraftUsage.retain is called by _write_failure while its background task calls the other private methods."
+reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. _write_failure delegates to _commit_failure and, when an in-memory draft is held, to _preserve_draft_usage, which delegates to draft_usage_preservation.preserve_draft_usage and is_durable_preservation. _commit_failure delegates to _draft_cost_source. _LauncherRunSession.generate_draft takes a usage hold through usage_hold.shared_holds and releases it after the draft event commits; the launcher's _release_usage_hold and shutdown use the same shared registry, with shutdown calling release_owned. RunUsageHolds.hold opens a row hold through _open_row_hold, joins concurrent holders through _join_hold, and re-arms a held run through _RowLockHold.set_timeout, which Skylos does not follow through the dataclass field. release_nowait and release_owned schedule commits through _schedule_release, and failed holds log through _log_hold_failure. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run, _drive_run or _attempt_run on the same class, with _execution_deadline deriving the deadline it passes down. _release_token is passed as the RetainedDraftUsage release hook, and RetainedDraftUsage.retain is called by _write_failure while its background task calls the other private methods."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"

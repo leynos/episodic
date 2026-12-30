@@ -1,15 +1,12 @@
 """Schedule and execute bounded generation runs in the API process.
 
 :class:`InProcessGenerationRunLauncher` drives the injected content-generation
-graph for each run; its nodes reach persistence through the per-run session
-in :mod:`episodic.generation.launcher_session`. Admission is bounded before a
-task is allocated, leases are inspection and manual-recovery hooks rather than
+graph for each run; its nodes reach persistence through the per-run session in
+:mod:`episodic.generation.launcher_session`. Admission is bounded before a task
+is allocated, leases are inspection and manual-recovery hooks rather than
 restart recovery, and the runtime shuts the launcher down before closing the
-provider and disposing the database engine. Scheduling lives in
-:mod:`episodic.generation.launcher_scheduling`, claiming in
-:mod:`episodic.generation.launcher_claim`, persistence in
-:mod:`episodic.generation.launcher_persistence`, and failures in
-:mod:`episodic.generation.launcher_failure`.
+provider and disposing the database engine. Scheduling, claiming, persistence,
+and failures live in sibling :mod:`episodic.generation.launcher_*` modules.
 """
 
 import asyncio
@@ -123,16 +120,7 @@ async def _load_source_document(
     *,
     remaining_aggregate_bytes: int | None = None,
 ) -> DraftScriptSource:
-    """Load one source document through this module's patchable binding.
-
-    Resolving ``source_from_document`` here preserves the pre-split patch
-    point at hydration time.
-
-    Returns
-    -------
-    DraftScriptSource
-        Bounded generator source input for the canonical document.
-    """
+    """Load one source document through this module's patchable binding."""
     return await source_from_document(
         document,
         object_store,
@@ -158,8 +146,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     lease : LeaseSettings
         Lease length and margin for each started run's claim and deadline.
     usage_hold_session_factory : async_sessionmaker[AsyncSession] | None
-        Session factory for holds stopping a sweep reclaiming a run whose
-        returned usage is only in memory.
+        Session factory for holds stopping reclamation of in-memory usage.
     usage_spool : GenerationUsageSpoolPort | None
         Durable spool replaying returned usage before reclamation costs it.
     """
@@ -190,7 +177,6 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     on_run_task_done: cabc.Callable[[uuid.UUID], None] | None = None
     usage_hold_session_factory: async_sessionmaker[AsyncSession] | None = None
     usage_spool: GenerationUsageSpoolPort | None = None
-    #: Claim, success and failure components, composed once in __post_init__.
     _components: tuple[
         GenerationRunClaimer,
         GenerationRunPersistence,
@@ -247,21 +233,21 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     async def shutdown(self) -> None:
         """Cancel and drain all scheduled generation tasks."""
         await self._scheduler.shutdown()
-        await self._close_retained_usage()
+        loop = asyncio.get_running_loop()
+        deadline_at = loop.time() + self.cancellation_write_timeout_seconds
+        with contextlib.suppress(TimeoutError):  # Close logged the timeout.
+            await self._retained_usage.close(
+                deadline_seconds=max(0.0, deadline_at - loop.time())
+            )
         self._retained_usage.start_loops()
         holds = shared_holds(self.usage_hold_session_factory)
         busy = self._scheduler.active_run_ids
         for owner in tuple(self._hold_owners):
             run_id = owner.run_id
-            if run_id not in busy and not self._retained_usage.has_draft(run_id):
-                await holds.release_owned(owner)
-
-    async def _close_retained_usage(self) -> None:
-        """Bound the final draft-usage cleanup to the cancellation timeout."""
-        with contextlib.suppress(TimeoutError):  # Close logged the timeout.
-            await self._retained_usage.close(
-                deadline_seconds=self.cancellation_write_timeout_seconds
-            )
+            if run_id in busy or self._retained_usage.has_draft(run_id):
+                continue
+            remaining = max(0.0, deadline_at - loop.time())
+            await holds.release_owned(owner, deadline_seconds=remaining)
 
     async def _release_token(self, hold: UsageHoldToken | None) -> None:
         """Release one usage hold token through the shared registry."""
@@ -319,15 +305,10 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     ) -> ExecutionOutcome:
         """Run the graph for *session* and record its terminal outcome."""
         try:
-            await session.acquire_usage_hold()
-            quality_mode = await self._read_quality_mode(run_id)
-            if quality_mode is None:
-                return ExecutionOutcome(outcome="not_claimed")
-            request = ContentGenerationRequest(
-                run_id=run_id, quality_mode=quality_mode, deadline=deadline
-            )
-            terminal = await run_within_lease(
-                self.content_graph.run(request, steps=session), self.lease
+            return await run_within_lease(
+                self._attempt_run(run_id, session, deadline),
+                self.lease,
+                deadline=deadline,
             )
         except RunNotClaimedError:
             return ExecutionOutcome(outcome="not_claimed")
@@ -352,12 +333,27 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             if not result.written:
                 return ExecutionOutcome(outcome="not_claimed")
             return ExecutionOutcome(outcome="failed", failure_category=failure.category)
-        else:
-            return ExecutionOutcome(
-                outcome=terminal_outcome_name(terminal),
-                quality_branch=route_quality_mode(quality_mode).value,
-                terminal=terminal.value,
-            )
+
+    async def _attempt_run(
+        self,
+        run_id: uuid.UUID,
+        session: _LauncherRunSession,
+        deadline: ExecutionDeadline,
+    ) -> ExecutionOutcome:
+        """Hold, read the quality mode and drive the graph for one run."""
+        await session.acquire_usage_hold()
+        quality_mode = await self._read_quality_mode(run_id)
+        if quality_mode is None:
+            return ExecutionOutcome(outcome="not_claimed")
+        request = ContentGenerationRequest(
+            run_id=run_id, quality_mode=quality_mode, deadline=deadline
+        )
+        terminal = await self.content_graph.run(request, steps=session)
+        return ExecutionOutcome(
+            outcome=terminal_outcome_name(terminal),
+            quality_branch=route_quality_mode(quality_mode).value,
+            terminal=terminal.value,
+        )
 
     async def _record_failure(
         self,

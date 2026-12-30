@@ -24,6 +24,7 @@ if typ.TYPE_CHECKING:
 
 _FAIL_ONCE = "fail-once"
 _BLOCK = "block"
+_DELAY = "delay"
 
 
 @dc.dataclass(slots=True)
@@ -34,6 +35,7 @@ class ReadFault:
     fired: bool = False
     started: asyncio.Event = dc.field(default_factory=asyncio.Event)
     release: asyncio.Event = dc.field(default_factory=asyncio.Event)
+    delay_seconds: float = 0.0
 
 
 class RunReadFaultStore:
@@ -57,6 +59,10 @@ class RunReadFaultStore:
         if self._fault.mode == _BLOCK:
             self._fault.started.set()
             await self._fault.release.wait()
+        if self._fault.mode == _DELAY and not self._fault.fired:
+            self._fault.fired = True
+            self._fault.started.set()
+            await asyncio.sleep(self._fault.delay_seconds)
         return await self._inner.get_run(run_id)
 
 
@@ -85,6 +91,11 @@ class RunReadFaultUnitOfWork(SqlAlchemyUnitOfWork):
 def blocking_read_fault() -> ReadFault:
     """Return a fault that stalls a run read until released."""
     return ReadFault(mode=_BLOCK)
+
+
+def delayed_read_fault(delay_seconds: float) -> ReadFault:
+    """Return a fault that delays the first run read by *delay_seconds*."""
+    return ReadFault(mode=_DELAY, delay_seconds=delay_seconds)
 
 
 @dc.dataclass(slots=True)

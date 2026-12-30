@@ -6,6 +6,13 @@ launcher requests cancellation of the work once
 ``margin_seconds`` between the deadline and lease expiry. An expired lease
 therefore implies that no correctly functioning worker still holds the run.
 
+The deadline is absolute for the complete invocation: hold acquisition, the
+quality-mode read, and the content-generation graph all share the one
+``asyncio.timeout`` scope derived from :class:`LeaseSettings`. The
+:class:`~episodic.canonical.execution_deadline.ExecutionDeadline` handed to the
+graph is computed from the same window, so a slow pre-graph read shortens the
+graph's remaining window rather than starting a fresh one.
+
 Examples
 --------
 >>> LeaseSettings(lease_seconds=900, margin_seconds=60).execution_seconds
@@ -19,6 +26,8 @@ import typing as typ
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from episodic.canonical.execution_deadline import ExecutionDeadline
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -93,8 +102,14 @@ class GenerationExecutionTimeoutError(RuntimeError):
 async def run_within_lease[T](
     work: cabc.Awaitable[T],
     settings: LeaseSettings,
+    *,
+    deadline: ExecutionDeadline | None = None,
 ) -> T:
     """Await *work* under the execution deadline derived from *settings*.
+
+    When *deadline* is supplied, its remaining time bounds *work* instead of
+    a fresh full window, so pre-graph work consumes the same absolute deadline
+    the graph receives.
 
     Parameters
     ----------
@@ -102,6 +117,8 @@ async def run_within_lease[T](
         The run's execution work to bound.
     settings : LeaseSettings
         Lease and margin that determine the execution deadline.
+    deadline : ExecutionDeadline | None
+        Absolute deadline already created for this invocation, if any.
 
     Returns
     -------
@@ -116,8 +133,9 @@ async def run_within_lease[T](
         If *work* raised its own ``TimeoutError`` while the scope had not
         expired; such an inner timeout is not the lease deadline.
     """
+    seconds = settings.execution_seconds if deadline is None else deadline.remaining()
     try:
-        async with asyncio.timeout(settings.execution_seconds) as scope:
+        async with asyncio.timeout(max(0.0, seconds)) as scope:
             return await work
     except TimeoutError as exc:
         if scope.expired():

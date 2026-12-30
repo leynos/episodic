@@ -28,21 +28,22 @@ so a lapsed hold or a terminated worker never loses the paid call.
 
 Whether a factory can serve a second session is probed on first use, with a
 timeout retried at growing deadlines. Repeated timeouts leave the capability
-inconclusive rather than caching a serializing answer, because pool
-contention or a slow query on a concurrent server can outlast every deadline;
-a later hold probes again. A configured factory that cannot establish a hold
-within the probe budget is refused: the claim waits until a later invocation
-can hold, so a run never starts unheld and a sweep can never reclaim it
-without costing returned usage. A launcher with no session factory at all
+inconclusive rather than caching a serializing answer; a later hold probes
+again. A configured factory that cannot establish a hold within the probe
+budget is refused, so a run never starts unheld and a sweep can never reclaim
+it without costing returned usage. A launcher with no session factory at all
 (in-memory and single-session test backends) keeps its inert token.
 
 Holds are kept in a process-wide registry keyed by the session factory they
 lock, so the launcher, its failure writer, and every run session it creates
 address the same holds for that database. Each invocation owns its hold
-through its own owner object, so a duplicate invocation from any launcher,
-including the one that started the owner, can release only its own ownership;
-a launcher keeps its invocation owners in a weak set so its shutdown releases
-exactly the holds its own invocations opened.
+through its own owner object, so a duplicate invocation from any launcher can
+release only its own ownership; a launcher keeps its invocation owners in a
+weak set so its shutdown releases exactly the holds its own invocations
+opened. Concurrent first acquisitions reconcile after opening: the later
+holder joins the registered hold under its own owner and releases its
+redundant transaction. Shutdown bounds its wait for hold commits by
+``deadline_seconds``; a commit that outlasts it is logged and left running.
 """
 
 import asyncio
@@ -58,6 +59,9 @@ from episodic.generation.usage_hold_concurrency import (
 )
 from episodic.generation.usage_hold_row_lock import _RowLockHold
 from episodic.generation.usage_hold_token import UsageHoldToken
+from episodic.logging import get_logger, log_info
+
+logger = get_logger(__name__)
 
 if typ.TYPE_CHECKING:
     import uuid
@@ -87,12 +91,9 @@ def shared_holds(
     Parameters
     ----------
     session_factory : async_sessionmaker[AsyncSession] | None
-        Session factory for the usage holds' rows. ``None`` shares the holds
-        of a launcher that has no session factory, which is therefore inert.
+        Session factory for the holds' rows; ``None`` is inert.
     ttl_seconds : float | None
-        Maximum lifetime applied to the first registry built for this
-        factory; a launcher supplies its lease-derived bound when it takes a
-        hold.
+        Lifetime applied to the first registry built for this factory.
 
     Returns
     -------
@@ -148,58 +149,84 @@ class RunUsageHolds:
     ) -> UsageHoldToken | None:
         """Hold *run_id* against reclamation, refusing once the run ended.
 
-        A duplicate invocation that finds the run already held joins the
-        existing hold under its own *owner* and can release only its own
-        ownership, never the earlier holder's; a caller without *owner* owns
-        a hold only through the default sentinel. Each launcher invocation
-        passes its own owner object, so even a duplicate started by the same
-        launcher is a separate owner.
+        A duplicate invocation that finds the run held joins the existing
+        hold under its own *owner* and releases only its own ownership, never
+        the earlier holder's.
 
         Parameters
         ----------
         run_id : uuid.UUID
             Run to hold.
         ttl_seconds : float | None
-            Maximum lifetime of this hold; the registry default when omitted.
-            Re-arms the server-side timeout when the run is already held.
+            Lifetime of this hold; the registry default when omitted.
+            Re-arms the server-side timeout when already held.
         owner : object
             The invocation that owns the hold.
 
         Returns
         -------
         UsageHoldToken | None
-            The token naming this invocation's ownership when the hold is
-            open, or an inert token when the registry has no session factory.
-            ``None`` when the run is missing, terminal, held by another
-            writer, or a configured factory could not establish the hold
-            (including an inconclusive concurrency probe); the caller must
-            not claim the run unheld.
+            This invocation's ownership token (or an inert token with no
+            session factory), or ``None`` when the run is missing, terminal,
+            held by another writer, or no hold could be established.
         """
         factory = self._session_factory
         token = UsageHoldToken(run_id, _owner_key(owner))
         if factory is None:
             return token
-        if not await self._can_hold(factory):
-            return None
-        if run_id in self._holds:
-            held = self._holds[run_id]
-            if ttl_seconds is not None:
-                await held.row_hold.set_timeout(ttl_seconds)
-            held.owners.add(token.owner)
-            return token
-        ttl = self._ttl_seconds if ttl_seconds is None else ttl_seconds
-        try:
-            row_hold = await _RowLockHold.open(factory, run_id, ttl)
-        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # A hold is best-effort and must never fail a paid draft.
-            log_launcher_failure(
-                "generation_run_launcher.usage_hold_failed",
-                run_id,
-                error,
-            )
-            return None
+        held = self._holds.get(run_id)
+        if held is not None:
+            return await self._join_hold(held, token, ttl_seconds)
+        row_hold = await self._open_row_hold(factory, run_id, ttl_seconds)
         if row_hold is None:
             return None
+        held = self._holds.get(run_id)
+        if held is not None:
+            # Another invocation registered while this one awaited its open:
+            # both row locks are compatible, so join the registered hold and
+            # release this redundant transaction instead of replacing it.
+            self._schedule_release(run_id, row_hold)
+            return await self._join_hold(held, token, ttl_seconds)
         self._holds[run_id] = _OwnedHold(row_hold, {token.owner})
+        return token
+
+    async def _open_row_hold(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+        run_id: uuid.UUID,
+        ttl_seconds: float | None,
+    ) -> _RowLockHold | None:
+        """Probe concurrency and open a dedicated row-lock hold."""
+        if not await self._can_hold(factory):
+            return None
+        ttl = self._ttl_seconds if ttl_seconds is None else ttl_seconds
+        try:
+            return await _RowLockHold.open(factory, run_id, ttl)
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # A hold is best-effort and must never fail a paid draft.
+            _log_hold_failure(run_id, error)
+            return None
+
+    async def _join_hold(
+        self,
+        held: _OwnedHold,
+        token: UsageHoldToken,
+        ttl_seconds: float | None,
+    ) -> UsageHoldToken | None:
+        """Add *token*'s owner to *held* and re-arm its timeout if asked."""
+        held.owners.add(token.owner)
+        if ttl_seconds is None:
+            return token
+        try:
+            await held.row_hold.set_timeout(ttl_seconds)
+        except BaseException as error:
+            # A failed re-arm must drop this ownership, even on cancellation.
+            row_hold = self._discard(token)
+            if row_hold is not None:
+                self._schedule_release(token.run_id, row_hold)
+            if not isinstance(error, Exception):
+                raise
+            _log_hold_failure(token.run_id, error)
+            return None
         return token
 
     async def _can_hold(
@@ -215,14 +242,8 @@ class RunUsageHolds:
     ) -> bool:
         """Decide whether a second session can run while the first is open.
 
-        A timeout is inconclusive and probed again with a longer deadline.
-        Repeated timeouts stay inconclusive rather than caching a serializing
-        answer, because pool contention or a slow query on a concurrent
-        server can outlast every deadline. Only a conclusive ``True`` is
-        cached; the next hold probes again after repeated timeouts. Probes
-        that never conclude within the attempt budget refuse the hold instead
-        of returning an inert token, so the caller leaves its claim for a
-        later invocation rather than running unguarded.
+        A timeout is inconclusive and probed again with a longer deadline;
+        only a conclusive ``True`` is cached. Exhausting the budget refuses.
 
         Returns
         -------
@@ -253,11 +274,16 @@ class RunUsageHolds:
         del self._holds[token.run_id]
         return owned.row_hold
 
+    def _schedule_release(self, run_id: uuid.UUID, row_hold: _RowLockHold) -> None:
+        """Commit *row_hold* in the background and track its task for drain."""
+        task = asyncio.create_task(_release_tracked(run_id, row_hold))
+        self._release_tasks.add(task)
+        task.add_done_callback(self._release_tasks.discard)
+
     async def release(self, token: UsageHoldToken) -> None:
         """Release *token*'s ownership, waiting for the hold's commit once done.
 
-        A token from another invocation, or for a hold that was already
-        released, is ignored.
+        A token from another invocation or an already released hold is ignored.
         """
         row_hold = self._discard(token)
         if row_hold is not None:
@@ -266,32 +292,58 @@ class RunUsageHolds:
     async def release_nowait(self, token: UsageHoldToken) -> None:
         """Schedule release of *token*'s ownership and return without awaiting.
 
-        Used right after the usage becomes durable: the hold's transaction
-        commits on the event loop while the caller proceeds to its own next
-        step. A failed release is logged, never raised into the caller.
+        Used once usage is durable: the commit runs on the event loop while the
+        caller proceeds. A failed release is logged, never raised.
         """
         row_hold = self._discard(token)
         if row_hold is not None:
-            task = asyncio.create_task(_release_tracked(token.run_id, row_hold))
-            self._release_tasks.add(task)
-            task.add_done_callback(self._release_tasks.discard)
+            self._schedule_release(token.run_id, row_hold)
 
-    async def drain(self) -> None:
-        """Await every scheduled hold release."""
-        await drain_tasks(tuple(self._release_tasks))
+    async def drain(self, *, deadline_seconds: float | None = None) -> None:
+        """Await scheduled hold releases, bounding the wait when asked.
 
-    async def release_owned(self, owner: object) -> None:
-        """Release every hold still owned by *owner* and await scheduled releases.
+        A release still pending at *deadline_seconds* logs
+        ``generation_run_launcher.usage_hold_release_timeout`` and is left
+        running, not cancelled, so its transaction keeps protecting the row
+        until its commit lands or the server-side idle timeout lapses.
+        """
+        pending = tuple(self._release_tasks)
+        if not pending:
+            return
+        if deadline_seconds is None:
+            await drain_tasks(pending)
+            return
+        _done, still_pending = await asyncio.wait(
+            pending,
+            timeout=max(0.0, deadline_seconds),
+        )
+        if still_pending:
+            log_info(
+                logger,
+                "generation_run_launcher.usage_hold_release_timeout pending=%s",
+                len(still_pending),
+            )
 
-        A launcher's shutdown calls this once per invocation owner so it
-        releases only the holds its own invocations took, never the holds
-        another launcher sharing the session factory still owns.
+    async def release_owned(
+        self,
+        owner: object,
+        *,
+        deadline_seconds: float | None = None,
+    ) -> None:
+        """Release every hold still owned by *owner* within a bounded wait.
+
+        Shutdown calls this once per invocation owner so it releases only the
+        holds its own invocations took. Releases run concurrently; a commit
+        still pending at *deadline_seconds* is logged and left running so its
+        transaction keeps protecting uncommitted usage.
         """
         key = _owner_key(owner)
         for run_id, owned in tuple(self._holds.items()):
             if key in owned.owners:
-                await self.release(UsageHoldToken(run_id, key))
-        await self.drain()
+                row_hold = self._discard(UsageHoldToken(run_id, key))
+                if row_hold is not None:
+                    self._schedule_release(run_id, row_hold)
+        await self.drain(deadline_seconds=deadline_seconds)
 
 
 #: Holds shared by every launcher with no session factory; inert.
@@ -311,13 +363,7 @@ def _owner_key(owner: object) -> object:
 
 @dc.dataclass(eq=False, slots=True, weakref_slot=True)
 class LauncherHoldOwner:
-    """One launcher invocation's identity as a usage-hold owner.
-
-    Each invocation creates its own owner, so a duplicate invocation (even
-    from the same launcher) can release only its own ownership; a launcher
-    keeps its invocation owners in a weak set so shutdown releases exactly
-    the holds those invocations still own.
-    """
+    """One launcher invocation's identity; weakly held so shutdown finds its holds."""
 
     run_id: uuid.UUID
 
@@ -338,7 +384,12 @@ async def _release_tracked(
     try:
         await row_hold.release()
     except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # Release is best-effort; the session closes in release.
-        log_launcher_failure("generation_run_launcher.usage_hold_failed", run_id, error)
+        _log_hold_failure(run_id, error)
+
+
+def _log_hold_failure(run_id: uuid.UUID, error: Exception) -> None:
+    """Log one failed usage-hold operation without raising."""
+    log_launcher_failure("generation_run_launcher.usage_hold_failed", run_id, error)
 
 
 __all__ = [
