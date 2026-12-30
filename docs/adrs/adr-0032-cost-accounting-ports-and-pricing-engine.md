@@ -315,13 +315,20 @@ it claims the run and releases it once the usage is durable; the sweep's
 `FOR UPDATE SKIP LOCKED` candidate query skips the held row, and the worker's
 own appends and status transitions lock `FOR NO KEY UPDATE` so they stay
 compatible with the hold. A failed preservation is retried a bounded number of
-times and the hold stays open while it is retried and after it exhausts.
-Preservation locks the run and compares the caller's claim proof with the
-stored claim under that lock. Whether a session factory can serve two
-concurrent sessions is probed once per factory rather than inferred from a
-Unix-socket URL, so regular PostgreSQL servers keep the hold. The events API
-omits the embedded `pricing_snapshot` from the serialized payload; the stored
-event keeps it for recovery.
+times; when those attempts exhaust, the launcher retains the real billable
+draft in `RetainedDraftUsage` (`episodic/generation/retained_draft_usage.py`)
+and retries it on a timer while the hold stays open, releasing the hold once a
+retry commits the usage. A hold belongs to the invocation that took it: the
+registry returns a `UsageHoldToken`, a release naming another invocation's
+token is ignored, and an invocation that ends with no returned usage to
+preserve releases its own hold immediately. Preservation locks the run and
+compares the caller's claim proof with the stored claim under that lock.
+Whether a session factory can serve two concurrent sessions is probed rather
+than inferred from a Unix-socket URL, so regular PostgreSQL servers keep the
+hold; a timed-out probe is inconclusive and retried once at twice the deadline
+before a serializing answer is cached, so pool contention cannot disable holds
+for the registry's life. The events API omits the embedded `pricing_snapshot`
+from the serialized payload; the stored event keeps it for recovery.
 
 ## References
 

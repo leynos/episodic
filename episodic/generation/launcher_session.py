@@ -5,9 +5,8 @@ step port. Every method runs inline in the run's own launcher task, which
 keeps the launcher the single writer of that run's events and status: nodes
 never open a unit of work and never touch a repository directly.
 
-The session holds the claimed run and the generated draft. Nothing here is
-persisted between steps, matching the plan's decision to keep application
-objects out of graph state until roadmap item 4.4.4 introduces a durable draft
+The session holds the claimed run and the generated draft; nothing here is
+persisted between steps until roadmap item 4.4.4 introduces a durable draft
 artefact.
 """
 
@@ -26,9 +25,11 @@ from episodic.canonical.tei import parse_tei_header
 from episodic.generation.launcher_observations import QaBypassed, QaConcluded
 from episodic.generation.launcher_quality import QaOutcome
 from episodic.generation.launcher_support import (
+    NO_DRAFT,
     BillableDraft,
     ClaimedRun,
     ClaimToken,
+    DraftFailure,
     Failure,
     FailureWriteResult,
     RunClaim,
@@ -46,6 +47,7 @@ if typ.TYPE_CHECKING:
     from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.generation.draft_script import DraftScriptResult
     from episodic.generation.launcher_observations import RunObservation
+    from episodic.generation.usage_hold_token import UsageHoldToken
     from episodic.runtime_providers import Clock
 
 
@@ -79,7 +81,7 @@ class FailureSteps(typ.Protocol):
         failure: Failure,
         *,
         claim: RunClaim,
-        billable: BillableDraft | None = None,
+        draft: DraftFailure = NO_DRAFT,
     ) -> FailureWriteResult:
         """Record a terminal failure."""
         ...
@@ -132,43 +134,14 @@ class _LauncherRunSession:
 
     Attributes
     ----------
-    claimer : ClaimerSteps
-        Claim and generation component for this run.
-    persistence : SessionPersistenceSteps
-        Success-side persistence component.
-    failures : FailureSteps
-        Failure persistence component.
-    uow_factory : cabc.Callable[[], CanonicalUnitOfWork]
-        Factory for the session's own short units of work.
-    clock : Clock
-        Clock for lifecycle timestamps.
-    observations : list[RunObservation]
-        QA observations to record once the run's writes have committed. The
-        session reports what happened; the launcher records the metrics.
-    run_id : uuid.UUID
-        The run this session serves.
     claim : RunClaim
         Per-invocation claim record shared with the scheduling task.
-    claimed : ClaimedRun | None
-        Hydrated run input, set by :meth:`initialize`.
-    token : ClaimToken | None
-        Authority this session adopted from the claim, set by
-        :meth:`initialize`. The session never writes the caller's claim.
-    draft : DraftScriptResult | None
-        Generated draft, set by :meth:`generate_draft` after TEI validation.
     billable : BillableDraft | None
-        Draft whose provider call is billable, set as soon as the provider
-        returns and updated by the post-commit hand-off, so a terminal path
-        after an interrupted event write still records its cost.
-    deadline : ExecutionDeadline | None
-        Execution deadline enforced by the deadline scope and carried on
-        provider and evaluator requests.
-    usage_hold_session_factory : async_sessionmaker[AsyncSession] | None
-        Session factory for the usage holds that keep an expired-lease sweep
-        from reclaiming the run while returned usage is only in memory.
-    usage_hold_ttl_seconds : float | None
-        Maximum lifetime of a usage hold, derived from the lease so an
-        abandoned hold expires after the lease it protects.
+        Draft whose provider call is billable, set when the provider returns.
+    usage_hold : UsageHoldToken | None
+        This invocation's usage hold, set by :meth:`initialize`; cleared when
+        released, or handed to the failure writer as part of a
+        :class:`~episodic.generation.launcher_support.DraftFailure`.
     """
 
     claimer: ClaimerSteps
@@ -186,14 +159,56 @@ class _LauncherRunSession:
     observations: list[RunObservation] = dc.field(default_factory=list)
     usage_hold_session_factory: async_sessionmaker[AsyncSession] | None = None
     usage_hold_ttl_seconds: float | None = None
+    usage_hold_owner: object = dc.field(default_factory=object, repr=False)
+    usage_hold: UsageHoldToken | None = None
+
+    async def acquire_usage_hold(self) -> bool:
+        """Take this invocation's usage hold without claiming the run yet.
+
+        The launcher takes the hold before the graph starts so a run whose
+        quality-mode read fails is still protected by the hold its
+        ``initialize`` would have taken. Calling it again returns whether the
+        hold is held.
+
+        Returns
+        -------
+        bool
+            ``True`` when the hold is held or the registry needs no hold;
+            ``False`` when the run is missing or already terminal.
+        """
+        if self.usage_hold is not None:
+            return True
+        holds = shared_holds(self.usage_hold_session_factory)
+        token = await holds.hold(
+            self.run_id,
+            self.usage_hold_ttl_seconds,
+            owner=self.usage_hold_owner,
+        )
+        if token is None:
+            return False
+        self.usage_hold = token
+        return True
+
+    def take_usage_hold(self) -> UsageHoldToken | None:
+        """Return this invocation's hold token, clearing the session's copy."""
+        token = self.usage_hold
+        self.usage_hold = None
+        return token
+
+    async def release_usage_hold(self, *, nowait: bool = False) -> None:
+        """Release this invocation's usage hold, if it still owns one."""
+        token = self.take_usage_hold()
+        if token is None:
+            return
+        holds = shared_holds(self.usage_hold_session_factory)
+        await (holds.release_nowait(token) if nowait else holds.release(token))
 
     async def initialize(self) -> None:
         """Hold, claim, and hydrate the run.
 
         The usage hold is taken before the claim so the claim commits under
-        its guard: the claim's ``UPDATE`` stays compatible with ``FOR KEY
-        SHARE``, and every later sweep skips the row until the returned usage
-        is durable.
+        its guard and every later sweep skips the row until the returned
+        usage is durable.
 
         Raises
         ------
@@ -201,14 +216,12 @@ class _LauncherRunSession:
             If the run is absent or was claimed by another worker, so the
             graph must stop before spending inference.
         """
-        holds = shared_holds(self.usage_hold_session_factory)
-        is_held = await holds.hold(self.run_id, self.usage_hold_ttl_seconds)
-        if not is_held:
+        if not await self.acquire_usage_hold():
             msg = f"generation run {self.run_id} was reclaimed before it was claimed"
             raise RunNotClaimedError(msg)
         claimed = await self.claimer.claim(self.run_id, self.claim)
         if claimed is None:
-            await holds.release_nowait(self.run_id)
+            await self.release_usage_hold(nowait=True)
             msg = f"generation run {self.run_id} was not claimed"
             raise RunNotClaimedError(msg)
         self.claimed = claimed
@@ -224,19 +237,16 @@ class _LauncherRunSession:
         Raises
         ------
         InvalidDraftTeiError
-            If the generated draft is not parseable TEI. QA must never judge
-            invalid TEI, and persistence would reject it anyway.
+            If the generated draft is not parseable TEI.
         """
         claimed = self._require_claimed()
         # The usage hold taken in initialize() stays open across the provider
         # call and the draft event write, so a sweep cannot reclaim the run
         # while the returned usage is only in memory.
         result = await self.claimer.generate(claimed, deadline=self.deadline)
-        # The provider call is billable from this point, whether or not the
-        # draft event commits: a cancellation or deadline that interrupts the
-        # event write rolls the transaction back, and the terminal path must
-        # still cost the returned usage. The committed event instant replaces
-        # this provisional clock reading through the hand-off below.
+        # Billable from here, whether or not the draft event commits: an
+        # interrupted write rolls back and the terminal path must still cost
+        # the returned usage. The hand-off replaces this clock reading.
         self.billable = BillableDraft(result, self.clock())
         selected_snapshot: PricingSnapshot | None = None
 
@@ -256,21 +266,19 @@ class _LauncherRunSession:
             self.billable = BillableDraft(_result, occurred_at, selected_snapshot)
 
         # If the write does not commit, the hold stays so a sweep cannot
-        # overtake the preservation that the failure path performs.
+        # overtake the preservation the failure path performs.
         occurred_at = await self.persistence.record_draft_generated(
             claimed.run.id,
             result,
             on_committed=hand_off,
             on_pricing_snapshot=remember_snapshot,
         )
-        # The event is durable; release the hold without waiting for the hold
+        # The event is durable; release the hold without waiting for its
         # transaction to commit, because the next step may open a transaction
         # on a single-connection database as soon as cleanup returns.
         await self._release_usage_hold_if_owned(claimed.run.id)
         # Cancellation during unit-of-work cleanup still cannot leave a
-        # committed draft unbilled: the callback above ran before cleanup
-        # awaited, and the assignments below cover both the callback path and
-        # the pre-commit provisional instant.
+        # committed draft unbilled: the callback ran before cleanup awaited.
         self.billable = BillableDraft(result, occurred_at, selected_snapshot)
         try:
             parse_tei_header(result.tei_xml)
@@ -281,11 +289,10 @@ class _LauncherRunSession:
     async def _release_usage_hold_if_owned(self, run_id: uuid.UUID) -> None:
         """Release the usage hold once the draft event is durable and owned.
 
-        Reads the durable proof through the persistence component, because a
-        custom persistence component may not resolve claims at all. The hold
-        is scheduled for release without waiting: the caller may open another
-        transaction immediately, and on a single-connection database waiting
-        here would deadlock behind the hold's own commit.
+        Reads the durable proof through the persistence component and
+        schedules the release without waiting, because the next step may open
+        a transaction immediately and waiting would deadlock behind the hold's
+        own commit on a single-connection database.
         """
         proof = self.token.proof if self.token is not None else self.claim.proof
         resolve = getattr(self.persistence, "claim_token_for", None)
@@ -299,7 +306,7 @@ class _LauncherRunSession:
         except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # A failed proof read keeps the hold until the run ends.
             return
         if stored is None or stored == proof:
-            await shared_holds(self.usage_hold_session_factory).release_nowait(run_id)
+            await self.release_usage_hold(nowait=True)
 
     async def begin_evaluation(self, evaluator_names: tuple[str, ...]) -> None:
         """Record that evaluation started and expose the current node."""
@@ -358,7 +365,7 @@ class _LauncherRunSession:
                 content_hash=draft.content_hash,
             ),
             claim=self.claim,
-            billable=self.billable,
+            draft=DraftFailure(self.billable, self.take_usage_hold()),
         )
         if not result.written:
             msg = f"generation run {self.run_id} refused the escalation write"

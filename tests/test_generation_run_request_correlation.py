@@ -22,10 +22,10 @@ if typ.TYPE_CHECKING:
 async def _record_no_cancellation(  # ruff: ignore[unused-async] - scheduler awaits the recorder.
     run_id: uuid.UUID,
     claim: object,
-    billable: object = None,
+    draft: object = None,
 ) -> ClaimToken | None:
     """Return no cancellation authority for a successful run."""
-    del run_id, claim, billable
+    del run_id, claim, draft
     return None
 
 

@@ -18,6 +18,7 @@ from episodic.generation import launcher_failure
 from episodic.generation.launcher_support import (
     BillableDraft,
     ClaimToken,
+    DraftFailure,
     Failure,
     RunClaim,
 )
@@ -168,7 +169,7 @@ async def test_foreign_claim_does_not_preserve_a_draft(
         run_id,
         Failure("foreign token", "unexpected"),
         claim=RunClaim(token=ClaimToken(uuid.uuid4())),
-        billable=BillableDraft(draft_result(valid_tei())),
+        draft=DraftFailure(BillableDraft(draft_result(valid_tei()))),
     )
 
     assert result.written is False, result

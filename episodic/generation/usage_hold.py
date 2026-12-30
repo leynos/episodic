@@ -1,38 +1,37 @@
 """Hold a run's row against reclamation while returned usage is only in memory.
 
-A worker that has just received a paid draft must not let an expired-lease
-sweep reclaim its run before the usage is durable. A sweep that acquires the
-row lock after the original ``draft.generated`` transaction rolled back and
-before the preservation transaction commits would see no draft event and
-terminate the run without costing or counting the draft.
+A sweep that acquires the run row after the original ``draft.generated``
+transaction rolled back and before the preservation transaction commits would
+see no draft event and terminate the run without costing or counting it.
 
-The worker opens one hold on a dedicated session in ``initialize`` *before*
-it claims the run. While the run is ``pending`` the hold takes ``FOR KEY
-SHARE`` on its row: the claim's later ``UPDATE`` stays compatible with it, a
-sweep's ``FOR UPDATE SKIP LOCKED`` skips the held row, and the worker's own
-appends and status transitions lock the row ``FOR NO KEY UPDATE``, also
-compatible (a plain ``FOR UPDATE`` would block the worker against itself). A
-sweep that already holds the row makes the guard wait; if it commits a
-terminal state, the guard's re-check finds no live ``pending`` row and holding
-is refused, so the worker stops before claiming or spending inference.
+The worker opens one hold on a dedicated session before it claims the run.
+While the run is ``pending`` the hold takes ``FOR KEY SHARE`` on its row: the
+claim's later ``UPDATE`` stays compatible with it, a sweep's ``FOR UPDATE SKIP
+LOCKED`` skips the held row, and the worker's own appends and status
+transitions lock the row ``FOR NO KEY UPDATE``, also compatible (a plain ``FOR
+UPDATE`` would block the worker against itself). A sweep that already holds
+the row makes the guard wait; if it commits a terminal state, no live
+``pending`` row remains and holding is refused, so the worker stops before
+claiming or spending inference.
 
-The hold is released once the usage is durable in the original
-``draft.generated`` transaction or in the terminal transaction that costed it.
-A hold taken before a failed preservation stays open: the preservation
-transaction commits its usage (and any snapshot it selected) under the same
-row lock while the hold excludes sweeps, so a retry can still append the usage
-and a sweep that follows sees it. An open hold is bounded by a server-side
-``idle_in_transaction_session_timeout`` derived from the lease, so an
-abandoned hold is terminated on its own and cannot keep paid usage out of
-recovery for ever.
+The hold is released once the usage is durable. It belongs to the invocation
+that took it: :meth:`RunUsageHolds.hold` returns a :class:`UsageHoldToken`,
+and a release naming a different token is ignored, so a duplicate invocation
+that loses the claim cannot release the owner's hold. An invocation that ends
+without returned usage to preserve releases only its own hold. A hold taken
+before a failed preservation stays open while the failed invocation retains
+its billable draft and retries preservation on a timer. An open hold is
+bounded by a server-side ``idle_in_transaction_session_timeout`` derived from
+the lease, so an abandoned hold cannot keep paid usage out of recovery for
+ever.
 
-Holding needs a second connection that can run while the first is open. The
-registry probes once per session factory that a second session answers while
-the first is open, and leaves a serializing backend (such as py-pglite's single
-WebAssembly backend) unheld: every session there runs in turn on one ordered
-backend, so nothing has to be held. A hold that cannot be taken is logged and
-ignored: the hold narrows a race window and must never turn a successful
-provider response into a failure.
+A serializing backend (such as py-pglite's single WebAssembly backend) cannot
+run a second session while a hold is open, so it is left unheld. Whether a
+factory can serve a second session is probed on first use, with a timeout
+retried once at a longer deadline before the backend is treated as
+serializing. A hold that cannot be taken is logged and ignored: the hold
+narrows a race window and must never turn a successful provider response into
+a failure.
 
 Holds are kept in a process-wide registry keyed by the session factory they
 lock, so the launcher, its failure writer, and every run session it creates
@@ -43,23 +42,24 @@ import asyncio
 import dataclasses as dc
 import typing as typ
 
-import sqlalchemy as sa
-
-from episodic.generation.launcher_support import log_launcher_failure
-from episodic.generation.usage_hold_concurrency import sessions_are_concurrent
+from episodic.generation.launcher_support import drain_tasks, log_launcher_failure
+from episodic.generation.usage_hold_concurrency import (
+    _PROBE_SECONDS,
+    next_probe_seconds,
+    probe_session_concurrency,
+)
+from episodic.generation.usage_hold_row_lock import _RowLockHold
+from episodic.generation.usage_hold_token import UsageHoldToken
 
 if typ.TYPE_CHECKING:
     import uuid
 
-    from sqlalchemy.ext.asyncio import (
-        AsyncSession,
-        AsyncSessionTransaction,
-        async_sessionmaker,
-    )
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-_LOCK_TIMEOUT = "10s"
-_PENDING_STATUS = "pending"
 _DEFAULT_HOLD_SECONDS = 960.0
+_UNREACHABLE_PROBE_SECONDS = 300.0
+#: Probe attempts before a repeatedly timing-out factory is confirmed serializing.
+_PROBE_ATTEMPTS = 2
 
 #: Process-wide holds keyed by id of the session factory they were opened on.
 _SHARED_HOLDS: dict[int, RunUsageHolds] = {}
@@ -93,6 +93,11 @@ def shared_holds(
         shared = RunUsageHolds(
             session_factory,
             ttl_seconds=_DEFAULT_HOLD_SECONDS if ttl_seconds is None else ttl_seconds,
+            probe_seconds=(
+                _UNREACHABLE_PROBE_SECONDS
+                if session_factory is None
+                else _PROBE_SECONDS
+            ),
         )
         _SHARED_HOLDS[key] = shared
     return shared
@@ -106,11 +111,13 @@ class RunUsageHolds:
         session_factory: async_sessionmaker[AsyncSession] | None,
         *,
         ttl_seconds: float = _DEFAULT_HOLD_SECONDS,
+        probe_seconds: float = _PROBE_SECONDS,
     ) -> None:
         """Bind the holds to a session factory, or disable them when absent."""
         self._session_factory = session_factory
         self._ttl_seconds = ttl_seconds
-        self._holds: dict[uuid.UUID, _RowLockHold] = {}
+        self._probe_seconds = probe_seconds
+        self._holds: dict[uuid.UUID, _OwnedHold] = {}
         self._release_tasks: set[asyncio.Task[None]] = set()
         self._is_closed = False
         self._is_concurrent: bool | None = None
@@ -133,8 +140,15 @@ class RunUsageHolds:
         self,
         run_id: uuid.UUID,
         ttl_seconds: float | None = None,
-    ) -> bool:
+        *,
+        owner: object = None,
+    ) -> UsageHoldToken | None:
         """Hold *run_id* against reclamation, refusing once the run ended.
+
+        A duplicate invocation that finds the run already held joins the
+        existing hold under its own *owner* and can release only its own
+        ownership, never the earlier holder's; a caller without *owner* owns
+        a hold only through the default sentinel.
 
         Parameters
         ----------
@@ -143,24 +157,27 @@ class RunUsageHolds:
         ttl_seconds : float | None
             Maximum lifetime of this hold; the registry default when omitted.
             Re-arms the server-side timeout when the run is already held.
+        owner : object
+            The invocation that owns the hold.
 
         Returns
         -------
-        bool
-            ``True`` when the hold is open after this call, already held by
-            this registry, or the registry holds no factory or a serializing
-            backend that needs no hold. ``False`` when the run is missing,
-            already terminal, or held by another writer, or when the hold could
-            not be taken: the caller has not spent anything yet and must stop
-            rather than run unheld.
+        UsageHoldToken | None
+            The token naming this invocation's ownership when the hold is
+            open, or the registry holds no factory or a serializing backend.
+            ``None`` when the run is missing, terminal, held by another
+            writer, or the hold could not be taken.
         """
         factory = self._session_factory
+        token = UsageHoldToken(run_id, _owner_key(owner))
         if factory is None or not await self._can_hold(factory):
-            return True
+            return token
         if run_id in self._holds:
+            held = self._holds[run_id]
             if ttl_seconds is not None:
-                await self._holds[run_id].set_timeout(ttl_seconds)
-            return True
+                await held.row_hold.set_timeout(ttl_seconds)
+            held.owners.add(token.owner)
+            return token
         ttl = self._ttl_seconds if ttl_seconds is None else ttl_seconds
         try:
             row_hold = await _RowLockHold.open(factory, run_id, ttl)
@@ -170,11 +187,11 @@ class RunUsageHolds:
                 run_id,
                 error,
             )
-            return False
+            return None
         if row_hold is None:
-            return False
-        self._holds[run_id] = row_hold
-        return True
+            return None
+        self._holds[run_id] = _OwnedHold(row_hold, {token.owner})
+        return token
 
     async def _can_hold(
         self,
@@ -189,50 +206,84 @@ class RunUsageHolds:
         self,
         factory: async_sessionmaker[AsyncSession],
     ) -> bool:
-        """Decide once per registry whether a second session can run now.
+        """Decide whether a second session can run while the first is open.
 
         A serializing pool would make an open hold wait behind the worker's own
         next transaction, so a backend that cannot serve a second session is
-        left unheld; the answer is cached for the registry's life.
+        left unheld. A timeout is inconclusive and probed again with a longer
+        deadline; only repeated timeouts confirm a serializing backend, and the
+        conclusive answer is cached for the registry's life.
 
         Returns
         -------
         bool
             ``True`` when a second session can run while the first is open.
         """
-        if self._is_concurrent is None:
-            self._is_concurrent = await sessions_are_concurrent(factory)
-        return self._is_concurrent
+        if self._is_concurrent is not None:
+            return self._is_concurrent
+        timeout = self._probe_seconds
+        for attempt in range(_PROBE_ATTEMPTS):
+            is_concurrent = await probe_session_concurrency(factory, timeout)
+            if is_concurrent is not None:
+                self._is_concurrent = is_concurrent
+                return is_concurrent
+            if attempt + 1 == _PROBE_ATTEMPTS:
+                break
+            timeout = next_probe_seconds(timeout)
+        # Every attempt timed out: a serializing backend always does, and
+        # retrying any longer would treat a genuinely serializing database as
+        # usable. Pool contention on a concurrent server clears within the
+        # longer second deadline.
+        self._is_concurrent = False
+        return False
 
-    async def release(self, run_id: uuid.UUID) -> None:
-        """Release *run_id*'s hold if one is held, waiting for the commit."""
-        row_hold = self._holds.pop(run_id, None)
+    def _discard(self, token: UsageHoldToken) -> _RowLockHold | None:
+        """Drop *token*'s ownership and return the hold when none remains."""
+        owned = self._holds.get(token.run_id)
+        if owned is None:
+            return None
+        is_owner = token.is_forced or token.owner in owned.owners
+        if not is_owner:
+            return None
+        owned.owners.discard(token.owner)
+        if owned.owners and not token.is_forced:
+            return None
+        del self._holds[token.run_id]
+        return owned.row_hold
+
+    async def release(self, token: UsageHoldToken) -> None:
+        """Release *token*'s ownership, waiting for the hold's commit once done.
+
+        A token from another invocation, or for a hold that was already
+        released, is ignored.
+        """
+        row_hold = self._discard(token)
         if row_hold is not None:
-            await _release_tracked(run_id, row_hold)
+            await _release_tracked(token.run_id, row_hold)
 
-    async def release_nowait(self, run_id: uuid.UUID) -> None:
-        """Schedule release of *run_id*'s hold and return without awaiting it.
+    async def release_nowait(self, token: UsageHoldToken) -> None:
+        """Schedule release of *token*'s ownership and return without awaiting.
 
         Used right after the usage becomes durable: the hold's transaction
         commits on the event loop while the caller proceeds to its own next
         step. A failed release is logged, never raised into the caller.
         """
-        row_hold = self._holds.pop(run_id, None)
+        row_hold = self._discard(token)
         if row_hold is not None:
-            task = asyncio.create_task(_release_tracked(run_id, row_hold))
+            task = asyncio.create_task(_release_tracked(token.run_id, row_hold))
             self._release_tasks.add(task)
             task.add_done_callback(self._release_tasks.discard)
 
     async def drain(self) -> None:
         """Await every scheduled hold release."""
-        tasks = tuple(self._release_tasks)
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await drain_tasks(tuple(self._release_tasks))
 
     async def release_all(self) -> None:
         """Release every hold still held and await scheduled releases."""
         for run_id in tuple(self._holds):
-            await self.release(run_id)
+            await self.release(
+                UsageHoldToken(run_id, None, is_forced=True),
+            )
         await self.drain()
 
     def close(self) -> None:
@@ -241,6 +292,23 @@ class RunUsageHolds:
         key = id(self._session_factory)
         if _SHARED_HOLDS.get(key) is self:
             del _SHARED_HOLDS[key]
+
+
+def _owner_key(owner: object) -> object:
+    """Return a hashable key for an invocation that may be a mutable object."""
+    match owner:
+        case None | str() | bytes() | int() | float() | bool() | tuple() | frozenset():
+            return owner
+        case _:
+            return ("owner", id(owner))
+
+
+@dc.dataclass(slots=True)
+class _OwnedHold:
+    """An open row-lock hold and the invocations that own it."""
+
+    row_hold: _RowLockHold
+    owners: set[object]
 
 
 async def _release_tracked(
@@ -254,97 +322,4 @@ async def _release_tracked(
         log_launcher_failure("generation_run_launcher.usage_hold_failed", run_id, error)
 
 
-@dc.dataclass(slots=True)
-class _RowLockHold:
-    """One open transaction holding ``FOR KEY SHARE`` on a run row."""
-
-    _session: AsyncSession
-    _transaction: AsyncSessionTransaction
-
-    @classmethod
-    async def open(
-        cls,
-        session_factory: async_sessionmaker[AsyncSession],
-        run_id: uuid.UUID,
-        ttl_seconds: float,
-    ) -> _RowLockHold | None:
-        """Open a transaction and hold a pending run row ``FOR KEY SHARE``.
-
-        The row must still be ``pending`` after the lock is acquired, so a
-        claim or a sweep that already won the row refuses the hold.
-
-        Returns
-        -------
-        _RowLockHold | None
-            The open hold, which the caller releases when usage is durable.
-            ``None`` when the row is missing, terminal, or no longer pending.
-        """
-        session = session_factory()
-        transaction = await session.begin()
-        try:
-            await _apply_limits(session, ttl_seconds)
-            # The key-share lock conflicts with a sweep's FOR UPDATE (which
-            # writes every column, including the primary key), so a sweep that
-            # won the row makes this wait until the sweep commits; the row's
-            # status is then re-read and a terminal or foreign row is refused.
-            guarded = await session.scalar(
-                sa.text(
-                    "SELECT id FROM generation_runs "
-                    "WHERE id = :run_id "
-                    "AND status::text = :pending "
-                    "FOR KEY SHARE"
-                ),
-                {"run_id": run_id, "pending": _PENDING_STATUS},
-            )
-        except BaseException:
-            await _abort(session, transaction)
-            raise
-        if guarded is None:
-            await _abort(session, transaction)
-            return None
-        return cls(session, transaction)
-
-    async def set_timeout(self, ttl_seconds: float) -> None:
-        """Re-arm the server-side idle timeout on an open hold."""
-        await _apply_limits(self._session, ttl_seconds, lock_timeout=False)
-
-    async def release(self) -> None:
-        """Commit the hold transaction and close its session."""
-        try:
-            await self._transaction.commit()
-        finally:
-            await self._session.close()
-
-
-async def _apply_limits(
-    session: AsyncSession,
-    ttl_seconds: float,
-    *,
-    lock_timeout: bool = True,
-) -> None:
-    """Bound the hold transaction's lock wait and idle lifetime."""
-    if lock_timeout:
-        await session.execute(sa.text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
-    await session.execute(
-        sa.text(
-            "SET LOCAL idle_in_transaction_session_timeout = "
-            f"'{_format_ttl(ttl_seconds)}'"
-        )
-    )
-
-
-async def _abort(session: AsyncSession, transaction: AsyncSessionTransaction) -> None:
-    """Roll back and close a hold that failed to open."""
-    try:
-        await transaction.rollback()
-    finally:
-        await session.close()
-
-
-def _format_ttl(ttl_seconds: float) -> str:
-    """Render a hold lifetime as a millisecond PostgreSQL interval string."""
-    millis = max(1, int(ttl_seconds * 1000))
-    return f"{millis}ms"
-
-
-__all__ = ["RunUsageHolds", "shared_holds"]
+__all__ = ["RunUsageHolds", "UsageHoldToken", "shared_holds"]

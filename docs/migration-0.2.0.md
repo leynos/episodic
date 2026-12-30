@@ -348,8 +348,14 @@ cannot reprice it; a later recovery sweep costs or counts the preserved draft.
 While returned usage is only in memory, the worker also holds its run row
 `FOR KEY SHARE` from before the claim commits so the sweep's
 `FOR UPDATE SKIP LOCKED` query skips it, preservation compares the claim proof
-with the stored claim under the row lock, and a failed preservation is retried
-a bounded number of times with the hold open.
+with the stored claim under the row lock, a failed preservation is retried a
+bounded number of times with the hold open, and a draft that still cannot be
+preserved is retained in memory and retried on a timer while the hold stays
+open. A hold belongs to the invocation that took it, so a duplicate invocation
+cannot release the owner's hold, and an invocation that ends with no returned
+usage releases its own hold at once. Whether a session factory can serve
+concurrent sessions is probed, with a timed-out probe retried once before a
+serializing backend is assumed.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

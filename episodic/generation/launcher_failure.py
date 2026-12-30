@@ -1,17 +1,9 @@
 """Record a generation run's terminal failure with explicit launcher authority.
 
 :class:`GenerationRunFailurePersistence` owns failure writes. Authority is a
-:class:`~episodic.generation.launcher_support.ClaimToken`: a caller either
-holds one or the component claims, or reconciles, the run inside the same
-transaction as the write. The token is retained only after the commit, so a
-rollback cannot leave authority no durable write backs.
-
-Scope of that authority: the launcher decides it, and the repository then
-enforces it. ``GenerationRunStatusUpdate.claim_token`` carries the proof, and
-both store adapters compare it with the stored value under the row lock, so a
-terminal write either names the claim that owns the run or is refused with
-``RunClaimMismatch``. A run with no stored claim has no owner to check and may
-be terminated by an internal path such as a launch failure or reclamation.
+:class:`~episodic.generation.launcher_support.ClaimToken`, retained only after
+the commit; the store compares the update's ``claim_token`` with the stored
+proof under the row lock and refuses a foreign claim with ``RunClaimMismatch``.
 """
 
 import dataclasses as dc
@@ -24,12 +16,15 @@ from episodic.generation.draft_cost_reconciliation import DraftCostSource
 from episodic.generation.draft_usage_preservation import preserve_draft_usage
 from episodic.generation.launcher_quality import qa_result_payload
 from episodic.generation.launcher_support import (
+    NO_DRAFT,
     BillableDraft,
     ClaimToken,
+    DraftFailure,
     Failure,
     FailureWriteResult,
     RunClaim,
 )
+from episodic.generation.retained_draft_usage import RetainedDraft
 from episodic.logging import get_logger, log_error, log_info
 
 if typ.TYPE_CHECKING:
@@ -37,6 +32,8 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from episodic.generation.retained_draft_usage import RetainedDraftUsage
+    from episodic.generation.usage_hold_token import UsageHoldToken
     from episodic.observability import ValueMetricsPort
 
     from .launcher_persistence import PersistenceRuntime
@@ -52,6 +49,10 @@ type ClaimAuthority = cabc.Callable[
 ]
 type RecordCostsAuthority = cabc.Callable[
     [CanonicalUnitOfWork, uuid.UUID, DraftCostSource | None],
+    cabc.Awaitable[None],
+]
+type UsageDurableHook = cabc.Callable[
+    [uuid.UUID, UsageHoldToken | None],
     cabc.Awaitable[None],
 ]
 
@@ -79,26 +80,29 @@ class CommittedFailure:
 class GenerationRunFailurePersistence:
     """Write a run's terminal failure, then report the committed result.
 
-    Persistence decides authority and performs one transaction; that command
-    resolves the claim and writes the failure and its events together.
-    Observation is a separate notifier, :func:`notify_committed_failure`,
-    which runs only on the committed result, so metrics and logging can never
+    Persistence decides authority and performs one transaction; observation
+    runs only on the committed result, so metrics and logging can never
     describe a rolled-back write.
 
     Attributes
     ----------
-    on_usage_durable : cabc.Callable[[uuid.UUID], cabc.Awaitable[None]] | None
-        Optional hook awaited with the run's identifier once preservation has
-        committed the draft's usage, so the caller can release the usage hold
-        taken before the provider call. It is not awaited when preservation
-        fails, so the hold stays with the claim until a later attempt preserves
-        the usage or the hold's timeout ends.
+    on_hold_release : UsageDurableHook | None
+        Awaited with the run identifier and usage hold token once the hold has
+        nothing left to protect: preservation committed the draft's usage, or
+        the invocation ended with no returned usage to preserve. Not awaited
+        when preservation fails and the draft is retained, because the
+        retention releases the hold once a retry makes the usage durable.
+    retained_usage : RetainedDraftUsage | None
+        Optional store of drafts whose preservation failed; a failed
+        preservation retries the draft in the background while the hold keeps
+        protecting it.
     """
 
     runtime: PersistenceRuntime
     claim_for_failure: ClaimAuthority | None = None
     record_costs: RecordCostsAuthority | None = None
-    on_usage_durable: cabc.Callable[[uuid.UUID], cabc.Awaitable[None]] | None = None
+    on_hold_release: UsageDurableHook | None = None
+    retained_usage: RetainedDraftUsage | None = None
 
     async def record_failure(
         self,
@@ -106,14 +110,9 @@ class GenerationRunFailurePersistence:
         failure: Failure,
         *,
         claim: RunClaim,
-        billable: BillableDraft | None = None,
+        draft: DraftFailure = NO_DRAFT,
     ) -> FailureWriteResult:
         """Record a terminal failed run state.
-
-        The command is three explicit steps: decide authority, write the
-        failure in one transaction, then observe the committed result. The
-        authority decision is returned as data rather than written back, so a
-        caller can act on it without inspecting hidden state.
 
         Parameters
         ----------
@@ -122,13 +121,14 @@ class GenerationRunFailurePersistence:
         failure : Failure
             Stable failure details, including an optional QA escalation.
         claim : RunClaim
-            This invocation's claim record, used for its proof. Its token is
-            set only after a committed write, so a rollback leaves no
-            authority behind.
-        billable : BillableDraft | None
-            Draft that consumed inference, whether or not its
-            ``draft.generated`` event committed before the run ended, with the
-            instant used to price it when no committed event supplies one.
+            This invocation's claim record, used for its proof; its token is
+            set only after a committed write.
+        draft : DraftFailure
+            This invocation's billable draft, if the provider returned one,
+            and its usage hold. The draft's usage is preserved before the
+            terminal transaction, and the hold is released through
+            ``on_hold_release`` once preservation makes the usage durable or
+            the terminal write ends with no returned usage to preserve.
 
         Returns
         -------
@@ -139,7 +139,7 @@ class GenerationRunFailurePersistence:
             run_id,
             failure,
             claim=claim,
-            billable=billable,
+            draft=draft,
         )
         if token is None:
             return FailureWriteResult(written=False)
@@ -155,41 +155,54 @@ class GenerationRunFailurePersistence:
         failure: Failure,
         *,
         claim: RunClaim,
-        billable: BillableDraft | None,
+        draft: DraftFailure,
     ) -> ClaimToken | None:
-        """Write the failure transactionally and return its authority token.
-
-        Returns
-        -------
-        ClaimToken | None
-            The authorizing token when the write committed, or ``None`` when
-            this invocation does not own the run or it is already terminal.
-        """
+        """Write the failure transactionally and return its authority token."""
+        billable = draft.billable
+        hold = draft.hold
         # Make the draft's usage durable before the terminal transaction can
-        # roll back, so an expired-lease sweep cannot reclaim the run without
-        # seeing the paid call. A caller without authority for the run, or a
-        # run that is already terminal, must not reach the terminal
-        # transaction either. A preservation failure leaves the caller's
-        # usage hold open: the usage is still only in memory, and a later
-        # attempt (or the hold's timeout) decides when a sweep may reclaim.
+        # roll back, so a sweep cannot reclaim the run without the paid call.
+        # A retained preservation failure keeps the hold until a retry commits.
         if billable is not None:
             if not await self._preserve_draft_usage(run_id, billable, claim):
+                if self.retained_usage is not None:
+                    # Keep the only copy of the paid call and retry it from a
+                    # timer while the hold keeps a sweep off the run.
+                    self.retained_usage.retain(
+                        RetainedDraft(self.runtime, run_id, billable, claim, hold),
+                    )
                 return None
-            # Preservation committed the usage, so the hold taken before the
-            # provider call has nothing left to protect.
-            if self.on_usage_durable is not None:
-                await self.on_usage_durable(run_id)
+            await self._release_hold(run_id, hold)
+            try:
+                return await self._commit_failure(
+                    run_id,
+                    failure,
+                    claim=claim,
+                    billable=billable,
+                )
+            except Exception:  # Retry preservation before propagating terminal failure.
+                await self._preserve_draft_usage(run_id, billable, claim)
+                raise
         try:
             return await self._commit_failure(
                 run_id,
                 failure,
                 claim=claim,
-                billable=billable,
+                billable=None,
             )
-        except Exception:  # Retry preservation before propagating terminal failure.
-            if billable is not None:
-                await self._preserve_draft_usage(run_id, billable, claim)
-            raise
+        finally:
+            # Nothing was returned to preserve, so the hold has nothing left
+            # to protect and must be released now rather than at its timeout.
+            await self._release_hold(run_id, hold)
+
+    async def _release_hold(
+        self,
+        run_id: uuid.UUID,
+        hold: UsageHoldToken | None,
+    ) -> None:
+        """Tell the caller its hold has nothing left to protect."""
+        if self.on_hold_release is not None:
+            await self.on_hold_release(run_id, hold)
 
     async def _commit_failure(
         self,
@@ -223,26 +236,23 @@ class GenerationRunFailurePersistence:
                     # event write was interrupted before commit, inside this
                     # terminal transaction. A draft that cannot be priced
                     # raises here and rolls the write back.
-                    await self.record_costs(
-                        uow,
-                        run_id,
-                        None if billable is None else self._draft_cost_source(billable),
+                    source = (
+                        None if billable is None else self._draft_cost_source(billable)
                     )
+                    await self.record_costs(uow, run_id, source)
                 elif billable is not None:
                     msg = "failure costs require a cost-recording authority"
                     raise RuntimeError(msg)
-                await uow.generation_runs.update_run_status(
-                    run_id,
-                    update=GenerationRunStatusUpdate(
-                        status=GenerationRunStatus.FAILED,
-                        current_node=None,
-                        ended_at=self.runtime.clock(),
-                        error_message=failure.message,
-                        error_category=failure.category,
-                        qa_status=failure.qa_status,
-                        claim_token=token.proof,
-                    ),
+                update = GenerationRunStatusUpdate(
+                    status=GenerationRunStatus.FAILED,
+                    current_node=None,
+                    ended_at=self.runtime.clock(),
+                    error_message=failure.message,
+                    error_category=failure.category,
+                    qa_status=failure.qa_status,
+                    claim_token=token.proof,
                 )
+                await uow.generation_runs.update_run_status(run_id, update=update)
                 await uow.commit()
             except RunAlreadyTerminal, RunNotFound:
                 await uow.rollback()
@@ -280,8 +290,7 @@ class GenerationRunFailurePersistence:
         -------
         ClaimToken | None
             The existing token, a reconciled or freshly claimed one, or
-            ``None`` when another launcher owns the run or the cached token
-            names a different run.
+            ``None`` when another launcher owns the run.
         """
         if claim.token is not None:
             if claim.token.run_id != run_id:
@@ -322,40 +331,40 @@ class GenerationRunFailurePersistence:
         failure: Failure,
     ) -> None:
         """Append failure-related events before terminal status mutation."""
-        if failure.escalation is not None:
-            await uow.generation_runs.append_event(
+        store = uow.generation_runs
+        now = self.runtime.clock
+        escalation = failure.escalation
+        if escalation is not None:
+            await store.append_event(
                 run_id,
                 kind="qa.result",
-                payload=qa_result_payload(
-                    failure.escalation.verdict,
-                    failure.escalation.evaluations,
-                ),
-                occurred_at=self.runtime.clock(),
+                payload=qa_result_payload(escalation.verdict, escalation.evaluations),
+                occurred_at=now(),
             )
-            await uow.generation_runs.append_event(
+            await store.append_event(
                 run_id,
                 kind="qa.escalated",
                 payload={
-                    "reason": failure.escalation.verdict.value,
-                    "content_hash": failure.escalation.content_hash,
+                    "reason": escalation.verdict.value,
+                    "content_hash": escalation.content_hash,
                 },
-                occurred_at=self.runtime.clock(),
+                occurred_at=now(),
             )
         if failure.should_emit_invalid_tei:
-            await uow.generation_runs.append_event(
+            await store.append_event(
                 run_id,
                 kind="tei.invalid",
                 payload={"error_category": failure.category},
-                occurred_at=self.runtime.clock(),
+                occurred_at=now(),
             )
-        await uow.generation_runs.append_event(
+        await store.append_event(
             run_id,
             kind="run.failed",
             payload={
                 "error_message": failure.message,
                 "error_category": failure.category,
             },
-            occurred_at=self.runtime.clock(),
+            occurred_at=now(),
         )
 
 
@@ -363,11 +372,7 @@ def notify_committed_failure(
     metrics: ValueMetricsPort,
     committed: CommittedFailure,
 ) -> None:
-    """Record the terminal metric and log line for a committed failure.
-
-    Observation is a separate step from the transactional write: it runs only
-    after the commit, so a rolled-back write emits nothing.
-    """
+    """Record the terminal metric and log line for a committed failure."""
     run_id = committed.run_id
     failure = committed.failure
     metrics.increment_counter(

@@ -4,6 +4,9 @@ These doubles wrap the run store's ``append_event`` so a test can hold the
 event write open, fail it, or pause a worker after its failed append rolls
 back. ``DraftWriteGateUnitOfWork`` builds on the real unit of work so the
 surrounding transaction still rolls back exactly as production does.
+``FaultingUnitOfWork`` additionally fails every ``lock_mutable_run`` through
+a shared fault object, so the retention retries that bypass the gated unit
+of work are faulted too.
 """
 
 import asyncio
@@ -96,6 +99,69 @@ class DraftWriteGateStore:
         )
 
 
+class _FaultingLockStore:
+    """Run-store proxy that fails ``lock_mutable_run`` while its fault is live.
+
+    Unlike ``DraftWriteGateStore``, this wrapper stays on every unit of work,
+    including the background retention retries that open their own units of
+    work without going through the gated ``uow_factory``.
+    """
+
+    def __init__(self, inner: GenerationRunPort, fault: _LockFault) -> None:
+        """Wrap the run store whose preservation lock is faulted."""
+        self._inner = inner
+        self._fault = fault
+
+    def __getattr__(self, name: str) -> object:
+        """Delegate every other attribute to the inner store."""
+        return getattr(self._inner, name)
+
+    async def lock_mutable_run(self, run_id: uuid.UUID) -> object:
+        """Fail while the fault asks, then delegate."""
+        if self._fault.fail_lock():
+            msg = "injected transient preservation failure"
+            raise RuntimeError(msg)
+        delegate = typ.cast(
+            "cabc.Callable[[uuid.UUID], cabc.Awaitable[object]]",
+            self._inner.lock_mutable_run,
+        )
+        return await delegate(run_id)
+
+
+class _LockFault(typ.Protocol):
+    """Fault deciding whether the next preservation lock fails."""
+
+    def fail_lock(self) -> bool:
+        """Record and answer whether the next lock attempt fails."""
+        ...
+
+
+class _NoFault:
+    """Fault double that never triggers."""
+
+    @staticmethod
+    def fail_lock() -> bool:
+        """Never fail a preservation lock."""
+        return False
+
+
+_NO_FAULT = _NoFault()
+
+
+def _wrap_preservation_lock(
+    uow: SqlAlchemyUnitOfWork,
+    fault: _LockFault,
+    gate: DraftWriteGate | None = None,
+) -> SqlAlchemyUnitOfWork:
+    """Wrap one unit of work's run store for gated appends and faulted locks."""
+    store: GenerationRunPort = uow.generation_runs
+    if gate is not None:
+        store = typ.cast("GenerationRunPort", DraftWriteGateStore(store, gate))
+    store = typ.cast("GenerationRunPort", _FaultingLockStore(store, fault))
+    uow.generation_runs = store
+    return uow
+
+
 class DraftWriteGateUnitOfWork(SqlAlchemyUnitOfWork):
     """Unit of work whose draft event append can be blocked."""
 
@@ -110,12 +176,11 @@ class DraftWriteGateUnitOfWork(SqlAlchemyUnitOfWork):
 
     async def __aenter__(self) -> SqlAlchemyUnitOfWork:
         """Open the real unit of work and wrap only the draft append."""
-        uow = await super().__aenter__()
-        uow.generation_runs = typ.cast(
-            "GenerationRunPort",
-            DraftWriteGateStore(uow.generation_runs, self._gate),
+        return _wrap_preservation_lock(
+            await super().__aenter__(),
+            _NO_FAULT,
+            self._gate,
         )
-        return uow
 
     async def __aexit__(
         self,
@@ -125,9 +190,55 @@ class DraftWriteGateUnitOfWork(SqlAlchemyUnitOfWork):
     ) -> None:
         """Roll back, then pause once when the gate asks for it."""
         await super().__aexit__(exc_type, exc, traceback)
-        gate = self._gate
-        should_pause = gate.pause_after_rollback and exc_type is not None
-        if should_pause and not gate.paused:
-            gate.paused = True
-            gate.rolled_back.set()
-            await gate.rollback_ready.wait()
+        await _pause_after_rollback(self._gate, exc_type)
+
+
+class FaultingUnitOfWork(SqlAlchemyUnitOfWork):
+    """Unit of work whose every preservation lock can be faulted.
+
+    Each instance shares the caller's *fault* object, so every unit of work
+    the launcher opens -- including the retention's own retries through the
+    shared session factory -- sees the same failure state.
+    """
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        fault: _LockFault,
+        gate: DraftWriteGate | None = None,
+    ) -> None:
+        """Open real units of work that fail the preservation lock."""
+        super().__init__(session_factory)
+        self._fault = fault
+        self._gate = gate
+
+    async def __aenter__(self) -> SqlAlchemyUnitOfWork:
+        """Open the real unit of work and wrap its preservation lock."""
+        return _wrap_preservation_lock(
+            await super().__aenter__(),
+            self._fault,
+            self._gate,
+        )
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Roll back, then pause once when the gate asks for it."""
+        await super().__aexit__(exc_type, exc, traceback)
+        await _pause_after_rollback(self._gate, exc_type)
+
+
+async def _pause_after_rollback(
+    gate: DraftWriteGate | None,
+    exc_type: type[BaseException] | None,
+) -> None:
+    """Signal the rollback and wait for the gate to release the pause."""
+    if gate is None or exc_type is None:
+        return
+    if gate.pause_after_rollback and not gate.paused:
+        gate.paused = True
+        gate.rolled_back.set()
+        await gate.rollback_ready.wait()

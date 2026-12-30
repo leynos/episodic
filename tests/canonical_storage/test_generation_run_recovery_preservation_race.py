@@ -34,6 +34,7 @@ from episodic.generation.launcher_persistence import (
 from episodic.generation.launcher_support import (
     BillableDraft,
     CostRecorderFactory,
+    DraftFailure,
     Failure,
     RunClaim,
 )
@@ -219,7 +220,7 @@ async def _record_failing_terminal(
                 category="launcher.shutdown",
             ),
             claim=RunClaim(proof=proof),
-            billable=BillableDraft(draft_result(valid_tei()), NOW),
+            draft=DraftFailure(BillableDraft(draft_result(valid_tei()), NOW)),
         )
 
 

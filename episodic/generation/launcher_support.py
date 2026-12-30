@@ -22,6 +22,7 @@ mapping lives in :mod:`episodic.generation.launcher_support_events`. This
 module re-exports their public names to preserve the original import path.
 """
 
+import asyncio
 import collections.abc as cabc
 import dataclasses as dc
 import typing as typ
@@ -35,6 +36,8 @@ from episodic.generation.draft_script import (
     DraftScriptSource,
 )
 from episodic.generation.launcher_support_events import (
+    NO_DRAFT,
+    DraftFailure,
     Failure,
     ProviderCallRecordRequest,
     classify_failure,
@@ -71,6 +74,7 @@ type DraftIdFactoryFactory = cabc.Callable[[], cabc.Callable[[str], str]]
 _launcher_logger = get_logger(__name__)
 
 __all__ = [
+    "NO_DRAFT",
     "BillableDraft",
     "BoundedSourceLoader",
     "ClaimToken",
@@ -78,6 +82,7 @@ __all__ = [
     "ClaimedRunResult",
     "Clock",
     "CostRecorderFactory",
+    "DraftFailure",
     "DraftIdFactoryFactory",
     "Failure",
     "FailureWrite",
@@ -294,3 +299,10 @@ def draft_request(
         id_factory=id_factory_factory(),
         deadline=deadline,
     )
+
+
+async def drain_tasks(tasks: cabc.Iterable[asyncio.Task[None]]) -> None:
+    """Await every scheduled background task, ignoring its outcome."""
+    pending = tuple(tasks)
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)

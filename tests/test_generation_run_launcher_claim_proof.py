@@ -16,6 +16,7 @@ from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.generation.launcher_support import (
     BillableDraft,
     ClaimToken,
+    DraftFailure,
     Failure,
     RunClaim,
 )
@@ -74,7 +75,7 @@ async def test_matching_run_id_with_mismatched_proof_does_not_preserve(
         run_id,
         Failure("mismatched proof", "unexpected"),
         claim=RunClaim(token=foreign),
-        billable=BillableDraft(draft_result(valid_tei())),
+        draft=DraftFailure(BillableDraft(draft_result(valid_tei()))),
     )
 
     assert result.written is False, result

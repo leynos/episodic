@@ -1,14 +1,14 @@
-"""Real-PostgreSQL race: retry usage preservation after a transient failure.
+"""Real-PostgreSQL race: retain and retry usage preservation after a fault.
 
 py-pglite serves one connection, so the worker and the sweep cannot interleave
-there. This test runs only when ``EPISODIC_TEST_POSTGRES_DSN`` names a
+there. These tests run only when ``EPISODIC_TEST_POSTGRES_DSN`` names a
 disposable PostgreSQL server.
 
-The worker's original ``draft.generated`` append fails, then every preservation
-attempt of that failure write fails too, leaving the returned usage only in
-memory. A sweep run while the worker's hold is still open must skip the run.
-Once preservation is available again, a later failure attempt preserves the
-usage; a sweep after that reclaims the run and costs the preserved draft.
+The worker's draft append and every initial preservation attempt fail, leaving
+the returned usage only in memory. The production failure path retains the
+draft and retries preservation on a timer while keeping the hold open, so a
+sweep during the fault skips the run; once the fault clears the retained draft
+itself is preserved, and a sweep after that reclaims and costs it.
 """
 
 import asyncio
@@ -40,19 +40,17 @@ from episodic.generation.launcher_persistence import (
 from episodic.generation.launcher_support import (
     BillableDraft,
     CostRecorderFactory,
+    DraftFailure,
     Failure,
     RunClaim,
 )
 from episodic.generation.run_recovery import RunRecoveryService
 from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
 from episodic.generation.usage_hold import RunUsageHolds, shared_holds
-from tests.canonical_storage._postgres_claim_race_support import (
-    claim_token,
-    postgres_factory,
-)
+from tests.canonical_storage._postgres_claim_race_support import postgres_factory
 from tests.generation_run_launcher_draft_gate_support import (
     DraftWriteGate,
-    DraftWriteGateUnitOfWork,
+    FaultingUnitOfWork,
 )
 from tests.generation_run_launcher_support import (
     NOW,
@@ -64,6 +62,7 @@ from tests.generation_run_launcher_support import (
 )
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import uuid
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -85,73 +84,17 @@ _TIMEOUT_SECONDS = 20.0
 
 @dc.dataclass(slots=True)
 class _PreservationFault:
-    """Injected fault that fails a number of preservation locks.
-
-    Attributes
-    ----------
-    active : bool
-        Whether ``lock_mutable_run`` should raise.
-    remaining : int
-        Number of further lock attempts that fail; negative fails for ever.
-    failures : int
-        Number of preservation attempts that failed.
-    """
+    """Injected fault that refuses every preservation lock while active."""
 
     active: bool = True
-    remaining: int = -1
     failures: int = 0
 
-    def should_fail(self) -> bool:
+    def fail_lock(self) -> bool:
         """Record and answer whether the next lock attempt fails."""
-        if not self.active or self.remaining == 0:
+        if not self.active:
             return False
         self.failures += 1
-        if self.remaining > 0:
-            self.remaining -= 1
         return True
-
-
-class _PreservationFaultStore:
-    """Run-store proxy that fails the preservation run lock while active."""
-
-    def __init__(self, inner: GenerationRunPort, fault: _PreservationFault) -> None:
-        """Wrap the run store whose lock is faulted."""
-        self._inner = inner
-        self._fault = fault
-
-    def __getattr__(self, name: str) -> object:
-        """Delegate every other attribute to the inner store."""
-        return getattr(self._inner, name)
-
-    async def lock_mutable_run(self, run_id: uuid.UUID) -> object:
-        """Fail while the fault asks, then delegate."""
-        if self._fault.should_fail():
-            msg = "injected transient preservation failure"
-            raise RuntimeError(msg)
-        return await self._inner.lock_mutable_run(run_id)
-
-
-class _FaultingUnitOfWork(DraftWriteGateUnitOfWork):
-    """Draft-gated unit of work whose preservation lock can be faulted."""
-
-    def __init__(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        gate: DraftWriteGate,
-        fault: _PreservationFault,
-    ) -> None:
-        """Open the gate with the supplied preservation fault."""
-        super().__init__(session_factory, gate)
-        self._fault = fault
-
-    async def __aenter__(self) -> SqlAlchemyUnitOfWork:
-        """Open the gated unit of work and wrap its preservation lock."""
-        uow = await super().__aenter__()
-        uow.generation_runs = typ.cast(
-            "GenerationRunPort",
-            _PreservationFaultStore(uow.generation_runs, self._fault),
-        )
-        return uow
 
 
 class _TerminalRefusingStore:
@@ -254,64 +197,43 @@ async def _load(
     return run.status, [event.kind for event in events]
 
 
+async def _wait_for(
+    predicate: cabc.Callable[[], cabc.Awaitable[bool]],
+    *,
+    description: str,
+) -> None:
+    """Poll *predicate* until it holds or the timeout expires."""
+    deadline = asyncio.get_running_loop().time() + _TIMEOUT_SECONDS
+    while asyncio.get_running_loop().time() < deadline:
+        if await predicate():
+            return
+        await asyncio.sleep(0.05)
+    msg = f"timed out waiting until {description}"
+    raise TimeoutError(msg)
+
+
 def _launcher(
     factory: async_sessionmaker[AsyncSession],
-    gate: DraftWriteGate,
     fault: _PreservationFault,
-) -> InProcessGenerationRunLauncher:
-    """Build a launcher whose draft write and preservation can fail."""
-    return dc.replace(
+) -> tuple[InProcessGenerationRunLauncher, DraftWriteGate]:
+    """Build a launcher whose draft write and every preservation lock fail."""
+    gate = DraftWriteGate(fail=True)
+    run_launcher = dc.replace(
         launcher(factory, RecordingDraftGenerator(draft_result(valid_tei()))),
         cost_recorder_factory=_cost_recorder_factory(),
-        uow_factory=lambda: _FaultingUnitOfWork(factory, gate, fault),
+        uow_factory=lambda: FaultingUnitOfWork(factory, fault, gate),
         usage_hold_session_factory=factory,
     )
+    return run_launcher, gate
 
 
-async def _failed_preservation_launch(
+async def _draft_event_count(
     factory: async_sessionmaker[AsyncSession],
-) -> tuple[InProcessGenerationRunLauncher, uuid.UUID, _PreservationFault]:
-    """Launch a run whose draft write and preservation both fail."""
-    run_id, _ = await prepare_pending_run(factory)
-    gate = DraftWriteGate(fail=True)
-    fault = _PreservationFault()
-    run_launcher = _launcher(factory, gate, fault)
-    await run_launcher.launch(run_id)
-    await asyncio.wait_for(gate.started.wait(), _TIMEOUT_SECONDS)
-    gate.release.set()
-    await asyncio.wait_for(run_launcher.drain(), _TIMEOUT_SECONDS)
-    return run_launcher, run_id, fault
-
-
-async def _record_preserved_failure(
-    factory: async_sessionmaker[AsyncSession],
-    holds: RunUsageHolds,
     run_id: uuid.UUID,
-) -> None:
-    """Preserve the in-memory draft, then fail to commit the terminal write."""
-    proof = await claim_token(factory, run_id)
-    assert proof is not None, "the claimed run must carry a proof"
-    runtime = PersistenceContext(
-        uow_factory=lambda: _TerminalRefusingUnitOfWork(factory),
-        clock=lambda: NOW,
-        cost_recorder_factory=_cost_recorder_factory(),
-    )
-    failures = GenerationRunFailurePersistence(
-        runtime=runtime,
-        record_costs=GenerationRunPersistence(runtime=runtime).record_costs,
-        on_usage_durable=holds.release_nowait,
-    )
-    with pytest.raises(RuntimeError, match="injected terminal status failure"):
-        await failures.record_failure(
-            run_id,
-            Failure(
-                message="injected transient preservation failure",
-                category="unexpected",
-            ),
-            claim=RunClaim(proof=proof),
-            billable=BillableDraft(draft_result(valid_tei()), NOW),
-        )
-    await holds.drain()
+) -> int:
+    """Return the number of committed ``draft.generated`` events so far."""
+    _status, kinds = await _load(factory, run_id)
+    return kinds.count("draft.generated")
 
 
 async def _assert_costed_failed_run(
@@ -329,36 +251,150 @@ async def _assert_costed_failed_run(
 
 
 @pytest.mark.asyncio
-async def test_sweep_skips_run_after_failed_preservation_then_costs_retry(
+async def test_retained_draft_is_preserved_after_all_initial_attempts_fail(
     postgres_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """A failed preservation keeps the hold until a later attempt preserves."""
+    """Production retention preserves the real draft after the fault clears."""
     factory = postgres_factory
-    run_launcher, run_id, fault = await _failed_preservation_launch(factory)
-    assert fault.failures > 0, "preservation must have been attempted and faulted"
+    run_id, _ = await prepare_pending_run(factory)
+    fault = _PreservationFault()
+    run_launcher, gate = _launcher(factory, fault)
+
+    await run_launcher.launch(run_id)
+    await asyncio.wait_for(gate.started.wait(), _TIMEOUT_SECONDS)
+    gate.release.set()
+    await asyncio.wait_for(run_launcher.drain(), _TIMEOUT_SECONDS)
+
+    # Before the initial preservation attempts exhausted, the append and the
+    # three preservation attempts faulted; the run has no draft event yet.
+    assert fault.failures >= 3, "all initial preservation attempts must fail"
     status, kinds = await _load(factory, run_id)
     assert status is GenerationRunStatus.RUNNING, (status, kinds)
     assert kinds == ["run.started"], kinds
-    holds = shared_holds(factory)
-    assert holds.is_held(run_id), "the failed preservation must keep the hold"
+    holds: RunUsageHolds = shared_holds(factory)
+    await _wait_for(
+        lambda: _is_held(holds, run_id),
+        description="the retained draft holds the run",
+    )
+    assert holds.is_held(run_id), "the retained draft must keep the hold"
 
+    # While the fault is still live, a sweep must skip the held row even
+    # though the run's lease is already expired under the frozen test clock.
     report = await asyncio.wait_for(_recovery(factory).sweep(), _TIMEOUT_SECONDS)
     assert report.reclaimed == 0, report
-    status, kinds = await _load(factory, run_id)
-    assert status is GenerationRunStatus.RUNNING, (status, kinds)
+    assert await _draft_event_count(factory, run_id) == 0, "fault still live"
 
+    # Clear the fault: the retained draft itself -- not a draft rebuilt by
+    # this test -- is retried by the production path until its usage commits.
     fault.active = False
-    await _record_preserved_failure(factory, holds, run_id)
+    await _wait_for(
+        lambda: _is_draft_preserved(factory, run_id),
+        description="the retained draft's usage is preserved",
+    )
     status, kinds = await _load(factory, run_id)
     assert status is GenerationRunStatus.RUNNING, (status, kinds)
     assert kinds.count("draft.generated") == 1, kinds
     assert await _rows(factory, CostLedgerEntryRecord, run_id) == [], "no cost yet"
 
-    # The preservation path must have released the hold while the terminal
-    # write failed; the sweep has to see the preserved event, not skip the row.
-    assert not holds.is_held(run_id), "preservation released the hold"
+    await _wait_for(
+        lambda: _is_not_held(holds, run_id),
+        description="preservation released the hold",
+    )
     report = await asyncio.wait_for(_recovery(factory).sweep(), _TIMEOUT_SECONDS)
     assert report.reclaimed == 1, report
     assert report.unledgered_drafts == 0, report
     await _assert_costed_failed_run(factory, run_id)
     await run_launcher.shutdown()
+
+
+async def _is_draft_preserved(
+    factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> bool:
+    """Return whether the draft event has been preserved once."""
+    return await _draft_event_count(factory, run_id) == 1
+
+
+async def _is_held(holds: RunUsageHolds, run_id: uuid.UUID) -> bool:
+    """Wait one tick, then report whether *run_id* still has a hold."""
+    await asyncio.sleep(0)
+    return bool(holds.is_held(run_id))
+
+
+async def _is_not_held(holds: RunUsageHolds, run_id: uuid.UUID) -> bool:
+    """Wait one tick, then report whether *run_id* is no longer held."""
+    await asyncio.sleep(0)
+    return not holds.is_held(run_id)
+
+
+async def _record_preserved_failure(
+    factory: async_sessionmaker[AsyncSession],
+    holds: RunUsageHolds,
+    run_id: uuid.UUID,
+    claim: RunClaim,
+) -> None:
+    """Preserve an in-memory draft, then fail the terminal status write."""
+
+    async def release(_run_id: uuid.UUID, token: object) -> None:
+        """Release the hold token the failure writer hands back."""
+        if token is not None:
+            await holds.release_nowait(typ.cast("typ.Any", token))
+
+    runtime = PersistenceContext(
+        uow_factory=lambda: _TerminalRefusingUnitOfWork(factory),
+        clock=lambda: NOW,
+        cost_recorder_factory=_cost_recorder_factory(),
+    )
+    failures = GenerationRunFailurePersistence(
+        runtime=runtime,
+        record_costs=GenerationRunPersistence(runtime=runtime).record_costs,
+        on_hold_release=release,
+    )
+    with pytest.raises(RuntimeError, match="injected terminal status failure"):
+        await failures.record_failure(
+            run_id,
+            Failure(
+                message="injected terminal status failure",
+                category="unexpected",
+            ),
+            claim=claim,
+            draft=DraftFailure(BillableDraft(draft_result(valid_tei()), NOW)),
+        )
+    await holds.drain()
+
+
+async def _claim_for_terminal_refusal(
+    factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> RunClaim:
+    """Claim *run_id* and leave it running for a separately driven failure."""
+    claim = RunClaim()
+    run_launcher = launcher(
+        factory,
+        RecordingDraftGenerator(draft_result(valid_tei())),
+    )
+    claimed = await run_launcher._components[0].claim(run_id, claim)
+    assert claimed is not None, "the run must be claimable"
+    return claim
+
+
+@pytest.mark.asyncio
+async def test_sweep_skips_run_after_preserved_failure_then_costs_retry(
+    postgres_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A preserved draft releases its hold even if the terminal write fails."""
+    factory = postgres_factory
+    run_id, _ = await prepare_pending_run(factory)
+    claim = await _claim_for_terminal_refusal(factory, run_id)
+    holds = shared_holds(factory)
+
+    await _record_preserved_failure(factory, holds, run_id, claim)
+    status, kinds = await _load(factory, run_id)
+    assert status is GenerationRunStatus.RUNNING, (status, kinds)
+    assert kinds.count("draft.generated") == 1, kinds
+    assert await _rows(factory, CostLedgerEntryRecord, run_id) == [], "no cost yet"
+    assert not holds.is_held(run_id), "preservation released the hold"
+    report = await asyncio.wait_for(_recovery(factory).sweep(), _TIMEOUT_SECONDS)
+    assert report.reclaimed == 1, report
+    assert report.unledgered_drafts == 0, report
+    await _assert_costed_failed_run(factory, run_id)

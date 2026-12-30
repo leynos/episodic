@@ -16,7 +16,7 @@ import typing as typ
 
 import pytest
 import sqlalchemy as sa
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from episodic.alerting.structured_log import (
@@ -68,23 +68,29 @@ _TIMEOUT_SECONDS = 20.0
 _SOCKET_DIR_VARIABLE = "EPISODIC_TEST_POSTGRES_SOCKET_DIR"
 
 
-def _socket_dirs(dsn: str) -> list[str]:
-    """Return the server's configured Unix socket directories."""
-    import psycopg
-
-    url = make_url(dsn)
-    host = url.query.get("host") or "127.0.0.1"
-    kwargs: dict[str, object] = {"dbname": str(url.database)}
-    if isinstance(host, str) and host.startswith("/"):
-        kwargs["host"] = host
-        kwargs["port"] = url.port or 5432
-    else:
-        kwargs["host"] = url.host or "127.0.0.1"
-        kwargs["port"] = url.port or 5432
+def _connect_kwargs(url: URL) -> dict[str, object]:
+    """Build libpq keywords for *url*, honouring a Unix socket host."""
+    query_host = url.query.get("host")
+    host = query_host if isinstance(query_host, str) and query_host else url.host
+    if not host:
+        host = "127.0.0.1"
+    kwargs: dict[str, object] = {
+        "dbname": str(url.database),
+        "host": host,
+        "port": url.port or 5432,
+    }
     if url.username:
         kwargs["user"] = url.username
     if url.password:
         kwargs["password"] = url.password
+    return kwargs
+
+
+def _socket_dirs(dsn: str) -> list[str]:
+    """Return the server's configured Unix socket directories."""
+    import psycopg
+
+    kwargs = _connect_kwargs(make_url(dsn))
     with psycopg.connect(**typ.cast("typ.Any", kwargs)) as connection:
         configured = connection.execute(
             "SELECT current_setting('unix_socket_directories')"

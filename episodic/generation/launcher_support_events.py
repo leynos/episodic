@@ -56,6 +56,8 @@ if typ.TYPE_CHECKING:
 
     from episodic.canonical.domain import JsonMapping
     from episodic.cost.pricing_snapshot import PricingSnapshot
+    from episodic.generation.launcher_support import BillableDraft
+    from episodic.generation.usage_hold_token import UsageHoldToken
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -110,6 +112,35 @@ class Failure:
                 content_hash=content_hash,
             ),
         )
+
+
+@dc.dataclass(frozen=True, slots=True)
+class DraftFailure:
+    """One invocation's draft state handed to a terminal failure write.
+
+    ``billable`` is the provider draft when the call returned, and ``hold`` is
+    the invocation's usage hold. The failure writer treats the pair as one
+    fact: a draft's usage is made durable before the terminal transaction, and
+    the hold is released once the usage is durable or when no draft was
+    returned to preserve.
+
+    Attributes
+    ----------
+    billable : BillableDraft | None
+        Draft that consumed inference, whether or not its ``draft.generated``
+        event committed before the run ended.
+    hold : UsageHoldToken | None
+        The invocation's usage hold, released through ``on_hold_release`` once
+        preservation makes the usage durable or the terminal write ends with
+        no returned usage to preserve.
+    """
+
+    billable: BillableDraft | None = None
+    hold: UsageHoldToken | None = None
+
+
+#: The draft state of an invocation that returned no usage to preserve.
+NO_DRAFT = DraftFailure()
 
 
 @dc.dataclass(frozen=True, slots=True)

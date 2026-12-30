@@ -544,6 +544,51 @@ deploying the deadline-bearing release before enabling the CronJob.
   check: all three findings are addressed within the approved scope with no new
   milestone, dependency, or schema change; additive interfaces are recorded
   under `Interfaces and dependencies`.
+- [x] (2026-12-30) Assessment repair round for the four findings on `32314437`
+  (`EP480-32314437-20261230T000000Z`). (1) An exhausted preservation retry
+  returned without a terminal write and forgot the in-memory draft, so a later
+  sweep could reclaim the run without costing or counting its usage. The
+  launcher now retains the real `BillableDraft` in
+  `episodic/generation/retained_draft_usage.py` (`RetainedDraftUsage`) and
+  retries preservation on a timer while the hold stays open, releasing the hold
+  once a retry commits the usage; new real-PostgreSQL test
+  `test_retained_draft_is_preserved_after_all_initial_attempts_fail` in
+  `tests/canonical_storage/test_generation_run_recovery_failed_preservation_race.py`
+  drives the production launcher through three initial failures, sweeps while
+  held, clears the fault, and asserts the retained draft's usage is preserved
+  and later costed without the test reconstructing the draft. (2) An invocation
+  that ended before the provider returned a draft left its hold checked out.
+  `GenerationRunFailurePersistence._write_failure` now releases the hold in a
+  `finally` when `billable is None`, and `_execute_run` releases any hold the
+  invocation still owns when it ends; new test
+  `test_repeated_provider_failures_release_the_hold` in
+  `tests/canonical_storage/test_generation_run_usage_hold_lifecycle_race.py`
+  fails the provider three times through one launcher and asserts each hold is
+  released without waiting for the timeout. (3) A duplicate invocation that
+  lost the claim released the owner's hold. Holds now carry per-invocation
+  `UsageHoldToken` ownership (`episodic/generation/usage_hold_token.py`), so a
+  release naming another invocation's token is ignored; new real-PostgreSQL test
+  `test_duplicate_invocation_exit_cannot_release_the_owners_hold` in the same
+  module runs a duplicate launcher while the owner's draft write has rolled
+  back with usage in memory, then a sweep, and asserts the sweep reclaims
+  nothing and the owner's draft is costed. (4) A transient probe timeout
+  disabled holds for the registry's life. `probe_session_concurrency` now
+  returns `None` for a timeout and `RunUsageHolds` retries once at twice the
+  deadline before caching a serializing answer; new real-PostgreSQL test
+  `test_delayed_probe_on_concurrent_postgres_leaves_later_runs_guarded` delays
+  the probe's second session past the first deadline, asserts the retry
+  confirms concurrency, the held run skips a sweep, and a later run on the same
+  registry is held too. Negative controls (2026-12-30): releasing the owner's
+  hold before the sweep reclaimed the run with only `run.started` and
+  `run.failed`; forcing a single timed-out probe to cache `False` left the run
+  unheld. The failure and cancellation writers now receive the returned draft
+  and the invocation's hold together as one `DraftFailure`
+  (`episodic/generation/launcher_support_events.py`), replacing the separate
+  `billable`/`hold` keywords so each writer keeps CodeScene's argument limit
+  and the hold-release rule stays in one place. Code, tests, ADRs, guides, and
+  this plan were updated. Conformance check: all four findings are addressed
+  within the approved scope with no new milestone, dependency, or schema
+  change; additive interfaces are recorded under `Interfaces and dependencies`.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -2762,6 +2807,52 @@ the failed preservation made the sweep reclaim the run with only `run.started`
 and `run.failed`; forcing the concurrency probe false on the Unix-socket
 connection made the Unix-socket test fail at the hold assertion.
 
+### `EP-M1` hold ownership, retention, and probe repair (2026-12-30)
+
+The assessment on `32314437` found four remaining gaps. (1) When the bounded
+initial preservation retries all failed, the failure writer returned without a
+terminal write and the invocation forgot its `BillableDraft`; once the hold
+expired or shutdown released it, a sweep could reclaim the run without costing
+or counting the usage. The launcher now retains the real draft in
+`RetainedDraftUsage` (`episodic/generation/retained_draft_usage.py`) and retries
+`preserve_draft_usage` on a timer while the hold stays open; a retry that
+commits the usage releases the hold, and a whole failed round leaves the draft
+and its hold for the next trigger. (2) An invocation whose provider raised
+before returning a draft had `billable is None`, so the failure writer never
+released its hold; repeated failures retained row-lock sessions and could
+exhaust the pool. `_write_failure` now releases the hold in a `finally` when
+there is no returned usage to preserve, and `_execute_run` releases any hold
+its session still owns when it ends. (3) `RunUsageHolds.hold` treated an
+existing hold for a run as the caller's own, so a duplicate invocation that
+lost the claim released the shared hold and let a sweep overtake the owner's
+uncommitted draft. Holds are now owned per invocation through `UsageHoldToken`
+(`episodic/generation/usage_hold_token.py`): `hold` joins an existing hold
+under the caller's own owner, and `release`/`release_nowait` drop only that
+owner's share, releasing the row lock when no owner remains. (4)
+`probe_session_concurrency` treated a one-second timeout as proof of a
+serializing backend and cached it for the registry's life, so pool contention
+or a slow query on a concurrent PostgreSQL server could leave later runs
+unheld. A timeout now returns `None`, `RunUsageHolds` retries once at twice the
+deadline, and only a second timeout caches a serializing answer.
+
+New real-PostgreSQL tests:
+`test_retained_draft_is_preserved_after_all_initial_attempts_fail` in
+`tests/canonical_storage/test_generation_run_recovery_failed_preservation_race.py`
+drives the production launcher through three initial preservation failures,
+sweeps while held, clears the fault, and asserts the retained draft is
+preserved and costed; `test_repeated_provider_failures_release_the_hold`,
+`test_duplicate_invocation_exit_cannot_release_the_owners_hold`, and
+`test_delayed_probe_on_concurrent_postgres_leaves_later_runs_guarded` in
+`tests/canonical_storage/test_generation_run_usage_hold_lifecycle_race.py`
+cover hold release, owner-only release, and the inconclusive probe. Negative
+controls (2026-12-30): releasing the owner's hold after the duplicate exited
+let the sweep reclaim the run with only `run.started` and `run.failed`; a
+single timed-out probe caching `False` left the run unheld. The terminal and
+cancellation writers take one `DraftFailure(billable, hold)` value rather than
+two separate keywords, so the hold is handed over exactly when a returned draft
+is, and the duplication allowlist gained `launcher_support_events.py` plus the
+two storage modules now sharing its annotation-only import block.
+
 ### `EP-M1` usage-hold and claim-proof repair (2026-12-30)
 
 The assessment on `b4f5f1b5` found two remaining gaps. (1) Preservation ran
@@ -3134,11 +3225,12 @@ snapshot, `episodic.cost.pricing_snapshot_payload` exports
 pre-commit hand-off repair:
 `episodic.generation.launcher_support.BillableDraft` pairs a draft with its
 captured instant for terminal writers, `FailureSteps.record_failure` and
-`GenerationRunFailurePersistence.record_failure` take `billable=`
-(`CancellationRecorder` takes `(run_id, claim, billable)`),
-`episodic.generation.draft_cost_reconciliation` exports `DraftCostSource`,
-`DraftCostDecodeError`, `draft_cost_from_committed_event`, and
-`record_run_draft_costs`, and `serialize_generation_event` omits the
+`GenerationRunFailurePersistence.record_failure` take `draft=` — a
+`DraftFailure(billable, hold)` pairing the returned draft with its usage hold
+(`CancellationRecorder` takes `(run_id, claim, draft)`; `NO_DRAFT` is the empty
+default) — `episodic.generation.draft_cost_reconciliation` exports
+`DraftCostSource`, `DraftCostDecodeError`, `draft_cost_from_committed_event`,
+and `record_run_draft_costs`, and `serialize_generation_event` omits the
 server-private `pricing_snapshot` key from its payload. The failed-terminal
 usage-preservation repair adds no public interface: it changes only the failure
 writer's internal fallback, which writes an existing `draft.generated` payload
@@ -3155,17 +3247,34 @@ and callbacks: `BillableDraft`,
 store, in-memory store, port adapter, and test fakes; raises `RunNotFound` or
 `RunAlreadyTerminal` and locks the row `FOR NO KEY UPDATE`);
 `preserve_draft_usage` returns `bool`; `GenerationRunFailurePersistence`
-accepts an optional `on_usage_durable(run_id)` hook awaited after preservation
-commits; `GenerationRunPersistence` gains `claim_token_for(run_id)`;
-`LeaseSettings` gains `usage_hold_seconds`; `InProcessGenerationRunLauncher`
-gains `usage_hold_session_factory`; `_LauncherRunSession` gains
-`usage_hold_session_factory` and `usage_hold_ttl_seconds`;
-`episodic.generation.launcher_support` exports `log_launcher_failure`; and
-`episodic.generation.usage_hold` exports `RunUsageHolds` and `shared_holds`.
-The pre-acquisition, retry, and Unix-socket repair adds
-`episodic.generation.usage_hold_concurrency.sessions_are_concurrent` and gives
-`RunUsageHolds.hold` an optional `ttl_seconds` and a `bool` return, refusing a
-missing, terminal, or no-longer-pending row. All existing callers remain valid.
+accepts an optional `on_hold_release(run_id, token)` hook awaited once the hold
+has nothing left to protect; `GenerationRunPersistence` gains
+`claim_token_for(run_id)`; `LeaseSettings` gains `usage_hold_seconds`;
+`InProcessGenerationRunLauncher` gains `usage_hold_session_factory`;
+`_LauncherRunSession` gains `usage_hold_session_factory`,
+`usage_hold_ttl_seconds`, `usage_hold_owner`, `acquire_usage_hold`,
+`take_usage_hold`, and `release_usage_hold`;
+`episodic.generation.launcher_support` exports `log_launcher_failure` and
+`drain_tasks`; and `episodic.generation.usage_hold` exports `RunUsageHolds`,
+`UsageHoldToken`, and `shared_holds`. The pre-acquisition, retry, and
+Unix-socket repair adds
+`episodic.generation.usage_hold_concurrency.probe_session_concurrency`
+(returning `True`, or `None` for an inconclusive timeout) and
+`next_probe_seconds`, and gives `RunUsageHolds.hold` an optional `ttl_seconds`
+and an `owner`, refusing a missing, terminal, or no-longer-pending row. The
+ownership and retention repair makes `RunUsageHolds.hold` return a
+`UsageHoldToken | None` (`episodic/generation/usage_hold_token.py`); `release`,
+`release_nowait`, and `release_all` take tokens, and a release naming another
+invocation's token is ignored. It also extracts `_RowLockHold` into
+`episodic/generation/usage_hold_row_lock.py`, adds `RetainedDraft` and
+`RetainedDraftUsage` in `episodic/generation/retained_draft_usage.py`, and gives
+`GenerationRunFailurePersistence` an optional `retained_usage`. The
+bounded-argument cleanup in the same repair replaces the separate `billable` and
+`hold` keywords of `record_failure`, `FailureSteps.record_failure`,
+`record_cancellation_owned`, `CancellationWrites.record_owned`, and
+`CancellationRecorder` with one `DraftFailure` value (`billable`, `hold`), so
+every caller passes `draft=DraftFailure(...)` or omits it; the
+`launcher_support` module re-exports `DraftFailure` and `NO_DRAFT`.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -3877,3 +3986,14 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   tree: the five recovery race test files (hold acquisition, usage hold,
   preservation, failed preservation, Unix-socket hold) `6 passed`, plus the
   SIGTERM held-batch rollback test `1 passed`.
+- 2026-12-30 (assessment repair for the four findings on `32314437`): an
+  exhausted preservation retry retains the real `BillableDraft` and retries it
+  while the hold stays open; an invocation that ends without returned usage
+  releases its own hold; holds are owned per invocation through
+  `UsageHoldToken` so a duplicate cannot release the owner's hold; and a
+  timed-out concurrency probe is retried once before caching a serializing
+  answer. Covered by real-PostgreSQL tests in
+  `test_generation_run_recovery_failed_preservation_race.py` and
+  `test_generation_run_usage_hold_lifecycle_race.py`, with negative controls
+  recorded under `EP-M1`; the EP-M1 repair section, interfaces, ADR-0032,
+  ADR-0040, the developer and user guides, and the migration doc were updated.

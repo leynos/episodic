@@ -11,13 +11,14 @@ import asyncio
 import dataclasses as dc
 import typing as typ
 
+from episodic.generation.launcher_support import NO_DRAFT, DraftFailure
 from episodic.logging import get_logger, log_info
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
-    from episodic.generation.launcher_support import BillableDraft, ClaimToken, RunClaim
+    from episodic.generation.launcher_support import ClaimToken, RunClaim
     from episodic.observability import ValueMetricsPort
 
 _METRIC_CANCELLATION_TIMEOUT = "generation_run_cancellation_write_timeouts_total"
@@ -25,7 +26,7 @@ _METRIC_CANCELLATION_TIMEOUT = "generation_run_cancellation_write_timeouts_total
 logger = get_logger(__name__)
 
 type CancellationRecorder = cabc.Callable[
-    [uuid.UUID, RunClaim, BillableDraft | None],
+    [uuid.UUID, RunClaim, DraftFailure],
     cabc.Awaitable[ClaimToken | None],
 ]
 
@@ -73,7 +74,7 @@ class CancellationWrites:
         run_id: uuid.UUID,
         claim: RunClaim,
         *,
-        billable: BillableDraft | None = None,
+        draft: DraftFailure = NO_DRAFT,
     ) -> ClaimToken | None:
         """Record a cancellation from a task named for the run (INV-9).
 
@@ -83,10 +84,11 @@ class CancellationWrites:
             The cancelled run.
         claim : RunClaim
             The invoking attempt's claim record.
-        billable : BillableDraft | None
-            A draft whose provider call must still be costed in the
-            cancellation transaction, whether or not its ``draft.generated``
-            event committed before cancellation.
+        draft : DraftFailure
+            The cancelled invocation's billable draft, if its provider call
+            returned one, and its usage hold. The draft's usage is preserved
+            before the cancellation write, and the hold is released once the
+            usage is durable or nothing was returned to preserve.
 
         Returns
         -------
@@ -104,7 +106,7 @@ class CancellationWrites:
 
         async def perform() -> ClaimToken | None:
             """Await the configured recorder and report the token it used."""
-            return await self.record_cancellation(run_id, claim, billable)
+            return await self.record_cancellation(run_id, claim, draft)
 
         write = asyncio.create_task(
             perform(),

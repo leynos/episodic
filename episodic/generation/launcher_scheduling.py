@@ -15,7 +15,7 @@ import dataclasses as dc
 import typing as typ
 
 from episodic.generation.launcher_cancellation_writes import CancellationWrites
-from episodic.generation.launcher_support import RunClaim
+from episodic.generation.launcher_support import NO_DRAFT, DraftFailure, RunClaim
 from episodic.logging import get_logger, log_info
 from episodic.observability import (
     NoopTracer,
@@ -28,10 +28,10 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
-    from episodic.generation.launcher_support import BillableDraft, ClaimToken
+    from episodic.generation.launcher_support import ClaimToken
 
 type CancellationRecorder = cabc.Callable[
-    [uuid.UUID, RunClaim, BillableDraft | None],
+    [uuid.UUID, RunClaim, DraftFailure],
     cabc.Awaitable[ClaimToken | None],
 ]
 
@@ -330,7 +330,7 @@ class GenerationRunScheduler:
         run_id: uuid.UUID,
         claim: RunClaim,
         *,
-        billable: BillableDraft | None = None,
+        draft: DraftFailure = NO_DRAFT,
     ) -> ClaimToken | None:
         """Record a cancellation from a task named for the run (INV-9).
 
@@ -340,9 +340,9 @@ class GenerationRunScheduler:
             The cancelled run.
         claim : RunClaim
             The invoking attempt's claim record.
-        billable : BillableDraft | None
-            A draft whose provider call must still be costed, whether or not
-            its ``draft.generated`` event committed before cancellation.
+        draft : DraftFailure
+            The cancelled invocation's billable draft, if its provider call
+            returned one, and its usage hold.
 
         Returns
         -------
@@ -353,7 +353,7 @@ class GenerationRunScheduler:
         return await self._writes.record_owned(
             run_id,
             claim,
-            billable=billable,
+            draft=draft,
         )
 
     def _record_pending_depth(self) -> None:

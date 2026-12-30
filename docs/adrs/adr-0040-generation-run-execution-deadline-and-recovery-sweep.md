@@ -106,16 +106,22 @@ claim commits while returned usage is only in memory, so the sweep's
 `FOR UPDATE SKIP LOCKED` query skips it; the worker's own appends and status
 transitions use `FOR NO KEY UPDATE` to stay compatible with that hold, and
 preservation compares the claim proof with the stored claim under the row lock.
-A failed preservation is retried a bounded number of times with the hold open,
-and whether a session factory can serve concurrent sessions is probed rather
-than inferred from a Unix-socket URL. The public event response omits the
-embedded `pricing_snapshot` while the stored event keeps it for recovery. A
-reclaimed run has no session, so the sweep reads `draft.generated` events and
-records their costs inside the reclaiming transaction. Pricing and billing use
-the captured call start when the provider recorded one and the event's
-`occurred_at` otherwise, while `pinned_at` remains wall-clock pin-creation
-metadata and the terminal run and failure event keep the sweep instant
-(`L-INSTANT`). The event persists the provider call's detailed
+A failed preservation is retried a bounded number of times with the hold open;
+when those attempts exhaust, the launcher retains the real billable draft in
+`RetainedDraftUsage` and retries it on a timer while the hold stays open. A
+hold belongs to the invocation that took it (`UsageHoldToken`), so a duplicate
+invocation that loses the claim cannot release the owner's hold, and an
+invocation that ends with no returned usage releases its own hold at once.
+Whether a session factory can serve concurrent sessions is probed rather than
+inferred from a Unix-socket URL; a timed-out probe is inconclusive and retried
+once at twice the deadline before a serializing answer is cached. The public
+event response omits the embedded `pricing_snapshot` while the stored event
+keeps it for recovery. A reclaimed run has no session, so the sweep reads
+`draft.generated` events and records their costs inside the reclaiming
+transaction. Pricing and billing use the captured call start when the provider
+recorded one and the event's `occurred_at` otherwise, while `pinned_at` remains
+wall-clock pin-creation metadata and the terminal run and failure event keep
+the sweep instant (`L-INSTANT`). The event persists the provider call's detailed
 `provider_call_usage` metrics so reclamation prices the draft with the same
 cached and audio details as the in-process path; legacy events fall back to
 aggregate usage, and a malformed usage object is counted as `unledgered_drafts`
