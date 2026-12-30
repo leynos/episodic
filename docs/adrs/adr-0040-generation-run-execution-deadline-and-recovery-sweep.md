@@ -130,21 +130,25 @@ reclamation or be stranded against a terminal run. A cancelled task keeps its
 draft: the executor's cancellation write hands the draft to retention and the
 scheduler skips its fallback write for a claim with a recorded outcome;
 shutdown keeps a draft whose spool save fails and releases a hold only when no
-draft is retained. Each launcher invocation owns its hold through its own
-`LauncherHoldOwner`, so a duplicate invocation on the same launcher cannot
-release it. The public event response omits the embedded `pricing_snapshot`
-while the stored event keeps it for recovery. A reclaimed run has no session,
-so the sweep reads `draft.generated` events and records their costs inside the
-reclaiming transaction. Pricing and billing use the captured call start when
-the provider recorded one and the event's `occurred_at` otherwise, while
-`pinned_at` remains wall-clock pin-creation metadata and the terminal run and
-failure event keep the sweep instant (`L-INSTANT`). The event persists the
-provider call's detailed `provider_call_usage` metrics so reclamation prices
-the draft with the same cached and audio details as the in-process path; legacy
-events fall back to aggregate usage, and a malformed usage object is counted as
-`unledgered_drafts` rather than invented. A missing or unpriceable legacy event
-is counted the same way. Each path is atomic with the one terminal transition a
-run can have.
+draft is retained. Shutdown bounds `RetainedDraftUsage.close` with
+`deadline_seconds`, logs `generation_run_launcher.draft_usage_close_timeout`
+when a stalled database call exceeds it, and restarts retention loops through
+`start_loops()` so a draft retained after `close` (a cancellation write that
+finished after shutdown's wait) is still retried and spooled. Each launcher
+invocation owns its hold through its own `LauncherHoldOwner`, so a duplicate
+invocation on the same launcher cannot release it. The public event response
+omits the embedded `pricing_snapshot` while the stored event keeps it for
+recovery. A reclaimed run has no session, so the sweep reads `draft.generated`
+events and records their costs inside the reclaiming transaction. Pricing and
+billing use the captured call start when the provider recorded one and the
+event's `occurred_at` otherwise, while `pinned_at` remains wall-clock
+pin-creation metadata and the terminal run and failure event keep the sweep
+instant (`L-INSTANT`). The event persists the provider call's detailed
+`provider_call_usage` metrics so reclamation prices the draft with the same
+cached and audio details as the in-process path; legacy events fall back to
+aggregate usage, and a malformed usage object is counted as `unledgered_drafts`
+rather than invented. A missing or unpriceable legacy event is counted the same
+way. Each path is atomic with the one terminal transition a run can have.
 
 **Scheduling and at-most-once reclamation (D2, D4, D5).** The sweep is a
 one-shot application command run by a Kubernetes `CronJob`, not an API
@@ -228,6 +232,12 @@ rerun by hand with a higher limit. A committed reclamation cannot be undone.
 - A database clock fault or a bad release can trigger a mass-expiry refusal
   until the owner investigates and reruns by hand.
 - Reclamation is not reversible once committed.
+- If preservation and every spool save fail for longer than the usage hold's
+  server-side timeout, and the process then exits, the in-memory draft dies
+  with it and no database write can make it durable: the sweep reclaims the run
+  without the draft. The hold keeps the run skipped until it lapses, and no
+  cost is invented. A spool save that can commit, or preservation that can
+  commit, removes this limit; a persistent database outage does not.
 
 ### Neutral
 

@@ -698,6 +698,42 @@ deploying the deadline-bearing release before enabling the CronJob.
   of the task. Conformance check: all four findings are addressed within the
   approved scope with no new milestone, dependency, or schema change; additive
   interfaces are recorded under `Interfaces and dependencies`.
+- [x] (2026-12-30) Assessment repair round for the three findings on
+  `cd93da8c` (`EP480-cd93da8c-20261230T203100Z`). (1) A cancellation write that
+  outlived shutdown's wait for shielded writes could finish after
+  `RetainedDraftUsage.close()` and call `retain`, which returned without
+  keeping or spooling the draft. `retain` now keeps and offers the draft to the
+  spool even after `close`, and marks it for a loop; `start_loops()` restarts a
+  loop for every still-retained draft after shutdown stopped the earlier one.
+  (2) `RetainedDraftUsage.close` awaited its final preservation and spool saves
+  without a deadline. `close(deadline_seconds=...)` now wraps drain, final
+  preservation and spool confirmation in `asyncio.timeout`, logs
+  `generation_run_launcher.draft_usage_close_timeout` and re-raises
+  `TimeoutError`; launcher shutdown suppresses that timeout, restarts retention
+  loops through `start_loops()`, and releases an owner's hold only when no
+  draft is retained. (3) If preservation and every spool save keep failing
+  until the hold's server timeout lapses and the process exits, the in-memory
+  draft dies with the process and no database write can make it durable; the
+  sweep reclaims the run without it. ADR-0040 now records that storage-failure
+  limit. New real-PostgreSQL tests on 17:
+  `test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft` and
+  `test_shutdown_bounds_a_stalled_final_preservation` in
+  `tests/canonical_storage/test_generation_run_cancellation_preservation_race.py`;
+  `test_shutdown_bounds_a_stalled_spool_save` and the extended
+  `test_shutdown_keeps_the_draft_when_spool_save_fails` (through simulated
+  process termination and hold lapse) in
+  `tests/canonical_storage/test_generation_run_usage_spool_recovery_race.py`.
+  Unit tests `test_close_deadline_bounds_stalled_preservation`,
+  `test_retain_after_close_keeps_and_spools_the_draft`, and
+  `test_late_draft_gets_a_preservation_loop_after_bounded_close` in
+  `tests/test_generation_run_retained_draft_usage.py`. Negative controls
+  (2026-12-30): returning early from `retain` after `close` dropped the late
+  draft and left the spool empty; removing the deadline from `close` let the
+  stalled spool save block shutdown past its bound. Conformance check: all
+  three findings are addressed within the approved scope with no new milestone,
+  dependency, or schema change; additive interfaces are recorded under
+  `Interfaces and dependencies`, and the storage-failure limit is recorded in
+  ADR-0040.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -993,8 +1029,9 @@ deploying the deadline-bearing release before enabling the CronJob.
   assessment `EP480-06fdf9f7-20261228T170234Z`; amended 2026-12-29 after
   assessments `EP480-27e83b8a-20261229T000000Z`,
   `EP480-f8e478dd-20261229T000000Z`, `EP480-49679d95-20261229T063100Z`,
-  `EP480-97e58eff-20261229T111500Z`, `EP480-4e3a5c58-20261229T140300Z`, and the
-  two findings on `f3e2384f`.
+  `EP480-97e58eff-20261229T111500Z`, `EP480-4e3a5c58-20261229T140300Z`, the two
+  findings on `f3e2384f`, and (recorded under the revision note) the
+  assessments on `e707fb0e` through `cd93da8c`.
 - D15. Decision: define reclaimability once, in the domain, and test the SQL
   against it. Rationale: two statements of one rule had already drifted (see
   `Surprises`). `is_reclaimable` states the rule: status `running`, a lease
@@ -2893,21 +2930,21 @@ skips both its handler write and its shutdown fallback when the claim already
 has a recorded outcome. `_release_hold` does not release a hold while a draft
 is retained, so a draft retained by a cancelled `retain` keeps its protection
 until the retention confirms the spool row or shutdown decides from the
-retained drafts. `RetainedDraftUsage` gained `has_draft` and
-`restart_after_close` and a `_covered` set so a draft retained after `close`
-gets a retry loop, and `spool_retained_draft` returns whether the save
-committed. (2) The spool save was best effort: shutdown cleared retained drafts
-even after a failed save, and a delayed save could commit against a run a sweep
-had already reclaimed. `SqlAlchemyGenerationUsageSpool.save` now locks the run
-`FOR KEY SHARE` and refuses a missing or terminal run, wrapping its transaction
-so a save that does not commit raises; the port gained `is_spooled`, and
-retention reconciles a failed save against the committed row. `close` keeps
-drafts it could not spool and launcher shutdown releases an owner's hold only
-when that run has no retained draft.
-`SqlAlchemyGenerationRunStore.update_run_status` refuses a terminal transition
-while a suspended spool row exists (`RunStatusConflict`), the failure writer
-replays spooled usage before its terminal transaction through the new
-`PersistenceRuntime.replay_spooled_usage` hook (implemented by
+retained drafts. `RetainedDraftUsage` gained `has_draft`, `start_loops` (which
+restarts a retry loop for drafts retained across shutdown), a `_covered` set,
+and a bounded `close(deadline_seconds=...)`, and `spool_retained_draft` returns
+whether the save committed. (2) The spool save was best effort: shutdown
+cleared retained drafts even after a failed save, and a delayed save could
+commit against a run a sweep had already reclaimed.
+`SqlAlchemyGenerationUsageSpool.save` now locks the run `FOR KEY SHARE` and
+refuses a missing or terminal run, wrapping its transaction so a save that does
+not commit raises; the port gained `is_spooled`, and retention reconciles a
+failed save against the committed row. `close` keeps drafts it could not spool
+and launcher shutdown releases an owner's hold only when that run has no
+retained draft. `SqlAlchemyGenerationRunStore.update_run_status` refuses a
+terminal transition while a suspended spool row exists (`RunStatusConflict`),
+the failure writer replays spooled usage before its terminal transaction
+through the new `PersistenceRuntime.replay_spooled_usage` hook (implemented by
 `PersistenceContext` and `_LauncherPersistenceRuntime` over
 `SqlAlchemyGenerationRunStore.replay_suspended_usage`), and the reclamation
 path keeps its in-transaction replay. (3) Duplicate invocations on one launcher
@@ -2950,6 +2987,59 @@ spool row was suspended; restoring the launcher-as-owner let the duplicate
 release the owner's hold; and moving acquisition outside the `try` raised out
 of the task. No schema migration was added; the spool reuses
 `workflow_checkpoints`.
+
+### `EP-M1` late-retained drafts, bounded close, and the storage-failure limit repair (2026-12-30)
+
+The assessment on `cd93da8c` found three remaining gaps. (1) A cancellation
+write that outlived shutdown's wait for shielded writes could finish after
+shutdown had called `RetainedDraftUsage.close()`, and `retain` then returned
+without keeping or spooling the draft. `retain` now keeps and offers the draft
+to the spool even after `close`, and marks it for a loop; `start_loops()`
+restarts a loop for every still-retained draft (including one retained while
+`close` ran) after shutdown stopped the earlier one. (2) Retention cleanup in
+shutdown was unbounded: `RetainedDraftUsage.close` awaited its final
+preservation and spool saves without a deadline. `close(deadline_seconds=...)`
+now wraps drain, final preservation and spool confirmation in
+`asyncio.timeout`, logs `generation_run_launcher.draft_usage_close_timeout` and
+re-raises `TimeoutError`; launcher shutdown suppresses that timeout, restarts
+retention loops through `start_loops()`, and releases an owner's hold only when
+no draft is retained. (3) If preservation and every spool save keep failing
+until both the hold's server timeout lapses and the process exits, the
+in-memory draft dies with the process: with every database write path failing
+there is no durable hand-off, and the sweep reclaims the run without it. This
+is recorded as a deliberate limit: the spool row is only durable once a save
+can commit, and until then the hold's timeout and the retained draft keep the
+run skipped, never a fabricated cost.
+
+New tests, all on real PostgreSQL 17:
+`test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft` in
+`tests/canonical_storage/test_generation_run_cancellation_preservation_race.py`
+pauses a cancelled task's rollback beyond a short cancellation-write timeout,
+lets shutdown return while the shielded write is still blocked, releases the
+gate so the write exhausts preservation after `close`, and asserts the draft is
+still retained and spooled and a later sweep costs it;
+`test_shutdown_keeps_the_draft_when_spool_save_fails` in
+`tests/canonical_storage/test_generation_run_usage_spool_recovery_race.py` now
+continues through simulated process termination (retained drafts cleared) and
+hold lapse (the hold is released), asserting the sweep reclaims the run with no
+draft event and no cost ledger rows;
+`test_shutdown_bounds_a_stalled_spool_save` in the same module stalls the spool
+save reached by shutdown's final pass, asserts shutdown returns within its
+bound with the draft and hold kept, then clears the fault and releases the
+save, asserting the restarted loop preserves the draft and a later sweep costs
+it; and `test_shutdown_bounds_a_stalled_final_preservation` in
+`tests/canonical_storage/test_generation_run_cancellation_preservation_race.py`
+stalls the next preservation once the fault clears, asserts shutdown reaches
+that preservation, returns within its bound with the draft spooled and the hold
+released, and a later sweep costs it. Unit tests
+`test_close_deadline_bounds_stalled_preservation`,
+`test_retain_after_close_keeps_and_spools_the_draft`, and
+`test_late_draft_gets_a_preservation_loop_after_bounded_close` in
+`tests/test_generation_run_retained_draft_usage.py` cover the close deadline,
+the late retain, and the restarted loop. Negative controls (2026-12-30):
+returning early from `retain` after `close` dropped the late draft and left the
+spool empty; removing the deadline from `close` let the stalled spool save
+block shutdown past its bound. No schema migration was added.
 
 ### `EP-M1` pre-acquisition hold, preservation retry, and Unix-socket repair (2026-12-30)
 
@@ -3610,7 +3700,8 @@ missing or terminal or the save does not commit;
 `replay_spooled_usage(run_id)` on `PersistenceRuntime`, `PersistenceContext`,
 and `_LauncherPersistenceRuntime`, backed by the module helpers
 `read_claim_token` and `replay_suspended_usage`; and
-`RetainedDraftUsage.has_draft(run_id)`, `restart_after_close()`, and the
+`RetainedDraftUsage.has_draft(run_id)`, `start_loops()`,
+`close(deadline_seconds: float | None = None)`, and the
 `spool_retained_draft(runtime, retained) -> bool` helper.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
@@ -4373,3 +4464,19 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_generation_run_usage_hold_lifecycle_race.py`; negative controls are
   recorded under `EP-M1`. Interfaces, ADR-0032, ADR-0040, the developer and
   user guides, and the migration doc were updated.
+- 2026-12-30 (assessment repair for the three findings on `cd93da8c`): a draft
+  retained after `close()` -- a cancellation write that outlived shutdown's
+  wait -- is still kept and offered to the spool, and `start_loops()` restarts
+  a retention loop for it; `RetainedDraftUsage.close` takes `deadline_seconds`,
+  bounds its drain, final preservation and spool pass, logs
+  `generation_run_launcher.draft_usage_close_timeout` and re-raises
+  `TimeoutError`, which launcher shutdown suppresses while keeping the draft
+  and its hold; and the storage-failure limit (every database write path
+  failing until the hold lapses and the process exits) is recorded in ADR-0040
+  instead of being hidden. Covered by real-PostgreSQL tests in
+  `test_generation_run_cancellation_preservation_race.py` and
+  `test_generation_run_usage_spool_recovery_race.py` and unit tests in
+  `tests/test_generation_run_retained_draft_usage.py`, with negative controls
+  recorded under `EP-M1`; the EP-M1 repair section, progress bullet,
+  interfaces, ADR-0032, ADR-0040, the developer and user guides, and the
+  migration doc were updated.

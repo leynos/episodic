@@ -13,6 +13,7 @@ provider and disposing the database engine. Scheduling lives in
 """
 
 import asyncio
+import contextlib
 import dataclasses as dc
 import datetime as dt
 import typing as typ
@@ -219,7 +220,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 runtime=_LauncherPersistenceRuntime(self),
                 claim_for_failure=claimer.claim_for_failure,
                 record_costs=persistence.record_costs,
-                on_hold_release=self._release_usage_hold,
+                on_hold_release=lambda _run_id, hold: self._release_token(hold),
                 retained_usage=self._retained_usage,
             ),
         )
@@ -246,18 +247,19 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     async def shutdown(self) -> None:
         """Cancel and drain all scheduled generation tasks."""
         await self._scheduler.shutdown()
-        await self._retained_usage.close()
-        self._retained_usage.restart_after_close()
+        await self._close_retained_usage()
+        self._retained_usage.start_loops()
         holds = shared_holds(self.usage_hold_session_factory)
         for owner in tuple(self._hold_owners):
             if not self._retained_usage.has_draft(owner.run_id):
                 await holds.release_owned(owner)
 
-    async def _release_usage_hold(
-        self, _run_id: uuid.UUID, hold: UsageHoldToken | None
-    ) -> None:
-        """Release *hold* once the usage is durable or nothing remains."""
-        await self._release_token(hold)
+    async def _close_retained_usage(self) -> None:
+        """Bound the final draft-usage cleanup to the cancellation timeout."""
+        with contextlib.suppress(TimeoutError):  # Close logged the timeout.
+            await self._retained_usage.close(
+                deadline_seconds=self.cancellation_write_timeout_seconds
+            )
 
     async def _release_token(self, hold: UsageHoldToken | None) -> None:
         """Release one usage hold token through the shared registry."""

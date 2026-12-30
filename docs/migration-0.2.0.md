@@ -358,15 +358,19 @@ outlasts the hold or is lost at shutdown is replayed into the reclaiming
 transaction and costed by the sweep; a save locks the run row and refuses a
 terminal run, and a run with a suspended spool row refuses a terminal
 transition until recovery replays it. A cancelled task keeps its retained draft
-and spool row rather than getting a draft-free cancellation write, and shutdown
-keeps a draft whose spool save fails. A hold belongs to the invocation that
-took it, so a duplicate invocation, even on the same launcher, cannot release
-the owner's hold; a launcher's shutdown releases only its own holds while their
-drafts are unretained; and an invocation that ends with no returned usage
-releases its own hold at once. Whether a session factory can serve concurrent
-sessions is probed at doubling deadlines, and when three probes all time out
-the run stays pending and is not claimed rather than being claimed without a
-hold.
+and spool row rather than getting a draft-free cancellation write, a draft
+retained by a cancellation write that finishes after shutdown is still kept and
+spooled, shutdown bounds its final draft cleanup to the cancellation write
+timeout, and shutdown keeps a draft whose spool save fails. If every database
+write path fails past the hold timeout and the process exits, the draft is lost
+and the sweep fails the run without costing it. A hold belongs to the
+invocation that took it, so a duplicate invocation, even on the same launcher,
+cannot release the owner's hold; a launcher's shutdown releases only its own
+holds while their drafts are unretained; and an invocation that ends with no
+returned usage releases its own hold at once. Whether a session factory can
+serve concurrent sessions is probed at doubling deadlines, and when three
+probes all time out the run stays pending and is not claimed rather than being
+claimed without a hold.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

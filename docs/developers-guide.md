@@ -3819,7 +3819,17 @@ spool when the sweep reclaims the run. A spool save locks the run row
 spool row refuses terminal transitions, and the failure writer replays
 suspended spool rows before its terminal write; shutdown keeps a draft whose
 spool save fails and releases an owner's hold only when no draft is retained.
-The worker opens the hold on a dedicated transaction before it claims the run
+Shutdown bounds `RetainedDraftUsage.close(deadline_seconds=...)` to the
+cancellation-write timeout: a stalled final preservation or spool save logs
+`generation_run_launcher.draft_usage_close_timeout` and leaves the draft, its
+hold and its spool row attempt behind, and `start_loops()` restarts a loop for
+drafts retained before or during `close`, including a draft retained by a
+cancellation write that finishes after shutdown returned (which `retain` still
+keeps and offers to the spool). If every database write path fails past the
+hold's server timeout and the process exits, the in-memory draft is lost and
+the sweep reclaims the run without it; this is the accepted storage-failure
+limit, and the hold keeps the run skipped until then. The worker opens the hold
+on a dedicated transaction before it claims the run
 (`episodic/generation/usage_hold.py`), and releases it once the usage is
 durable or the invocation ends with no returned usage to preserve. A terminal
 or cancellation write receives the returned draft and the invocation's hold
