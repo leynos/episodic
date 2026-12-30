@@ -1,0 +1,57 @@
+schema_version = 1
+application = "episodic"
+
+[image]
+context = "."
+dockerfile = "Dockerfile"
+
+[chart]
+path = "charts/episodic"
+values = ["charts/episodic/values.local.yaml"]
+
+[chart.bindings]
+image_repository = "image.repository"
+image_tag = "image.tag"
+image_pull_policy = "image.pullPolicy"
+application_secret = "existingSecretName"
+
+[services.postgres]
+database = "episodic"
+owner = "episodic"
+instances = 1
+storage = "1Gi"
+
+[environment.DATABASE_URL]
+source = "postgres.application-uri"
+codec = "postgresql-asyncpg-uri"
+
+[health]
+live = "/health/live"
+ready = "/health/ready"
+
+[checks]
+migrations = ["alembic-upgrade"]
+functional = ["series-profile-create-read"]
+
+[storage]
+writable_paths = ["/tmp"]
+persistence_required = false
+
+[checks.declarations.alembic-upgrade]
+category = "migrations"
+dependencies = []
+executor = "host"
+entrypoint = "alembic-upgrade"
+deadline_seconds = 180
+required = true
+result_schema = "exit-v1"
+artefacts = []
+
+[checks.declarations.series-profile-create-read]
+category = "functional"
+dependencies = ["alembic-upgrade"]
+executor = "job"
+deadline_seconds = 60
+required = true
+result_schema = "json-v1"
+artefacts = ["profile-result"]

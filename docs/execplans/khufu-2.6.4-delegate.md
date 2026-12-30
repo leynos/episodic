@@ -12,7 +12,7 @@ validation workflow. Keep this check separate from the operational targets.
 
 ## Plan and acceptance criteria
 
-- [ ] M1. Add the checkout contract and a read-only Makefile target. Require
+- [x] M1. Add the checkout contract and a read-only Makefile target. Require
   an explicitly selected virtual environment and an installed wheel. Use
   isolated Python, reject missing candidates and wrong applications, and verify
   the chart's image and Secret references by rendering local values. Use only
@@ -62,3 +62,13 @@ The installed candidate rejected a job reference to
 section 6.2 accepts only service bindings. Agree a generated application
 credential mapping before the authenticated operation. A binary session file or
 a database URI cannot supply the chart’s required `api-bearer-token`.
+
+M1 exercised the isolated 3.14 candidate wheel with SHA-256
+`becd10512f8444779bcb6edbcb36f734cc32ed24c650e67da594e3736c4e5d5c`. The
+checkout used Episodic base `c34cf2dd` plus this change. Discovery accepted the
+application. An empty environment selection, a virtual environment without
+Khufu and a different application ID each failed. Redirecting the Secret
+binding to an unused chart field left the Deployment pointing to the legacy
+Secret and the test failed on `DATABASE_URL`. Restoring the declared field
+passed the required image, pull policy and Secret checks. No cluster, image
+build, platform lock or credentials were involved.

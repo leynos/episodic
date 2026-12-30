@@ -4,6 +4,7 @@ import pathlib as pl
 import re
 import shutil
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - chart tests invoke the Helm CLI.
+import tomllib
 import typing as typ
 
 import pytest
@@ -350,3 +351,43 @@ def test_helm_local_deployment_never_overlaps_two_api_processes(
         "recreate rather than overlap two API processes during a rollout; got "
         f"{deployment['spec']['strategy']}"
     )
+
+
+def test_khufu_chart_overrides_reach_the_application() -> None:
+    """Resolve the candidate's declared bindings through the real local chart."""
+    assert shutil.which("helm"), "Helm is required for Khufu chart qualification"
+    with (REPOSITORY_ROOT / ".khufu.toml").open("rb") as source:
+        chart = tomllib.load(source)["chart"]
+    bindings = chart["bindings"]
+    overrides = {
+        "image_repository": "example.invalid/episodic",
+        "image_tag": "candidate",
+        "image_pull_policy": "Never",
+        "application_secret": "khufu-preview",
+    }
+    settings = ",".join(f"{bindings[key]}={value}" for key, value in overrides.items())
+    [overlay] = chart["values"]
+    manifest = _run_helm([
+        "template",
+        "episodic",
+        chart["path"],
+        "--values",
+        overlay,
+        "--set-string",
+        settings,
+    ])
+    container = _container(_local_resources(manifest)["Deployment"])
+    assert container["image"] == "example.invalid/episodic:candidate", "Image mismatch"
+    assert container["imagePullPolicy"] == "Never", "Image pull policy ignored"
+    references = {
+        entry["name"]: entry["valueFrom"]["secretKeyRef"] for entry in container["env"]
+    }
+    for variable, key in (
+        ("DATABASE_URL", "database-url"),
+        ("API_AUTHORIZATION_BEARER_TOKEN", "api-bearer-token"),
+    ):
+        assert references[variable] == {
+            "name": "khufu-preview",
+            "key": key,
+            "optional": False,
+        }, f"{variable} must use the required application Secret reference"

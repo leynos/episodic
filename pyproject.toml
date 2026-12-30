@@ -486,6 +486,7 @@ do_not_mutate = ["episodic/benchmarks/*"]
 also_copy = [
     ".dockerignore",
     ".github/",
+    ".khufu.toml",
     ".markdownlint-cli2.jsonc",
     "Dockerfile",
     "Makefile",
