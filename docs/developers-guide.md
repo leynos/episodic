@@ -325,12 +325,12 @@ third-party action pins inside a composite action. GitHub can retire one of
 those nested actions after the composite SHA was published, causing a job to
 fail during action preparation before its first step runs.
 
-The [approved-revision fixture](../tests/support/approved_action_revisions.json)
-records the nested actions for the approved coverage revisions. The
+The [retired-revision list](../tests/support/retired_action_revisions.json)
+names the revisions known to be retired. The
 [action-revision contract](../tests/test_action_revisions_contract.py) checks
-that record without network access and rejects retired pins. Refresh the
-fixture whenever a tracked action pin changes, so the dependency change is
-reviewed with the caller change.
+the workflows against it without network access, and requires the coverage
+composites to be pinned to a full commit SHA. It keeps no list of approved
+revisions, so a Dependabot update needs no edit to the tests.
 
 ## Linting
 

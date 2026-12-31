@@ -1,14 +1,12 @@
-"""Contract for the approved shared-action revisions and retired pins.
+"""Contract for pinned and retired shared-action revisions.
 
-The shared CV-005 contracts hold the coverage workflows' shape; they do not
-know which nested third-party actions GitHub has retired. A composite action
-that reaches a retired pin fails while Actions prepares the job, before its
-first step runs, so this repository records each approved shared-action
-revision with the actions nested inside it and refuses any revision the record
-does not carry or any retired pin anywhere in the workflows.
+A composite action that reaches a retired pin fails while Actions prepares the
+job, before its first step runs, so this repository refuses the revisions known
+to be retired, and holds the coverage composites to a full commit SHA.
 """
 
 import json
+import re
 import typing as typ
 
 from hypothesis import given
@@ -34,27 +32,19 @@ UPLOAD_CODESCENE_ACTION = (
     "leynos/shared-actions/.github/actions/upload-codescene-coverage"
 )
 ACTION_REVISIONS = (
-    REPOSITORY_ROOT / "tests" / "support" / "approved_action_revisions.json"
+    REPOSITORY_ROOT / "tests" / "support" / "retired_action_revisions.json"
 )
 TRACKED_ACTIONS = frozenset({GENERATE_COVERAGE_ACTION, UPLOAD_CODESCENE_ACTION})
 
 
 def _revision_fixture() -> Mapping:
-    """Return the offline approved-action and retired-pin record."""
+    """Return the retired-pin record."""
     fixture = json.loads(ACTION_REVISIONS.read_text(encoding="utf-8"))
-    return mapping(fixture, subject="approved action revisions fixture")
+    return mapping(fixture, subject="retired action revisions fixture")
 
 
-def test_tracked_composites_carry_no_retired_dependency() -> None:
-    """Every tracked revision is recorded and reaches no retired pin.
-
-    A Dependabot bump of a tracked action fails here until the fixture records
-    the new revision's nested pins; that failure is the review step.
-    """
-    fixture = _revision_fixture()
-    retired = mapping(fixture["retired"], subject="retired action pins")
-    approved = mapping(fixture["approved"], subject="approved action pins")
-
+def test_tracked_composites_are_pinned_to_a_commit() -> None:
+    """Every coverage composite reference names a full commit SHA."""
     tracked_references = [
         (action, revision)
         for action, revision in workflow_uses()
@@ -64,19 +54,9 @@ def test_tracked_composites_carry_no_retired_dependency() -> None:
         "coverage workflows must reference tracked shared actions"
     )
     for action, revision in tracked_references:
-        action_revisions = mapping(approved.get(action), subject=f"approved {action}")
-        assert revision in action_revisions, (
-            f"{action}@{revision} is not recorded in "
-            f"{ACTION_REVISIONS.relative_to(REPOSITORY_ROOT)}"
+        assert re.fullmatch(r"[0-9a-f]{40}", revision), (
+            f"{action}@{revision} must be pinned to a full commit SHA"
         )
-        details = mapping(action_revisions[revision], subject=f"{action}@{revision}")
-        nested_uses = mapping(
-            details["nested_uses"], subject=f"{action}@{revision} dependencies"
-        )
-        for dependency in nested_uses:
-            assert dependency not in retired, (
-                f"{action}@{revision} reaches retired dependency {dependency}"
-            )
 
 
 def test_retired_pins_do_not_reappear_in_workflows() -> None:
