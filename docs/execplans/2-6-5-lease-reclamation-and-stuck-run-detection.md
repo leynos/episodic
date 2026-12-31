@@ -753,6 +753,22 @@ deploying the deadline-bearing release before enabling the CronJob.
   tests. Negative controls recorded under `EP-M1`. Conformance check: all three
   findings are addressed within the approved scope with no new milestone,
   dependency, or schema change.
+- [x] (2026-12-31) Assessment repair round for the three findings on
+  `c0b9e015` (`EP480-c0b9e015-20261231T082200Z`). (1) Each retained draft now
+  has its own keepalive worker (`HoldKeepalive._draft_loop`), so one draft's
+  stalled re-arm no longer stops the others' re-arming. (2) The failure
+  writer's first preservation attempt is wrapped in
+  `RetainedDraftUsage.guard_hold`, so a first preservation stalled at its row
+  lock past the hold lifetime keeps its hold. (3) `HeldRows` tracks re-arms in
+  flight and refuses a replacement for a released owner, and releases wait for
+  in-flight re-arms before committing. New real-PostgreSQL tests
+  `test_stalled_rearm_of_one_draft_does_not_stop_the_other`,
+  `test_stalled_first_preservation_beyond_hold_lifetime_keeps_the_hold`, and
+  `test_release_during_a_paused_replacement_leaves_no_hold_or_session`, with
+  negative controls against `c0b9e015` recorded under `EP-M1`. Conformance
+  check: all three findings are addressed within the approved scope with no new
+  milestone, dependency, or schema change; interfaces, ADR-0032, ADR-0040, the
+  developer guide, and the migration note were updated.
 - [x] (2026-12-31) Assessment repair round for the two findings on `4ca2ccc3`
   (`EP480-4ca2ccc3-20261231T073400Z`). (1) A stalled retry or spool call could
   stop hold re-arming because `_retry_loop` re-armed only between rounds and
@@ -3161,6 +3177,34 @@ second test's final `report.reclaimed == 1` assertion failed against
 against an unshielded wait, which cancels the in-flight re-arm). No schema
 migration was added.
 
+### `EP-M1` per-draft keepalive, initial-preservation guard, and release coordination repair (2026-12-31)
+
+The assessment on `c0b9e015` (request `EP480-c0b9e015-20261231T082200Z`, reply
+8248750828) found three remaining gaps. (1) A single keepalive loop awaited
+every re-arm in a cycle before starting the next, so one draft's stalled re-arm
+stopped the others' re-arming. `HoldKeepalive` now gives each draft its own
+`_draft_loop` worker, each awaiting its own `asyncio.shield`-ed detached
+re-arm, so one stalled re-arm cannot delay another draft's hold. (2) The first
+preservation attempt in `_write_failure` was awaited before `retain`, with no
+hold keepalive. `GenerationRunFailurePersistence._preserve_draft_usage` now
+wraps that attempt in `RetainedDraftUsage.guard_hold`, a `HoldGuard` that runs
+a keepalive for the one draft until the attempt finishes or hands over to
+`retain`. (3) An in-flight re-arm's replacement could re-insert a row after the
+owner was released. `HeldRows` now tracks re-arms in flight (`enter_rearm`,
+`leave_rearm`, `wait_idle`), `replace` refuses an owner that is no longer
+registered (the caller discards the replacement), and `release`,
+`release_nowait`, and `release_owned` wait for in-flight re-arms before
+committing or closing the hold. `CommittedFailure` and
+`notify_committed_failure` moved to
+`episodic/generation/launcher_failure_notify.py` to keep `launcher_failure.py`
+under 400 lines. Covered by real-PostgreSQL tests
+`test_stalled_rearm_of_one_draft_does_not_stop_the_other`,
+`test_stalled_first_preservation_beyond_hold_lifetime_keeps_the_hold`, and
+`test_release_during_a_paused_replacement_leaves_no_hold_or_session` (all three
+fail against `c0b9e015`: the first times out because the other draft is never
+re-armed, the second's sweep reclaims one run, and the third sees the release
+not wait for the in-flight re-arm). No schema migration was added.
+
 ### `EP-M1` cancellation retention, spool hand-off, and per-invocation hold repair (2026-12-30)
 
 The assessment on `5fa940ff` found four remaining gaps. (1) The scheduler's
@@ -4027,7 +4071,12 @@ spool helpers move to `episodic/generation/retained_draft_spool.py`
 with re-arms spawned and awaited under a shield) and removes the private
 `_keep_holds`, `_keep_hold`, and `_wait_between_rounds` methods from
 `RetainedDraftUsage`; `retain` starts the retry loop before awaiting the spool
-offer.
+offer. The c0b9e015 repair adds `HoldKeepalive`'s per-draft workers and
+`stop()`, `HoldGuard`/`hold_guard`, `RetainedDraftUsage.guard_hold`,
+`HeldRows.enter_rearm`/`leave_rearm`/`wait_idle`, and moves `CommittedFailure`
+and `notify_committed_failure` to
+`episodic/generation/launcher_failure_notify.py` (re-exported by
+`launcher_failure`).
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -4855,6 +4904,20 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_delayed_read_shortens_the_graphs_remaining_deadline`, with negative
   controls recorded under `EP-M1`; interfaces, ADR-0032, ADR-0040, the
   developer and user guides, and the migration doc were updated.
+- 2026-12-31 (assessment repair for the three findings on `c0b9e015`): each
+  retained draft has its own keepalive worker so a stalled re-arm cannot stop
+  the others' re-arming; the failure writer's first preservation attempt runs
+  under a `HoldGuard` (`RetainedDraftUsage.guard_hold`), so a first
+  preservation stalled at its row lock past the hold lifetime keeps its hold;
+  and `HeldRows` tracks in-flight re-arms so a replacement cannot re-insert a
+  released owner's row and releases wait for in-flight re-arms before
+  committing. Covered by real-PostgreSQL tests
+  `test_stalled_rearm_of_one_draft_does_not_stop_the_other`,
+  `test_stalled_first_preservation_beyond_hold_lifetime_keeps_the_hold`, and
+  `test_release_during_a_paused_replacement_leaves_no_hold_or_session`, with
+  negative controls recorded under `EP-M1`; the EP-M1 repair section, progress
+  bullet, interfaces, ADR-0032, ADR-0040, the developer guide, and the
+  migration note were updated.
 - 2026-12-31 (assessment repair for the two findings on `4ca2ccc3`): hold
   re-arming moved out of the retry loop into a `HoldKeepalive` task
   (`episodic/generation/retained_hold_keepalive.py`), started before `retain`

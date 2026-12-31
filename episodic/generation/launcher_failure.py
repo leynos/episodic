@@ -19,6 +19,10 @@ from episodic.generation.draft_usage_preservation import (
     is_durable_preservation,
     preserve_draft_usage,
 )
+from episodic.generation.launcher_failure_notify import (
+    CommittedFailure,
+    notify_committed_failure,
+)
 from episodic.generation.launcher_quality import qa_result_payload
 from episodic.generation.launcher_support import (
     NO_DRAFT,
@@ -30,7 +34,7 @@ from episodic.generation.launcher_support import (
     RunClaim,
 )
 from episodic.generation.retained_draft_usage import RetainedDraft
-from episodic.logging import get_logger, log_error, log_info
+from episodic.logging import get_logger, log_info
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -39,12 +43,8 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.retained_draft_usage import RetainedDraftUsage
     from episodic.generation.usage_hold_token import UsageHoldToken
-    from episodic.observability import ValueMetricsPort
 
     from .launcher_persistence import PersistenceRuntime
-
-_METRIC_TERMINAL_STATES = "generation_run_terminal_total"
-_METRIC_DRAFT_ERRORS = "generation_run_draft_errors_total"
 
 logger = get_logger(__name__)
 
@@ -60,25 +60,6 @@ type UsageDurableHook = cabc.Callable[
     [uuid.UUID, UsageHoldToken | None],
     cabc.Awaitable[None],
 ]
-
-
-@dc.dataclass(frozen=True, slots=True)
-class CommittedFailure:
-    """A committed failure write handed to post-commit observation.
-
-    Attributes
-    ----------
-    run_id : uuid.UUID
-        The run that is now terminal.
-    failure : Failure
-        The classified failure that was written.
-    token : ClaimToken
-        The authority the write used.
-    """
-
-    run_id: uuid.UUID
-    failure: Failure
-    token: ClaimToken
 
 
 @dc.dataclass(slots=True)
@@ -145,7 +126,7 @@ class GenerationRunFailurePersistence:
         billable, hold = draft.billable, draft.hold
         # Make usage durable before the terminal transaction can roll back.
         if billable is not None:
-            result = await self._preserve_draft_usage(run_id, billable, claim)
+            result = await self._preserve_draft_usage(run_id, billable, claim, hold)
             if result == "exhausted":
                 if self.retained_usage is not None:
                     await self.retained_usage.retain(
@@ -162,7 +143,7 @@ class GenerationRunFailurePersistence:
                     run_id, failure, claim=claim, billable=billable
                 )
             except Exception:  # Retry preservation before propagating.
-                await self._preserve_draft_usage(run_id, billable, claim)
+                await self._preserve_draft_usage(run_id, billable, claim, hold)
                 raise
         try:
             return await self._complete_terminal(
@@ -278,9 +259,24 @@ class GenerationRunFailurePersistence:
         run_id: uuid.UUID,
         billable: BillableDraft,
         claim: RunClaim,
+        hold: UsageHoldToken | None = None,
     ) -> PreservationResult:
-        """Persist usage for an uncommitted draft before a terminal write."""
-        return await preserve_draft_usage(self.runtime, run_id, billable, claim)
+        """Persist usage for an uncommitted draft before a terminal write.
+
+        While the first attempt is awaited the hold is guarded by a keepalive,
+        so a stalled first preservation cannot let the hold lapse before
+        ``retain`` takes over.
+
+        Returns
+        -------
+        PreservationResult
+            The outcome of the preservation attempts.
+        """
+        if self.retained_usage is None or hold is None:
+            return await preserve_draft_usage(self.runtime, run_id, billable, claim)
+        draft = RetainedDraft(self.runtime, run_id, billable, claim, hold)
+        async with self.retained_usage.guard_hold(draft):
+            return await preserve_draft_usage(self.runtime, run_id, billable, claim)
 
     async def _failure_authority(
         self,
@@ -363,31 +359,3 @@ class GenerationRunFailurePersistence:
             },
             occurred_at=now(),
         )
-
-
-def notify_committed_failure(
-    metrics: ValueMetricsPort,
-    committed: CommittedFailure,
-) -> None:
-    """Record the terminal metric and log line for a committed failure."""
-    run_id = committed.run_id
-    failure = committed.failure
-    metrics.increment_counter(
-        _METRIC_TERMINAL_STATES,
-        labels={
-            "status": GenerationRunStatus.FAILED.value,
-            "error_category": failure.category,
-        },
-    )
-    if failure.is_draft_error:
-        metrics.increment_counter(
-            _METRIC_DRAFT_ERRORS,
-            labels={"error_category": failure.category},
-        )
-    log_failure = log_error if failure.is_draft_error else log_info
-    log_failure(
-        logger,
-        "generation_run_launcher.failed run_id=%s category=%s",
-        run_id,
-        failure.category,
-    )

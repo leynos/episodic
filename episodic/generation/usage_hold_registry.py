@@ -11,6 +11,7 @@ re-arms only its own row through :meth:`HeldRows.get` (see
 """
 
 import asyncio
+import dataclasses as dc
 import typing as typ
 
 from episodic.generation.launcher_support import drain_tasks, log_launcher_failure
@@ -28,9 +29,11 @@ class HeldRows:
     """The open row-lock holds of one registry, keyed by run and owner."""
 
     def __init__(self) -> None:
-        """Start with no holds and no pending releases."""
+        """Start with no holds, no re-arms in flight, and no pending releases."""
         self._owners: dict[uuid.UUID, set[object]] = {}
         self._rows: dict[tuple[uuid.UUID, object], _RowLockHold] = {}
+        self._rearms: dict[tuple[uuid.UUID, object], int] = {}
+        self._idle: dict[tuple[uuid.UUID, object], asyncio.Event] = {}
         self._release_tasks: set[asyncio.Task[None]] = set()
 
     def is_held(self, run_id: uuid.UUID) -> bool:
@@ -68,11 +71,22 @@ class HeldRows:
         run_id: uuid.UUID,
         owner: object,
         row_hold: _RowLockHold,
-    ) -> _RowLockHold | None:
-        """Swap in a fresh row-lock hold and return the one it replaced."""
+    ) -> tuple[bool, _RowLockHold | None]:
+        """Swap in a fresh hold and report whether *owner* still owns a row.
+
+        Returns
+        -------
+        tuple[bool, _RowLockHold | None]
+            ``(accepted, stale)``: ``accepted`` is ``False`` when *owner* was
+            released while the replacement opened, so the caller must discard
+            the fresh hold instead of leaving an untracked row lock; ``stale``
+            is the hold the replacement displaces.
+        """
+        if owner not in self._owners.get(run_id, ()):
+            return False, None
         stale = self._rows.get((run_id, owner))
         self._rows[run_id, owner] = row_hold
-        return stale
+        return True, stale
 
     def forget(self, run_id: uuid.UUID, owner: object) -> _RowLockHold | None:
         """Drop *owner*'s registration and return its row-lock hold, if any."""
@@ -84,11 +98,52 @@ class HeldRows:
             del self._owners[run_id]
         return self._rows.pop((run_id, owner), None)
 
-    def schedule_release(self, run_id: uuid.UUID, row_hold: _RowLockHold) -> None:
-        """Commit *row_hold* in the background and track its task for drain."""
-        task = asyncio.create_task(_release_tracked(run_id, row_hold))
+    def enter_rearm(self, run_id: uuid.UUID, owner: object) -> None:
+        """Mark one re-arm of *owner*'s hold as in flight."""
+        key = (run_id, owner)
+        count = self._rearms.get(key, 0)
+        self._rearms[key] = count + 1
+        if count == 0:
+            self._idle[key] = asyncio.Event()
+
+    def leave_rearm(self, run_id: uuid.UUID, owner: object) -> None:
+        """Mark one re-arm of *owner*'s hold finished, waking any release."""
+        key = (run_id, owner)
+        count = self._rearms.get(key, 0)
+        if count > 1:
+            self._rearms[key] = count - 1
+            return
+        self._rearms.pop(key, None)
+        idle = self._idle.pop(key, None)
+        if idle is not None:
+            idle.set()
+
+    async def wait_idle(self, run_id: uuid.UUID, owner: object) -> None:
+        """Wait until no re-arm of *owner*'s hold is in flight."""
+        idle = self._idle.get((run_id, owner))
+        if idle is not None:
+            await idle.wait()
+
+    def schedule_release(
+        self,
+        run_id: uuid.UUID,
+        owner: object,
+        row_hold: _RowLockHold,
+    ) -> None:
+        """Commit *row_hold* after in-flight re-arms, tracked for drain."""
+        task = asyncio.create_task(self._release_after_idle(run_id, owner, row_hold))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
+
+    async def _release_after_idle(
+        self,
+        run_id: uuid.UUID,
+        owner: object,
+        row_hold: _RowLockHold,
+    ) -> None:
+        """Wait for in-flight re-arms of *owner*, then release *row_hold*."""
+        await self.wait_idle(run_id, owner)
+        await _release_tracked(run_id, row_hold)
 
     async def drain(self, *, deadline_seconds: float | None = None) -> None:
         """Await scheduled hold releases, bounding the wait when asked.
@@ -140,4 +195,22 @@ def _log_hold_failure(run_id: uuid.UUID, error: Exception) -> None:
     log_launcher_failure("generation_run_launcher.usage_hold_failed", run_id, error)
 
 
-__all__ = ["HeldRows"]
+@dc.dataclass(eq=False, slots=True, weakref_slot=True)
+class LauncherHoldOwner:
+    """One launcher invocation's identity; weakly held so shutdown finds its holds."""
+
+    run_id: uuid.UUID
+
+
+def _owner_key(owner: object) -> object:
+    """Return a hashable key for an invocation that may be a mutable object."""
+    match owner:
+        case None | str() | bytes() | int() | float() | bool() | tuple() | frozenset():
+            return owner
+        case LauncherHoldOwner():
+            return owner
+        case _:
+            return ("owner", id(owner))
+
+
+__all__ = ["HeldRows", "LauncherHoldOwner"]

@@ -25,13 +25,12 @@ already lapsed with one on its own claimed row; the claim also hydrates the
 run before it returns, so the re-arm is not exactly at the claim instant, and
 the hold can therefore never expire before the lease it covers.
 
-A hold taken before a failed preservation stays open while the failed invocation
-retains its billable draft and retries preservation on a timer. An open hold is
-bounded by a server-side ``idle_in_transaction_session_timeout`` derived from
-the lease, so a hold that outlives its timeout lapses unless the retry loop
-re-arms it between rounds, which it does; the draft's usage is also kept in a
-durable spool that recovery replays before reclaiming the run, so a lapsed hold
-or a terminated worker never loses the paid call.
+A hold taken before a failed preservation stays open while the failed
+invocation retains its billable draft and retries preservation on a timer. An
+open hold is bounded by a server-side ``idle_in_transaction_session_timeout``
+derived from the lease, so a hold that outlives its timeout lapses unless the
+hold keepalive re-arms it; the draft's usage is also kept in a durable spool
+that recovery replays before reclaiming the run.
 
 Whether a factory can serve a second session is probed on first use, with a
 timeout retried at growing deadlines. Repeated timeouts leave the capability
@@ -46,12 +45,11 @@ lock, so the launcher, its failure writer, and every run session it creates
 address the same holds for that database. Each invocation owns its hold
 through its own owner object, so a duplicate invocation from any launcher can
 release only its own ownership; a launcher keeps its invocation owners in a
-weak set so its shutdown releases exactly the holds its own invocations
-opened. Shutdown bounds its wait for hold commits by ``deadline_seconds``; a
-commit that outlasts it is logged and left running.
+weak set so shutdown releases exactly its own invocations' holds, bounding the
+hold-commit wait by ``deadline_seconds`` and leaving a commit that outlasts it
+logged and running.
 """
 
-import dataclasses as dc
 import typing as typ
 import weakref
 
@@ -62,8 +60,10 @@ from episodic.generation.usage_hold_concurrency import (
 )
 from episodic.generation.usage_hold_registry import (
     HeldRows,
+    LauncherHoldOwner,
     _discard_tracked,
     _log_hold_failure,
+    _owner_key,
     _release_tracked,
 )
 from episodic.generation.usage_hold_row_lock import _RowLockHold
@@ -279,6 +279,19 @@ class RunUsageHolds:
         bool
             ``True`` when the hold now covers *ttl_seconds* from now.
         """
+        self._rows.enter_rearm(token.run_id, token.owner)
+        try:
+            return await self._rearm_locked(token, ttl_seconds, claim_proof)
+        finally:
+            self._rows.leave_rearm(token.run_id, token.owner)
+
+    async def _rearm_locked(
+        self,
+        token: UsageHoldToken,
+        ttl_seconds: float | None,
+        claim_proof: uuid.UUID | None,
+    ) -> bool:
+        """Re-arm *token*'s hold while its release waits for this re-arm."""
         row_hold = self._rows.get(token.run_id, token.owner)
         if row_hold is None:
             return self._session_factory is None
@@ -309,7 +322,12 @@ class RunUsageHolds:
         )
         if replacement is None:
             return False
-        stale = self._rows.replace(token.run_id, token.owner, replacement)
+        accepted, stale = self._rows.replace(token.run_id, token.owner, replacement)
+        if not accepted:
+            # The owner was released while the replacement opened; closing it
+            # keeps an untracked row lock and session from outliving the owner.
+            await _discard_tracked(token.run_id, replacement)
+            return False
         if stale is not None:
             # Roll back and return the lapsed connection; a replaced session
             # must never stay checked out retaining a lock.
@@ -320,20 +338,24 @@ class RunUsageHolds:
         """Release *token*'s ownership, waiting for the hold's commit once done.
 
         A token from another invocation or an already released hold is ignored.
+        A re-arm of the same hold still in flight finishes first, so its SQL
+        never runs on a session that is being committed and closed.
         """
         row_hold = self._rows.forget(token.run_id, token.owner)
         if row_hold is not None:
+            await self._rows.wait_idle(token.run_id, token.owner)
             await _release_tracked(token.run_id, row_hold)
 
     async def release_nowait(self, token: UsageHoldToken) -> None:
         """Schedule release of *token*'s ownership and return without awaiting.
 
         Used once usage is durable: the commit runs on the event loop while the
-        caller proceeds. A failed release is logged, never raised.
+        caller proceeds, after any in-flight re-arm of the same hold finishes.
+        A failed release is logged, never raised.
         """
         row_hold = self._rows.forget(token.run_id, token.owner)
         if row_hold is not None:
-            self._rows.schedule_release(token.run_id, row_hold)
+            self._rows.schedule_release(token.run_id, token.owner, row_hold)
 
     async def drain(self, *, deadline_seconds: float | None = None) -> None:
         """Await scheduled hold releases, bounding the wait when asked.
@@ -362,30 +384,12 @@ class RunUsageHolds:
         for run_id in self._rows.runs():
             row_hold = self._rows.forget(run_id, key)
             if row_hold is not None:
-                self._rows.schedule_release(run_id, row_hold)
+                self._rows.schedule_release(run_id, key, row_hold)
         await self.drain(deadline_seconds=deadline_seconds)
 
 
 #: Holds shared by every launcher with no session factory; inert.
 _NO_FACTORY_HOLDS = RunUsageHolds(None)
-
-
-def _owner_key(owner: object) -> object:
-    """Return a hashable key for an invocation that may be a mutable object."""
-    match owner:
-        case None | str() | bytes() | int() | float() | bool() | tuple() | frozenset():
-            return owner
-        case LauncherHoldOwner():
-            return owner
-        case _:
-            return ("owner", id(owner))
-
-
-@dc.dataclass(eq=False, slots=True, weakref_slot=True)
-class LauncherHoldOwner:
-    """One launcher invocation's identity; weakly held so shutdown finds its holds."""
-
-    run_id: uuid.UUID
 
 
 __all__ = [

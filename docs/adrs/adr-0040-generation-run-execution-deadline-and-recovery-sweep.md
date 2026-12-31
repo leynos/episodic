@@ -120,41 +120,45 @@ retried once at twice the deadline, and a configured factory's claim is
 deferred when three probes at doubling deadlines all time out rather than
 claiming the run unheld. A retained draft is spooled to a suspended
 `workflow_checkpoints` row with its claim proof, captured instant, and
-`draft.generated` payload; a hold keepalive in a task of its own re-arms the
-draft's hold every third of the hold lifetime, independent of the retry loop
-and its spool saves, and each re-arm is a detached task that a cancellation of
-the keepalive (a shutdown deadline, a repeated cancel) awaits under a shield
-rather than cancels, so a stalled retry or a stalled re-arm through shutdown
-never aborts the re-arm SQL and drops the lock; a re-arm that fails or is
-refused re-offers the draft to the spool, so a fault that outlasts the hold's
-server timeout still leaves the run locked while retries continue, and a
-shutdown that cannot preserve the draft leaves that row for lease reclamation,
-which replays it into the reclaiming transaction before `run.failed` and costs
-the draft exactly once. A spool save locks the run row key-share and refuses a
-missing or terminal run, and the store refuses a terminal transition while a
-suspended spool row exists, so a save can never commit behind a completed
-reclamation or be stranded against a terminal run. A cancelled task keeps its
-draft: the executor's cancellation write hands the draft to retention and the
-scheduler skips its fallback write for a claim with a recorded outcome;
-shutdown keeps a draft whose spool save fails, and releases a hold only when no
-draft is retained and the run is neither still executing nor awaiting a
-cancellation write. Shutdown bounds `RetainedDraftUsage.close` with
-`deadline_seconds` and logs `generation_run_launcher.draft_usage_close_timeout`
-when a stalled database call exceeds it; a draft retained after `close` (a
-cancellation write that finished after shutdown's wait) is still kept and
-spooled and starts its own retention loop through `retain`, and `start_loops()`
-restarts loops for drafts that survive a bounded `close`. Each launcher
-invocation owns its hold through its own `LauncherHoldOwner`, so a duplicate
-invocation on the same launcher cannot release it. Each invocation opens its
-own row-lock transaction under its own lifetime, tracked per `(run, owner)`, so
-a later claimant's hold outlives an earlier holder's lapse and no join touches
-another owner's session; an invocation re-arms its own hold to the full lease
-plus margin right after its claim returns (the claim also hydrates the run
-before it returns, so the lifetime starts at that re-arm rather than exactly at
-the claim instant) and a delayed step cannot leave the hold expiring before the
-lease, replacing a lapsed hold on its own claimed row while the lease is
-unexpired and rolling back and closing the replaced session; shutdown bounds
-its hold-release wait with `deadline_seconds` and logs
+`draft.generated` payload; a hold keepalive gives each retained draft its own
+worker that re-arms the draft's hold every third of the hold lifetime,
+independent of the retry loop and its spool saves, and each re-arm is a
+detached task that a cancellation of the keepalive (a shutdown deadline, a
+repeated cancel) awaits under a shield rather than cancels, so a stalled retry
+or a stalled re-arm through shutdown never aborts the re-arm SQL and drops the
+lock; the failure writer's first preservation attempt runs under the same
+guard, so a first preservation stalled at its lock keeps its hold, and a
+release waits for any in-flight re-arm and closes a replacement opened for a
+released owner; a re-arm that fails or is refused re-offers the draft to the
+spool, so a fault that outlasts the hold's server timeout still leaves the run
+locked while retries continue, and a shutdown that cannot preserve the draft
+leaves that row for lease reclamation, which replays it into the reclaiming
+transaction before `run.failed` and costs the draft exactly once. A spool save
+locks the run row key-share and refuses a missing or terminal run, and the
+store refuses a terminal transition while a suspended spool row exists, so a
+save can never commit behind a completed reclamation or be stranded against a
+terminal run. A cancelled task keeps its draft: the executor's cancellation
+write hands the draft to retention and the scheduler skips its fallback write
+for a claim with a recorded outcome; shutdown keeps a draft whose spool save
+fails, and releases a hold only when no draft is retained and the run is
+neither still executing nor awaiting a cancellation write. Shutdown bounds
+`RetainedDraftUsage.close` with `deadline_seconds` and logs
+`generation_run_launcher.draft_usage_close_timeout` when a stalled database
+call exceeds it; a draft retained after `close` (a cancellation write that
+finished after shutdown's wait) is still kept and spooled and starts its own
+retention loop through `retain`, and `start_loops()` restarts loops for drafts
+that survive a bounded `close`. Each launcher invocation owns its hold through
+its own `LauncherHoldOwner`, so a duplicate invocation on the same launcher
+cannot release it. Each invocation opens its own row-lock transaction under its
+own lifetime, tracked per `(run, owner)`, so a later claimant's hold outlives
+an earlier holder's lapse and no join touches another owner's session; an
+invocation re-arms its own hold to the full lease plus margin right after its
+claim returns (the claim also hydrates the run before it returns, so the
+lifetime starts at that re-arm rather than exactly at the claim instant) and a
+delayed step cannot leave the hold expiring before the lease, replacing a
+lapsed hold on its own claimed row while the lease is unexpired and rolling
+back and closing the replaced session; shutdown bounds its hold-release wait
+with `deadline_seconds` and logs
 `generation_run_launcher.usage_hold_release_timeout` without cancelling a
 stalled commit. One absolute execution deadline bounds hold acquisition, the
 quality-mode read, and the graph. The public event response omits the embedded

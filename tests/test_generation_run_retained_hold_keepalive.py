@@ -63,9 +63,10 @@ async def test_repeated_cancellation_waits_for_the_in_flight_rearm() -> None:
         on_refused=lambda _run_id: None,
     )
     keepalive.start()
-    task = typ.cast("asyncio.Task[None]", keepalive._task)
     try:
         await asyncio.wait_for(entered.wait(), 5.0)
+        # The draft's worker task is the one awaiting the stalled re-arm.
+        task = keepalive._workers[run_id]
         task.cancel()
         await asyncio.sleep(0)
         task.cancel()
@@ -78,9 +79,7 @@ async def test_repeated_cancellation_waits_for_the_in_flight_rearm() -> None:
     finally:
         active = False
         release.set()
-        if not task.done():
-            task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        await keepalive.stop()
 
 
 @pytest.mark.asyncio

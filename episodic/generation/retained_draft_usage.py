@@ -23,8 +23,7 @@ an exhausted attempt, and on shutdown while its save can confirm the row, so a
 fault outlasting the hold or a shutdown still leaves the paid call in the
 spool for recovery to replay before reclaiming the run. A draft arriving after
 ``close`` is still kept and offered to the spool; if every write path fails
-until the hold lapses and the process exits, the in-memory copy is lost
-(ADR-0040).
+until the hold lapses and the process exits, the in-memory copy is lost.
 """
 
 import asyncio
@@ -40,13 +39,14 @@ from episodic.generation.launcher_support import (
     drain_tasks,
     log_launcher_failure,
 )
-from episodic.generation.retained_hold_keepalive import HoldKeepalive
+from episodic.generation.retained_hold_keepalive import HoldKeepalive, hold_guard
 from episodic.logging import get_logger, log_info
 
 logger = get_logger(__name__)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    from contextlib import AbstractAsyncContextManager
 
     from episodic.canonical.generation_usage_spool_ports import (
         GenerationUsageSpoolPort,
@@ -183,6 +183,15 @@ class RetainedDraftUsage:
         self._retained[request.run_id] = request
         self.schedule_retry()
         await self._offer_spool(request.run_id)
+
+    def guard_hold(self, request: RetainedDraft) -> AbstractAsyncContextManager[None]:
+        """Return a guard keeping *request*'s hold alive while it awaits."""
+        return hold_guard(
+            keep_hold=self.keep_hold,
+            lifetime_seconds=self._hold_lifetime(),
+            draft=request,
+            on_refused=self._spawn_spool_offer,
+        )
 
     def has_draft(self, run_id: uuid.UUID) -> bool:
         """Return whether *run_id* has a draft retained for retry."""
