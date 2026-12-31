@@ -123,6 +123,26 @@ async def _merge_existing(
     log_event("info" if upgraded else "debug", event, run_id=str(record.run_id))
 
 
+def payload_covers(existing: object, record: UsageSpoolRecord) -> bool:
+    """Return whether *existing* already carries *record*'s facts.
+
+    A committed suspended row covers *record* when the merge policy would not
+    replace it with *record*; a resolved row is known to be durable.
+
+    Returns
+    -------
+    bool
+        Whether the committed payload dominates *record*.
+    """
+    if not isinstance(existing, dict):
+        return False
+    old = typ.cast("dict[str, object]", existing)
+    incoming = _encode_record(record)
+    if old == incoming:
+        return True
+    return not _prefer_incoming(old, incoming)
+
+
 def _prefer_incoming(existing: object, incoming: dict[str, object]) -> bool:
     """Return whether *incoming* may replace *existing*'s spooled payload."""
     if not isinstance(existing, dict):

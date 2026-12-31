@@ -67,8 +67,14 @@ class GenerationUsageSpoolPort(typ.Protocol):
         self,
         run_id: uuid.UUID,
         provider_response_id: str,
+        *,
+        expected: UsageSpoolRecord | None = None,
     ) -> bool:
-        """Return whether a spool record for one response is committed."""
+        """Return whether a spool record for one response is committed.
+
+        When *expected* is given, a suspended row counts only when its payload
+        already covers *expected*'s facts; a resolved row is durable.
+        """
         raise NotImplementedError
 
 

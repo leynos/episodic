@@ -90,7 +90,9 @@ class GenerationRunPersistence:
         *,
         on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None]
         | None = None,
-        on_pricing_snapshot: cabc.Callable[[PricingSnapshot, dt.datetime], None]
+        on_pricing_snapshot: cabc.Callable[
+            [PricingSnapshot, dt.datetime], cabc.Awaitable[None]
+        ]
         | None = None,
     ) -> dt.datetime:
         """Record that draft generation returned a provider response.
@@ -100,8 +102,9 @@ class GenerationRunPersistence:
         cancellation during cleanup keeps the billable draft. With a cost
         recorder, the selected pricing snapshot is embedded in the event and
         pinned separately, so a crash between commits leaves it in the event.
-        ``on_pricing_snapshot`` runs with the selected snapshot and event
-        instant once resolution succeeds; failures propagate to the caller.
+        ``on_pricing_snapshot`` is awaited with the selected snapshot and event
+        instant before the event is appended, so its durable hand-off commits
+        first; failures propagate to the caller.
 
         Returns
         -------
@@ -118,7 +121,7 @@ class GenerationRunPersistence:
         async with self.runtime.uow_factory() as uow:
             record = await self._select_draft_snapshot(uow, record)
             if on_pricing_snapshot is not None and record.pricing_snapshot is not None:
-                on_pricing_snapshot(record.pricing_snapshot, occurred_at)
+                await on_pricing_snapshot(record.pricing_snapshot, occurred_at)
             await uow.generation_runs.append_event(
                 run_id,
                 kind="draft.generated",
@@ -157,19 +160,15 @@ class GenerationRunPersistence:
         uow: CanonicalUnitOfWork,
         record: DraftCostRecord,
     ) -> ResolvedProviderPricing | None:
-        """Select the draft's pricing snapshot before the event commits.
+        """Select the snapshot in the active transaction, or return no match.
 
-        Resolution uses the active event transaction so no extra unit of work
-        is opened and the snapshot matches the work about to commit. A
-        recorder without the resolution capability, or a resolution failure,
-        leaves the snapshot unset rather than blocking the event; terminal and
-        recovery paths then resolve the catalogue at the captured instant.
+        A recorder without resolution capability, or a failed resolution,
+        leaves the snapshot unset rather than blocking the event.
 
         Returns
         -------
         ResolvedProviderPricing | None
-            The operation paired with the selected snapshot, or ``None`` when
-            no capable recorder is configured or resolution failed.
+            The operation paired with the selected snapshot, or ``None``.
         """
         factory = self.runtime.cost_recorder_factory
         if factory is None:

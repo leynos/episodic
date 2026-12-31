@@ -36,7 +36,7 @@ from episodic.canonical.generation_usage_spool_ports import (
 from episodic.logging import log_event
 
 from .generation_run_models import GenerationEventRecord
-from .usage_spool_save import idempotency_key, save_locked
+from .usage_spool_save import idempotency_key, payload_covers, save_locked
 from .workflow_checkpoint_models import WorkflowCheckpointRecord
 
 if typ.TYPE_CHECKING:
@@ -133,18 +133,27 @@ class SqlAlchemyGenerationUsageSpool(GenerationUsageSpoolPort):
         self,
         run_id: uuid.UUID,
         provider_response_id: str,
+        *,
+        expected: UsageSpoolRecord | None = None,
     ) -> bool:
         """Return whether the spool row for one response is committed."""
         key = idempotency_key(run_id, provider_response_id)
         async with self._session_factory() as session:
-            record = (
+            row = (
                 await session.execute(
-                    sa.select(WorkflowCheckpointRecord.id).where(
-                        WorkflowCheckpointRecord.idempotency_key == key
-                    )
+                    sa.select(
+                        WorkflowCheckpointRecord.status,
+                        WorkflowCheckpointRecord.payload,
+                    ).where(WorkflowCheckpointRecord.idempotency_key == key)
                 )
-            ).scalar_one_or_none()
-        return record is not None
+            ).one_or_none()
+        if row is None:
+            return False
+        if expected is None or row.status == WorkflowCheckpointStatus.RESUMED:
+            return True
+        if row.status != WorkflowCheckpointStatus.SUSPENDED:
+            return False
+        return payload_covers(row.payload, expected)
 
 
 async def replay_spooled_usage(

@@ -28,12 +28,12 @@ if typ.TYPE_CHECKING:
     from episodic.generation.retained_draft_usage import RetainedDraft
 
 __all__ = [
-    "offer_spool_detached",
     "spool_call",
     "spool_offer",
     "spool_resolve",
     "spool_retained_draft",
-    "spool_row_present",
+    "spool_row_covers",
+    "start_spool_task",
     "wait_while_retained",
 ]
 
@@ -74,14 +74,21 @@ async def spool_retained_draft(
     spool: GenerationUsageSpoolPort | None = runtime.usage_spool
     if spool is None:
         return True
+    record = _spool_record(retained, clock=runtime.clock)
+    return await _save_record(retained.run_id, spool, record)
+
+
+async def _save_record(
+    run_id: uuid.UUID,
+    spool: GenerationUsageSpoolPort,
+    record: UsageSpoolRecord,
+) -> bool:
+    """Save one spool record best-effort, reporting whether it committed."""
     try:
-        record = _spool_record(retained, clock=runtime.clock)
         await spool.save(record)
     except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # The spool save is best-effort beside the in-memory draft.
         log_launcher_failure(
-            "generation_run_launcher.draft_usage_spool_failed",
-            retained.run_id,
-            error,
+            "generation_run_launcher.draft_usage_spool_failed", run_id, error
         )
         return False
     return True
@@ -107,18 +114,19 @@ async def spool_offer(
     spool: GenerationUsageSpoolPort | None,
     retained: RetainedDraft,
 ) -> bool:
-    """Offer *retained* to *spool*, confirming a row a failed save committed.
+    """Offer *retained* to *spool*, confirming a failed save committed its facts.
 
     Returns
     -------
     bool
-        Whether the draft's spool row is committed.
+        Whether the draft's facts are committed in the spool.
     """
     if await spool_retained_draft(retained.runtime, retained):
         return True
-    return await spool_row_present(
-        spool, retained.run_id, retained.billable.result.provider_response_id
-    )
+    if spool is None:
+        return False
+    record = _spool_record(retained, clock=retained.runtime.clock)
+    return await spool_row_covers(spool, record)
 
 
 async def wait_while_retained(
@@ -159,32 +167,40 @@ async def spool_resolve(
     await spool_call(run_id, lambda: spool.resolve(run_id, provider_response_id))
 
 
-async def spool_row_present(
+async def spool_row_covers(
     spool: GenerationUsageSpoolPort | None,
-    run_id: uuid.UUID,
-    provider_response_id: str,
+    record: UsageSpoolRecord,
 ) -> bool:
-    """Return whether one response's spool row is already committed."""
+    """Return whether a committed spool row covers *record*'s facts."""
     if spool is None:
         return False
-    present = await spool_call(
-        run_id, lambda: spool.is_spooled(run_id, provider_response_id)
+    covers = await spool_call(
+        record.run_id,
+        lambda: spool.is_spooled(
+            record.run_id, record.provider_response_id, expected=record
+        ),
     )
-    return present is True
+    return covers is True
 
 
-def offer_spool_detached(
+def start_spool_task(
     tasks: set[asyncio.Task[bool]],
     offer: cabc.Callable[[], cabc.Coroutine[object, object, bool]],
-) -> None:
-    """Run *offer* as a detached task tracked in *tasks*, logging failures.
+) -> asyncio.Task[bool]:
+    """Start *offer* as a tracked spool task and return it.
 
-    Used once usage is already durable: the caller must not wait on a spool
-    call, and a failure only loses a best-effort cleanup, never the draft.
+    A caller may await the task with :func:`asyncio.shield` so losing the
+    writer does not abort an in-flight durable hand-off.
+
+    Returns
+    -------
+    asyncio.Task[bool]
+        The tracked task running *offer*.
     """
     task = asyncio.create_task(offer())
     tasks.add(task)
     task.add_done_callback(lambda done: _consume_spool_result(tasks, done))
+    return task
 
 
 def _consume_spool_result(

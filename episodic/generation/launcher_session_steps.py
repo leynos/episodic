@@ -74,7 +74,9 @@ class SessionPersistenceSteps(typ.Protocol):
         *,
         on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None]
         | None = None,
-        on_pricing_snapshot: cabc.Callable[[PricingSnapshot, dt.datetime], None]
+        on_pricing_snapshot: cabc.Callable[
+            [PricingSnapshot, dt.datetime], cabc.Awaitable[None]
+        ]
         | None = None,
     ) -> dt.datetime:
         """Record that generation returned a draft and return its instant."""

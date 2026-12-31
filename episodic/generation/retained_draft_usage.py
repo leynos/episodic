@@ -1,24 +1,11 @@
-"""Retain a billable draft whose usage could not be preserved on the first try.
+"""Retain billable drafts whose usage could not be preserved on the first try.
 
-A failure path preserves the draft in a bounded retry, but a database fault
-can outlast them. The paid call then exists only in the in-memory
-:class:`~episodic.generation.launcher_support.BillableDraft`; if forgotten,
-its hold lapses or shutdown releases it and a sweep reclaims the run uncosted.
-
-A launcher keeps such drafts in a :class:`RetainedDraftUsage` and retries
-preservation in the background while the failing invocation's hold stays open.
-Each draft has a retry worker of its own, so a stalled preservation or spool
-call for one draft never delays another's retry, and each hold has one re-armer
-at a time. An exhausted attempt keeps the draft and its hold; only a terminal,
-missing, or foreign-claimed run ends retries without durable usage. Once
-durable, hold and draft are released. Shutdown makes one final bounded attempt;
-a stalled call logs ``generation_run_launcher.draft_usage_close_timeout`` and
-leaves the draft and hold for the restarted loops to retry.
-
-Each retained draft is also offered to a durable usage spool on retain, after
-an exhausted attempt, and when keepalive re-arms are refused, so a fault
-outlasting the hold or process still leaves the paid call for recovery. A
-draft arriving after ``close`` is still kept and offered (ADR-0040).
+A :class:`RetainedDraftUsage` retries preservation while the failing
+invocation's hold stays open. Each draft has its own retry worker and hold
+re-armer; shutdown leaves retained drafts and holds for restarted loops.
+Drafts are also offered to a durable usage spool on retain, after exhaustion,
+and on refused keepalive re-arms, so faults outlasting the hold or process
+still leave the paid call for recovery (ADR-0040).
 """
 
 import asyncio
@@ -249,33 +236,44 @@ class RetainedDraftUsage:
             self._spool_requested.discard(run_id)
         return True
 
-    def refresh_guarded(self, run_id: uuid.UUID, billable: BillableDraft) -> None:
-        """Keep a guarded draft current and re-offer refreshed spool facts.
-
-        Pricing selected after the guard starts is re-offered to prior saves.
-        """
+    async def refresh_guarded(self, run_id: uuid.UUID, billable: BillableDraft) -> None:
+        """Keep a guarded draft current and hand off refreshed spool facts."""
         current = self._guards.guarded_draft(run_id)
         if current is None:
             return
         self._guards.update_draft(run_id, dc.replace(current, billable=billable))
         if run_id in self._spool_requested:
-            self._spawn_spool_offer(run_id)
+            # Shield the hand-off so losing the writer does not abort the
+            # durable save; the writer still waits for it to finish first.
+            task = retained_draft_spool.start_spool_task(
+                self._spool_tasks, lambda: self._offer_spool(run_id)
+            )
+            await asyncio.shield(task)
+
+    def update_guarded(self, run_id: uuid.UUID, billable: BillableDraft) -> None:
+        """Replace a guarded draft's billable facts after event commit."""
+        current = self._guards.guarded_draft(run_id)
+        if current is not None:
+            self._guards.update_draft(run_id, dc.replace(current, billable=billable))
+
+    async def complete_guarded_write(
+        self, run_id: uuid.UUID, provider_response_id: str, *, committed: bool
+    ) -> None:
+        """Resolve a refused-re-arm spool row once its event commits."""
+        if run_id not in self._spool_requested:
+            return
+        self._spool_requested.discard(run_id)
+        if committed:
+            await retained_draft_spool.spool_resolve(
+                self.spool, run_id, provider_response_id
+            )
 
     def has_draft(self, run_id: uuid.UUID) -> bool:
         """Return whether *run_id* has a draft retained or under guard."""
         return run_id in self._retained or self._guards.exposed(run_id, None)
 
     async def _offer_spool(self, run_id: uuid.UUID) -> bool:
-        """Offer *run_id*'s retained or guarded draft to the durable spool.
-
-        A failed save may still have committed its row, so the row's presence
-        is checked before the failure is reported.
-
-        Returns
-        -------
-        bool
-            Whether the draft's spool row is committed.
-        """
+        """Offer *run_id*'s draft and confirm any committed row covers its facts."""
         draft = self._retained.get(run_id) or self._guards.guarded_draft(run_id)
         if draft is None:
             return False
@@ -300,7 +298,7 @@ class RetainedDraftUsage:
         """Offer *run_id* to the spool after a refused keepalive re-arm."""
         if run_id in self._retained or self._guards.exposed(run_id, None):
             self._spool_requested.add(run_id)
-            retained_draft_spool.offer_spool_detached(
+            retained_draft_spool.start_spool_task(
                 self._spool_tasks, lambda: self._offer_spool(run_id)
             )
 

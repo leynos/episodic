@@ -46,12 +46,36 @@ def _launcher(
     return failed_race._launcher(factory, fault)
 
 
-class _FailingSpool:
+class _WrappedSpool:
+    """Spool double delegating resolve and row confirmation to the real spool."""
+
+    def __init__(self, inner: GenerationUsageSpoolPort) -> None:
+        """Wrap the real SQL spool."""
+        self._inner = inner
+
+    async def resolve(self, run_id: uuid.UUID, provider_response_id: str) -> None:
+        """Delegate resolution to the wrapped spool."""
+        await self._inner.resolve(run_id, provider_response_id)
+
+    async def is_spooled(
+        self,
+        run_id: uuid.UUID,
+        provider_response_id: str,
+        *,
+        expected: UsageSpoolRecord | None = None,
+    ) -> bool:
+        """Delegate the committed-row check to the wrapped spool."""
+        return await self._inner.is_spooled(
+            run_id, provider_response_id, expected=expected
+        )
+
+
+class _FailingSpool(_WrappedSpool):
     """Spool double whose save fails while ``fail_saves`` is set."""
 
     def __init__(self, inner: GenerationUsageSpoolPort) -> None:
         """Wrap the real SQL spool and allow failing saves."""
-        self._inner = inner
+        super().__init__(inner)
         self.fail_saves = True
         self.saves = 0
 
@@ -62,14 +86,6 @@ class _FailingSpool:
             msg = "injected spool save failure"
             raise RuntimeError(msg)
         await self._inner.save(record)
-
-    async def resolve(self, run_id: uuid.UUID, provider_response_id: str) -> None:
-        """Delegate resolution to the wrapped spool."""
-        await self._inner.resolve(run_id, provider_response_id)
-
-    async def is_spooled(self, run_id: uuid.UUID, provider_response_id: str) -> bool:
-        """Delegate the committed-row check to the wrapped spool."""
-        return await self._inner.is_spooled(run_id, provider_response_id)
 
 
 def _failing_spool_launcher(
@@ -139,13 +155,13 @@ async def test_shutdown_keeps_the_draft_when_spool_save_fails(
     )
 
 
-class _StallingSaveSpool:
+class _StallingSaveSpool(_WrappedSpool):
     """Spool whose next save stalls until released."""
 
     def __init__(self, inner: GenerationUsageSpoolPort | None) -> None:
         """Wrap the real spool and arm a one-shot save stall."""
         assert inner is not None, "the faulting launcher has a usage spool"
-        self._inner = inner
+        super().__init__(inner)
         self.stall_next_save = False
         self.fail_next_save = False
         self.stalled = asyncio.Event()
@@ -164,14 +180,6 @@ class _StallingSaveSpool:
             self.stalled.set()
             await self.release.wait()
         await self._inner.save(record)
-
-    async def resolve(self, run_id: uuid.UUID, provider_response_id: str) -> None:
-        """Delegate resolution to the wrapped spool."""
-        await self._inner.resolve(run_id, provider_response_id)
-
-    async def is_spooled(self, run_id: uuid.UUID, provider_response_id: str) -> bool:
-        """Delegate the committed-row check to the wrapped spool."""
-        return await self._inner.is_spooled(run_id, provider_response_id)
 
 
 async def _draft_preserved(

@@ -3823,13 +3823,20 @@ spool when the sweep reclaims the run. A spool save locks the run row
 spool row refuses terminal transitions, and the failure writer replays
 suspended spool rows before its terminal write; a save to an existing suspended
 row merges rather than reusing it unchanged, preferring a snapshot-bearing
-payload and then the later captured instant (`usage_spool_save.py`), and a
-refused re-arm that already requested a spool offer makes `refresh_guarded`
-re-offer the draft so the selected snapshot and event instant reach the durable
-row even while an earlier offer is in flight or committed; shutdown keeps a
-draft whose spool save fails, and releases an owner's hold only when the run
-has no retained draft and is neither still executing nor awaiting a
-cancellation write (`GenerationRunScheduler.active_run_ids`). Shutdown bounds
+payload and then the later captured instant (`usage_spool_save.py`); a refused
+re-arm that already requested a spool offer makes `refresh_guarded` start and
+await a tracked, shielded refreshed spool save before the writer may append its
+`draft.generated` event (`start_spool_task`, `asyncio.shield`), so the selected
+snapshot and event instant reach the durable row even while an earlier offer is
+in flight or committed, and `complete_guarded_write` resolves that row once the
+event commits (or clears the request after a failed write); a failed spool save
+is treated as a hand-off only when the committed row is resolved or its payload
+covers the offered facts (`is_spooled(…, expected=…)`, `payload_covers`,
+`spool_row_covers`). Shutdown keeps a draft whose spool save fails and keeps a
+draft and its hold whose only committed row is provisional, and releases an
+owner's hold only when the run has no retained draft and is neither still
+executing nor awaiting a cancellation write
+(`GenerationRunScheduler.active_run_ids`). Shutdown bounds
 `RetainedDraftUsage.close(deadline_seconds=...)` to the cancellation-write
 timeout: a stalled final preservation or spool save logs
 `generation_run_launcher.draft_usage_close_timeout` and leaves the draft, its
@@ -3857,11 +3864,12 @@ rollback, and the failure writer's first preservation attempt run under
 `RetainedDraftUsage.guard_hold` (`HoldGuard` behind `guarded_hold`), so a draft
 event write or first preservation stalled past the hold lifetime keeps its
 hold; the guarded draft is refreshed with the pricing snapshot the event write
-selects (`RetainedDraftUsage.refresh_guarded`), and is exposed to the keepalive
-and to the refused-re-arm spool offer for the guard's lifetime only, so a
-refused re-arm during the write or initial preservation still spools the draft
-with that price. A cancellation that interrupts that first preservation hands
-the draft and its hold to retention (`_hand_over_draft`, which flags
+selects (`RetainedDraftUsage.refresh_guarded`), which the writer awaits as a
+shielded spool hand-off before appending the event, and is exposed to the
+keepalive and to the refused-re-arm spool offer for the guard's lifetime only,
+so a refused re-arm during the write or initial preservation still spools the
+draft with that price. A cancellation that interrupts that first preservation
+hands the draft and its hold to retention (`_hand_over_draft`, which flags
 `claim.usage_retained` before `retain` records the draft), so the scheduler's
 fallback cancellation write never terminalizes the run without its usage. While
 a draft is under a guard the persistent keepalive withholds that draft only and

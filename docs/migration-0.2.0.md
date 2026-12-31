@@ -395,7 +395,10 @@ persistent keepalive while the guard re-arms it, other drafts still re-armed),
 re-arms of one hold are serialized through `HeldRows.enter_rearm_lock`, a
 release waits for in-flight re-arms and closes a replacement for a released
 owner, a re-arm that fails or is refused re-offers the spool, a refreshed
-guarded draft is re-offered with its selected snapshot and event instant, and
+guarded draft is handed off with its selected snapshot and event instant by an
+awaited, shielded spool save before the writer may append its event, a
+successful event resolves the refused-re-arm row, a failed save counts only
+when the committed row is resolved or its payload covers the offered facts, and
 an existing suspended spool row is merged so a snapshot-bearing payload wins
 over one without a snapshot and an older offer cannot downgrade it, so a
 storage fault outlasting the hold's server timeout does not leave the run

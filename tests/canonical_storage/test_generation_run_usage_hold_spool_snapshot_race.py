@@ -151,9 +151,17 @@ class _StallingSpool:
         """Delegate resolution to the wrapped spool."""
         await self._inner.resolve(run_id, provider_response_id)
 
-    async def is_spooled(self, run_id: uuid.UUID, provider_response_id: str) -> bool:
+    async def is_spooled(
+        self,
+        run_id: uuid.UUID,
+        provider_response_id: str,
+        *,
+        expected: UsageSpoolRecord | None = None,
+    ) -> bool:
         """Delegate the committed-row check to the wrapped spool."""
-        return await self._inner.is_spooled(run_id, provider_response_id)
+        return await self._inner.is_spooled(
+            run_id, provider_response_id, expected=expected
+        )
 
 
 def _snapshot_of_payload(payload: dict[str, object]) -> object:

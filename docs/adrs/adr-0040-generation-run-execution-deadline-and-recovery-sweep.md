@@ -133,8 +133,13 @@ first preservation stalled at its lock keeps its hold, and a release waits for
 any in-flight re-arm and closes a replacement opened for a released owner; the
 guarded draft is refreshed with the pricing snapshot the event write selects
 and the writer's event instant, so a refused re-arm mid-write spools the same
-immutable price and timestamp even when provider call start is absent; a
-refused re-arm mid-write re-offers the refreshed draft to the spool, and a
+immutable price and timestamp even when provider call start is absent; the
+writer awaits a tracked, shielded refreshed spool hand-off before it may append
+its draft event, so losing the writer before that save commits leaves the
+hand-off to finish and a committed draft event resolves the row the refused
+re-arm left; a failed refreshed save counts as a hand-off only when the
+committed row is resolved or its payload already covers the offered facts, so a
+provisional row cannot let shutdown drop the retained draft and its hold; a
 spool save merges an existing suspended row by preferring a snapshot-bearing
 payload and then the later captured instant, so an older in-flight or committed
 offer cannot downgrade it; a re-arm that fails or is refused re-offers the

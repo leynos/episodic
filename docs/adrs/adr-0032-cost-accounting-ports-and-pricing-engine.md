@@ -310,17 +310,22 @@ sweep can terminate the run; a failed terminal transaction retries preservation
 before propagating, and recovery costs the preserved snapshot rather than a
 changed catalogue. The snapshot callback carries the writer's event instant
 with the selected snapshot, so the hand-off and retained draft use that instant
-even when the provider recorded no call start, and a refused re-arm during the
-event write re-offers the refreshed draft to the spool rather than leaving an
-earlier snapshot-less offer as the durable row. To close the remaining window
-in which a sweep runs between the original `draft.generated` rollback and the
-preservation append, the worker opens a `FOR KEY SHARE` hold on its run row in
-a dedicated transaction before it claims the run and releases it once the usage
-is durable; the sweep's `FOR UPDATE SKIP LOCKED` candidate query skips the held
-row, and the worker's own appends and status transitions lock
-`FOR NO KEY UPDATE` so they stay compatible with the hold. A failed
-preservation is retried a bounded number of times; when those attempts exhaust,
-the launcher retains the real billable draft in `RetainedDraftUsage`
+even when the provider recorded no call start; a refused re-arm during the
+event write makes the writer await a tracked, shielded refreshed spool save
+before it may append its event, so the selected facts reach the durable row
+before the writer can be lost or commit, and the successful event resolves that
+row; a failed refreshed save counts only when the committed row is resolved or
+its payload already covers the offered facts, so an earlier provisional
+snapshot-less offer cannot be mistaken for the durable record and let shutdown
+drop the retained draft and its hold. To close the remaining window in which a
+sweep runs between the original `draft.generated` rollback and the preservation
+append, the worker opens a `FOR KEY SHARE` hold on its run row in a dedicated
+transaction before it claims the run and releases it once the usage is durable;
+the sweep's `FOR UPDATE SKIP LOCKED` candidate query skips the held row, and
+the worker's own appends and status transitions lock `FOR NO KEY UPDATE` so
+they stay compatible with the hold. A failed preservation is retried a bounded
+number of times; when those attempts exhaust, the launcher retains the real
+billable draft in `RetainedDraftUsage`
 (`episodic/generation/retained_draft_usage.py`) and retries it in the
 background while the hold stays open, releasing the hold once a retry resolves
 the draft and keeping the draft after a failed round. A hold belongs to the

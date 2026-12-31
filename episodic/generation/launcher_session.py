@@ -1,12 +1,11 @@
 """Per-run session through which content-generation nodes reach run state.
 
 The launcher creates one session per run and hands it to the graph as the
-step port. Every method runs in the run's own launcher task, keeping the
-launcher the single writer of that run's events and status.
-
-The session holds the claimed run and the draft in memory only.
+step port, each method running in the run's launcher task; the session keeps
+the claimed run and draft in memory only.
 """
 
+import contextlib
 import dataclasses as dc
 import datetime as dt  # ruff: ignore[typing-only-standard-library-import] - annotations are evaluated at runtime.
 import typing as typ
@@ -34,7 +33,6 @@ from episodic.generation.usage_hold import shared_holds
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import contextlib
     import uuid
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -193,25 +191,25 @@ class _LauncherRunSession:
         self.billable = BillableDraft(result, self.clock())
         selected_snapshot: PricingSnapshot | None = None
 
-        def remember_snapshot(
+        async def remember_snapshot(
             snapshot: PricingSnapshot, occurred_at: dt.datetime
         ) -> None:
-            """Retain the selected snapshot and its event instant."""
+            """Retain and durably hand off the selected snapshot and instant."""
             nonlocal selected_snapshot
             selected_snapshot = snapshot
             # The writer selected the snapshot at this event instant, so the
             # hand-off must match it even when provider call start is absent.
             self.billable = BillableDraft(result, occurred_at, snapshot)
             if self.retained_usage is not None:
-                # A refused re-arm mid-write spools the draft: keep the
-                # freshly selected price and instant on the guarded copy.
-                self.retained_usage.refresh_guarded(claimed.run.id, self.billable)
+                # A refused re-arm mid-write spools the draft: wait for the
+                # refreshed facts to commit before the event can be written.
+                await self.retained_usage.refresh_guarded(claimed.run.id, self.billable)
 
         def hand_off(_result: DraftScriptResult, occurred_at: dt.datetime) -> None:
             """Retain the committed draft and its event instant."""
             self.billable = BillableDraft(_result, occurred_at, selected_snapshot)
             if self.retained_usage is not None:
-                self.retained_usage.refresh_guarded(claimed.run.id, self.billable)
+                self.retained_usage.update_guarded(claimed.run.id, self.billable)
 
         # If the write does not commit, the hold stays so a sweep cannot
         # overtake the preservation the failure path performs. The write runs
@@ -224,9 +222,8 @@ class _LauncherRunSession:
             on_committed=hand_off,
             on_pricing_snapshot=remember_snapshot,
         )
-        # The event is durable; release the hold without waiting for its
-        # transaction to commit, because the next step may open a transaction
-        # on a single-connection database as soon as cleanup returns.
+        # Release without waiting for the hold transaction's commit; the next
+        # step may open a transaction on a single-connection database.
         if self.usage_hold is not None:
             await self._release_usage_hold_if_owned(claimed.run.id)
         # Cancellation during unit-of-work cleanup still cannot leave a
@@ -244,23 +241,39 @@ class _LauncherRunSession:
         result: DraftScriptResult,
         *,
         on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None],
-        on_pricing_snapshot: cabc.Callable[[PricingSnapshot, dt.datetime], None],
+        on_pricing_snapshot: cabc.Callable[
+            [PricingSnapshot, dt.datetime], cabc.Awaitable[None]
+        ],
     ) -> dt.datetime:
         """Record the draft event while a hold guard keeps the hold alive."""
         guard = self._draft_event_guard(run_id)
-        if guard is None:
-            return await self.persistence.record_draft_generated(
-                run_id,
-                result,
-                on_committed=on_committed,
-                on_pricing_snapshot=on_pricing_snapshot,
-            )
-        async with guard:
-            return await self.persistence.record_draft_generated(
-                run_id,
-                result,
-                on_committed=on_committed,
-                on_pricing_snapshot=on_pricing_snapshot,
+        context = guard if guard is not None else contextlib.nullcontext()
+        async with context:
+            try:
+                occurred_at = await self.persistence.record_draft_generated(
+                    run_id,
+                    result,
+                    on_committed=on_committed,
+                    on_pricing_snapshot=on_pricing_snapshot,
+                )
+            except BaseException:
+                await self._finish_guarded_write(run_id, result, committed=False)
+                raise
+            # Settled before the guard exits, which would forget the request.
+            await self._finish_guarded_write(run_id, result, committed=True)
+        return occurred_at
+
+    async def _finish_guarded_write(
+        self,
+        run_id: uuid.UUID,
+        result: DraftScriptResult,
+        *,
+        committed: bool,
+    ) -> None:
+        """Resolve or clear the guarded write's spool request."""
+        if self.retained_usage is not None:
+            await self.retained_usage.complete_guarded_write(
+                run_id, result.provider_response_id, committed=committed
             )
 
     def _draft_event_guard(
