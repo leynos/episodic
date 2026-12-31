@@ -17,6 +17,17 @@ protection for its own full lease plus margin, and the transactions are
 isolated, so one invocation's cancellation or commit never touches another's
 connection or row lock.
 
+An invocation takes its hold before the claim, while the row is still
+``pending``, but the lease that covers its execution starts when the claim
+commits. :meth:`RunUsageHolds.rearm` is called by that invocation on its own
+hold immediately before it claims: it re-arms the hold's server-side
+``idle_in_transaction_session_timeout`` to the full lease plus margin, so a
+slow pre-claim step cannot leave the hold expiring before the lease does. If
+the hold already lapsed, a fresh hold replaces it while the row is still
+``pending``; if that fails the invocation does not claim, because a claimant
+without a live hold could let a sweep reclaim usage it has not yet made
+durable.
+
 A hold taken before a failed preservation stays open while the failed invocation
 retains its billable draft and retries preservation on a timer. An open hold is
 bounded by a server-side ``idle_in_transaction_session_timeout`` derived from
@@ -81,6 +92,7 @@ def shared_holds(
     session_factory: async_sessionmaker[AsyncSession] | None,
     *,
     ttl_seconds: float | None = None,
+    probe_seconds: float | None = None,
 ) -> RunUsageHolds:
     """Return the holds shared by every component using *session_factory*.
 
@@ -90,6 +102,9 @@ def shared_holds(
         Session factory for the holds' rows; ``None`` is inert.
     ttl_seconds : float | None
         Lifetime applied to the first registry built for this factory.
+    probe_seconds : float | None
+        Deadline for each concurrency-probe attempt applied to the first
+        registry built for this factory.
 
     Returns
     -------
@@ -103,7 +118,7 @@ def shared_holds(
         shared = RunUsageHolds(
             session_factory,
             ttl_seconds=_DEFAULT_HOLD_SECONDS if ttl_seconds is None else ttl_seconds,
-            probe_seconds=_PROBE_SECONDS,
+            probe_seconds=_PROBE_SECONDS if probe_seconds is None else probe_seconds,
         )
         _SHARED_HOLDS[session_factory] = shared
     return shared
@@ -237,6 +252,56 @@ class RunUsageHolds:
                 break
             timeout = next_probe_seconds(timeout)
         return False
+
+    async def rearm(
+        self,
+        token: UsageHoldToken,
+        ttl_seconds: float | None = None,
+    ) -> bool:
+        """Re-arm *token*'s own hold to *ttl_seconds* from now.
+
+        Only the invocation that owns *token* calls this on its own hold, right
+        before it claims; a joining invocation never runs SQL on another
+        owner's session. A hold whose server-side idle timeout already lapsed
+        is replaced by a fresh one while the row is still ``pending``.
+
+        Parameters
+        ----------
+        token : UsageHoldToken
+            Ownership token of the hold to re-arm.
+        ttl_seconds : float | None
+            Lifetime from now; the registry default when omitted.
+
+        Returns
+        -------
+        bool
+            ``True`` when the hold now covers *ttl_seconds* from now; ``False``
+            when this registry has no hold for *token* or a lapsed hold could
+            not be replaced.
+        """
+        row_hold = self._rows.get(token.run_id, token.owner)
+        if row_hold is None:
+            return self._session_factory is None
+        ttl = self._ttl_seconds if ttl_seconds is None else ttl_seconds
+        try:
+            await row_hold.set_timeout(ttl)
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # A lapsed hold is replaced below.
+            return await self._replace_lapsed(token, ttl, error)
+        return True
+
+    async def _replace_lapsed(
+        self, token: UsageHoldToken, ttl_seconds: float, error: Exception
+    ) -> bool:
+        """Replace a hold whose idle timeout lapsed on the server."""
+        _log_hold_failure(token.run_id, error)
+        factory = self._session_factory
+        if factory is None:
+            return False
+        replacement = await self._open_row_hold(factory, token.run_id, ttl_seconds)
+        if replacement is None:
+            return False
+        self._rows.replace(token.run_id, token.owner, replacement)
+        return True
 
     async def release(self, token: UsageHoldToken) -> None:
         """Release *token*'s ownership, waiting for the hold's commit once done.

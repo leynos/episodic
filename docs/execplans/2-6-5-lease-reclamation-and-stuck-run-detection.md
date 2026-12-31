@@ -2995,6 +2995,28 @@ joiner's `set_timeout` call on the owner's session made
 `AssertionError: joins must not touch the owner session`, reverted afterwards
 (`2 passed`). No schema migration was added.
 
+A further assessment on `32daf909` found that an invocation's own hold could
+expire before its lease: the hold opened before the quality-mode read and
+before the claim, while the lease starts at claim time, so a slow pre-claim
+step left the hold's idle timeout expiring before the lease it was meant to
+cover. `_RowLockHold.set_timeout` is restored for the owner's own session only,
+`RunUsageHolds.rearm(token, ttl_seconds=None)` re-arms the owner's row lock to
+the full lease plus margin (replacing a hold that already lapsed while the row
+is still `pending`, and returning `False` when that is not possible), and
+`_LauncherRunSession.acquire_usage_hold` re-arms its own hold immediately before
+`claimer.claim` (raising `RunNotClaimedError` when it cannot). A joining
+invocation still never touches another owner's session. The real-PostgreSQL
+tests `test_delayed_claimants_hold_covers_its_lease` in
+`tests/canonical_storage/test_generation_run_usage_hold_claim_lifetime_race.py`
+(delays the quality-mode read past the initial hold timeout, then sweeps after
+the lease expires with the returned usage still uncommitted, asserting the
+sweep skips the re-armed hold and the retained draft is later costed) and
+`test_rearm_replaces_a_lapsed_hold_with_a_fresh_lock` in
+`tests/canonical_storage/test_generation_run_usage_hold_concurrent_acquisition_race.py`
+cover the repair; the negative control disabled the re-arm and the rearm test
+failed with `AssertionError: the owner's row lock still blocks a sweep`. No
+schema migration was added.
+
 ### `EP-M1` cancellation retention, spool hand-off, and per-invocation hold repair (2026-12-30)
 
 The assessment on `5fa940ff` found four remaining gaps. (1) The scheduler's
@@ -3777,13 +3799,14 @@ pre-graph deadline repair adds
 `RunUsageHolds.drain(*, deadline_seconds=None)`, and `log_info` emission of
 `generation_run_launcher.usage_hold_release_timeout`;
 `run_within_lease(work, settings, *, deadline=None)`; and
-`InProcessGenerationRunLauncher._attempt_run`; it removes
+`InProcessGenerationRunLauncher._attempt_run`; it removed
 `_RowLockHold.set_timeout` because joining holds no longer touch the owner's
-session. The per-owner hold repair adds
-`episodic.generation.usage_hold_registry.HeldRows` (per-`(run, owner)` row
-bookkeeping behind `RunUsageHolds.rows`), and gives `RunUsageHolds.hold` a
-per-invocation row-lock transaction under each owner's own lifetime. The
-pre-acquisition, retry, and Unix-socket repair adds
+session, and the claim-time re-arm restores it for the owner's own session only
+alongside `RunUsageHolds.rearm(token, ttl_seconds=None)`. The per-owner hold
+repair adds `episodic.generation.usage_hold_registry.HeldRows`
+(per-`(run, owner)` row bookkeeping behind `RunUsageHolds.rows`), and gives
+`RunUsageHolds.hold` a per-invocation row-lock transaction under each owner's
+own lifetime. The pre-acquisition, retry, and Unix-socket repair adds
 `episodic.generation.usage_hold_concurrency.probe_session_concurrency`
 (returning `True`, or `None` for an inconclusive timeout) and
 `next_probe_seconds`, and gives `RunUsageHolds.hold` an optional `ttl_seconds`
@@ -4626,6 +4649,17 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   negative control recorded under `EP-M1`; the EP-M1 repair section,
   interfaces, ADR-0032, ADR-0040, the developer and user guides, and the
   migration note were updated.
+- 2026-12-31 (assessment repair for the finding on `32daf909`): an invocation
+  re-arms its own hold to the full lease plus margin immediately before it
+  claims (`RunUsageHolds.rearm` and `_RowLockHold.set_timeout` on the owner's
+  own session only; a lapsed hold is replaced while the row is still
+  `pending`), so a delayed pre-claim read cannot leave the hold expiring before
+  the lease; a joining invocation still never touches another owner's session.
+  Covered by the real-PostgreSQL tests
+  `test_delayed_claimants_hold_covers_its_lease` and
+  `test_rearm_replaces_a_lapsed_hold_with_a_fresh_lock` with negative control
+  recorded under `EP-M1`; the EP-M1 repair section, interfaces, ADR-0032,
+  ADR-0040, the developer guide, and the migration note were updated.
 - 2026-12-31 (assessment repair for the finding on `47548b3b`): each
   invocation opens its own row-lock transaction under its own lifetime, tracked
   per `(run, owner)` by `HeldRows` in

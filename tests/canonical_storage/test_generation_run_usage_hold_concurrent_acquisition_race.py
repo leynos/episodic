@@ -189,3 +189,24 @@ async def test_later_claimants_hold_lasts_past_the_first_owners_lapse(
     await holds.release(first)
     await holds.drain()
     assert not holds.is_held(run_id), "both hold registrations released"
+
+
+@pytest.mark.asyncio
+async def test_rearm_replaces_a_lapsed_hold_with_a_fresh_lock(
+    postgres_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Re-arming a hold that already lapsed swaps in a fresh row lock."""
+    factory = postgres_factory
+    run_id, _ = await prepare_pending_run(factory)
+    holds = shared_holds(factory)
+    stale = await holds.hold(run_id, 0.3, owner="claimant")
+    assert stale is not None, "the first hold must open"
+    # The pre-claim step outlasts the hold's server-side idle timeout.
+    await asyncio.sleep(0.6)
+    assert await holds.rearm(stale, 5.0), "the lapsed hold must be replaced"
+    assert holds.owners_of(run_id) == {"claimant"}, "ownership is unchanged"
+    # A sweep's FOR UPDATE cannot take the row while the fresh lock is held.
+    await _assert_owner_lock_held(factory, run_id)
+    await holds.release(stale)
+    await holds.drain()
+    assert not holds.is_held(run_id), "the claimant's release drops the hold"

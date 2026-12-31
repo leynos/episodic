@@ -76,6 +76,16 @@ class _RowLockHold:
             return None
         return cls(session, transaction)
 
+    async def set_timeout(self, ttl_seconds: float) -> None:
+        """Re-arm the server-side idle timeout on this invocation's own hold.
+
+        Only the invocation that opened the hold calls this on its own
+        session: a joining invocation never runs SQL on another owner's
+        connection, because a cancelled query there could invalidate it and
+        drop the owner's row lock.
+        """
+        await _apply_limits(self._session, ttl_seconds, lock_timeout=False)
+
     async def release(self) -> None:
         """Commit the hold transaction and close its session."""
         try:
@@ -84,9 +94,15 @@ class _RowLockHold:
             await self._session.close()
 
 
-async def _apply_limits(session: AsyncSession, ttl_seconds: float) -> None:
+async def _apply_limits(
+    session: AsyncSession,
+    ttl_seconds: float,
+    *,
+    lock_timeout: bool = True,
+) -> None:
     """Bound the hold transaction's lock wait and idle lifetime."""
-    await session.execute(sa.text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
+    if lock_timeout:
+        await session.execute(sa.text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
     await session.execute(
         sa.text(
             "SET LOCAL idle_in_transaction_session_timeout = "

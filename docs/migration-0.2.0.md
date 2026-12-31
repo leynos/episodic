@@ -371,7 +371,10 @@ only its own holds while their drafts are unretained, bounding its hold-release
 wait to the cancellation write timeout and leaving a stalled commit logged and
 protected; each invocation's hold is its own row-lock transaction tracked per
 `(run, owner)`, so a later claimant's hold outlives an earlier holder's lapse
-and no join touches another owner's session; one absolute execution deadline
+and no join touches another owner's session; an invocation re-arms its own hold
+to the full lease plus margin immediately before it claims (replacing a lapsed
+hold while the row is still `pending`), so a delayed pre-claim step cannot
+leave the hold expiring before the lease; one absolute execution deadline
 covers hold acquisition, the quality-mode read, and the graph; and an
 invocation that ends with no returned usage releases its own hold at once.
 Whether a session factory can serve concurrent sessions is probed at doubling

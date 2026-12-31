@@ -3,9 +3,11 @@
 :class:`HeldRows` is the bookkeeping behind :class:`RunUsageHolds`: every
 ``(run, owner)`` pair maps to the dedicated row-lock transaction that owner
 opened, and a run is held while at least one owner has a row. Owners never
-share a transaction and the registry never runs SQL on a hold's session, so a
-joining invocation cannot disturb the existing hold, and a commit that fails
-on a lapsed transaction is logged while its connection is discarded.
+share a transaction, and the registry's own helpers never run SQL: a joining
+invocation cannot disturb an existing hold, and a commit that fails on a
+lapsed transaction is logged while its connection is discarded. An invocation
+re-arms only its own row through :meth:`HeldRows.get` (see
+:meth:`RunUsageHolds.rearm`).
 """
 
 import asyncio
@@ -56,6 +58,19 @@ class HeldRows:
         """Record *owner*'s new row-lock hold on *run_id*."""
         self._rows[run_id, owner] = row_hold
         self._owners.setdefault(run_id, set()).add(owner)
+
+    def get(self, run_id: uuid.UUID, owner: object) -> _RowLockHold | None:
+        """Return *owner*'s row-lock hold on *run_id*, if it is registered."""
+        return self._rows.get((run_id, owner))
+
+    def replace(
+        self,
+        run_id: uuid.UUID,
+        owner: object,
+        row_hold: _RowLockHold,
+    ) -> None:
+        """Record a fresh row-lock hold for *run_id*'s existing *owner*."""
+        self._rows[run_id, owner] = row_hold
 
     def forget(self, run_id: uuid.UUID, owner: object) -> _RowLockHold | None:
         """Drop *owner*'s registration and return its row-lock hold, if any."""

@@ -157,15 +157,23 @@ class _LauncherRunSession:
     async def acquire_usage_hold(self) -> None:
         """Take this invocation's usage hold before the claim; defer if none.
 
+        Called again just before the claim so a hold taken before a slow
+        pre-claim step is re-armed to cover the lease the claim is about to
+        write. The row is still ``pending`` until the claim commits, so a
+        hold that lapsed in the meantime is replaced by a fresh one.
+
         Raises
         ------
         RunNotClaimedError
-            If no usage hold can be established, including a missing or
-            already-terminal run, so the claim must be deferred.
+            If no usage hold can be established or re-armed, including a
+            missing or already-terminal run, so the claim must be deferred.
         """
-        if self.usage_hold is not None:
-            return
         holds = shared_holds(self.usage_hold_session_factory)
+        if self.usage_hold is not None:
+            if not await holds.rearm(self.usage_hold, self.usage_hold_ttl_seconds):
+                msg = f"generation run {self.run_id} lost its usage hold"
+                raise RunNotClaimedError(msg)
+            return
         token = await holds.hold(
             self.run_id,
             self.usage_hold_ttl_seconds,
@@ -200,6 +208,8 @@ class _LauncherRunSession:
             claimed by another worker, so the graph must stop before spending
             inference.
         """
+        # Re-armed right before the claim so the hold's idle timeout starts
+        # with the lease rather than with the pre-claim quality-mode read.
         await self.acquire_usage_hold()
         claimed = await self.claimer.claim(self.run_id, self.claim)
         if claimed is None:
@@ -222,9 +232,9 @@ class _LauncherRunSession:
             If the generated draft is not parseable TEI.
         """
         claimed = self._require_claimed()
-        # The usage hold taken in initialize() stays open across the provider
-        # call and the draft event write, so a sweep cannot reclaim the run
-        # while the returned usage is only in memory.
+        # The usage hold stays open across the provider call and the draft
+        # event write, so a sweep cannot reclaim the run while the returned
+        # usage is only in memory.
         result = await self.claimer.generate(claimed, deadline=self.deadline)
         # Billable from here, whether or not the draft event commits: an
         # interrupted write rolls back and the terminal path must still cost
