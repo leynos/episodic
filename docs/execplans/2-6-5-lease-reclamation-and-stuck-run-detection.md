@@ -753,6 +753,21 @@ deploying the deadline-bearing release before enabling the CronJob.
   tests. Negative controls recorded under `EP-M1`. Conformance check: all three
   findings are addressed within the approved scope with no new milestone,
   dependency, or schema change.
+- [x] (2026-12-31) Assessment repair round for the two findings on
+  `d103eea1` (`EP480-d103eea1-20261231T111837Z`). (1)
+  `HeldRows.enter_rearm_lock` serializes re-arms of one hold, and a guard is
+  the draft's only re-armer while it runs (`GuardedDrafts`,
+  `HoldKeepalive.suspend`/`resume`, `_retained_drafts` excluding guarded runs),
+  so the persistent keepalive and a guard never drive one session concurrently.
+  (2) Each retry worker waits only while its own run is retained and finished
+  tasks are removed from `_retry_tasks` (`_forget_retry`). New real-PostgreSQL
+  race `test_concurrent_rearms_of_one_hold_are_serialized` and unit tests
+  `test_guard_is_the_only_rearmer_while_it_runs` and
+  `test_retry_worker_exits_when_its_own_draft_leaves_retention`, with negative
+  controls recorded under `EP-M1`. Conformance check: both findings are
+  addressed within the approved scope with no new milestone, dependency, or
+  schema change; interfaces, ADR-0032, ADR-0040, the developer guide, and the
+  migration note were updated.
 - [x] (2026-12-31) Assessment repair round for the three findings on
   `096fa350` (`EP480-096fa350-20261231T093548Z`). (1)
   `HoldKeepalive._supervise` stays alive until `stop()`, so a draft arriving
@@ -3193,6 +3208,42 @@ second test's final `report.reclaimed == 1` assertion failed against
 against an unshielded wait, which cancels the in-flight re-arm). No schema
 migration was added.
 
+### `EP-M1` re-arm serialization, guard-exclusive keepalive, and per-draft worker exit repair (2026-12-31)
+
+The assessment on `d103eea1` (request `EP480-d103eea1-20261231T111837Z`, reply
+8252530161) found two more retention gaps. (1) Two keepalives could re-arm one
+hold session at the same time: the persistent `HoldKeepalive` and a `HoldGuard`
+started by `guard_hold` for a draft added by `schedule_retry` both re-armed the
+same draft, and `HeldRows.enter_rearm` counted re-arms without serializing
+them, so the same `AsyncSession` could be driven concurrently. `HeldRows` now
+waits for an in-flight re-arm of the same token before entering
+(`enter_rearm_lock`, awaited by `RunUsageHolds.rearm`), so one hold's re-arms
+are serialized; each guard yields the draft from the persistent keepalive while
+it is exposed (`GuardedDrafts` in `episodic/generation/retained_hold_guards.py`,
+`HoldKeepalive.suspend`/`resume`, and `RetainedDraftUsage._retained_drafts`
+excluding guarded runs), and `_ExposingGuard` re-arms the run on entry and
+exit, so the guard is the draft's only re-armer for its lifetime. (2) A
+resolved draft could leave its retry worker running: `_wait_before_retry`
+continued while any draft remained retained, and finished tasks stayed in
+`_retry_tasks`. Each worker now waits only while its own run is retained
+(`retained_draft_spool.wait_while_retained`) and a done callback
+(`_forget_retry`) removes finished tasks, so draft A's worker exits once A is
+preserved while draft B remains retained. Covered by the real-PostgreSQL race
+`test_concurrent_rearms_of_one_hold_are_serialized`
+(`tests/canonical_storage/test_generation_run_usage_hold_rearm_serialization_race.py`),
+which opens a hold, stalls its re-arms, starts two concurrent `rearm` calls,
+and asserts only one re-arm is in flight and the sweep reclaims nothing; the
+counting proxy now records per-run overlap (`overlapped`) and the stalled retry
+and supervisor races assert no overlap either. Unit tests
+`test_guard_is_the_only_rearmer_while_it_runs` and
+`test_retry_worker_exits_when_its_own_draft_leaves_retention`
+(`tests/test_generation_run_retained_draft_guard.py`) cover the guard-exclusive
+re-arming and the per-draft worker exit. Negative controls: with `rearm` calling
+`enter_rearm` instead of `enter_rearm_lock` the serialization race fails
+(`assert 2 == 1`); with `suspend`/`resume` neutralized and `_retained_drafts`
+returning every retained draft the guard unit test fails (`assert 12 == 1`). No
+schema migration was added.
+
 ### `EP-M1` supervisor lifetime, guarded-draft spooling, and per-draft retry repair (2026-12-31)
 
 The assessment on `096fa350` (request `EP480-096fa350-20261231T093548Z`, reply
@@ -4134,7 +4185,18 @@ and `notify_committed_failure` to
 `_retry_draft`, `_wait_before_retry`, `resume`, `_held_drafts`,
 `_ensure_retry`, and the guard exposure helpers; replaces `_retry_loop`,
 `_bounded_delay`, and `start_loops`; and adds `spool_row_present` and
-`spool_resolve` to `retained_draft_spool`.
+`spool_resolve` to `retained_draft_spool`. The d103eea1 repair adds
+`HeldRows.enter_rearm_lock` (awaited by `RunUsageHolds.rearm`),
+`HoldKeepalive.suspend`/`resume`/`_wait`, `GuardedDrafts` in
+`episodic/generation/retained_hold_guards.py` (`guarded_draft`, `exposed`,
+`context`, `expose`, `hide`, `take_over`, `release`, `toggle`), `GuardExposure`
+and `GuardHooks` (the guard context's update callbacks, re-arm hook and refusal
+callback), `keepalive_refusal`, and the spool helpers `spool_offer`,
+`offer_spool_detached`, and `wait_while_retained`;
+`RetainedDraftUsage._held_drafts`, `_expose_guard`, `_is_guarded`, and
+`_hide_guard` are replaced by `_retained_drafts`, `_toggle_rearm`,
+`_spool_unrearmed`, and `_forget_retry`; `KeepHoldHook` stays one-argument
+(`Callable[[RetainedDraft], Awaitable[bool]]`).
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -4962,6 +5024,17 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_delayed_read_shortens_the_graphs_remaining_deadline`, with negative
   controls recorded under `EP-M1`; interfaces, ADR-0032, ADR-0040, the
   developer and user guides, and the migration doc were updated.
+- 2026-12-31 (assessment repair for the two findings on `d103eea1`): re-arms
+  of one hold are serialized by `HeldRows.enter_rearm_lock`, and while a guard
+  holds a draft the persistent keepalive is suspended and excludes it, so only
+  the guard re-arms the session; each retry worker exits when its own run is no
+  longer retained and finished tasks leave `_retry_tasks`. Covered by
+  real-PostgreSQL race `test_concurrent_rearms_of_one_hold_are_serialized` and
+  unit tests `test_guard_is_the_only_rearmer_while_it_runs` and
+  `test_retry_worker_exits_when_its_own_draft_leaves_retention`, with negative
+  controls recorded under `EP-M1`; the EP-M1 repair section, progress bullet,
+  interfaces, ADR-0032, ADR-0040, the developer guide, and the migration note
+  were updated.
 - 2026-12-31 (assessment repair for the three findings on `096fa350`): the
   keepalive supervisor now lives until `stop()`, so a draft added after the
   retained set emptied is still re-armed; guarded drafts are exposed to the

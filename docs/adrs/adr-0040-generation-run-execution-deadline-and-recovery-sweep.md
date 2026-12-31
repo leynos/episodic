@@ -148,19 +148,22 @@ call exceeds it; a draft retained after `close` (a cancellation write that
 finished after shutdown's wait) is still kept and spooled and starts its own
 retention loop through `retain`, and `resume()` restarts retry workers for
 drafts that survive a bounded `close`; each retained draft has its own retry
-worker, and the hold keepalive supervisor lives until stopped so a later draft
-is still re-armed. Each launcher invocation owns its hold through its own
-`LauncherHoldOwner`, so a duplicate invocation on the same launcher cannot
-release it. Each invocation opens its own row-lock transaction under its own
-lifetime, tracked per `(run, owner)`, so a later claimant's hold outlives an
-earlier holder's lapse and no join touches another owner's session; an
-invocation re-arms its own hold to the full lease plus margin right after its
-claim returns (the claim also hydrates the run before it returns, so the
-lifetime starts at that re-arm rather than exactly at the claim instant) and a
-delayed step cannot leave the hold expiring before the lease, replacing a
-lapsed hold on its own claimed row while the lease is unexpired and rolling
-back and closing the replaced session; shutdown bounds its hold-release wait
-with `deadline_seconds` and logs
+worker that stops once its own draft leaves retention, and the hold keepalive
+supervisor lives until stopped so a later draft is still re-armed; re-arms of
+one hold are serialized through `HeldRows.enter_rearm_lock`, and a draft under
+the initial-preservation guard is excluded from the persistent keepalive while
+the guard re-arms it, so no two workers re-arm one session. Each launcher
+invocation owns its hold through its own `LauncherHoldOwner`, so a duplicate
+invocation on the same launcher cannot release it. Each invocation opens its
+own row-lock transaction under its own lifetime, tracked per `(run, owner)`, so
+a later claimant's hold outlives an earlier holder's lapse and no join touches
+another owner's session; an invocation re-arms its own hold to the full lease
+plus margin right after its claim returns (the claim also hydrates the run
+before it returns, so the lifetime starts at that re-arm rather than exactly at
+the claim instant) and a delayed step cannot leave the hold expiring before the
+lease, replacing a lapsed hold on its own claimed row while the lease is
+unexpired and rolling back and closing the replaced session; shutdown bounds
+its hold-release wait with `deadline_seconds` and logs
 `generation_run_launcher.usage_hold_release_timeout` without cancelling a
 stalled commit. One absolute execution deadline bounds hold acquisition, the
 quality-mode read, and the graph. The public event response omits the embedded

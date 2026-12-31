@@ -33,7 +33,7 @@ class HeldRows:
         self._owners: dict[uuid.UUID, set[object]] = {}
         self._rows: dict[tuple[uuid.UUID, object], _RowLockHold] = {}
         self._rearms: dict[tuple[uuid.UUID, object], int] = {}
-        self._idle: dict[tuple[uuid.UUID, object], asyncio.Event] = {}
+        self._idle: dict[tuple[uuid.UUID, object], list[asyncio.Event]] = {}
         self._release_tasks: set[asyncio.Task[None]] = set()
 
     def is_held(self, run_id: uuid.UUID) -> bool:
@@ -101,28 +101,38 @@ class HeldRows:
     def enter_rearm(self, run_id: uuid.UUID, owner: object) -> None:
         """Mark one re-arm of *owner*'s hold as in flight."""
         key = (run_id, owner)
-        count = self._rearms.get(key, 0)
-        self._rearms[key] = count + 1
-        if count == 0:
-            self._idle[key] = asyncio.Event()
+        self._rearms[key] = self._rearms.get(key, 0) + 1
+        self._idle.setdefault(key, [])
 
     def leave_rearm(self, run_id: uuid.UUID, owner: object) -> None:
-        """Mark one re-arm of *owner*'s hold finished, waking any release."""
+        """Mark one re-arm of *owner*'s hold finished, waking its waiters."""
         key = (run_id, owner)
         count = self._rearms.get(key, 0)
         if count > 1:
             self._rearms[key] = count - 1
             return
         self._rearms.pop(key, None)
-        idle = self._idle.pop(key, None)
-        if idle is not None:
-            idle.set()
+        for waiter in self._idle.pop(key, ()):
+            waiter.set()
 
     async def wait_idle(self, run_id: uuid.UUID, owner: object) -> None:
         """Wait until no re-arm of *owner*'s hold is in flight."""
-        idle = self._idle.get((run_id, owner))
-        if idle is not None:
-            await idle.wait()
+        key = (run_id, owner)
+        if key not in self._rearms:
+            return
+        waiter = asyncio.Event()
+        self._idle[key].append(waiter)
+        await waiter.wait()
+
+    async def enter_rearm_lock(self, run_id: uuid.UUID, owner: object) -> None:
+        """Wait until no re-arm of *owner*'s hold is in flight, then claim one.
+
+        Re-arming the same hold runs SQL on the hold's own session, which
+        cannot be used concurrently: a second re-arm waits for the first
+        rather than running beside it, while other holds' re-arms proceed.
+        """
+        await self.wait_idle(run_id, owner)
+        self.enter_rearm(run_id, owner)
 
     def schedule_release(
         self,

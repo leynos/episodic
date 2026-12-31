@@ -29,14 +29,15 @@ from tests.canonical_storage import (
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
 from tests.canonical_storage._retained_draft_race_support import (
     _AppendFault,
+    _CountingRearmFactory,
     _DraftSpool,
+    _OrderedDraftGenerator,
     _PerRunLockUow,
     _retained,
     _second_pending_run,
     _StalledLock,
 )
 from tests.generation_run_launcher_support import (
-    RecordingDraftGenerator,
     draft_result,
     launcher,
     prepare_pending_run,
@@ -45,6 +46,9 @@ from tests.generation_run_launcher_support import (
 
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from episodic.generation.launcher import InProcessGenerationRunLauncher
+    from episodic.generation.retained_draft_usage import RetainedDraftUsage
 
 __all__ = ["postgres_factory"]
 
@@ -66,34 +70,75 @@ class _TwoRetainedCase:
     factory: async_sessionmaker[AsyncSession]
     run_a: uuid.UUID
     run_b: uuid.UUID
+    run_c: uuid.UUID
     fault: failed_race._PreservationFault
     append_fault: _AppendFault
     spool: _DraftSpool
+    rearm_factory: _CountingRearmFactory
     stalled: _StalledLock
-    run_launcher: typ.Any
+    run_launcher: InProcessGenerationRunLauncher
+
+
+def _ordered_launcher(
+    factory: async_sessionmaker[AsyncSession],
+    faults: tuple[failed_race._PreservationFault, _AppendFault],
+    stalled: _StalledLock,
+) -> InProcessGenerationRunLauncher:
+    """Build the launcher needing three drafts and the retention faults."""
+    fault, append_fault = faults
+    base = launcher(
+        factory, _OrderedDraftGenerator([draft_result(valid_tei()) for _ in range(3)])
+    )
+    return dc.replace(
+        base,
+        # A lease long enough that the stalled first preservation times out
+        # by its own deadline, not the run's execution deadline; the hold
+        # keepalive's interval still follows lease_seconds.
+        lease=LeaseSettings(lease_seconds=60.0, margin_seconds=1.0),
+        clock=claim_lifetime_race._wall_clock,
+        uow_factory=lambda: _PerRunLockUow(factory, fault, append_fault, stalled),
+        usage_spool=_DraftSpool(SqlAlchemyGenerationUsageSpool(factory)),
+        usage_hold_session_factory=typ.cast(
+            "async_sessionmaker[AsyncSession]", _CountingRearmFactory(factory)
+        ),
+    )
+
+
+@dc.dataclass(slots=True)
+class _ThreeRuns:
+    """Ids of the two retained runs and the later guarded run."""
+
+    run_a: uuid.UUID
+    run_b: uuid.UUID
+    run_c: uuid.UUID
+
+
+async def _three_pending_runs(
+    factory: async_sessionmaker[AsyncSession],
+) -> _ThreeRuns:
+    """Persist one pending run and two copies under fresh ids."""
+    run_a, _ = await prepare_pending_run(factory)
+    run_b = await _second_pending_run(factory, run_a)
+    run_c = await _second_pending_run(factory, run_a)
+    return _ThreeRuns(run_a, run_b, run_c)
 
 
 async def _two_retained_case(
     factory: async_sessionmaker[AsyncSession],
 ) -> _TwoRetainedCase:
     """Build a launcher whose two runs both enter retention with the spool down."""
-    run_a, _ = await prepare_pending_run(factory)
-    run_b = await _second_pending_run(factory, run_a)
+    runs = await _three_pending_runs(factory)
     fault = failed_race._PreservationFault()
     append_fault = _AppendFault()
-    spool = _DraftSpool(SqlAlchemyGenerationUsageSpool(factory))
     stalled = _StalledLock(uuid.uuid4())
-    run_launcher = dc.replace(
-        launcher(factory, RecordingDraftGenerator(draft_result(valid_tei()))),
-        lease=LeaseSettings(lease_seconds=2.0, margin_seconds=1.0),
-        clock=claim_lifetime_race._wall_clock,
-        uow_factory=lambda: _PerRunLockUow(factory, fault, append_fault, stalled),
-        usage_spool=spool,
-        usage_hold_session_factory=factory,
+    run_launcher = _ordered_launcher(factory, (fault, append_fault), stalled)
+    spool = typ.cast("_DraftSpool", run_launcher.usage_spool)
+    rearm_factory = typ.cast(
+        "_CountingRearmFactory", run_launcher.usage_hold_session_factory
     )
     spool.allowed.add("never")
     usage = run_launcher._retained_usage
-    for run_id in (run_a, run_b):
+    for run_id in (runs.run_a, runs.run_b):
         await run_launcher.launch(run_id)
         await asyncio.wait_for(run_launcher.drain(), _TIMEOUT_SECONDS)
         await failed_race._wait_for(
@@ -101,7 +146,16 @@ async def _two_retained_case(
             description=f"run {run_id} was retained after its failed write",
         )
     return _TwoRetainedCase(
-        factory, run_a, run_b, fault, append_fault, spool, stalled, run_launcher
+        factory,
+        runs.run_a,
+        runs.run_b,
+        runs.run_c,
+        fault,
+        append_fault,
+        spool,
+        rearm_factory,
+        stalled,
+        run_launcher,
     )
 
 
@@ -112,8 +166,14 @@ async def test_run_b_recovers_while_run_a_retry_stays_stalled(
     """Storage recovering for B preserves B while A's retry stays stalled."""
     case = await _two_retained_case(postgres_factory)
     try:
-        # Run A's next retry stalls at its preservation lock; run B's keeps
+        # Run A's next retry stalls at its preservation lock while the
+        # persistent keepalive keeps both holds alive; run B's retry keeps
         # going and, once storage recovers, must preserve B on its own.
+        usage = case.run_launcher._retained_usage
+        await failed_race._wait_for(
+            functools.partial(_keepalive_rearmed_both, case.rearm_factory, usage),
+            description="the persistent keepalive re-armed both retained holds",
+        )
         case.stalled.run_id = case.run_a
         await asyncio.wait_for(case.stalled.entered.wait(), _TIMEOUT_SECONDS)
         case.fault.active = False
@@ -123,8 +183,24 @@ async def test_run_b_recovers_while_run_a_retry_stays_stalled(
             functools.partial(_b_preserved, case.factory, case.run_b),
             description="run B was preserved while run A's retry stayed stalled",
         )
+        assert not case.rearm_factory.overlapped, (
+            "two re-arms of one hold must never overlap"
+        )
         status, kinds = await failed_race._load(case.factory, case.run_a)
         assert status is GenerationRunStatus.RUNNING, (status, kinds)
     finally:
+        case.rearm_factory.hold.set()
         case.stalled.release.set()
         await asyncio.wait_for(case.run_launcher.shutdown(), _TIMEOUT_SECONDS)
+
+
+async def _keepalive_rearmed_both(
+    factory: _CountingRearmFactory,
+    usage: RetainedDraftUsage,
+) -> bool:
+    """Report whether the persistent keepalive re-armed both retained holds."""
+    await asyncio.sleep(0)
+    retained = set(usage._retained)
+    return len(retained) == 2 and all(
+        None in factory.owners.get(run_id, set()) for run_id in retained
+    )

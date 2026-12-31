@@ -104,6 +104,11 @@ async def _a_empties_the_set(case: _SupervisorCase) -> None:
         functools.partial(_retained, usage, case.run_a),
         description="run A was retained after its failed write",
     )
+    # The persistent keepalive has re-armed A's hold before storage recovers.
+    await failed_race._wait_for(
+        functools.partial(_rearmed_by, case.rearm_factory, None),
+        description="the persistent keepalive re-armed A's hold",
+    )
     # Storage recovers: A's retry preserves it and removes it from the set,
     # then stalls in the spool resolve call while its retry worker runs on.
     case.fault.active = False
@@ -156,3 +161,9 @@ async def test_new_draft_is_guarded_after_run_a_empties_the_set(
     finally:
         case.spool.resolve_gate.set()
         await asyncio.wait_for(case.run_launcher.shutdown(), _TIMEOUT_SECONDS)
+
+
+async def _rearmed_by(factory: _CountingRearmFactory, owner: int | None) -> bool:
+    """Report whether a hold was re-armed by *owner* (``None``: keepalive)."""
+    await asyncio.sleep(0)
+    return any(owner in owners for owners in factory.owners.values())

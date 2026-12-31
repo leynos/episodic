@@ -64,6 +64,10 @@ class _LauncherHoldHooks:
         while storage is still failing, and a sweep reclaiming the run once
         storage recovers could beat the next retry to the draft.
 
+        The shared registry runs only one re-arm of a hold at a time, so a
+        keepalive re-arm that overlaps a draft's guard waits its turn rather
+        than sharing the hold's session.
+
         Returns
         -------
         bool

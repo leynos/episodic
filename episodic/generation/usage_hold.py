@@ -267,19 +267,17 @@ class RunUsageHolds:
     ) -> bool:
         """Re-arm *token*'s own hold to *ttl_seconds* from now.
 
-        Only the owning invocation calls this on its own hold, right after its
-        claim commits and returns, so the lifetime starts at the re-arm rather
-        than at the claim instant (the claim also hydrates the run before it
-        returns); a join never runs SQL on another owner's session. With
-        *claim_proof*, a hold that already lapsed is replaced by one on the
-        invocation's own running row while its lease is unexpired.
+        Only the owning invocation calls this on its own hold, and never
+        concurrently: a second re-arm of the same hold waits for the first.
+        With *claim_proof*, a lapsed hold is replaced on the invocation's own
+        running row while its lease is unexpired.
 
         Returns
         -------
         bool
             ``True`` when the hold now covers *ttl_seconds* from now.
         """
-        self._rows.enter_rearm(token.run_id, token.owner)
+        await self._rows.enter_rearm_lock(token.run_id, token.owner)
         try:
             return await self._rearm_locked(token, ttl_seconds, claim_proof)
         finally:
@@ -338,8 +336,9 @@ class RunUsageHolds:
         """Release *token*'s ownership, waiting for the hold's commit once done.
 
         A token from another invocation or an already released hold is ignored.
-        A re-arm of the same hold still in flight finishes first, so its SQL
-        never runs on a session that is being committed and closed.
+        A re-arm of the same hold still in flight finishes first, and a re-arm
+        still waiting for its turn then finds the hold gone, so no re-arm's SQL
+        ever runs on a session that is being committed and closed.
         """
         row_hold = self._rows.forget(token.run_id, token.owner)
         if row_hold is not None:

@@ -21,6 +21,10 @@ if typ.TYPE_CHECKING:
         GenerationUsageSpoolPort,
         UsageSpoolRecord,
     )
+    from episodic.generation.draft_script_types import (
+        DraftScriptRequest,
+        DraftScriptResult,
+    )
     from episodic.generation.retained_draft_usage import RetainedDraftUsage
     from tests.generation_run_launcher_draft_gate_support import _LockFault
 
@@ -36,6 +40,7 @@ __all__ = [
     "_CountingRearmFactory",
     "_DraftSpool",
     "_FailingDraftAppendStore",
+    "_OrderedDraftGenerator",
     "_PerRunLockStore",
     "_PerRunLockUow",
     "_RetentionUow",
@@ -50,10 +55,10 @@ __all__ = [
 class _CountingRearmSession:
     """Session proxy that counts re-arm statements for each run."""
 
-    def __init__(self, inner: AsyncSession, counts: dict[uuid.UUID, int]) -> None:
+    def __init__(self, inner: AsyncSession, factory: _CountingRearmFactory) -> None:
         """Wrap one real session under the shared per-run counter."""
         self._inner = inner
-        self._counts = counts
+        self._factory = factory
         self._run_id: uuid.UUID | None = None
 
     def __getattr__(self, name: str) -> object:
@@ -77,14 +82,28 @@ class _CountingRearmSession:
     async def execute(
         self, statement: object, *args: object, **kwargs: object
     ) -> object:
-        """Count one re-arm statement for this session's run."""
-        if "idle_in_transaction_session_timeout" in str(statement):
-            run_id = self._run_id
-            if run_id is not None:
-                self._counts[run_id] = self._counts.get(run_id, 0) + 1
-        return await typ.cast("typ.Any", self._inner.execute)(
-            statement, *args, **kwargs
-        )
+        """Count one re-arm statement and flag one overlapping another."""
+        factory = self._factory
+        # Only a hold that already ran its guard query counts as a re-arm; the
+        # hold-opening session sets the same timeout before its first query.
+        run_id = self._run_id
+        is_rearm = run_id is not None
+        is_rearm = is_rearm and "idle_in_transaction_session_timeout" in str(statement)
+        if run_id is not None and is_rearm:
+            active = factory.active.get(run_id, 0) + 1
+            factory.active[run_id] = active
+            if active > 1:
+                factory.overlapped = True
+            factory.counts[run_id] = factory.counts.get(run_id, 0) + 1
+            factory.owners.setdefault(run_id, set()).add(factory.owner)
+            await factory.stall()
+        try:
+            return await typ.cast("typ.Any", self._inner.execute)(
+                statement, *args, **kwargs
+            )
+        finally:
+            if run_id is not None and is_rearm:
+                factory.active[run_id] = factory.active.get(run_id, 1) - 1
 
 
 class _CountingRearmFactory:
@@ -94,12 +113,24 @@ class _CountingRearmFactory:
         """Wrap *inner* with a shared per-run re-arm counter."""
         self._inner = inner
         self.counts: dict[uuid.UUID, int] = {}
+        self.owners: dict[uuid.UUID, set[int | None]] = {}
+        self.owner: int | None = None
+        self.active: dict[uuid.UUID, int] = {}
+        self.overlapped = False
+        self.stall_seconds = 0.05
+        self.entered = asyncio.Event()
+        self.hold: asyncio.Event = asyncio.Event()
+        self.hold.set()
+
+    async def stall(self) -> None:
+        """Hold each re-arm open briefly, or until the test releases it."""
+        self.entered.set()
+        await self.hold.wait()
+        await asyncio.sleep(self.stall_seconds)
 
     def __call__(self) -> AsyncSession:
         """Open a real session wrapped in the counting proxy."""
-        return typ.cast(
-            "AsyncSession", _CountingRearmSession(self._inner(), self.counts)
-        )
+        return typ.cast("AsyncSession", _CountingRearmSession(self._inner(), self))
 
 
 class _DraftSpool:
@@ -214,6 +245,19 @@ async def _second_pending_run(
         await uow.generation_runs.create_run(renamed)
         await uow.commit()
     return extra_id
+
+
+@dc.dataclass(slots=True)
+class _OrderedDraftGenerator:
+    """Draft generator handing out one result per call, in launch order."""
+
+    results: list[DraftScriptResult]
+    requests: list[DraftScriptRequest] = dc.field(default_factory=list)
+
+    async def generate(self, request: DraftScriptRequest) -> DraftScriptResult:
+        """Record *request* and return the next configured result."""
+        self.requests.append(request)
+        return self.results[len(self.requests) - 1]
 
 
 async def _retained(usage: RetainedDraftUsage, run_id: uuid.UUID) -> bool:

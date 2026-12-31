@@ -7,7 +7,9 @@ retention keeps the draft. The spool row is keyed by the provider response so
 repeated offers converge on one row.
 """
 
+import asyncio
 import typing as typ
+import uuid
 
 from episodic.canonical.generation_usage_spool_ports import UsageSpoolRecord
 from episodic.generation.launcher_support import (
@@ -17,7 +19,6 @@ from episodic.generation.launcher_support import (
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import uuid
 
     from episodic.canonical.generation_usage_spool_ports import (
         GenerationUsageSpoolPort,
@@ -27,10 +28,13 @@ if typ.TYPE_CHECKING:
     from episodic.generation.retained_draft_usage import RetainedDraft
 
 __all__ = [
+    "offer_spool_detached",
     "spool_call",
+    "spool_offer",
     "spool_resolve",
     "spool_retained_draft",
     "spool_row_present",
+    "wait_while_retained",
 ]
 
 
@@ -99,6 +103,51 @@ async def spool_call[T](
         return None
 
 
+async def spool_offer(
+    spool: GenerationUsageSpoolPort | None,
+    retained: RetainedDraft,
+) -> bool:
+    """Offer *retained* to *spool*, confirming a row a failed save committed.
+
+    Returns
+    -------
+    bool
+        Whether the draft's spool row is committed.
+    """
+    if await spool_retained_draft(retained.runtime, retained):
+        return True
+    return await spool_row_present(
+        spool, retained.run_id, retained.billable.result.provider_response_id
+    )
+
+
+async def wait_while_retained(
+    delay: float,
+    is_retained: cabc.Callable[[], bool],
+    *,
+    poll_seconds: float = 0.05,
+) -> bool:
+    """Wait up to *delay* seconds while *is_retained* stays true.
+
+    Wakes early so a draft that left retention or a closing usage stops its
+    worker at once instead of waiting out a long retry delay.
+
+    Returns
+    -------
+    bool
+        ``True`` when the delay elapsed while the draft stayed retained,
+        ``False`` when waiting should stop.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + delay
+    while is_retained():
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return True
+        await asyncio.sleep(min(remaining, poll_seconds))
+    return False
+
+
 async def spool_resolve(
     spool: GenerationUsageSpoolPort | None,
     run_id: uuid.UUID,
@@ -122,3 +171,34 @@ async def spool_row_present(
         run_id, lambda: spool.is_spooled(run_id, provider_response_id)
     )
     return present is True
+
+
+def offer_spool_detached(
+    tasks: set[asyncio.Task[bool]],
+    offer: cabc.Callable[[], cabc.Coroutine[object, object, bool]],
+) -> None:
+    """Run *offer* as a detached task tracked in *tasks*, logging failures.
+
+    Used once usage is already durable: the caller must not wait on a spool
+    call, and a failure only loses a best-effort cleanup, never the draft.
+    """
+    task = asyncio.create_task(offer())
+    tasks.add(task)
+    task.add_done_callback(lambda done: _consume_spool_result(tasks, done))
+
+
+def _consume_spool_result(
+    tasks: set[asyncio.Task[bool]],
+    task: asyncio.Task[bool],
+) -> None:
+    """Log an unexpected failure from a detached spool-offer task."""
+    tasks.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if isinstance(error, Exception):
+        log_launcher_failure(
+            "generation_run_launcher.draft_usage_spool_failed",
+            uuid.UUID(int=0),
+            error,
+        )
