@@ -366,40 +366,44 @@ fails as well as the hold of a run whose cancellation write is still in flight.
 If every database write path fails past the hold timeout and the process exits,
 the draft is lost and the sweep fails the run without costing it; while the
 process lives, a hold keepalive in its own task keeps the hold re-armed so a
-stalled retry, spool save, or shutdown cannot let a sweep overtake the retry. A
-hold belongs to the invocation that took it, so a duplicate invocation, even on
-the same launcher, cannot release the owner's hold; a launcher's shutdown
-releases only its own holds while their drafts are unretained, bounding its
-hold-release wait to the cancellation write timeout and leaving a stalled
-commit logged and protected; each invocation's hold is its own row-lock
-transaction tracked per `(run, owner)`, so a later claimant's hold outlives an
-earlier holder's lapse and no join touches another owner's session; an
-invocation re-arms its own hold to the full lease plus margin right after its
-claim returns (the claim also hydrates the run before it returns, so the
-lifetime starts at that re-arm, not exactly at the claim instant; replacing a
-lapsed hold on its own claimed row while the lease is unexpired and closing the
-replaced session), and a delayed step cannot leave the hold expiring before the
-lease; a retained draft's hold keepalive gives each draft its own worker that
-re-arms the hold every third of its lifetime, awaiting each detached re-arm
-under a shield so neither a stalled retry, another draft's stalled re-arm, nor
-shutdown's cancel aborts it, the supervisor that starts those workers stays
-alive until stopped so a later draft is still re-armed, each retained draft has
-its own retry worker so a stalled retry of one draft does not delay another's
-and it exits once its own draft leaves retention, the first preservation
-attempt is guarded the same way (with its draft exposed to the refused-re-arm
-spool offer and withheld from the persistent keepalive while the guard re-arms
-it, other drafts still re-armed), re-arms of one hold are serialized through
-`HeldRows.enter_rearm_lock`, a release waits for in-flight re-arms and closes a
-replacement for a released owner, and a re-arm that fails or is refused
-re-offers the spool, so a storage fault outlasting the hold's server timeout
-does not leave the run reclaimable ahead of a retry (a cancellation during the
-failure writer's first preservation hands the draft and its hold to retention,
-and finished keepalive workers leave the registry); one absolute execution
-deadline covers hold acquisition, the quality-mode read, and the graph; and an
-invocation that ends with no returned usage releases its own hold at once.
-Whether a session factory can serve concurrent sessions is probed at doubling
-deadlines, and when three probes all time out the run stays pending and is not
-claimed rather than being claimed without a hold.
+stalled retry, spool save, draft event write or its cleanup, or shutdown cannot
+let a sweep overtake the retry; `LeaseSettings.usage_hold_seconds` is that
+server-side hold lifetime, not a deadline for a live worker. A hold belongs to
+the invocation that took it, so a duplicate invocation, even on the same
+launcher, cannot release the owner's hold; a launcher's shutdown releases only
+its own holds while their drafts are unretained, bounding its hold-release wait
+to the cancellation write timeout and leaving a stalled commit logged and
+protected; each invocation's hold is its own row-lock transaction tracked per
+`(run, owner)`, so a later claimant's hold outlives an earlier holder's lapse
+and no join touches another owner's session; an invocation re-arms its own hold
+to the full lease plus margin right after its claim returns (the claim also
+hydrates the run before it returns, so the lifetime starts at that re-arm, not
+exactly at the claim instant; replacing a lapsed hold on its own claimed row
+while the lease is unexpired and closing the replaced session), and a delayed
+step cannot leave the hold expiring before the lease; a retained draft's hold
+keepalive gives each draft its own worker that re-arms the hold every third of
+its lifetime, awaiting each detached re-arm under a shield so neither a stalled
+retry, another draft's stalled re-arm, nor shutdown's cancel aborts it, the
+supervisor that starts those workers stays alive until stopped so a later draft
+is still re-armed, each retained draft has its own retry worker so a stalled
+retry of one draft does not delay another's and it exits once its own draft
+leaves retention, the `draft.generated` event write (including a cleanup
+stalled after rollback) and the first preservation attempt are guarded the same
+way (each guarded draft is refreshed with the pricing snapshot the write
+selects, exposed to the refused-re-arm spool offer, and withheld from the
+persistent keepalive while the guard re-arms it, other drafts still re-armed),
+re-arms of one hold are serialized through `HeldRows.enter_rearm_lock`, a
+release waits for in-flight re-arms and closes a replacement for a released
+owner, and a re-arm that fails or is refused re-offers the spool, so a storage
+fault outlasting the hold's server timeout does not leave the run reclaimable
+ahead of a retry (a cancellation during the failure writer's first preservation
+hands the draft and its hold to retention, and finished keepalive workers leave
+the registry); one absolute execution deadline covers hold acquisition, the
+quality-mode read, and the graph; and an invocation that ends with no returned
+usage releases its own hold at once. Whether a session factory can serve
+concurrent sessions is probed at doubling deadlines, and when three probes all
+time out the run stays pending and is not claimed rather than being claimed
+without a hold.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

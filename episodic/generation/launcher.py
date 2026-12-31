@@ -286,6 +286,8 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             usage_hold_session_factory=self.usage_hold_session_factory,
             usage_hold_ttl_seconds=self.lease.usage_hold_seconds,
             usage_hold_owner=hold_owner,
+            retained_usage=self._retained_usage,
+            persistence_runtime=persistence.runtime,
         )
         try:
             return await self._drive_run(run_id, claim, session, deadline)

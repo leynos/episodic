@@ -3845,18 +3845,21 @@ workers stays alive until `stop()`, so a draft arriving after the retained set
 emptied is still picked up and re-armed. Each re-arm is a detached task that
 the worker awaits under a shield and never cancels, and repeated cancels are
 absorbed until the in-flight re-arm finishes, so a shutdown deadline or a
-second cancel cannot abort re-arm SQL and drop the row lock. The failure
-writer's first preservation attempt runs under `RetainedDraftUsage.guard_hold`
-(`HoldGuard` behind `guarded_hold`), so a first preservation stalled at its row
-lock past the hold lifetime keeps its hold; the guarded draft is exposed to the
-keepalive and to the refused-re-arm spool offer for the guard's lifetime only,
-so a refused re-arm during initial preservation still spools the draft. A
-cancellation that interrupts that first preservation hands the draft and its
-hold to retention (`_hand_over_draft`, which flags `claim.usage_retained` before
-`retain` records the draft), so the scheduler's fallback cancellation write
-never terminalizes the run without its usage. While a draft is under a guard
-the persistent keepalive withholds that draft only and keeps re-arming every
-other retained draft (`GuardedDrafts` in
+second cancel cannot abort re-arm SQL and drop the row lock. The session's
+`draft.generated` event write, including a unit-of-work cleanup stalled after
+rollback, and the failure writer's first preservation attempt run under
+`RetainedDraftUsage.guard_hold` (`HoldGuard` behind `guarded_hold`), so a draft
+event write or first preservation stalled past the hold lifetime keeps its
+hold; the guarded draft is refreshed with the pricing snapshot the event write
+selects (`RetainedDraftUsage.refresh_guarded`), and is exposed to the keepalive
+and to the refused-re-arm spool offer for the guard's lifetime only, so a
+refused re-arm during the write or initial preservation still spools the draft
+with that price. A cancellation that interrupts that first preservation hands
+the draft and its hold to retention (`_hand_over_draft`, which flags
+`claim.usage_retained` before `retain` records the draft), so the scheduler's
+fallback cancellation write never terminalizes the run without its usage. While
+a draft is under a guard the persistent keepalive withholds that draft only and
+keeps re-arming every other retained draft (`GuardedDrafts` in
 `episodic/generation/retained_hold_guards.py`), and the guard re-arms the run
 on entry and exit, so one hold's session is never re-armed by two workers at
 once; `HeldRows.enter_rearm_lock` also serializes any number of concurrent
@@ -3870,29 +3873,32 @@ in-flight re-arms before committing and closes a replacement opened for a
 released owner; a re-arm that raises or is refused offers the draft (retained
 or guarded) to the spool again. A storage fault that outlasts the hold's server
 timeout therefore does not leave the run reclaimable ahead of a retry once
-storage recovers. If every database write path fails past the hold's server
-timeout and the process exits, the in-memory draft is lost and the sweep
-reclaims the run without it; this is the accepted storage-failure limit, and
-the hold keeps the run skipped until then. The worker opens the hold on a
-dedicated transaction before it claims the run
-(`episodic/generation/usage_hold.py`), and releases it once the usage is
-durable or the invocation ends with no returned usage to preserve. A terminal
-or cancellation write receives the returned draft and the invocation's hold
-together as a `DraftFailure` (`episodic/generation/launcher_support.py`), so
-the failure writer releases the hold exactly when preservation makes the usage
-durable, resolves it without retry, or when no draft was returned to preserve;
-the sweep's `FOR UPDATE SKIP LOCKED` skips the held row, while the worker's own
-appends and status transitions lock `FOR NO KEY UPDATE` so they stay compatible
-with the hold. While the row is `pending` the guard is `FOR KEY SHARE`; a
-missing, terminal, or already-running row refuses the hold, so that worker
-stops before claiming. A hold belongs to the invocation that took it:
-`RunUsageHolds.hold` returns a `UsageHoldToken`
-(`episodic/generation/usage_hold_token.py`), and a release naming another
-invocation's token is ignored, so a duplicate invocation that loses the claim
-cannot release the owner's hold. Each invocation owns its hold through its own
-`LauncherHoldOwner`, and the launcher keeps its owners in a weak set: shutdown
-calls `RunUsageHolds.release_owned(owner, deadline_seconds=...)` for each owner
-whose run has no retained draft and is not active, bounded by the remaining
+storage recovers; `LeaseSettings.usage_hold_seconds` is the lifetime one hold
+covers before its server-side timeout, not a deadline for a live worker, and a
+worker stalled in the draft event write or its cleanup is re-armed the same
+way. If every database write path fails past the hold's server timeout and the
+process exits, the in-memory draft is lost and the sweep reclaims the run
+without it; this is the accepted storage-failure limit, and the hold keeps the
+run skipped until then. The worker opens the hold on a dedicated transaction
+before it claims the run (`episodic/generation/usage_hold.py`), and releases it
+once the usage is durable or the invocation ends with no returned usage to
+preserve. A terminal or cancellation write receives the returned draft and the
+invocation's hold together as a `DraftFailure`
+(`episodic/generation/launcher_support.py`), so the failure writer releases the
+hold exactly when preservation makes the usage durable, resolves it without
+retry, or when no draft was returned to preserve; the sweep's
+`FOR UPDATE SKIP LOCKED` skips the held row, while the worker's own appends and
+status transitions lock `FOR NO KEY UPDATE` so they stay compatible with the
+hold. While the row is `pending` the guard is `FOR KEY SHARE`; a missing,
+terminal, or already-running row refuses the hold, so that worker stops before
+claiming. A hold belongs to the invocation that took it: `RunUsageHolds.hold`
+returns a `UsageHoldToken` (`episodic/generation/usage_hold_token.py`), and a
+release naming another invocation's token is ignored, so a duplicate invocation
+that loses the claim cannot release the owner's hold. Each invocation owns its
+hold through its own `LauncherHoldOwner`, and the launcher keeps its owners in
+a weak set: shutdown calls
+`RunUsageHolds.release_owned(owner, deadline_seconds=...)` for each owner whose
+run has no retained draft and is not active, bounded by the remaining
 cancellation-write timeout, so one invocation on the same launcher and one
 launcher's shutdown never release another's hold, and a stalled hold commit logs
 `generation_run_launcher.usage_hold_release_timeout` without being cancelled

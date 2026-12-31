@@ -22,19 +22,19 @@ from episodic.canonical.tei import parse_tei_header
 from episodic.generation.launcher_observations import QaBypassed, QaConcluded
 from episodic.generation.launcher_quality import QaOutcome
 from episodic.generation.launcher_support import (
-    NO_DRAFT,
     BillableDraft,
     ClaimedRun,
     ClaimToken,
     DraftFailure,
     Failure,
-    FailureWriteResult,
     RunClaim,
 )
+from episodic.generation.retained_draft_usage import RetainedDraft
 from episodic.generation.usage_hold import shared_holds
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import contextlib
     import uuid
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -44,81 +44,15 @@ if typ.TYPE_CHECKING:
     from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.generation.draft_script import DraftScriptResult
     from episodic.generation.launcher_observations import RunObservation
+    from episodic.generation.launcher_persistence_runtime import PersistenceRuntime
+    from episodic.generation.launcher_session_steps import (
+        ClaimerSteps,
+        FailureSteps,
+        SessionPersistenceSteps,
+    )
+    from episodic.generation.retained_draft_usage import RetainedDraftUsage
     from episodic.generation.usage_hold_token import UsageHoldToken
     from episodic.runtime_providers import Clock
-
-
-class ClaimerSteps(typ.Protocol):
-    """The claim and generation operations one run session may call."""
-
-    async def claim(
-        self,
-        run_id: uuid.UUID,
-        claim: RunClaim | None = None,
-    ) -> ClaimedRun | None:
-        """Claim and hydrate the run."""
-        ...
-
-    async def generate(
-        self,
-        claimed: ClaimedRun,
-        *,
-        deadline: ExecutionDeadline | None = None,
-    ) -> DraftScriptResult:
-        """Generate one draft."""
-        ...
-
-
-class FailureSteps(typ.Protocol):
-    """The failure-recording operation one run session may call."""
-
-    async def record_failure(
-        self,
-        run_id: uuid.UUID,
-        failure: Failure,
-        *,
-        claim: RunClaim,
-        draft: DraftFailure = NO_DRAFT,
-    ) -> FailureWriteResult:
-        """Record a terminal failure."""
-        ...
-
-
-class SessionPersistenceSteps(typ.Protocol):
-    """The persistence operations one run session may call."""
-
-    async def record_draft_generated(
-        self,
-        run_id: uuid.UUID,
-        result: DraftScriptResult,
-        *,
-        on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None]
-        | None = None,
-        on_pricing_snapshot: cabc.Callable[[PricingSnapshot], None] | None = None,
-    ) -> dt.datetime:
-        """Record that generation returned a draft and return its instant."""
-        ...
-
-    async def record_evaluation_started(
-        self,
-        run_id: uuid.UUID,
-        *,
-        evaluator_names: tuple[str, ...],
-        content_hash: str,
-    ) -> None:
-        """Record that evaluation started and the run moved to its node."""
-        ...
-
-    async def persist_success(
-        self,
-        claimed: ClaimedRun,
-        result: DraftScriptResult,
-        *,
-        qa: QaOutcome | None = None,
-        captured_at: dt.datetime | None = None,
-    ) -> None:
-        """Persist a successful run."""
-        ...
 
 
 class RunNotClaimedError(Exception):
@@ -153,6 +87,8 @@ class _LauncherRunSession:
     usage_hold_ttl_seconds: float | None = None
     usage_hold_owner: object = dc.field(default_factory=object, repr=False)
     usage_hold: UsageHoldToken | None = None
+    retained_usage: RetainedDraftUsage | None = None
+    persistence_runtime: PersistenceRuntime | None = None
 
     async def acquire_usage_hold(self) -> None:
         """Take this invocation's usage hold before the claim; defer if none.
@@ -267,14 +203,23 @@ class _LauncherRunSession:
                 else (self.billable.captured_at or self.clock())
             )
             self.billable = BillableDraft(result, captured_at, snapshot)
+            if self.retained_usage is not None:
+                # A refused re-arm mid-write spools the draft: keep the
+                # freshly selected immutable price on the guarded copy.
+                self.retained_usage.refresh_guarded(claimed.run.id, self.billable)
 
         def hand_off(_result: DraftScriptResult, occurred_at: dt.datetime) -> None:
             """Retain the committed draft and its event instant."""
             self.billable = BillableDraft(_result, occurred_at, selected_snapshot)
+            if self.retained_usage is not None:
+                self.retained_usage.refresh_guarded(claimed.run.id, self.billable)
 
         # If the write does not commit, the hold stays so a sweep cannot
-        # overtake the preservation the failure path performs.
-        occurred_at = await self.persistence.record_draft_generated(
+        # overtake the preservation the failure path performs. The write runs
+        # under a hold guard, so a deadline that cancels it and a unit-of-work
+        # cleanup that stalls after rollback keep the hold alive until the
+        # failure handler takes over.
+        occurred_at = await self._write_draft_event(
             claimed.run.id,
             result,
             on_committed=hand_off,
@@ -293,6 +238,45 @@ class _LauncherRunSession:
         except (TypeError, ValueError) as exc:
             raise InvalidDraftTeiError(str(exc)) from exc
         self.draft = result
+
+    async def _write_draft_event(
+        self,
+        run_id: uuid.UUID,
+        result: DraftScriptResult,
+        *,
+        on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None],
+        on_pricing_snapshot: cabc.Callable[[PricingSnapshot], None],
+    ) -> dt.datetime:
+        """Record the draft event while a hold guard keeps the hold alive."""
+        guard = self._draft_event_guard(run_id)
+        if guard is None:
+            return await self.persistence.record_draft_generated(
+                run_id,
+                result,
+                on_committed=on_committed,
+                on_pricing_snapshot=on_pricing_snapshot,
+            )
+        async with guard:
+            return await self.persistence.record_draft_generated(
+                run_id,
+                result,
+                on_committed=on_committed,
+                on_pricing_snapshot=on_pricing_snapshot,
+            )
+
+    def _draft_event_guard(
+        self, run_id: uuid.UUID
+    ) -> contextlib.AbstractAsyncContextManager[None] | None:
+        """Return the hold guard for the draft event write, if wired."""
+        usage = self.retained_usage
+        runtime = self.persistence_runtime
+        billable = self.billable
+        if usage is None or runtime is None:
+            return None
+        if billable is None:
+            return None
+        draft = RetainedDraft(runtime, run_id, billable, self.claim, self.usage_hold)
+        return usage.guard_hold(draft)
 
     async def _release_usage_hold_if_owned(self, run_id: uuid.UUID) -> None:
         """Release the usage hold once the draft event is durable and owned."""

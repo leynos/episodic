@@ -223,7 +223,10 @@ class RetainedDraftUsage:
         The guarded draft is visible to the keepalive and the refused-re-arm
         spool offer for the guard's lifetime, even though it is not yet
         retained for retry. While the guard runs it is the draft's only
-        re-armer: the keepalive suspends until the guard exits.
+        re-armer: the persistent keepalive withholds that draft until the
+        guard exits. The session wraps its initial ``draft.generated`` event
+        write (and any cancelled cleanup of it) in this guard, as does the
+        failure writer's first preservation attempt.
 
         Returns
         -------
@@ -245,6 +248,18 @@ class RetainedDraftUsage:
         """Take over *run_id*'s re-arming when idle, hand it back when held."""
         self._guards.toggle(run_id, guard)
         return True
+
+    def refresh_guarded(self, run_id: uuid.UUID, billable: BillableDraft) -> None:
+        """Keep a guarded draft's billable facts current for a refused re-arm.
+
+        The draft event write selects a pricing snapshot after the guard
+        starts; refreshing the exposed draft means a refused re-arm's spool
+        offer carries that snapshot and instant rather than the provisional
+        ones the guard captured.
+        """
+        current = self._guards.guarded_draft(run_id)
+        if current is not None:
+            self._guards.update_draft(run_id, dc.replace(current, billable=billable))
 
     def has_draft(self, run_id: uuid.UUID) -> bool:
         """Return whether *run_id* has a draft retained or under guard."""

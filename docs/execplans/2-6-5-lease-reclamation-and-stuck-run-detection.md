@@ -753,6 +753,20 @@ deploying the deadline-bearing release before enabling the CronJob.
   tests. Negative controls recorded under `EP-M1`. Conformance check: all three
   findings are addressed within the approved scope with no new milestone,
   dependency, or schema change.
+- [x] (2026-12-31) Assessment repair round for the finding on `5f28f80`
+  (`EP480-5f28f80-20261231T144837Z`). The session's initial `draft.generated`
+  event write and its cancellation cleanup now run under
+  `RetainedDraftUsage.guard_hold` (`_LauncherRunSession._write_draft_event`),
+  refreshed with the selected pricing snapshot (`refresh_guarded`), so a
+  cancelled write whose unit-of-work cleanup stalls after rollback keeps its
+  hold alive until the failure handler starts;
+  `LeaseSettings.usage_hold_seconds` and ADR-0040 now state the same limit for
+  a live worker versus a dead one. New real-PostgreSQL race
+  `test_stalled_draft_write_cleanup_beyond_hold_lifetime_keeps_the_hold` with
+  negative control recorded under `EP-M1`. Conformance check: the finding is
+  addressed within the approved scope with no new milestone, dependency, or
+  schema change; interfaces, ADR-0032, ADR-0040, the developer guide, and the
+  migration note were updated.
 - [x] (2026-12-31) Assessment repair round for the two findings on `5de2444`
   (`EP480-5de2444-20261231T134555Z`). (1) A cancellation during the failure
   writer's stalled first preservation now hands the draft and its hold to
@@ -1611,27 +1625,31 @@ alert. Each phase can fail without undoing an earlier one.
   the cost. The session records the billable draft as soon as the provider
   returns, before the `draft.generated` write can be interrupted, and the
   terminal transaction costs that in-memory draft when no committed event
-  carries its provider response identifier; a committed draft event that cannot
-  be decoded refuses the terminal write so the run stays non-terminal for
-  recovery to count and alert. Before the terminal transaction is attempted
-  while the session holds an in-memory draft, a `draft.generated` event
-  carrying its provider response, usage, and any pricing snapshot selected
-  before the interrupted write is committed in a separate best-effort
-  transaction guarded by the invoking claim (unless a committed event already
-  names that response), so the usage is durable before an expired-lease sweep
-  can reclaim the run; a failed terminal transaction retries that preservation
-  before propagating, and recovery costs the preserved snapshot rather than a
-  changed catalogue. When preservation keeps failing, the launcher retains the
-  draft in `RetainedDraftUsage` and spools it as a suspended
-  `workflow_checkpoints` row with its claim proof and pricing snapshot, so
-  usage that outlives the process's hold or the process itself is replayed into
-  the reclaiming transaction before `run.failed` and costed exactly once. The
-  public event response omits the embedded `pricing_snapshot` while the stored
-  event keeps it. The entries' pricing card selection, billing period, and
-  `recorded_at` values use the captured call start instant when the provider
-  recorded one and the event's `occurred_at` otherwise; the billing period is
-  that instant's UTC calendar month. A delayed reclamation therefore does not
-  reprice an old draft with a later card or billing month.
+  carries its provider response identifier; the initial `draft.generated` event
+  write and any cancelled cleanup of its unit of work run under the same hold
+  guard as the first preservation attempt, refreshed with the selected pricing
+  snapshot, so a stalled cleanup cannot let the hold lapse before the failure
+  handler starts; a committed draft event that cannot be decoded refuses the
+  terminal write so the run stays non-terminal for recovery to count and alert.
+  Before the terminal transaction is attempted while the session holds an
+  in-memory draft, a `draft.generated` event carrying its provider response,
+  usage, and any pricing snapshot selected before the interrupted write is
+  committed in a separate best-effort transaction guarded by the invoking claim
+  (unless a committed event already names that response), so the usage is
+  durable before an expired-lease sweep can reclaim the run; a failed terminal
+  transaction retries that preservation before propagating, and recovery costs
+  the preserved snapshot rather than a changed catalogue. When preservation
+  keeps failing, the launcher retains the draft in `RetainedDraftUsage` and
+  spools it as a suspended `workflow_checkpoints` row with its claim proof and
+  pricing snapshot, so usage that outlives the process's hold or the process
+  itself is replayed into the reclaiming transaction before `run.failed` and
+  costed exactly once. The public event response omits the embedded
+  `pricing_snapshot` while the stored event keeps it. The entries' pricing card
+  selection, billing period, and `recorded_at` values use the captured call
+  start instant when the provider recorded one and the event's `occurred_at`
+  otherwise; the billing period is that instant's UTC calendar month. A delayed
+  reclamation therefore does not reprice an old draft with a later card or
+  billing month.
 - `INV-REVIEW`: a run with an open checkpoint is never reclaimed.
 - `INV-SKIP` (`GAP-blocked-sweep`): a candidate whose row another transaction
   has locked does not delay or prevent reclamation of the other candidates.
@@ -3237,6 +3255,44 @@ second test's final `report.reclaimed == 1` assertion failed against
 against an unshielded wait, which cancels the in-flight re-arm). No schema
 migration was added.
 
+### `EP-M1` draft-write cleanup guard and hold-limit reconciliation repair (2026-12-31)
+
+The assessment on `5f28f80` (request `EP480-5f28f80-20261231T144837Z`, reply
+8257251315) found one cost-retention gap and two inconsistent statements of the
+hold limit. (1) After the provider returned, `generate_draft` held the billable
+draft in memory and awaited the `draft.generated` write while the hold
+keepalive started only later in the failure writer's `guard_hold`. If the
+execution deadline cancelled that write and its unit-of-work cleanup stalled
+after rollback, the failure handler had not started and no event or spool row
+held the usage, so a hold reaching its server-side idle timeout let a sweep
+reclaim the run without the draft or its cost while the process stayed alive.
+The session now wraps the event write and its cancellation cleanup in
+`RetainedDraftUsage.guard_hold` (`_LauncherRunSession._write_draft_event` and
+`_draft_event_guard`, wired with `retained_usage` and `persistence_runtime` from
+`InProcessGenerationRunLauncher._execute_run`), so the guard's own keepalive
+re-arms the hold through a stalled cleanup and a refused re-arm spools the
+guarded draft; the guarded draft is refreshed with the pricing snapshot the
+write selects (`RetainedDraftUsage.refresh_guarded` and
+`GuardedDrafts.update_draft`), so a refused re-arm mid-write spools the same
+immutable price, and `HoldGuard` reads its draft through `self.draft` so the
+refresh reaches the guard's view. To keep the session module within the size
+limit the step protocols moved to
+`episodic/generation/launcher_session_steps.py`. (2)
+`LeaseSettings.usage_hold_seconds` now describes the lifetime one hold covers
+before its server-side timeout and notes that a live worker is re-armed and the
+spool covers a refused re-arm, so the limit applies only once every database
+write path fails for a whole lifetime and the process exits; ADR-0040's
+Negative section and cost paragraph match. Covered by the real-PostgreSQL race
+`test_stalled_draft_write_cleanup_beyond_hold_lifetime_keeps_the_hold`
+(`tests/canonical_storage/test_generation_run_usage_hold_draft_write_cleanup_race.py`):
+the draft event write is cancelled by a short lease, its unit of work rolls
+back and stalls in cleanup, the test waits past one hold lifetime by the
+database clock, sweeps and asserts `reclaimed == 0` with the run RUNNING and no
+draft event, then releases cleanup and asserts the failure path costs the
+draft. Negative control: returning `None` from `_draft_event_guard` (guard
+disabled) makes the sweep reclaim the run (`report.reclaimed == 1`) and the
+test fail. No schema migration was added.
+
 ### `EP-M1` cancellation hand-over and keepalive worker cleanup repair (2026-12-31)
 
 The assessment on `5de2444` (request `EP480-5de2444-20261231T134555Z`, reply
@@ -4302,7 +4358,17 @@ guard context's update callbacks, re-arm hook and refusal callback),
 `RetainedDraftUsage._held_drafts`, `_expose_guard`, `_is_guarded`, and
 `_hide_guard` are replaced by `_retained_drafts`, `_toggle_rearm`,
 `_spool_unrearmed`, and `_forget_retry`; `KeepHoldHook` stays one-argument
-(`Callable[[RetainedDraft], Awaitable[bool]]`).
+(`Callable[[RetainedDraft], Awaitable[bool]]`). The draft-write cleanup repair
+moves `ClaimerSteps`, `FailureSteps`, and `SessionPersistenceSteps` into
+`episodic/generation/launcher_session_steps.py` (imported by `launcher_session`
+under `TYPE_CHECKING`), adds `retained_usage` and `persistence_runtime`
+optional fields to `_LauncherRunSession`,
+`_LauncherRunSession._write_draft_event` and `_draft_event_guard`,
+`RetainedDraftUsage.refresh_guarded(run_id, billable)`, and
+`GuardedDrafts.update_draft(run_id, draft)`; `HoldGuard` reads its draft through
+`self.draft` so a refresh reaches its keepalive view; and
+`LeaseSettings.usage_hold_seconds` is documented as the server-side hold
+lifetime rather than a deadline for a live worker.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -5130,6 +5196,23 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_delayed_read_shortens_the_graphs_remaining_deadline`, with negative
   controls recorded under `EP-M1`; interfaces, ADR-0032, ADR-0040, the
   developer and user guides, and the migration doc were updated.
+- 2026-12-31 (assessment repair for the finding on `5f28f80`): the session's
+  `draft.generated` event write and its cancellation cleanup run under
+  `RetainedDraftUsage.guard_hold` (`_LauncherRunSession._write_draft_event` and
+  `_draft_event_guard`, wired by `_execute_run`), with the guarded draft
+  refreshed to the selected pricing snapshot
+  (`RetainedDraftUsage.refresh_guarded`, `GuardedDrafts.update_draft`,
+  `HoldGuard` reading `self.draft`), so a cancelled write whose cleanup stalls
+  after rollback keeps its hold re-armed past the hold lifetime; the step
+  protocols moved to `episodic/generation/launcher_session_steps.py` to keep
+  the session module within the size limit; and
+  `LeaseSettings.usage_hold_seconds` and ADR-0040 now state one limit (a live
+  worker is re-armed; only a dead process with every write path failing is
+  reclaimed without the draft). Covered by the real-PostgreSQL race
+  `test_stalled_draft_write_cleanup_beyond_hold_lifetime_keeps_the_hold` with
+  negative control recorded under `EP-M1`; the EP-M1 repair section, progress
+  bullet, interfaces, ADR-0032, ADR-0040, the developer guide, and the
+  migration note were updated.
 - 2026-12-31 (assessment repair for the two findings on `5de2444`): a
   cancellation during the failure writer's stalled first preservation hands the
   draft and its hold to retention (`_hand_over_draft`) and flags

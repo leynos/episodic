@@ -79,13 +79,19 @@ class LeaseSettings:
 
     @property
     def usage_hold_seconds(self) -> float:
-        """Maximum time a usage hold may keep a run from being reclaimed.
+        """Lifetime one usage hold covers before its server-side timeout.
 
         A correct worker releases the hold once the draft's usage is durable,
-        usually well inside the execution window. The bound covers a worker
-        that stalled while holding returned usage only in memory: it lets a
-        sweep reclaim the run one margin after the lease would have expired
-        so the paid usage is never held out of recovery indefinitely.
+        usually well inside the execution window, and a worker still holding
+        returned usage only in memory re-arms its hold through a keepalive
+        every third of this lifetime: while doing the draft event write, its
+        cancellation cleanup, a failure path's preservation or a retained
+        retry. A re-arm that is refused offers the draft to the durable spool,
+        so the hold lapsing only allows reclamation once every database write
+        path, including the spool, has failed for a whole lifetime and the
+        process has exited (ADR-0040). The hold is therefore not a deadline
+        after which a live worker's usage is abandoned; it bounds how long a
+        dead worker's row lock can keep a sweep from reclaiming its run.
 
         Returns
         -------

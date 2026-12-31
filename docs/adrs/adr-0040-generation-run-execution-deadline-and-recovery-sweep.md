@@ -126,23 +126,27 @@ independent of the retry loop and its spool saves, and each re-arm is a
 detached task that a cancellation of the keepalive (a shutdown deadline, a
 repeated cancel) awaits under a shield rather than cancels, so a stalled retry
 or a stalled re-arm through shutdown never aborts the re-arm SQL and drops the
-lock; the failure writer's first preservation attempt runs under the same
-guard, so a first preservation stalled at its lock keeps its hold, and a
-release waits for any in-flight re-arm and closes a replacement opened for a
-released owner; a re-arm that fails or is refused re-offers the draft to the
-spool, so a fault that outlasts the hold's server timeout still leaves the run
-locked while retries continue, and a shutdown that cannot preserve the draft
-leaves that row for lease reclamation, which replays it into the reclaiming
-transaction before `run.failed` and costs the draft exactly once. A spool save
-locks the run row key-share and refuses a missing or terminal run, and the
-store refuses a terminal transition while a suspended spool row exists, so a
-save can never commit behind a completed reclamation or be stranded against a
-terminal run. A cancelled task keeps its draft: the executor's cancellation
-write hands the draft to retention and the scheduler skips its fallback write
-for a claim with a recorded outcome; shutdown keeps a draft whose spool save
-fails, and releases a hold only when no draft is retained and the run is
-neither still executing nor awaiting a cancellation write. Shutdown bounds
-`RetainedDraftUsage.close` with `deadline_seconds` and logs
+lock; the session's initial `draft.generated` event write, including a
+unit-of-work cleanup stalled after rollback, runs under the same guard, and the
+failure writer's first preservation attempt runs under the same guard, so a
+first preservation stalled at its lock keeps its hold, and a release waits for
+any in-flight re-arm and closes a replacement opened for a released owner; the
+guarded draft is refreshed with the pricing snapshot the event write selects,
+so a refused re-arm mid-write spools the same immutable price; a re-arm that
+fails or is refused re-offers the draft to the spool, so a fault that outlasts
+the hold's server timeout still leaves the run locked while retries continue,
+and a shutdown that cannot preserve the draft leaves that row for lease
+reclamation, which replays it into the reclaiming transaction before
+`run.failed` and costs the draft exactly once. A spool save locks the run row
+key-share and refuses a missing or terminal run, and the store refuses a
+terminal transition while a suspended spool row exists, so a save can never
+commit behind a completed reclamation or be stranded against a terminal run. A
+cancelled task keeps its draft: the executor's cancellation write hands the
+draft to retention and the scheduler skips its fallback write for a claim with
+a recorded outcome; shutdown keeps a draft whose spool save fails, and releases
+a hold only when no draft is retained and the run is neither still executing
+nor awaiting a cancellation write. Shutdown bounds `RetainedDraftUsage.close`
+with `deadline_seconds` and logs
 `generation_run_launcher.draft_usage_close_timeout` when a stalled database
 call exceeds it; a draft retained after `close` (a cancellation write that
 finished after shutdown's wait) is still kept and spooled and starts its own
@@ -272,12 +276,15 @@ rerun by hand with a higher limit. A committed reclamation cannot be undone.
   without the draft. The hold keeps the run skipped until it lapses, and no
   cost is invented. While the process stays alive the hold keepalive re-arms
   the draft's hold independently of stalled retries and spool saves, so a
-  transient storage failure does not leave the run reclaimable ahead of a
-  retry; a re-arm that fails or is refused re-offers the draft to the spool, so
-  this limit applies only once the process is gone, or the re-arms fail and the
-  spool save cannot commit either. A spool save that can commit, or
-  preservation that can commit, removes this limit; a persistent database
-  outage does not.
+  transient storage failure does not leave the run reclaimable ahead of a retry.
+  `LeaseSettings.usage_hold_seconds` is the lifetime one hold covers before
+  its server-side timeout, not a deadline for a live worker: the draft event
+  write and its cancellation cleanup are guarded too, so a worker stalled there
+  is re-armed as well. A re-arm that fails or is refused re-offers the draft to
+  the spool, so this limit applies only once the process is gone, or the
+  re-arms fail and the spool save cannot commit either. A spool save that can
+  commit, or preservation that can commit, removes this limit; a persistent
+  database outage does not.
 
 ### Neutral
 

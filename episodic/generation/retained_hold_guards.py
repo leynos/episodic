@@ -74,6 +74,12 @@ class GuardedDrafts:
             rearm=lambda run_id: toggle(run_id, guard),
         )
 
+    def update_draft(self, run_id: uuid.UUID, draft: RetainedDraft) -> None:
+        """Replace the exposed guard's draft so a refreshed price is kept."""
+        guard = self._guards.get(run_id)
+        if guard is not None:
+            guard.draft = draft
+
     def expose(self, run_id: uuid.UUID, guard: HoldGuard) -> None:
         """Expose *guard* for *run_id*."""
         self._guards[run_id] = guard

@@ -293,11 +293,10 @@ class HoldGuard:
 
     async def __aenter__(self) -> None:
         """Start a keepalive for the guarded draft alone."""
-        draft = self.draft
         self._keepalive = HoldKeepalive(
             keep_hold=self._hooks.keep_hold,
             lifetime_seconds=self._hooks.lifetime_seconds,
-            drafts=lambda: (draft,),
+            drafts=lambda: (self.draft,),
             on_refused=self._hooks.on_refused,
         )
         self._keepalive.start()
