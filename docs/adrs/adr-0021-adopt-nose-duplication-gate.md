@@ -31,6 +31,9 @@ and not adopted. The reversal is deliberate: no new detection evidence emerged,
 and speed and determinism decided a tie that the earlier addendum resolved in
 favour of the incumbent.
 
+Amended on 2026-12-31: see
+[the CI route addendum](#addendum-ci-route-2026-12-31).
+
 ## Consequences
 
 - `make lint` and the standalone `make duplication` target depend on
@@ -124,3 +127,10 @@ earlier gate adjudicated 30 of 171 families and left the rest unenforced. All
 171 were adjudicated: the clock and identifier providers, the generation field
 validator and the positive-integer validator were refactored, and every other
 family carries a reasoned entry in `[tool.duplication_gate]`.
+
+## Addendum: CI route (2026-12-31)
+
+CI no longer calls the shared-actions `df12-duplication` action. The job
+already runs `make lint`, which runs the gate, so the separate step only
+repeated it. This replaces the CI route named earlier in this record; the rest
+stands.

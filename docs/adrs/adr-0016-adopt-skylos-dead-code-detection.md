@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-07-27
 - Deciders: Episodic maintainers
+- Amendments: [2026-12-31](#addendum-ci-route-2026-12-31)
 
 ## Context and decision
 
@@ -44,3 +45,9 @@ injects the host name into the ambient `NAME` variable, which could otherwise
 silently satisfy the target's required-value check. `SYMBOL` avoids that
 collision while preserving the same named-exception format and reason
 requirement.
+
+## Addendum: CI route (2026-12-31)
+
+CI no longer calls the shared-actions `df12-skylos` action. The job already runs
+`make lint`, which runs the gate, so the separate step only repeated it. This
+replaces the CI route named earlier in this record; the rest stands.
