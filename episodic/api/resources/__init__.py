@@ -6,8 +6,9 @@ QA-artefact, and generation-run services.
 
 Resource modules deliberately add no per-handler logs. Unmapped domain errors
 carry detached diagnostics to the shared Falcon error serializer, where the
-configured logging port emits one ERROR record. Request-level correlation
-belongs to the roadmap item 4.1.3 middleware.
+configured logging port emits one ERROR record. Request-level correlation is
+attached by the Falcon composition root's correlation middleware, so resource
+handlers neither emit nor forward a request identifier.
 
 Utilities provided
 ------------------

@@ -16,6 +16,7 @@ if typ.TYPE_CHECKING:
         Deployment,
         Ingress,
         LocalResources,
+        TraefikMiddleware,
     )
 
 REPOSITORY_ROOT = pl.Path(__file__).resolve().parents[1]
@@ -114,6 +115,7 @@ def test_helm_local_manifest_has_required_resources(
         "Service",
         "Deployment",
         "Ingress",
+        "Middleware",
     ), "local preview manifest must contain its required resource kinds"
 
 
@@ -139,16 +141,18 @@ def _local_resources(local_chart_manifest: str) -> LocalResources:
             "ConfigMap": config_map,
             "Deployment": deployment,
             "Ingress": ingress,
+            "Middleware": middleware,
         }:
             return {
                 "ConfigMap": typ.cast("ConfigMap", config_map),
                 "Deployment": typ.cast("Deployment", deployment),
                 "Ingress": typ.cast("Ingress", ingress),
+                "Middleware": typ.cast("TraefikMiddleware", middleware),
             }
         case _:
             pytest.fail(
-                "local manifest must contain ConfigMap, Deployment, and Ingress "
-                f"resources: {resources}"
+                "local manifest must contain ConfigMap, Deployment, Ingress, and "
+                f"Middleware resources: {resources}"
             )
 
 
@@ -293,6 +297,45 @@ def test_helm_local_ingress_publishes_the_preview_host(
     )
     assert service["port"] == {"name": "http"}, (
         f"the Ingress must target the named http port; got {service}"
+    )
+
+
+def test_helm_local_ingress_strips_client_correlation_header_at_the_edge(
+    local_chart_manifest: str,
+) -> None:
+    """Traefik removes any client-supplied correlation header before routing."""
+    resources = _local_resources(local_chart_manifest)
+    ingress = resources["Ingress"]
+    middleware = resources["Middleware"]
+
+    assert ingress["metadata"]["annotations"] == {
+        "traefik.ingress.kubernetes.io/router.middlewares": (
+            "default-episodic-correlation@kubernetescrd"
+        )
+    }, f"the Ingress must reference the correlation Middleware; got {ingress}"
+    assert middleware["metadata"]["name"] == "episodic-correlation", (
+        f"the Middleware name must match the Ingress annotation; got {middleware}"
+    )
+    assert middleware["spec"]["headers"]["customRequestHeaders"] == {
+        "X-Correlation-ID": ""
+    }, (
+        "the Middleware must remove any client-supplied X-Correlation-ID so the "
+        f"API generates a fresh identifier; got {middleware['spec']}"
+    )
+
+
+def test_helm_default_render_omits_the_ingress_and_correlation_middleware() -> None:
+    """A plain render leaves ingress and correlation middleware disabled."""
+    manifest = _run_helm(["template", "episodic", str(CHART_PATH)])
+    kinds = [
+        document["kind"]
+        for document in yaml.safe_load_all(manifest)
+        if document is not None
+    ]
+
+    assert "Ingress" not in kinds, f"default render must omit Ingress; got {kinds}"
+    assert "Middleware" not in kinds, (
+        f"default render must omit the correlation Middleware; got {kinds}"
     )
 
 

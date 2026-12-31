@@ -42,6 +42,13 @@ Accepted design decisions relevant to current implementation work:
   build and native parse and emit tests.
 - The build backend is `uv_build` (`>=0.11.32,<0.12.0`), declared in the
   `[build-system]` table of `pyproject.toml`.
+- `femtologging` is pinned to the PyPI pre-release `0.2.0b1`, replacing the
+  former Git revision pin; see
+  [ADR-035](adrs/adr-0035-request-correlation-propagation.md) for the pin
+  rationale.
+- `falcon-correlate[celery,httpx]` is constrained to `>=0.2.0,<0.3.0` and is
+  imported only through the private `episodic._request_correlation_backend`
+  seam.
 
 [tei-rapporteur-pin]: https://github.com/leynos/tei-rapporteur/commit/b9ba8c420a6d087a5c462c596c928aba12ee5757
 
@@ -944,8 +951,9 @@ Authorization scaffold:
   `AuthorizationObservabilityPort`; its `AuthorizationObserver` owns these
   bounded labels and best-effort sinks. The middleware also contains ordinary
   exceptions from custom observers at the HTTP boundary and attempts the same
-  fixed marker. Keep this observer scoped to authorization because it preserves
-  that boundary's response contract; shared logging helpers retain their normal
+  fixed marker through the shared `episodic.observability._warning_fallback`
+  helper. Keep this observer scoped to authorization because it preserves that
+  boundary's response contract; shared logging helpers retain their normal
   exception propagation for other callers. The system design records this
   metrics dependency and bounded diagnostic policy in
   [Authorization and adapter failure observability](episodic-podcast-generation-system-design.md#authorization-and-adapter-failure-observability).
@@ -990,7 +998,13 @@ Helm conventions:
   `/tmp` for that purpose.
 - Keep the Deployment pod-template `checksum/config` annotation aligned with
   `templates/configmap.yaml` so ConfigMap-backed environment changes roll pods.
-- Validate chart edits with `uv run pytest tests/test_helm_chart_contract.py`.
+- Validate chart edits with
+  `uv run pytest tests/test_helm_chart_contract.py tests/test_helm_chart_correlation_contract.py`.
+  The chart contract tests need the Helm CLI on the local host and skip when
+  Helm is absent. CI installs Helm 4.3.3 through the pinned `azure/setup-helm`
+  action with `checksum-policy: 'required'` in `.github/workflows/ci.yml` and
+  `.github/workflows/coverage-main.yml`. Update this guide when the Helm pin
+  changes.
 - Update the syrupy snapshot when intentional local manifest output changes.
 - Preserve explicit `secretEnvFromKeys.*.optional: false`; do not use Helm's
   `default` function where a boolean `false` has semantic meaning.
@@ -1024,8 +1038,12 @@ The worker scaffold mirrors the Falcon composition-root pattern:
   routing-key contract.
 - `episodic/worker/tasks.py` holds representative diagnostic tasks together
   with typed payload and dependency seams.
-- `episodic/worker/runtime.py` reads environment configuration, exposes worker
-  launch profiles, and builds the Celery application.
+- `episodic/worker/config.py` owns `WorkerPool`, `WorkerRuntimeConfig`, and the
+  environment parsers (`_parse_bool`, `_parse_pool`, `_parse_positive_int`)
+  moved out of `runtime.py`; it is a composition-root module under Hecate.
+- `episodic/worker/runtime.py` reads environment configuration through
+  `worker/config.py`, exposes worker launch profiles, and builds the Celery
+  application.
 - `episodic/worker/startup_logging.py` owns the broker endpoint redaction and
   the `worker.startup` diagnostic emission called by the composition root.
 
@@ -1052,6 +1070,9 @@ Required environment:
 - `EPISODIC_CELERY_BROKER_URL` must point at RabbitMQ using an AMQP URL such
   as `amqp://guest:guest@localhost:5672//`.
 - `EPISODIC_CELERY_RESULT_BACKEND` is optional in this scaffold slice.
+- `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true` acknowledges that an
+  `rpc://` result backend disables request-correlation propagation; without it
+  the worker refuses such a backend.
 - `EPISODIC_CELERY_IO_POOL` and `EPISODIC_CELERY_CPU_POOL` override the
   launch profile pool. Both accept `gevent` or `prefork` and default to
   `gevent` and `prefork` respectively. Pass the corresponding `--pool` flag
@@ -1682,8 +1703,19 @@ The enforced groups are:
 - `external_workers`: Celery and Kombu, restricted to the `composition_root`,
   `orchestration_tasks`, and `inbound_adapter` groups. The latter includes
   Falcon API modules and worker topology.
-- `logging_internals`: private logger backend protocols used by the port. This
-  group has no dependency on the femtologging backend.
+- `logging_internals`: private logger backend protocols and registry state
+  (`episodic._logging_types`), dispatch helpers (`episodic._logging_dispatch`),
+  the port-owned output formatter and structured-event serializer
+  (`episodic._logging_format`), the opaque handle implementation
+  (`episodic._logging_handle`), and the level-wrapper factory
+  (`episodic._logging_wrappers`) used by the port. This group has no dependency
+  on the femtologging backend.
+- `request_correlation`: the public request-correlation facade, outbound client
+  factories, and private correlation modules; it may depend on
+  `request_correlation_backend`, external libraries and workers, domain ports,
+  and the logging port for the bounded metrics-sink warning.
+- `request_correlation_backend`: the `falcon_correlate` dependency, which only
+  the `request_correlation` group may import.
 - `domain_ports`: canonical domain types, canonical ports
   (`episodic.canonical.generation_graph_ports`, `generation_routing` and
   `generation_claim` among them), ingestion ports, canonical constraint names,
@@ -1733,7 +1765,8 @@ The enforced groups are:
   builders and the public facade assemble and expose those nodes.
 - `orchestration_tasks`: Celery task entrypoints.
 - `composition_root`: modules that wire concrete adapters, currently
-  `episodic.api.runtime` and `episodic.worker.runtime`.
+  `episodic.api.runtime`, `episodic.worker.runtime`, and
+  `episodic.worker.config`.
 
 `include_external_packages = true` makes Hecate classify third-party import
 edges. The groups are ordered by first matching prefix: keep `logging_port` and
@@ -1927,10 +1960,12 @@ records its context and exception type; the source-intake mapper records only
 the exception type. Original exception messages and chained causes are omitted
 because they may contain credentials. The serializer returns a generic client
 message for unmapped HTTP 500 errors. Expected mapped 400, 404, and 409
-outcomes produce no error log. Request-level logging and correlation remain
-planned in roadmap item 4.1.3 and are not yet guaranteed. See the
+outcomes produce no error log. Request-level logging and correlation are
+implemented for the HTTP boundary; see
+[Request correlation](#request-correlation) and
+[ADR-035](adrs/adr-0035-request-correlation-propagation.md). See the
 [API logging](episodic-podcast-generation-system-design.md#api-logging) section
-of the system design for the request-correlation boundary.
+of the system design for the boundary.
 
 The reference-document resource module keeps its fixed diagnostic context in a
 private mapper helper shared by its routes. The mapper attaches the diagnostic
@@ -4237,10 +4272,12 @@ the flush. That depends on the port's stream handler having its own queue: a
 handler that can block a femtologging logger's worker would remove the bound.
 
 The wrappers fall back to the backend's generic `log` method when a level
-method is absent. If a DEBUG call raises `TypeError` and signature inspection
-shows that its method rejects the helper's keyword arguments, `log_debug`
-retries through `log()`. A `TypeError` from a compatible DEBUG method and
-errors from other emission methods propagate without a retry.
+method is absent or its explicit signature capability rejects the helper's
+keyword arguments. `LoggerHandle` inspects each backend once at construction
+and selects its call strategy from that capability check. Backend errors,
+including `TypeError`, propagate without a retry. For bounded diagnostics that
+must omit ambient context fields, call `log_warning_without_context`; it leaves
+the configured provider and the caller's ambient context unchanged.
 
 Use `log_event(...)` for structured event fields on the port's configured
 logger. When an event must use a caller's `LoggerHandle`, use
@@ -4278,9 +4315,8 @@ combined with it in a JSON object and serialized as one message; enum values
 are normalized to their underlying values, dates and times to ISO 8601 strings,
 and other non-JSON values to strings. `exc_info` and `stack_info` are forwarded
 to the logger and excluded from the JSON fields. With no structured fields, the
-message passes through unchanged. If this plain-message call raises
-`TypeError`, the helper retries with a JSON object containing only the `event`
-field.
+message passes through unchanged. Backend errors propagate unchanged; the
+helper does not retry with a different message shape.
 
 ```python
 from episodic.logging import log_event
@@ -4316,6 +4352,7 @@ def configure_logging(
     level: str | None,
     *,
     force: bool = False,
+    context_fields: Callable[[], Mapping[str, str]] | None = None,
 ) -> tuple[LogLevel, bool]: ...
 ```
 
@@ -4326,6 +4363,158 @@ or unrecognized. The first element is always a `LogLevel` member; because
 `LogLevel` is a `StrEnum`, those values are also `str` instances. Passing
 `"WARN"` (any case) normalizes to `WARNING` and emits a `DeprecationWarning`.
 The `force` parameter is forwarded directly to `femtologging.basicConfig`.
+`context_fields` is an optional provider of ambient structured fields, called
+on the producer thread for each emitted record; `None` disables ambient fields.
+Each `LoggerHandle` owns its provider explicitly; `configure_logging` applies
+the configured provider to every registered handle, and a handle created after
+configuration receives it on registration. Composition roots pass
+`episodic.request_correlation.request_correlation_log_fields`, which returns
+`{"request_correlation_id": <id>}` inside a request and an empty mapping
+otherwise. The port never imports the correlation seam: the provider is
+injected so the logging port's dependency direction stays one-way.
+
+`_emit` and `log_event` attach the provider's non-empty mapping as `extra=`, so
+the field reaches femtologging's `key_values`. A port-owned callable formatter
+renders `request_correlation_id=<id>` as a trailing suffix only when the field
+is present, leaving records emitted outside a request unchanged.
+`log_warning_without_context` emits a warning through the same strategy without
+consulting the handle's provider, without changing the provider or the caller's
+ambient context.
+
+### Request correlation
+
+`episodic.request_correlation` is the public facade for request correlation.
+Its implementation is split by responsibility across private modules:
+
+- `episodic._request_correlation_backend` is the only module that imports
+  `falcon_correlate` and re-exports the upstream middleware, identifier
+  variable, validator, and Celery hook functions.
+- `episodic._request_correlation_settings` owns
+  `load_correlation_settings`, `CorrelationSettings`, the public
+  `validate_correlation_header_name`, and the hard identifier contract
+  (`CORRELATION_ID_PATTERN`, `^[A-Za-z0-9_-]{1,64}$`). `CorrelationSettings`
+  keeps its cached upstream config private and exposes
+  `build_backend_config(metrics_recorder=...)` for building the configured
+  upstream object.
+- `episodic._request_correlation_logging` owns the ambient read
+  (`current_request_correlation_id`) and the logging provider
+  (`request_correlation_log_fields`).
+- `episodic._request_correlation_middleware` wraps the upstream ASGI
+  middleware so selection metrics are emitted after the identifier exists.
+- `episodic._request_correlation_celery` owns `configure_celery_correlation`.
+
+`episodic.request_correlation_http` owns the outbound helpers
+(`CorrelatedClientConfig`, `build_correlated_async_client`, `correlate_client`)
+and depends on the facade; the facade does not import it. Hecate enforces the
+boundary with the `request_correlation` group (prefixes
+`episodic.request_correlation`, `episodic.request_correlation_http`, and
+`episodic._request_correlation`) and the `request_correlation_backend` group for
+`falcon_correlate`, which only `request_correlation` may import. The
+`outbound_adapter` group allows the seam so the OpenAI-compatible adapter can
+build or retrofit its client; no domain or application module may import it.
+
+The Falcon middleware is registered first in `episodic/api/app.py`, ahead of
+authorization, so the identifier exists when a denial is logged. The wrapper
+buffers `CorrelationIDSelectionEvent` callbacks in a module-level per-request
+`ContextVar` until the upstream `process_request` has stored the identifier,
+then flushes them to a metrics emitter backed by the bounded metrics port; a
+metric log record emitted for `http.request_correlation.selections` therefore
+carries `request_correlation_id`. The composition root injects a logging-port
+handle into `build_correlation_middleware`. If a metrics-sink increment raises,
+the metrics emitter delegates to a dedicated warning emitter, which logs one
+warning containing the metric name and exception type through
+`log_warning_without_context`, never the identifier, and the HTTP response is
+unchanged. The no-context warning helper omits the handle's provider without
+setting or resetting the correlation-id context variable, so the caller's
+ambient value is unchanged; the metrics emitter, warning emitter, and
+per-request buffer are separate units. If the warning sink also fails, the
+warning emitter writes a fixed marker to standard error through the shared
+`episodic.observability._warning_fallback` helper.
+
+**Header-name validation.** `validate_correlation_header_name` requires an RFC
+token and rejects `traceparent`, `tracestate`, and standard transport,
+authentication, content-negotiation, caching, or provider headers (including
+`Authorization`, `Content-Type`, `Host`, `Cookie`, and `X-Forwarded-For`). The
+same validation runs for `API_CORRELATION_HEADER_NAME`,
+`OpenAICompatibleLLMConfig`, and `CorrelatedClientConfig`, so a collision fails
+at construction rather than at request time.
+
+**Outbound client construction.** `build_correlated_async_client` constructs a
+native `httpx.AsyncClient` instead of supplying an explicit transport unless
+the caller supplies one. This preserves httpx's environment proxy mounts, so
+`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` keep working for
+provider calls, and omitting `limits` preserves httpx's default connection-pool
+limits instead of replacing them with unbounded ones. Correlation is injected
+by a request event hook shared with `correlate_client`. Both accept an
+`identifier_provider` callable defaulting to `current_request_correlation_id`,
+which makes tests deterministic and keeps the ambient dependency explicit. The
+owned client still sets `transport` when `OpenAICompatibleLLMConfig.transport`
+is supplied for mock tests.
+
+**Helm edge composition.** The chart's Ingress merges its Traefik stripping
+middleware into any operator-supplied
+`traefik.ingress.kubernetes.io/router.middlewares` annotation, prepending the
+chart entry unless it is already present. When the middleware and ingress are
+enabled, `ingress.correlationMiddleware.headerName` must match
+`config.API_CORRELATION_HEADER_NAME` case-insensitively; Helm fails rendering
+otherwise. It also fails rendering if `secretEnvFromKeys` maps
+`API_CORRELATION_HEADER_NAME`, because Kubernetes explicit `env` values override
+`envFrom` and a secret could desynchronize the stripping header from the API.
+Operators who generate the header at another edge component still disable the
+chart middleware and configure `API_CORRELATION_TRUSTED_SOURCES`.
+
+**Naming rule.** Log records and configuration use `request_correlation_id`.
+The domain and orchestration layer already use `correlation_id` for workflow
+and generation-run identifiers (see
+[ADR-015](adrs/adr-0015-upload-and-idempotency-ports.md)); never rename that or
+reuse its key for the HTTP identifier. The two have different lifetimes and
+meanings.
+
+**Eager-mode trap.** With `task_always_eager=True` Celery never publishes, so
+`before_task_publish` does not fire and the task body runs in the caller's
+context, where the variable is already set regardless of whether any
+integration exists. A test that only runs an eager task proves nothing. The
+Celery propagation tests use a non-eager `memory://` application and publish
+through `send_task`, with a negative control that omits
+`configure_celery_correlation`. Celery signals are process-global once any
+application in a process is configured, so do not mix configured and
+unconfigured applications in one test process.
+
+**Concurrency boundaries where correlation ends.**
+
+- `asyncio.create_task`, `asyncio.to_thread`, and the generation-run launcher
+  inherit the active context; launched runs keep the launching request's
+  identifier.
+- `gevent.spawn` starts with a fresh empty context.
+- A bare `threading.Thread` does not inherit the context variable.
+- Subinterpreters (`episodic/concurrent_interpreters.py`) cannot carry context
+  variables.
+- Celery's `prefork` pool copies no context, so a missed `task_postrun` would
+  leak a stale identifier into the next task in that child; the seam's
+  `configure_celery_correlation` installs the clearing signal.
+- WebSocket connections carry no identifier: the upstream ASGI middleware
+  defines no WebSocket hooks.
+
+**Local debugging workflow.** Run the service locally with the standard
+environment (or `make local-k8s-up`), then send a request and read the response
+header. The header value is the same identifier that appears as the trailing
+`request_correlation_id=` field on every log line emitted while handling it.
+
+```shell
+curl -i http://127.0.0.1:8080/health/live
+curl -i -H 'Authorization: Bearer wrong' http://127.0.0.1:8080/v1/series-profiles
+```
+
+To confirm the identifier reaches a provider, inspect the provider request or
+the captured log line for the provider call; the outbound client sends the
+configured header. To inspect a denial or unmapped error, grep the captured
+stderr for the header value. Setting
+`API_CORRELATION_ECHO_RESPONSE_HEADER=false` removes the response header while
+keeping the identifier on log records, which is useful for confirming log-only
+correlation. When testing trusted ingress propagation locally, remember the
+peer address is the TCP source; an `httpx.ASGITransport` test with a configured
+client address is the reliable way to exercise the trusted-source path without
+a real gateway.
 
 ### Internal protocol interfaces
 
@@ -4404,14 +4593,21 @@ Two private Protocol types define the backend logger surface wrapped by
 
   `level` accepts an `int | LogLevel` value.
 
-`episodic/_logging_types.py` also owns the public `LogLevel` enum, the private
-wrapper configuration and signature predicate used by the port's DEBUG
-compatibility fallback, and the `_NamedLoggerRegistry` behind `_named_loggers`.
-`get_logger` registers each port-owned backend logger with the registry;
-`configure_logging` applies the normalized level to every registered logger,
-and a logger registered after configuration receives the stored level.
-Duplicate registrations are ignored. These internals exist only for backend
-dispatch and are not a second logging API.
+`episodic/_logging_types.py` owns the public `LogLevel` enum, the private
+wrapper configuration, and the `_NamedLoggerRegistry` behind `_named_loggers`.
+`episodic/_logging_handle.py` owns `LoggerHandle`, its pre-selected dispatch
+strategy, and its explicit ambient-fields provider;
+`episodic/_logging_wrappers.py` builds the public level wrappers;
+`episodic/_logging_dispatch.py` owns the signature capability check, dispatch
+helpers, and structured-event field split. `episodic/logging.py` supplies the
+resolved level name to those helpers, so the private logging modules keep no
+dependency on the stdlib `logging` module. `get_logger` registers each
+port-owned backend logger and weakly tracks each handle with the registry;
+`configure_logging` applies the normalized level and provider to every
+registered logger and live handle, and registrations after configuration
+receive the stored level and provider. Released handles are therefore
+reclaimable, while live handles still observe reconfiguration. Duplicate
+registrations are ignored.
 
 In every signature, the message (and `level` plus message for `log`) are
 positional-only before `/`, and `exc_info` and `stack_info` are keyword-only

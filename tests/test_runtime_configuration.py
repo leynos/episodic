@@ -241,3 +241,54 @@ def test_load_runtime_config_rejects_invalid_timeout(
         {"OPENAI_TIMEOUT_SECONDS": value},
         "OPENAI_TIMEOUT_SECONDS must be a positive number",
     )
+
+
+def test_correlation_settings_from_environment(
+    tmp_path: "Path",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+) -> None:
+    """API_CORRELATION_* variables populate runtime correlation settings."""
+    config = _load_runtime_config({
+        **_base_environment(tmp_path),
+        "API_CORRELATION_HEADER_NAME": "X-Trace-ID",
+        "API_CORRELATION_TRUSTED_SOURCES": "10.0.0.0/8",
+        "API_CORRELATION_VALIDATE_INCOMING": "false",
+        "API_CORRELATION_ECHO_RESPONSE_HEADER": "false",
+    })
+
+    assert config.correlation.header_name == "X-Trace-ID", (
+        "configured header name must reach runtime configuration"
+    )
+    assert config.correlation.trusted_sources == ("10.0.0.0/8",), (
+        "configured trusted sources must reach runtime configuration"
+    )
+    assert config.correlation.validate_incoming_ids is False, (
+        "configured incoming-validation flag must reach runtime configuration"
+    )
+    assert config.correlation.echo_response_header is False, (
+        "configured echo flag must reach runtime configuration"
+    )
+
+
+def test_load_runtime_config_defaults_correlation_to_trust_nothing(
+    tmp_path: "Path",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+) -> None:
+    """Absent correlation settings default to trusting nothing."""
+    config = _load_runtime_config(_base_environment(tmp_path))
+
+    assert config.correlation.header_name == "X-Correlation-ID", (
+        "default correlation header name must be X-Correlation-ID"
+    )
+    assert not config.correlation.trusted_sources, (
+        "default trusted sources must be empty"
+    )
+
+
+def test_load_runtime_config_rejects_invalid_correlation_settings(
+    tmp_path: "Path",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+) -> None:
+    """Invalid correlation settings fail as a runtime configuration error."""
+    _assert_runtime_config_rejected(
+        tmp_path,
+        {"API_CORRELATION_TRUSTED_SOURCES": "not-an-ip"},
+        "request correlation",
+    )

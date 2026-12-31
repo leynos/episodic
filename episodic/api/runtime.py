@@ -1,6 +1,12 @@
-"""Granian runtime composition root for the Falcon ASGI service."""
+"""Granian runtime composition root for the Falcon ASGI service.
+
+The composition root wires request-correlation settings, the logging context
+field provider, and warnings for risky trusted-source ranges while building
+the API runtime.
+"""
 
 import dataclasses as dc
+import ipaddress
 import os
 import typing as typ
 
@@ -29,6 +35,7 @@ from episodic.llm.openai_adapter import (
     OpenAICompatibleLLMConfig,
     OpenAICompatibleLLMRuntime,
 )
+from episodic.logging import get_logger, log_warning
 from episodic.observability import (
     NoopMetrics,
     NoopTracer,
@@ -36,6 +43,7 @@ from episodic.observability import (
     configure_structured_observability,
 )
 from episodic.orchestration import LangGraphContentGenerationGraph
+from episodic.request_correlation import request_correlation_log_fields
 
 from . import create_app
 from .authorization import StaticBearerTokenAuthorization
@@ -61,6 +69,7 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.llm import LLMPort
     from episodic.observability import MetricsPort, TracerPort, ValueMetricsPort
+    from episodic.request_correlation import CorrelationSettings
 
     from .types import UowFactory
 
@@ -84,6 +93,35 @@ GRANIAN_INTERFACE = "asgi"
 HTTP_BIND_PORT = 8080
 _DEFAULT_LLM_PROVIDER_NAME = "openai"
 _DRAFT_MAX_INPUT_TOKENS = 32_768
+_BROAD_TRUSTED_SOURCE_PREFIXLEN = 16
+
+logger = get_logger(__name__)
+
+
+def _risky_trusted_source_reason(
+    network: ipaddress.IPv4Network | ipaddress.IPv6Network,
+) -> str | None:
+    """Return why a trusted correlation source is risky, or None if acceptable."""
+    if network.is_loopback:
+        return "loopback"
+    if network.prefixlen < _BROAD_TRUSTED_SOURCE_PREFIXLEN:
+        return "wider_than_/16"
+    return None
+
+
+def _warn_on_risky_trusted_sources(settings: CorrelationSettings) -> None:
+    """Warn through the logging port about broad or loopback trusted sources."""
+    for source in settings.trusted_sources:
+        network = ipaddress.ip_network(source, strict=False)
+        reason = _risky_trusted_source_reason(network)
+        if reason is None:
+            continue
+        log_warning(
+            logger,
+            "request_correlation_trusted_source_risky source=%s reason=%s",
+            source,
+            reason,
+        )
 
 
 class PsycopgConnectKwargs(typ.TypedDict, total=False):
@@ -115,6 +153,7 @@ def _build_llm_port(
             service_tier=config.llm_service_tier,
             token_limit_param=config.llm_token_limit_param,
             timeout_seconds=config.llm_timeout_seconds,
+            correlation_header_name=config.correlation.header_name,
         ),
         runtime=OpenAICompatibleLLMRuntime(
             tracer=NoopTracer() if tracer is None else tracer,
@@ -286,10 +325,12 @@ def _psycopg_connection_kwargs(url: URL) -> PsycopgConnectKwargs:
 def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Composition root wiring.
     """Build the Falcon ASGI service from environment configuration."""
     metrics, tracer = configure_structured_observability(
-        os.environ.get("EPISODIC_LOG_LEVEL")
+        os.environ.get("EPISODIC_LOG_LEVEL"),
+        context_fields=request_correlation_log_fields,
     )
     monotonic_clock = PerfCounterClock()
     config = _load_runtime_config()
+    _warn_on_risky_trusted_sources(config.correlation)
     database_probe, uow_factory, shutdown_hook = _build_database_probe(
         config.database_url,
         metrics=metrics,
@@ -346,5 +387,6 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
                 principal_id=config.authorization_principal_id,
             ),
             accepted_quality_modes=content_graph.accepted_quality_modes(),
+            correlation=config.correlation,
         )
     )

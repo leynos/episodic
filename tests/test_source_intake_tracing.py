@@ -86,7 +86,12 @@ async def _post_upload(client: httpx.AsyncClient, payload: bytes) -> httpx.Respo
 
 def _assert_upload_counters(metrics: RecordingMetrics) -> None:
     """Check the counts for an upload, its replay, and a conflicting retry."""
-    claim, *uploads, replay, conflict = metrics.counters
+    source_counters = [
+        entry
+        for entry in metrics.counters
+        if not entry[0].startswith("http.request_correlation.")
+    ]
+    claim, *uploads, replay, conflict = source_counters
     assert uploads == [
         ("source_intake_upload_events_total", {"event": event})
         for event in ("pending_committed", "object_stored", "ready")

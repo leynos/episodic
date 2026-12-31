@@ -89,6 +89,13 @@ ingress:
   enabled: false
   className: ""
   annotations: {}
+  # The chart ships a Traefik Middleware that removes any client-supplied
+  # request correlation header at the edge, so the API generates a fresh
+  # identifier unless its trusted-source range opts to keep one. Disable this
+  # when an edge component generates the header itself and the API trusts it.
+  correlationMiddleware:
+    enabled: true
+    headerName: X-Correlation-ID
   hosts:
     - host: episodic.localhost
       paths:

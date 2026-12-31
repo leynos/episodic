@@ -177,15 +177,21 @@ def test_create_app_wires_default_authorization_observer(
     logger_handle = episodic_logging.LoggerHandle(
         typ.cast("episodic_logging._CompatibleLogger", warning_logger)
     )
+    correlation_warning_logger = AuthorizationWarningLogger()
+    correlation_logger_handle = episodic_logging.LoggerHandle(
+        typ.cast("episodic_logging._CompatibleLogger", correlation_warning_logger)
+    )
 
-    def get_authorization_logger(name: str) -> episodic_logging.LoggerHandle:
-        """Return the test backend for the expected production logger name."""
+    def get_app_logger(name: str) -> episodic_logging.LoggerHandle:
+        """Return the test backend for an expected production logger name."""
+        if name == "episodic.api.request_correlation":
+            return correlation_logger_handle
         assert name == "episodic.api.authorization", (
             "The default observer should use the authorization logger name."
         )
         return logger_handle
 
-    monkeypatch.setattr("episodic.api.app.get_logger", get_authorization_logger)
+    monkeypatch.setattr("episodic.api.app.get_logger", get_app_logger)
     metrics = mock.Mock()
     dependencies = dc.replace(
         build_api_dependencies(session_factory, authorization=case.authorization),
@@ -202,16 +208,28 @@ def test_create_app_wires_default_authorization_observer(
     assert warning_logger.warning_calls == [(case.expected_warning, None, False)], (
         "The default observer should emit the expected warning through the port."
     )
+    assert not correlation_warning_logger.warning_calls, (
+        "A successful selection metric must not emit a correlation warning."
+    )
     assert "sensitive-token" not in repr(warning_logger.warning_calls), (
         "Authorization credentials must not appear in warning records."
     )
+    adapter_calls = [
+        call
+        for call in metrics.increment_counter.call_args_list
+        if call.args and call.args[0] == "authorization_adapter_failure_total"
+    ]
     if case.failure_category is None:
-        metrics.increment_counter.assert_not_called()
-    else:
-        metrics.increment_counter.assert_called_once_with(
-            "authorization_adapter_failure_total",
-            labels={"category": case.failure_category},
+        assert adapter_calls == [], (
+            "The default observer should not record an adapter failure metric."
         )
+    else:
+        assert adapter_calls == [
+            mock.call(
+                "authorization_adapter_failure_total",
+                labels={"category": case.failure_category},
+            )
+        ], "The default observer should record the adapter failure metric once."
 
 
 @pytest.mark.parametrize(

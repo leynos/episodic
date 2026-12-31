@@ -1,0 +1,22 @@
+{{- if and .Values.ingress.enabled .Values.ingress.correlationMiddleware.enabled -}}
+{{- if hasKey (.Values.secretEnvFromKeys | default dict) "API_CORRELATION_HEADER_NAME" -}}
+{{- fail "secretEnvFromKeys.API_CORRELATION_HEADER_NAME is not supported while ingress.correlationMiddleware.enabled is true; configure config.API_CORRELATION_HEADER_NAME so the ingress stripping header matches the API" -}}
+{{- end -}}
+{{- $apiHeader := include "episodic.correlationHeaderName" . -}}
+{{- $middlewareHeader := trim .Values.ingress.correlationMiddleware.headerName -}}
+{{- if ne (lower $middlewareHeader) (lower $apiHeader) -}}
+{{- fail (printf "ingress.correlationMiddleware.headerName (%s) must match config.API_CORRELATION_HEADER_NAME (%s) when the correlation middleware is enabled" .Values.ingress.correlationMiddleware.headerName $apiHeader) -}}
+{{- end -}}
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ include "episodic.fullname" . }}-correlation
+  labels:
+    {{- include "episodic.labels" . | nindent 4 }}
+spec:
+  headers:
+    customRequestHeaders:
+      # An empty value removes the client-supplied header. The API then
+      # generates a fresh identifier unless the source is explicitly trusted.
+      {{ $middlewareHeader | quote }}: ""
+{{- end }}

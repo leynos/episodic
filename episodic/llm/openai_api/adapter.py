@@ -65,6 +65,11 @@ from episodic.observability import (
     PerfCounterClock,
     TracerPort,
 )
+from episodic.request_correlation import DEFAULT_CORRELATION_HEADER_NAME
+from episodic.request_correlation_http import (
+    CorrelatedClientConfig,
+    build_correlated_async_client,
+)
 
 if typ.TYPE_CHECKING:
     from types import TracebackType
@@ -96,6 +101,12 @@ class OpenAICompatibleLLMConfig:
         Positive finite character-per-token divisor used for preflight prompt
         budget estimation. For example, ``4.0`` estimates one token per four
         prompt characters.
+    correlation_header_name
+        Outbound header used to propagate the active request correlation
+        identifier. Defaults to ``X-Correlation-ID``.
+    transport
+        Optional ``httpx.AsyncBaseTransport`` used by the adapter-owned client,
+        such as ``httpx.MockTransport`` in tests. Ignored for injected clients.
 
     Raises
     ------
@@ -117,6 +128,8 @@ class OpenAICompatibleLLMConfig:
     reasoning_effort: str | None = None
     service_tier: str | None = None
     token_limit_param: str = "max_tokens"  # ruff: ignore[hardcoded-password-string] - parameter name, not a secret.
+    correlation_header_name: str = DEFAULT_CORRELATION_HEADER_NAME
+    transport: httpx.AsyncBaseTransport | None = None
 
     __post_init__ = _validate_llm_config
 
@@ -140,9 +153,10 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         token-estimation settings are copied into the adapter at construction.
     client
         Optional ``httpx.AsyncClient`` supplied by the caller. When omitted, the
-        adapter creates its own client and sets ``_owns_client`` to ``True``.
-        When supplied, ``_owns_client`` is ``False`` and caller-owned client
-        lifecycle remains outside the adapter.
+        adapter creates its own correlated client and sets ``_owns_client`` to
+        ``True``. When supplied, ``_owns_client`` is ``False`` and both
+        caller-owned client lifecycle and correlation remain the caller's
+        responsibility; wrap it with ``correlate_client`` if needed.
     runtime
         Optional runtime collaborators for tracing, metrics, and monotonic
         timing. Defaults to the canonical no-op sinks and system clock.
@@ -171,7 +185,13 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         self._base_url = config.base_url.rstrip("/")
         self._api_key = config.api_key
         self._provider_operation = _coerce_operation(config.provider_operation)
-        self._client = client if client is not None else httpx.AsyncClient()
+        self._client = (
+            client
+            if client is not None
+            else build_correlated_async_client(
+                CorrelatedClientConfig(config.correlation_header_name, config.transport)
+            )
+        )
         self._owns_client = client is None
         self._max_attempts = config.max_attempts
         self._retry_delay_seconds = config.retry_delay_seconds

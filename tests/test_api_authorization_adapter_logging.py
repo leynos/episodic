@@ -218,10 +218,17 @@ def test_authorization_adapter_failures_log_fixed_categories_without_details(
             False,
         )
     ], "adapter failures must emit one sanitized warning"
-    metrics.increment_counter.assert_called_once_with(
-        "authorization_adapter_failure_total",
-        labels={"category": case.expected_category},
-    )
+    adapter_calls = [
+        call
+        for call in metrics.increment_counter.call_args_list
+        if call.args and call.args[0] == "authorization_adapter_failure_total"
+    ]
+    assert adapter_calls == [
+        mock.call(
+            "authorization_adapter_failure_total",
+            labels={"category": case.expected_category},
+        )
+    ], "adapter failures must record their metric exactly once"
     warning_call = repr(authorization_warning_backend.warning_calls)
     for forbidden_value in case.forbidden_values:
         assert forbidden_value not in warning_call, (
@@ -353,4 +360,11 @@ def test_nonfailure_authorization_decisions_do_not_increment_adapter_metric(
     )
 
     assert response.status_code == expected_status, response.status_code
-    metrics.increment_counter.assert_not_called()
+    adapter_calls = [
+        call
+        for call in metrics.increment_counter.call_args_list
+        if call.args and call.args[0] == "authorization_adapter_failure_total"
+    ]
+    assert adapter_calls == [], (
+        "Permits and denials leave the adapter-failure counter untouched."
+    )
