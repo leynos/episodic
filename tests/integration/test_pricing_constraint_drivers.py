@@ -102,7 +102,15 @@ async def _exercise_offline_sql(url: sa.URL, index: int) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driver", ["asyncpg", "psycopg"])
 async def test_pricing_constraint_driver(driver: str) -> None:
-    """Both drivers must accept the same valid catalogue row in both directions."""
+    """Both drivers must accept the same valid catalogue row in both directions.
+
+    Parameters
+    ----------
+    driver : str
+        SQLAlchemy PostgreSQL driver under test, either ``"asyncpg"``, which
+        returns the catalogue kind as bytes, or ``"psycopg"``, which returns
+        text.
+    """
     dsn = require_dsn()
     name = f"pricing_{uuid.uuid4().hex}"
     url = sa.make_url(dsn).set(database=name, drivername=f"postgresql+{driver}")
