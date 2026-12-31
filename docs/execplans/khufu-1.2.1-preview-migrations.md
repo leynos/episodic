@@ -53,8 +53,10 @@ forced stamp, manual constraint edit or destructive production rollback.
 
 ## Tolerances (exception triggers)
 
-Measure staged changes with `git diff --numstat 93d0a3b`. Count additions minus
-deletions independently. Allow 180 net code lines for the shared query, focused
+Before integration, measure staged changes with `git diff --numstat 93d0a3b`.
+After merging main, measure from the merged main commit instead, so that its
+changes are not charged to this plan. Count additions minus deletions
+independently. Allow 180 net code lines for the shared query, focused
 integration tests and snapshot updates including 35 contingency. Allow zero
 configuration changes and 45 net documentation lines for migration guidance
 including 10 contingency. Exclude ExecPlans. Reassess before exceeding any
@@ -237,6 +239,29 @@ The lead closed both forwards, dropped the disposable test database and
 verified the cluster UID and database target before cluster deletion. Podman
 reported the original node absent with exit 1. The cluster was absent from the
 kind inventory.
+
+### Integration with main at `66133bc6`
+
+Main was merged on 31 December 2026 at `ef7ffb52`. Against `66133bc6`, this
+plan adds 134 net Python lines, leaves the snapshot length unchanged and makes
+no configuration change, so it stays within every limit.
+
+The real-driver gate ran again on a disposable PostgreSQL 17 server. Both cases
+passed. With only the cast removed, psycopg passed and asyncpg failed with the
+malformed constraint diagnostic.
+
+EP-M2 was repeated from that head on a fresh rootless kind cluster with the
+unchanged `93d0a3b` image and PostgreSQL 16.16. The run passed 33 checks,
+including the cluster, namespace target and Pod identities, two direct upgrades
+from an empty database to `20261123_000019`, both health endpoints, profile
+creation and listing, and the locked uv repeat. The owned cluster was then
+deleted and its absence confirmed.
+
+The first attempt completed both upgrades but Helm refused the chart. Main now
+renders a Traefik `Middleware` when ingress is enabled (#280), and a kind
+cluster has no Traefik definitions. The accepted run set the documented
+`ingress.correlationMiddleware.enabled=false`. That chart change is outside
+this plan and does not affect the host migration.
 
 ## Revision note
 
