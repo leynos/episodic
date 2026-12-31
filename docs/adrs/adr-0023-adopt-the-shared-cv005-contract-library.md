@@ -33,8 +33,8 @@ library does not know stays a small local test.
 - `.github/cv005.toml` holds `repository`, `environment = true`, and a
   `[selection]` table carrying what the ratchet baseline measures. Both
   workflows must carry that selection.
-- `tests/test_action_revisions_contract.py` stays local because the approved
-  shared-action revisions and the retired nested pins are not in the library.
+- `tests/test_action_revisions_contract.py` stays local because the retired
+  action pins are not in the library.
 - CI runs the target in its own `lint-test` step after the uv cache restore,
   and `make test` and `make all` depend on it, so a local run covers the
   contract.
