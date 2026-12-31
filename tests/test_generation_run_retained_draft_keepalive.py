@@ -46,6 +46,70 @@ def _retained(run_id: uuid.UUID) -> RetainedDraft:
 
 
 @pytest.mark.asyncio
+async def test_finished_keepalive_workers_leave_the_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolved drafts' keepalive workers are dropped from the registry."""
+    run_ids = [uuid.uuid7() for _ in range(3)]
+    preserved: set[uuid.UUID] = set()
+
+    async def fake_preserve(
+        runtime: object,
+        target: uuid.UUID,
+        billable: object,
+        claim: object,
+    ) -> str:
+        """Preserve each draft at once, so its workers finish."""
+        del runtime, billable, claim
+        await asyncio.sleep(0)
+        preserved.add(target)
+        return "preserved"
+
+    async def keep_hold(retained: RetainedDraft) -> bool:
+        """Accept every re-arm request."""
+        await asyncio.sleep(0)
+        del retained
+        return True
+
+    monkeypatch.setattr(retention, "preserve_draft_usage", fake_preserve)
+    monkeypatch.setattr(spool_module, "spool_retained_draft", _no_spool)
+    usage = RetainedDraftUsage(
+        keep_hold=keep_hold,
+        hold_lifetime_seconds=0.03,
+        retry_delay_seconds=0.005,
+        max_retry_delay_seconds=0.005,
+    )
+    for run_id in run_ids:
+        await usage.retain(
+            dc.replace(_retained(run_id), hold=UsageHoldToken(run_id, object()))
+        )
+    try:
+        await asyncio.wait_for(_all_preserved(preserved, run_ids), 1.0)
+        await asyncio.wait_for(_workers_empty(usage), 1.0)
+        assert usage._keepalive is not None, "the supervisor stays alive"
+        assert usage._keepalive._workers == {}, "resolved workers left the registry"
+    finally:
+        await asyncio.wait_for(usage.close(), 1.0)
+
+
+async def _all_preserved(preserved: set[uuid.UUID], run_ids: list[uuid.UUID]) -> bool:
+    """Report whether every run's draft was preserved."""
+    await asyncio.sleep(0)
+    return all(run_id in preserved for run_id in run_ids)
+
+
+async def _workers_empty(usage: RetainedDraftUsage) -> bool:
+    """Poll until every draft resolved and the keepalive holds no worker."""
+    for _ in range(200):
+        keepalive = usage._keepalive
+        workers = {} if keepalive is None else keepalive._workers
+        if usage.retained_count == 0 and not workers:
+            return True
+        await asyncio.sleep(0.005)
+    return False
+
+
+@pytest.mark.asyncio
 async def test_retry_loop_rearms_holds_and_caps_its_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

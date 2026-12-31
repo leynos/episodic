@@ -753,6 +753,19 @@ deploying the deadline-bearing release before enabling the CronJob.
   tests. Negative controls recorded under `EP-M1`. Conformance check: all three
   findings are addressed within the approved scope with no new milestone,
   dependency, or schema change.
+- [x] (2026-12-31) Assessment repair round for the two findings on `5de2444`
+  (`EP480-5de2444-20261231T134555Z`). (1) A cancellation during the failure
+  writer's stalled first preservation now hands the draft and its hold to
+  retention (`_hand_over_draft`) and flags `claim.usage_retained`, so the
+  fallback cancellation write cannot terminalize the run without the usage. (2)
+  Finished `HoldKeepalive` workers leave `_workers` through `_forget_worker`
+  without removing a replacement. New real-PostgreSQL race
+  `test_shutdown_during_stalled_first_preservation_keeps_usage` and unit test
+  `test_finished_keepalive_workers_leave_the_registry`, with negative controls
+  recorded under `EP-M1`. Conformance check: both findings are addressed within
+  the approved scope with no new milestone, dependency, or schema change;
+  interfaces, ADR-0032, ADR-0040, the developer guide, and the migration note
+  were updated.
 - [x] (2026-12-31) Assessment repair round for the two findings on `11749c1`
   (`EP480-11749c1-20261231T130122Z`). (1) A guard now withholds only its own
   draft from the persistent keepalive (`_retained_drafts` excludes guarded runs;
@@ -3224,6 +3237,40 @@ second test's final `report.reclaimed == 1` assertion failed against
 against an unshielded wait, which cancels the in-flight re-arm). No schema
 migration was added.
 
+### `EP-M1` cancellation hand-over and keepalive worker cleanup repair (2026-12-31)
+
+The assessment on `5de2444` (request `EP480-5de2444-20261231T134555Z`, reply
+8255724966) found one cost-retention defect and one resource leak. (1) A
+cancellation during the failure writer's first preservation attempt could lose
+the draft: shutdown cancelling the task while `_preserve_draft_usage` stalled
+interrupted `_write_failure` before `retain` ran or `claim.usage_retained` was
+set, so the scheduler's fallback cancellation write terminalized the run
+without the returned usage. `GenerationRunFailurePersistence._write_failure`
+now catches an interruption of the first preservation and hands the draft and
+its hold to retention through `_hand_over_draft` (which sets
+`claim.usage_retained` before awaiting `retain`, which records the draft
+synchronously), and `record_failure` refreshes `claim.usage_retained` when the
+write raises, so no fallback cancellation write runs ahead of a retained draft.
+(2) `HoldKeepalive._ensure_worker` never removed a worker whose `_draft_loop`
+exited, so the persistent supervisor accumulated finished task and run-ID
+references. A done callback `_forget_worker` now drops the finished task from
+`_workers` only when it is still the registered worker for that run. Covered by
+the real-PostgreSQL race
+`test_shutdown_during_stalled_first_preservation_keeps_usage`
+(`tests/canonical_storage/test_generation_run_usage_hold_failed_write_cancellation_race.py`):
+the draft event write fails, the first preservation stalls at its row lock,
+shutdown cancels it, and the test checks the run is still RUNNING with draft
+retained, then after release that the retry preserves it and a sweep reclaims
+one run with `unledgered_drafts == 0` and a costed failed run; and by the unit
+test `test_finished_keepalive_workers_leave_the_registry`
+(`tests/test_generation_run_retained_draft_keepalive.py`), which retains three
+held drafts, resolves them, and checks `_workers` is empty while the watchdog
+supervisor is still alive. Negative controls: without `_hand_over_draft` the
+PostgreSQL test fails with `run.failed` and `GenerationRunStatus.FAILED`
+(terminalized without the draft); without the `_forget_worker` callback the
+unit test fails (`_workers` keeps a finished task). No schema migration was
+added.
+
 ### `EP-M1` guard-scoped withholding and exclusive re-arm lock repair (2026-12-31)
 
 The assessment on `11749c1` (request `EP480-11749c1-20261231T130122Z`, reply
@@ -4242,14 +4289,16 @@ later the exclusive `enter_rearm_lock`/`leave_rearm_lock`), and moves
 `_ensure_retry`, and the guard exposure helpers; replaces `_retry_loop`,
 `_bounded_delay`, and `start_loops`; and adds `spool_row_present` and
 `spool_resolve` to `retained_draft_spool`. The d103eea1 repair adds
-`HeldRows.enter_rearm_lock` (awaited by `RunUsageHolds.rearm`), with
-`leave_rearm_lock` and `_wait_rearm` for its exclusive per-hold flag (which
-replaced `enter_rearm`/`leave_rearm` and keeps `wait_idle` working),
-`GuardedDrafts` in `episodic/generation/retained_hold_guards.py`
-(`guarded_draft`, `exposed`, `context`, `expose`, `hide`, `toggle`),
-`GuardExposure` and `GuardHooks` (the guard context's update callbacks, re-arm
-hook and refusal callback), `keepalive_refusal`, and the spool helpers
-`spool_offer`, `offer_spool_detached`, and `wait_while_retained`;
+`GenerationRunFailurePersistence._hand_over_draft` and
+`HoldKeepalive._forget_worker`, `HeldRows.enter_rearm_lock` (awaited by
+`RunUsageHolds.rearm`), with `leave_rearm_lock` and `_wait_rearm` for its
+exclusive per-hold flag (which replaced `enter_rearm`/`leave_rearm` and keeps
+`wait_idle` working), `GuardedDrafts` in
+`episodic/generation/retained_hold_guards.py` (`guarded_draft`, `exposed`,
+`context`, `expose`, `hide`, `toggle`), `GuardExposure` and `GuardHooks` (the
+guard context's update callbacks, re-arm hook and refusal callback),
+`keepalive_refusal`, and the spool helpers `spool_offer`,
+`offer_spool_detached`, and `wait_while_retained`;
 `RetainedDraftUsage._held_drafts`, `_expose_guard`, `_is_guarded`, and
 `_hide_guard` are replaced by `_retained_drafts`, `_toggle_rearm`,
 `_spool_unrearmed`, and `_forget_retry`; `KeepHoldHook` stays one-argument
@@ -5081,6 +5130,17 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_delayed_read_shortens_the_graphs_remaining_deadline`, with negative
   controls recorded under `EP-M1`; interfaces, ADR-0032, ADR-0040, the
   developer and user guides, and the migration doc were updated.
+- 2026-12-31 (assessment repair for the two findings on `5de2444`): a
+  cancellation during the failure writer's stalled first preservation hands the
+  draft and its hold to retention (`_hand_over_draft`) and flags
+  `claim.usage_retained`, so the fallback cancellation write cannot terminalize
+  the run without the usage; `HoldKeepalive._forget_worker` drops finished
+  workers from `_workers`. Covered by real-PostgreSQL race
+  `test_shutdown_during_stalled_first_preservation_keeps_usage` and unit test
+  `test_finished_keepalive_workers_leave_the_registry`, with negative controls
+  recorded under `EP-M1`; the EP-M1 repair section, progress bullet,
+  interfaces, ADR-0032, ADR-0040, the developer guide, and the migration note
+  were updated.
 - 2026-12-31 (assessment repair for the two findings on `11749c1`): the
   persistent keepalive withholds only a guarded draft and keeps re-arming every
   other retained draft, with `HoldKeepalive.suspend`/`resume` removed; and the

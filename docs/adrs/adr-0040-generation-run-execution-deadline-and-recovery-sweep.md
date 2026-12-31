@@ -166,12 +166,15 @@ replacing a lapsed hold on its own claimed row while the lease is unexpired and
 rolling back and closing the replaced session; shutdown bounds its hold-release
 wait with `deadline_seconds` and logs
 `generation_run_launcher.usage_hold_release_timeout` without cancelling a
-stalled commit. One absolute execution deadline bounds hold acquisition, the
-quality-mode read, and the graph. The public event response omits the embedded
-`pricing_snapshot` while the stored event keeps it for recovery. A reclaimed
-run has no session, so the sweep reads `draft.generated` events and records
-their costs inside the reclaiming transaction. Pricing and billing use the
-captured call start when the provider recorded one and the event's
+stalled commit. A cancellation during the failure writer's first preservation
+hands the draft and its hold to retention, so a fallback cancellation write
+cannot terminalize the run without the usage, and finished keepalive workers
+leave the registry. One absolute execution deadline bounds hold acquisition,
+the quality-mode read, and the graph. The public event response omits the
+embedded `pricing_snapshot` while the stored event keeps it for recovery. A
+reclaimed run has no session, so the sweep reads `draft.generated` events and
+records their costs inside the reclaiming transaction. Pricing and billing use
+the captured call start when the provider recorded one and the event's
 `occurred_at` otherwise, while `pinned_at` remains wall-clock pin-creation
 metadata and the terminal run and failure event keep the sweep instant
 (`L-INSTANT`). The event persists the provider call's detailed

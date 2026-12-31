@@ -103,7 +103,15 @@ class GenerationRunFailurePersistence:
             Whether the failure was written, and the token that authorized it.
         """
         before = bool(self.retained_usage and self.retained_usage.has_draft(run_id))
-        token = await self._write_failure(run_id, failure, claim=claim, draft=draft)
+        try:
+            token = await self._write_failure(run_id, failure, claim=claim, draft=draft)
+        except BaseException:
+            # A cancellation or other interruption of the write: tell the
+            # caller what is already protected, so a fallback cancellation
+            # write does not terminalize the run ahead of a retained draft.
+            if self.retained_usage is not None:
+                claim.usage_retained = self.retained_usage.has_draft(run_id)
+            raise
         if token is None:
             if not before and self.retained_usage is not None:
                 claim.usage_retained = self.retained_usage.has_draft(run_id)
@@ -126,17 +134,14 @@ class GenerationRunFailurePersistence:
         billable, hold = draft.billable, draft.hold
         # Make usage durable before the terminal transaction can roll back.
         if billable is not None:
-            result = await self._preserve_draft_usage(run_id, billable, claim, hold)
+            result = await self._preserve_or_hand_over(run_id, billable, claim, hold)
             if result == "exhausted":
-                if self.retained_usage is not None:
-                    await self.retained_usage.retain(
-                        RetainedDraft(self.runtime, run_id, billable, claim, hold),
-                    )
+                await self._hand_over_draft(run_id, billable, claim, hold)
                 return None
             await self._release_hold(run_id, hold)
             if not is_durable_preservation(result):
                 # Terminal, missing, or a foreign claim: no later retry can
-                # make the usage durable and this invocation owns no outcome.
+                # make the usage durable; this invocation owns no outcome.
                 return None
             try:
                 return await self._complete_terminal(
@@ -152,6 +157,40 @@ class GenerationRunFailurePersistence:
         finally:
             # No usage to protect: release the hold now, not at its timeout.
             await self._release_hold(run_id, hold)
+
+    async def _preserve_or_hand_over(
+        self,
+        run_id: uuid.UUID,
+        billable: BillableDraft,
+        claim: RunClaim,
+        hold: UsageHoldToken | None,
+    ) -> PreservationResult:
+        """Preserve the draft; hand it to retention if interrupted."""
+        try:
+            return await self._preserve_draft_usage(run_id, billable, claim, hold)
+        except BaseException:
+            # Cancellation during the first preservation retains the draft
+            # and its hold so a cancellation write or the next retry keeps
+            # the usage (a committed spool row makes it durable too).
+            await self._hand_over_draft(run_id, billable, claim, hold)
+            raise
+
+    async def _hand_over_draft(
+        self,
+        run_id: uuid.UUID,
+        billable: BillableDraft,
+        claim: RunClaim,
+        hold: UsageHoldToken | None,
+    ) -> None:
+        """Retain a draft interrupted before its first preservation settled."""
+        if self.retained_usage is None or hold is None:
+            return
+        # Flag before awaiting: retain records the draft synchronously, so a
+        # second cancellation still leaves it retained.
+        claim.usage_retained = True
+        await self.retained_usage.retain(
+            RetainedDraft(self.runtime, run_id, billable, claim, hold),
+        )
 
     async def _complete_terminal(
         self,

@@ -203,14 +203,22 @@ class HoldKeepalive:
         """Start *run_id*'s worker unless a live one already re-arms it."""
         worker = self._workers.get(run_id)
         if worker is None or worker.done():
-            self._workers[run_id] = asyncio.create_task(self._draft_loop(run_id))
+            task = asyncio.create_task(self._draft_loop(run_id))
+            self._workers[run_id] = task
+            task.add_done_callback(
+                lambda done, key=run_id: self._forget_worker(key, done)
+            )
+
+    def _forget_worker(self, run_id: uuid.UUID, task: asyncio.Task[None]) -> None:
+        """Drop *task* from the registry once *run_id*'s worker finishes."""
+        if self._workers.get(run_id) is task:
+            del self._workers[run_id]
 
     async def _draft_loop(self, run_id: uuid.UUID) -> None:
-        """Re-arm *run_id*'s hold after each interval until it is released.
+        """Re-arm *run_id*'s hold after each interval until it leaves the view.
 
-        A draft withheld from the view (owned by a guard) is skipped for that
-        round: the guard re-arms it, and this worker resumes once it is
-        handed back.
+        A draft withheld from the view (owned by a guard) ends this worker;
+        the supervisor starts another one once the guard hides the draft.
         """
         while True:
             await asyncio.sleep(self._interval)

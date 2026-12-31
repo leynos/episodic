@@ -392,7 +392,9 @@ it, other drafts still re-armed), re-arms of one hold are serialized through
 `HeldRows.enter_rearm_lock`, a release waits for in-flight re-arms and closes a
 replacement for a released owner, and a re-arm that fails or is refused
 re-offers the spool, so a storage fault outlasting the hold's server timeout
-does not leave the run reclaimable ahead of a retry; one absolute execution
+does not leave the run reclaimable ahead of a retry (a cancellation during the
+failure writer's first preservation hands the draft and its hold to retention,
+and finished keepalive workers leave the registry); one absolute execution
 deadline covers hold acquisition, the quality-mode read, and the graph; and an
 invocation that ends with no returned usage releases its own hold at once.
 Whether a session factory can serve concurrent sessions is probed at doubling

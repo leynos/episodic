@@ -368,8 +368,11 @@ once its own draft leaves retention, re-arms of one hold are serialized through
 is withheld from the persistent keepalive while the guard re-arms it (other
 drafts keep being re-armed), so no two workers re-arm one session, so a storage
 fault outlasting the hold's server timeout does not leave the run reclaimable
-ahead of a retry; and shutdown bounds its hold-release wait with
-`deadline_seconds`, logging
+ahead of a retry, a cancellation that interrupts the failure writer's first
+preservation hands the draft and its hold to retention so a fallback
+cancellation write cannot terminalize the run without it, and finished
+keepalive workers leave the registry; and shutdown bounds its hold-release wait
+with `deadline_seconds`, logging
 `generation_run_launcher.usage_hold_release_timeout` without cancelling a
 stalled commit. One absolute execution deadline bounds hold acquisition, the
 quality-mode read, and the graph. A draft retained after shutdown's final pass
