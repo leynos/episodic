@@ -2,8 +2,9 @@
 
 A draft under a :class:`~episodic.generation.retained_hold_keepalive.HoldGuard`
 is exposed here for the guard's lifetime. While a guard is exposed, the
-persistent keepalive is suspended and the guard's own keepalive is the draft's
-only re-armer, so a hold's session is never re-armed by two workers at once.
+persistent keepalive withholds that draft only and the guard's own keepalive is
+the draft's only re-armer, so a hold's session is never re-armed by two workers
+at once and every other draft keeps being re-armed.
 """
 
 import typing as typ
@@ -20,7 +21,6 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.generation.retained_draft_usage import RetainedDraft
-    from episodic.generation.retained_hold_keepalive import HoldKeepalive
 
 __all__ = ["GuardedDrafts"]
 
@@ -29,9 +29,10 @@ class GuardedDrafts:
     """The drafts under a hold guard, keyed by run id.
 
     A guard owns its draft's re-arming while it is the registered guard for
-    that run: the persistent keepalive is suspended on take-over and resumed
-    when the guard hands the draft back, so only one worker re-arms a hold's
-    session at a time.
+    that run: the persistent keepalive withholds that run's draft while it is
+    exposed and re-arms it again once the guard hides it, so only one worker
+    re-arms a hold's session at a time while every other draft keeps being
+    re-armed.
     """
 
     def __init__(self) -> None:
@@ -82,27 +83,9 @@ class GuardedDrafts:
         if self._guards.get(run_id) is guard:
             del self._guards[run_id]
 
-    def take_over(
-        self, run_id: uuid.UUID, guard: HoldGuard, keepalive: HoldKeepalive | None
-    ) -> None:
-        """Make *guard* *run_id*'s re-armer and suspend *keepalive*."""
-        self._guards[run_id] = guard
-        if keepalive is not None:
-            keepalive.suspend()
-
-    def release(
-        self, run_id: uuid.UUID, guard: HoldGuard, keepalive: HoldKeepalive | None
-    ) -> None:
-        """Stop exposing *guard* for *run_id* and resume *keepalive*."""
-        self.hide(run_id, guard)
-        if keepalive is not None:
-            keepalive.resume()
-
-    def toggle(
-        self, run_id: uuid.UUID, guard: HoldGuard, keepalive: HoldKeepalive | None
-    ) -> None:
+    def toggle(self, run_id: uuid.UUID, guard: HoldGuard) -> None:
         """Take over *run_id*'s re-arming when idle, hand it back when held."""
         if self._guards.get(run_id) is guard:
-            self.release(run_id, guard, keepalive)
+            self.hide(run_id, guard)
         else:
-            self.take_over(run_id, guard, keepalive)
+            self.expose(run_id, guard)

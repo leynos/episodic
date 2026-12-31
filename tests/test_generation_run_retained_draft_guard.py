@@ -108,6 +108,82 @@ async def test_guard_is_the_only_rearmer_while_it_runs(
         await asyncio.wait_for(usage.close(), 1.0)
 
 
+@dc.dataclass(slots=True)
+class _GuardProbe:
+    """Counts re-arms per run and holds the first re-arm made under guard."""
+
+    run_a: uuid.UUID
+    run_b: uuid.UUID
+    in_guard: bool = False
+    counts: dict[uuid.UUID, int] = dc.field(default_factory=dict)
+    guard_stalled: asyncio.Event = dc.field(default_factory=asyncio.Event)
+    release_guard: asyncio.Event = dc.field(default_factory=asyncio.Event)
+    b_rearmed: asyncio.Event = dc.field(default_factory=asyncio.Event)
+
+    def __post_init__(self) -> None:
+        """Start each run's counter at zero."""
+        self.counts = {self.run_a: 0, self.run_b: 0}
+
+    async def keep_hold(self, retained: RetainedDraft) -> bool:
+        """Count a re-arm and stall A's first re-arm made under guard."""
+        await asyncio.sleep(0)
+        self.counts[retained.run_id] += 1
+        is_a_under_guard = self.in_guard and retained.run_id == self.run_a
+        if is_a_under_guard and not self.guard_stalled.is_set():
+            self.guard_stalled.set()
+            await self.release_guard.wait()
+        if self.in_guard and retained.run_id == self.run_b:
+            self.b_rearmed.set()
+        return True
+
+
+@pytest.mark.asyncio
+async def test_guard_withholds_only_its_own_draft(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A guard withholds only its own draft; other drafts keep re-arming."""
+    probe = _GuardProbe(uuid.uuid7(), uuid.uuid7())
+    monkeypatch.setattr(spool_module, "spool_retained_draft", _no_spool)
+    usage = RetainedDraftUsage(
+        keep_hold=probe.keep_hold,
+        hold_lifetime_seconds=0.04,
+        retry_delay_seconds=10.0,
+        max_retry_delay_seconds=10.0,
+    )
+    kept_a = dc.replace(
+        _retained(probe.run_a), hold=UsageHoldToken(probe.run_a, object())
+    )
+    kept_b = dc.replace(
+        _retained(probe.run_b), hold=UsageHoldToken(probe.run_b, object())
+    )
+    await usage.retain(kept_a)
+    await usage.retain(kept_b)
+    try:
+        await asyncio.wait_for(_rearmed(probe.counts, probe.run_b, 1), 1.0)
+        probe.in_guard = True
+        async with usage.guard_hold(kept_a):
+            try:
+                await asyncio.wait_for(probe.guard_stalled.wait(), 1.0)
+                before = probe.counts[probe.run_b]
+                await asyncio.wait_for(probe.b_rearmed.wait(), 1.0)
+                assert probe.counts[probe.run_b] == before + 1, (
+                    "B's own worker re-armed B once while A's guard was stalled"
+                )
+            finally:
+                # Unblock the stalled re-arm so the guard can always exit.
+                probe.release_guard.set()
+                probe.in_guard = False
+    finally:
+        probe.release_guard.set()
+        await asyncio.wait_for(usage.close(), 1.0)
+
+
+async def _rearmed(counts: dict[uuid.UUID, int], run_id: uuid.UUID, times: int) -> bool:
+    """Report whether *run_id* reached *times* re-arms."""
+    await asyncio.sleep(0)
+    return counts[run_id] >= times
+
+
 @pytest.mark.asyncio
 async def test_retry_worker_exits_when_its_own_draft_leaves_retention(
     monkeypatch: pytest.MonkeyPatch,

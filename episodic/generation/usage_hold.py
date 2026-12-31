@@ -267,8 +267,9 @@ class RunUsageHolds:
     ) -> bool:
         """Re-arm *token*'s own hold to *ttl_seconds* from now.
 
-        Only the owning invocation calls this on its own hold, and never
-        concurrently: a second re-arm of the same hold waits for the first.
+        Only the owning invocation calls this on its own hold. Concurrent
+        re-arms of the same hold are serialized: each waits for the previous
+        one to finish before using the hold's session.
         With *claim_proof*, a lapsed hold is replaced on the invocation's own
         running row while its lease is unexpired.
 
@@ -281,7 +282,7 @@ class RunUsageHolds:
         try:
             return await self._rearm_locked(token, ttl_seconds, claim_proof)
         finally:
-            self._rows.leave_rearm(token.run_id, token.owner)
+            self._rows.leave_rearm_lock(token.run_id, token.owner)
 
     async def _rearm_locked(
         self,

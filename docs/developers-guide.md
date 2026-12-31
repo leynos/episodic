@@ -3851,12 +3851,14 @@ writer's first preservation attempt runs under `RetainedDraftUsage.guard_hold`
 lock past the hold lifetime keeps its hold; the guarded draft is exposed to the
 keepalive and to the refused-re-arm spool offer for the guard's lifetime only,
 so a refused re-arm during initial preservation still spools the draft. While a
-draft is under a guard the persistent keepalive is suspended and excludes it
-(`GuardedDrafts` in `episodic/generation/retained_hold_guards.py`), and the
-guard re-arms the run on entry and exit, so one hold's session is never
-re-armed by two workers at once; `HeldRows.enter_rearm_lock` also serializes
-re-arms of the same hold. Each retry worker waits only while its own run is
-retained, and a finished worker removes itself from `_retry_tasks` through
+draft is under a guard the persistent keepalive withholds that draft only and
+keeps re-arming every other retained draft (`GuardedDrafts` in
+`episodic/generation/retained_hold_guards.py`), and the guard re-arms the run
+on entry and exit, so one hold's session is never re-armed by two workers at
+once; `HeldRows.enter_rearm_lock` also serializes any number of concurrent
+re-arms of the same hold through an exclusive per-hold flag that is rechecked
+after each wake-up. Each retry worker waits only while its own run is retained,
+and a finished worker removes itself from `_retry_tasks` through
 `_forget_retry`, so a resolved draft's worker stops while another draft remains
 retained. A release waits for in-flight re-arms before committing and closes a
 replacement opened for a released owner; a re-arm that raises or is refused

@@ -161,6 +161,7 @@ async def test_new_draft_is_guarded_after_run_a_empties_the_set(
     finally:
         case.spool.resolve_gate.set()
         await asyncio.wait_for(case.run_launcher.shutdown(), _TIMEOUT_SECONDS)
+    assert not case.rearm_factory.overlapped, "one hold's re-arms overlapped"
 
 
 async def _rearmed_by(factory: _CountingRearmFactory, owner: int | None) -> bool:

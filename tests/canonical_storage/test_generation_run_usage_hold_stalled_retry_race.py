@@ -50,7 +50,16 @@ if typ.TYPE_CHECKING:
     from episodic.generation.launcher import InProcessGenerationRunLauncher
     from episodic.generation.retained_draft_usage import RetainedDraftUsage
 
-__all__ = ["postgres_factory"]
+__all__ = [
+    "_TwoRetainedCase",
+    "_b_preserved",
+    "_keepalive_rearmed_both",
+    "_ordered_launcher",
+    "_second_pending_run",
+    "_three_pending_runs",
+    "_two_retained_case",
+    "postgres_factory",
+]
 
 _TIMEOUT_SECONDS = 20.0
 

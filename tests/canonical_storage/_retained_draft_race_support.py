@@ -92,8 +92,12 @@ class _CountingRearmSession:
         if run_id is not None and is_rearm:
             active = factory.active.get(run_id, 0) + 1
             factory.active[run_id] = active
+            factory.in_flight += 1
             if active > 1:
                 factory.overlapped = True
+            if factory.in_flight > 1:
+                factory.concurrent_runs = True
+                (factory.first, factory.second) = sorted((factory.first, run_id))
             factory.counts[run_id] = factory.counts.get(run_id, 0) + 1
             factory.owners.setdefault(run_id, set()).add(factory.owner)
             await factory.stall()
@@ -104,6 +108,7 @@ class _CountingRearmSession:
         finally:
             if run_id is not None and is_rearm:
                 factory.active[run_id] = factory.active.get(run_id, 1) - 1
+                factory.in_flight -= 1
 
 
 class _CountingRearmFactory:
@@ -116,7 +121,11 @@ class _CountingRearmFactory:
         self.owners: dict[uuid.UUID, set[int | None]] = {}
         self.owner: int | None = None
         self.active: dict[uuid.UUID, int] = {}
+        self.in_flight = 0
         self.overlapped = False
+        self.concurrent_runs = False
+        self.first: uuid.UUID | None = None
+        self.second: uuid.UUID | None = None
         self.stall_seconds = 0.05
         self.entered = asyncio.Event()
         self.hold: asyncio.Event = asyncio.Event()

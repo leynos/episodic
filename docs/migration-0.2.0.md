@@ -387,17 +387,17 @@ alive until stopped so a later draft is still re-armed, each retained draft has
 its own retry worker so a stalled retry of one draft does not delay another's
 and it exits once its own draft leaves retention, the first preservation
 attempt is guarded the same way (with its draft exposed to the refused-re-arm
-spool offer and excluded from the persistent keepalive while the guard re-arms
-it), re-arms of one hold are serialized through `HeldRows.enter_rearm_lock`, a
-release waits for in-flight re-arms and closes a replacement for a released
-owner, and a re-arm that fails or is refused re-offers the spool, so a storage
-fault outlasting the hold's server timeout does not leave the run reclaimable
-ahead of a retry; one absolute execution deadline covers hold acquisition, the
-quality-mode read, and the graph; and an invocation that ends with no returned
-usage releases its own hold at once. Whether a session factory can serve
-concurrent sessions is probed at doubling deadlines, and when three probes all
-time out the run stays pending and is not claimed rather than being claimed
-without a hold.
+spool offer and withheld from the persistent keepalive while the guard re-arms
+it, other drafts still re-armed), re-arms of one hold are serialized through
+`HeldRows.enter_rearm_lock`, a release waits for in-flight re-arms and closes a
+replacement for a released owner, and a re-arm that fails or is refused
+re-offers the spool, so a storage fault outlasting the hold's server timeout
+does not leave the run reclaimable ahead of a retry; one absolute execution
+deadline covers hold acquisition, the quality-mode read, and the graph; and an
+invocation that ends with no returned usage releases its own hold at once.
+Whether a session factory can serve concurrent sessions is probed at doubling
+deadlines, and when three probes all time out the run stays pending and is not
+claimed rather than being claimed without a hold.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

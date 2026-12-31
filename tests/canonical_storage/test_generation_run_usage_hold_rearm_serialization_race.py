@@ -5,8 +5,8 @@ This test runs only when ``EPISODIC_TEST_POSTGRES_DSN`` names a disposable
 PostgreSQL server.
 
 A keepalive re-arm and a draft's guard re-arm can both ask to re-arm the same
-hold. The hold's session is not safe for concurrent SQL, so the second re-arm
-must wait for the first; while the first is stalled, the second must not enter
+hold. The hold's session is not safe for concurrent SQL, so the other re-arms
+must wait for the first; while the first is stalled, no other re-arm may enter
 the session, and a sweep must still find the hold.
 """
 
@@ -54,11 +54,11 @@ async def test_concurrent_rearms_of_one_hold_are_serialized(
     rearm_factory.hold.clear()
     try:
         first = asyncio.create_task(holds.rearm(hold, 1.0))
-        second = asyncio.create_task(holds.rearm(hold, 1.0))
+        queued = [asyncio.create_task(holds.rearm(hold, 1.0)) for _ in range(2)]
         await asyncio.wait_for(rearm_factory.entered.wait(), _TIMEOUT_SECONDS)
         await asyncio.sleep(0.2)
         assert rearm_factory.counts.get(run_id) == 1, (
-            "the second re-arm entered the hold's session while the first was in flight"
+            "a queued re-arm entered the hold's session while the first was in flight"
         )
         assert not rearm_factory.overlapped, "one run's re-arms overlapped"
         report = await asyncio.wait_for(
@@ -66,13 +66,11 @@ async def test_concurrent_rearms_of_one_hold_are_serialized(
         )
         assert report.reclaimed == 0, report
         rearm_factory.hold.set()
-        assert await asyncio.wait_for(first, _TIMEOUT_SECONDS) is True, (
-            "the first re-arm succeeded"
+        results = await asyncio.wait_for(
+            asyncio.gather(first, *queued), _TIMEOUT_SECONDS
         )
-        assert await asyncio.wait_for(second, _TIMEOUT_SECONDS) is True, (
-            "the queued re-arm succeeded"
-        )
-        assert rearm_factory.counts.get(run_id) == 2, "both re-arms ran"
+        assert results == [True, True, True], "every re-arm succeeded"
+        assert rearm_factory.counts.get(run_id) == 3, "all three re-arms ran"
         assert not rearm_factory.overlapped, "one run's re-arms overlapped"
         assert holds.is_held(run_id), "the hold survived the sweep"
     finally:

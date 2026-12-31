@@ -243,7 +243,7 @@ class RetainedDraftUsage:
 
     async def _toggle_rearm(self, run_id: uuid.UUID, guard: HoldGuard) -> bool:
         """Take over *run_id*'s re-arming when idle, hand it back when held."""
-        self._guards.toggle(run_id, guard, self._keepalive)
+        self._guards.toggle(run_id, guard)
         return True
 
     def has_draft(self, run_id: uuid.UUID) -> bool:

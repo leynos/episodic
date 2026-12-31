@@ -12,7 +12,8 @@ from being re-armed. A re-arm is a detached task that the worker awaits, never
 cancels: cancelling SQL on a hold's own session would invalidate its
 connection and drop the row lock, and the same holds if the worker is cancelled
 by ``stop``. While a :class:`HoldGuard` re-arms a draft, the persistent
-keepalive is suspended, so only one worker ever re-arms a hold's session.
+keepalive withholds that draft but keeps re-arming every other one, so only
+one worker ever re-arms a hold's session.
 """
 
 import asyncio
@@ -115,10 +116,11 @@ def guarded_hold(
     """Expose *guard* while it runs, hiding it afterwards.
 
     With *rearm*, the guard becomes its draft's only re-armer: *rearm* is
-    awaited with the guard's run id on entry and again on exit, so any other
-    keepalive stops re-arming the draft for the guard's lifetime and resumes
-    once it exits, and the hold's session is never re-armed by two workers at
-    once. Without *rearm* the guard is exposed and hidden only.
+    awaited with the guard's run id on entry and again on exit, so the
+    persistent keepalive stops re-arming the draft for the guard's lifetime
+    while it keeps re-arming every other draft, and the hold's session is
+    never re-armed by two workers at once. Without *rearm* the guard is
+    exposed and hidden only.
 
     Returns
     -------
@@ -141,9 +143,10 @@ class HoldKeepalive:
     """Re-arm each held draft's hold on its own timer, detached from retries.
 
     One worker task per draft re-arms it every third of the hold lifetime.
-    Re-arm tasks are never cancelled: stopping waits for them. While a guard
-    is suspended, no draft is re-armed and the guard's own keepalive is the
-    only re-armer.
+    Re-arm tasks are never cancelled: stopping waits for them. A draft that
+    its keepalive's ``drafts`` view withholds is one a guard owns: its worker
+    does not re-arm it until the guard hands it back, while every other draft
+    keeps being re-armed.
     """
 
     def __init__(
@@ -162,8 +165,6 @@ class HoldKeepalive:
         self._rearms: dict[asyncio.Task[bool | None], _PendingRearm] = {}
         self._workers: dict[uuid.UUID, asyncio.Task[None]] = {}
         self._task: asyncio.Task[None] | None = None
-        self._suspended = 0
-        self._waiters: set[asyncio.Event] = set()
 
     def start(self) -> None:
         """Start the supervisor once; later calls are no-ops.
@@ -176,18 +177,6 @@ class HoldKeepalive:
             return
         self._task = asyncio.create_task(self._supervise())
 
-    def suspend(self) -> None:
-        """Stop re-arming any draft until :meth:`resume`."""
-        self._suspended += 1
-
-    def resume(self) -> None:
-        """Re-arm drafts again unless a :meth:`suspend` is still in force."""
-        if self._suspended > 0:
-            self._suspended -= 1
-        if self._suspended == 0:
-            for waiter in tuple(self._waiters):
-                waiter.set()
-
     async def stop(self) -> None:
         """Stop the supervisor and workers after their in-flight re-arms."""
         tasks = [self._task, *self._workers.values()]
@@ -198,22 +187,11 @@ class HoldKeepalive:
             task.cancel()
         await asyncio.wait(active)
 
-    async def _wait(self, delay: float) -> None:
-        """Sleep *delay*, waking early when a suspension ends."""
-        wake = asyncio.Event()
-        self._waiters.add(wake)
-        try:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(wake.wait(), delay)
-        finally:
-            self._waiters.discard(wake)
-
     async def _supervise(self) -> None:
         """Keep one live worker per held draft until stopped."""
         while True:
-            if self._suspended == 0:
-                self._ensure_workers()
-            await self._wait(self._interval / 2)
+            self._ensure_workers()
+            await asyncio.sleep(self._interval / 2)
 
     def _ensure_workers(self) -> None:
         """Start a worker for every held draft that lacks a live one."""
@@ -228,11 +206,14 @@ class HoldKeepalive:
             self._workers[run_id] = asyncio.create_task(self._draft_loop(run_id))
 
     async def _draft_loop(self, run_id: uuid.UUID) -> None:
-        """Re-arm *run_id*'s hold after each interval until it is released."""
+        """Re-arm *run_id*'s hold after each interval until it is released.
+
+        A draft withheld from the view (owned by a guard) is skipped for that
+        round: the guard re-arms it, and this worker resumes once it is
+        handed back.
+        """
         while True:
-            await self._wait(self._interval)
-            if self._suspended > 0:
-                continue
+            await asyncio.sleep(self._interval)
             draft = next(
                 (
                     candidate
@@ -339,7 +320,7 @@ class _ExposingGuard:
         draft = self._guard.draft
         if self._rearm is not None:
             # The re-arm toggle sees the guard unregistered, so it registers
-            # it and suspends the persistent keepalive.
+            # it; the persistent keepalive then withholds the draft.
             await self._rearm(draft.run_id)
         else:
             self._exposure.expose(draft.run_id, self._guard)
@@ -362,7 +343,7 @@ class _ExposingGuard:
         draft = self._guard.draft
         if self._rearm is not None:
             # The re-arm toggle still sees the guard registered, so it hides
-            # it and resumes the persistent keepalive.
+            # it and the persistent keepalive's draft view includes it again.
             await self._rearm(draft.run_id)
             return
         if self._exposure.exposed(draft.run_id, self._guard):

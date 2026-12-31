@@ -32,8 +32,8 @@ class HeldRows:
         """Start with no holds, no re-arms in flight, and no pending releases."""
         self._owners: dict[uuid.UUID, set[object]] = {}
         self._rows: dict[tuple[uuid.UUID, object], _RowLockHold] = {}
-        self._rearms: dict[tuple[uuid.UUID, object], int] = {}
         self._idle: dict[tuple[uuid.UUID, object], list[asyncio.Event]] = {}
+        self._locks: set[tuple[uuid.UUID, object]] = set()
         self._release_tasks: set[asyncio.Task[None]] = set()
 
     def is_held(self, run_id: uuid.UUID) -> bool:
@@ -98,41 +98,45 @@ class HeldRows:
             del self._owners[run_id]
         return self._rows.pop((run_id, owner), None)
 
-    def enter_rearm(self, run_id: uuid.UUID, owner: object) -> None:
-        """Mark one re-arm of *owner*'s hold as in flight."""
-        key = (run_id, owner)
-        self._rearms[key] = self._rearms.get(key, 0) + 1
-        self._idle.setdefault(key, [])
-
-    def leave_rearm(self, run_id: uuid.UUID, owner: object) -> None:
-        """Mark one re-arm of *owner*'s hold finished, waking its waiters."""
-        key = (run_id, owner)
-        count = self._rearms.get(key, 0)
-        if count > 1:
-            self._rearms[key] = count - 1
-            return
-        self._rearms.pop(key, None)
-        for waiter in self._idle.pop(key, ()):
-            waiter.set()
-
     async def wait_idle(self, run_id: uuid.UUID, owner: object) -> None:
         """Wait until no re-arm of *owner*'s hold is in flight."""
         key = (run_id, owner)
-        if key not in self._rearms:
-            return
-        waiter = asyncio.Event()
-        self._idle[key].append(waiter)
-        await waiter.wait()
+        while key in self._locks:
+            await self._wait_rearm(key)
 
     async def enter_rearm_lock(self, run_id: uuid.UUID, owner: object) -> None:
-        """Wait until no re-arm of *owner*'s hold is in flight, then claim one.
+        """Wait for *owner*'s hold to be free, then hold its exclusive lock.
 
         Re-arming the same hold runs SQL on the hold's own session, which
-        cannot be used concurrently: a second re-arm waits for the first
-        rather than running beside it, while other holds' re-arms proceed.
+        cannot be used concurrently. The lock is a flag, not a count: it is
+        claimed atomically, so of any number of queued re-arms only one
+        proceeds when the previous one leaves, and every other queued re-arm
+        waits for it. Other holds' locks are independent and proceed beside it.
         """
-        await self.wait_idle(run_id, owner)
-        self.enter_rearm(run_id, owner)
+        key = (run_id, owner)
+        while key in self._locks:
+            await self._wait_rearm(key)
+        self._locks.add(key)
+
+    async def _wait_rearm(self, key: tuple[uuid.UUID, object]) -> None:
+        """Wait until the re-arm lock or an in-flight re-arm of *key* frees."""
+        waiter = asyncio.Event()
+        self._idle.setdefault(key, []).append(waiter)
+        try:
+            await waiter.wait()
+        finally:
+            waiters = self._idle.get(key)
+            if waiters is not None and waiter in waiters:
+                waiters.remove(waiter)
+                if not waiters:
+                    del self._idle[key]
+
+    def leave_rearm_lock(self, run_id: uuid.UUID, owner: object) -> None:
+        """Release *owner*'s hold lock, waking the re-arms queued behind it."""
+        key = (run_id, owner)
+        self._locks.discard(key)
+        for waiter in self._idle.pop(key, ()):
+            waiter.set()
 
     def schedule_release(
         self,
