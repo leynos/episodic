@@ -138,3 +138,38 @@ async def test_stalled_initial_spool_offer_does_not_delay_rearming(
         release.set()
         await asyncio.wait_for(retain_task, 5.0)
         await asyncio.wait_for(usage.close(), 5.0)
+
+
+@pytest.mark.asyncio
+async def test_keepalive_keeps_running_after_the_last_draft_is_released() -> None:
+    """A draft added after the keepalive saw an empty set is still re-armed."""
+    first_id, second_id = uuid.uuid7(), uuid.uuid7()
+    rearmed: list[uuid.UUID] = []
+    first_rearmed = asyncio.Event()
+    second_rearmed = asyncio.Event()
+    held: list[RetainedDraft] = [_retained(first_id)]
+
+    async def keep_hold(retained: RetainedDraft) -> bool:
+        """Record one re-arm and signal the draft it belongs to."""
+        await asyncio.sleep(0)
+        rearmed.append(retained.run_id)
+        (second_rearmed if retained.run_id == second_id else first_rearmed).set()
+        return True
+
+    keepalive = HoldKeepalive(
+        keep_hold=keep_hold,
+        lifetime_seconds=0.03,
+        drafts=lambda: tuple(held),
+        on_refused=lambda _run_id: None,
+    )
+    keepalive.start()
+    try:
+        await asyncio.wait_for(first_rearmed.wait(), 5.0)
+        # The supervisor now sees no drafts for a while; it must not exit.
+        held.clear()
+        await asyncio.sleep(0.05)
+        held.append(_retained(second_id))
+        await asyncio.wait_for(second_rearmed.wait(), 5.0)
+        assert rearmed.count(second_id) == 1, rearmed
+    finally:
+        await keepalive.stop()

@@ -359,9 +359,13 @@ failure writer's first preservation attempt runs under the same guard, so a
 stalled retry, spool save, first preservation, or shutdown never lets a hold
 lapse, and a release waits for any in-flight re-arm before committing and
 closes a replacement whose owner was released; a re-arm that fails or is
-refused re-offers the draft to the spool, so a storage fault outlasting the
-hold's server timeout does not leave the run reclaimable ahead of a retry; and
-shutdown bounds its hold-release wait with `deadline_seconds`, logging
+refused re-offers the draft to the spool (including a draft still under the
+initial-preservation guard), the keepalive supervisor stays alive until stopped
+so a later draft is still re-armed, and each retained draft has its own retry
+worker so a stalled retry of one draft does not delay another's, so a storage
+fault outlasting the hold's server timeout does not leave the run reclaimable
+ahead of a retry; and shutdown bounds its hold-release wait with
+`deadline_seconds`, logging
 `generation_run_launcher.usage_hold_release_timeout` without cancelling a
 stalled commit. One absolute execution deadline bounds hold acquisition, the
 quality-mode read, and the graph. A draft retained after shutdown's final pass

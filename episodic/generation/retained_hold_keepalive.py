@@ -32,7 +32,7 @@ if typ.TYPE_CHECKING:
 
 type KeepHoldHook = cabc.Callable[[RetainedDraft], cabc.Awaitable[bool]]
 
-__all__ = ["HoldGuard", "HoldKeepalive", "hold_guard"]
+__all__ = ["HoldGuard", "HoldKeepalive", "guarded_hold", "hold_guard"]
 
 
 def hold_guard(
@@ -42,14 +42,7 @@ def hold_guard(
     draft: RetainedDraft,
     on_refused: cabc.Callable[[uuid.UUID], None],
 ) -> contextlib.AbstractAsyncContextManager[None]:
-    """Return a guard that keeps *draft*'s hold alive while one call awaits.
-
-    Returns
-    -------
-    contextlib.AbstractAsyncContextManager[None]
-        A guard running a keepalive for *draft* alone, or a null context when
-        no hold keepalive is configured.
-    """
+    """Return a guard keeping *draft*'s hold alive while one call awaits."""
     if keep_hold is None or lifetime_seconds is None:
         return contextlib.nullcontext()
     return HoldGuard(
@@ -57,6 +50,26 @@ def hold_guard(
         lifetime_seconds=lifetime_seconds,
         draft=draft,
         on_refused=on_refused,
+    )
+
+
+def guarded_hold(
+    guard: HoldGuard,
+    *,
+    on_expose: cabc.Callable[[uuid.UUID, RetainedDraft], None],
+    is_exposed: cabc.Callable[[uuid.UUID, RetainedDraft], bool],
+    on_hide: cabc.Callable[[uuid.UUID, RetainedDraft], None],
+) -> contextlib.AbstractAsyncContextManager[None]:
+    """Expose *guard*'s draft while the guard runs, hiding it afterwards.
+
+    Returns
+    -------
+    contextlib.AbstractAsyncContextManager[None]
+        A context manager that reports the draft exposed before entering the
+        guard and hidden after it exits.
+    """
+    return _ExposingGuard(
+        guard, on_expose=on_expose, is_exposed=is_exposed, on_hide=on_hide
     )
 
 
@@ -94,7 +107,12 @@ class HoldKeepalive:
         self._task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
-        """Start the supervisor once; later calls are no-ops."""
+        """Start the supervisor once; later calls are no-ops.
+
+        The supervisor stays alive until :meth:`stop`, even while no draft is
+        held: a draft can arrive after another was released, and a stopped
+        supervisor would leave the newcomer's hold unguarded.
+        """
         if self._task is not None and not self._task.done():
             return
         self._task = asyncio.create_task(self._supervise())
@@ -110,8 +128,8 @@ class HoldKeepalive:
         await asyncio.wait(active)
 
     async def _supervise(self) -> None:
-        """Keep one live worker per held draft until none remain."""
-        while self._drafts():
+        """Keep one live worker per held draft until stopped."""
+        while True:
             for draft in self._drafts():
                 if draft.hold is not None:
                     self._ensure_worker(draft.run_id)
@@ -198,13 +216,13 @@ class HoldGuard:
         """Bind the hook and the one draft whose hold is guarded."""
         self._keep_hold = keep_hold
         self._lifetime_seconds = lifetime_seconds
-        self._draft = draft
+        self.draft = draft
         self._on_refused = on_refused
         self._keepalive: HoldKeepalive | None = None
 
     async def __aenter__(self) -> None:
         """Start a keepalive for the guarded draft alone."""
-        draft = self._draft
+        draft = self.draft
         self._keepalive = HoldKeepalive(
             keep_hold=self._keep_hold,
             lifetime_seconds=self._lifetime_seconds,
@@ -217,3 +235,36 @@ class HoldGuard:
         """Stop the guard's keepalive; an in-flight re-arm still finishes first."""
         if self._keepalive is not None:
             await self._keepalive.stop()
+
+
+class _ExposingGuard:
+    """Report a guarded draft exposed for exactly as long as it is guarded."""
+
+    def __init__(
+        self,
+        guard: HoldGuard,
+        *,
+        on_expose: cabc.Callable[[uuid.UUID, RetainedDraft], None],
+        is_exposed: cabc.Callable[[uuid.UUID, RetainedDraft], bool],
+        on_hide: cabc.Callable[[uuid.UUID, RetainedDraft], None],
+    ) -> None:
+        """Bind the guard and its exposure callbacks."""
+        self._guard = guard
+        self._on_expose = on_expose
+        self._is_exposed = is_exposed
+        self._on_hide = on_hide
+
+    async def __aenter__(self) -> None:
+        """Expose the guarded draft, then start the guard's keepalive."""
+        draft = self._guard.draft
+        self._on_expose(draft.run_id, draft)
+        await self._guard.__aenter__()
+
+    async def __aexit__(self, *_exc: object) -> None:
+        """Stop the guard's keepalive, then hide the draft."""
+        draft = self._guard.draft
+        try:
+            await self._guard.__aexit__()
+        finally:
+            if self._is_exposed(draft.run_id, draft):
+                self._on_hide(draft.run_id, draft)

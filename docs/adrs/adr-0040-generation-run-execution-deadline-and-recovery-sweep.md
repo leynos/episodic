@@ -146,12 +146,14 @@ neither still executing nor awaiting a cancellation write. Shutdown bounds
 `generation_run_launcher.draft_usage_close_timeout` when a stalled database
 call exceeds it; a draft retained after `close` (a cancellation write that
 finished after shutdown's wait) is still kept and spooled and starts its own
-retention loop through `retain`, and `start_loops()` restarts loops for drafts
-that survive a bounded `close`. Each launcher invocation owns its hold through
-its own `LauncherHoldOwner`, so a duplicate invocation on the same launcher
-cannot release it. Each invocation opens its own row-lock transaction under its
-own lifetime, tracked per `(run, owner)`, so a later claimant's hold outlives
-an earlier holder's lapse and no join touches another owner's session; an
+retention loop through `retain`, and `resume()` restarts retry workers for
+drafts that survive a bounded `close`; each retained draft has its own retry
+worker, and the hold keepalive supervisor lives until stopped so a later draft
+is still re-armed. Each launcher invocation owns its hold through its own
+`LauncherHoldOwner`, so a duplicate invocation on the same launcher cannot
+release it. Each invocation opens its own row-lock transaction under its own
+lifetime, tracked per `(run, owner)`, so a later claimant's hold outlives an
+earlier holder's lapse and no join touches another owner's session; an
 invocation re-arms its own hold to the full lease plus margin right after its
 claim returns (the claim also hydrates the run before it returns, so the
 lifetime starts at that re-arm rather than exactly at the claim instant) and a

@@ -26,7 +26,12 @@ if typ.TYPE_CHECKING:
     from episodic.generation.launcher_support import Clock
     from episodic.generation.retained_draft_usage import RetainedDraft
 
-__all__ = ["spool_call", "spool_retained_draft"]
+__all__ = [
+    "spool_call",
+    "spool_resolve",
+    "spool_retained_draft",
+    "spool_row_present",
+]
 
 
 def _spool_record(
@@ -92,3 +97,28 @@ async def spool_call[T](
             error,
         )
         return None
+
+
+async def spool_resolve(
+    spool: GenerationUsageSpoolPort | None,
+    run_id: uuid.UUID,
+    provider_response_id: str,
+) -> None:
+    """Resolve the spool row for one preserved response, best-effort."""
+    if spool is None:
+        return
+    await spool_call(run_id, lambda: spool.resolve(run_id, provider_response_id))
+
+
+async def spool_row_present(
+    spool: GenerationUsageSpoolPort | None,
+    run_id: uuid.UUID,
+    provider_response_id: str,
+) -> bool:
+    """Return whether one response's spool row is already committed."""
+    if spool is None:
+        return False
+    present = await spool_call(
+        run_id, lambda: spool.is_spooled(run_id, provider_response_id)
+    )
+    return present is True

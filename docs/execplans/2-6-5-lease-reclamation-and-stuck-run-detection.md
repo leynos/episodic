@@ -754,6 +754,22 @@ deploying the deadline-bearing release before enabling the CronJob.
   findings are addressed within the approved scope with no new milestone,
   dependency, or schema change.
 - [x] (2026-12-31) Assessment repair round for the three findings on
+  `096fa350` (`EP480-096fa350-20261231T093548Z`). (1)
+  `HoldKeepalive._supervise` stays alive until `stop()`, so a draft arriving
+  after the retained set emptied is still re-armed. (2) Guarded drafts are
+  exposed to the keepalive and the refused-re-arm spool offer (`_guards`,
+  `guarded_hold`), so a refused re-arm during stalled first preservation still
+  spools the draft. (3) Each retained draft has its own retry worker
+  (`_retry_draft`), so a stalled retry of one draft does not delay another's,
+  and `close` stops workers cooperatively (restarted by `resume`). New
+  real-PostgreSQL tests `test_new_draft_is_guarded_after_run_a_empties_the_set`,
+  `test_refused_rearm_during_first_preservation_spools_the_draft`, and
+  `test_run_b_recovers_while_run_a_retry_stays_stalled`, with negative controls
+  against `096fa350` recorded under `EP-M1`. Conformance check: all three
+  findings are addressed within the approved scope with no new milestone,
+  dependency, or schema change; interfaces, ADR-0032, ADR-0040, the developer
+  guide, and the migration note were updated.
+- [x] (2026-12-31) Assessment repair round for the three findings on
   `c0b9e015` (`EP480-c0b9e015-20261231T082200Z`). (1) Each retained draft now
   has its own keepalive worker (`HoldKeepalive._draft_loop`), so one draft's
   stalled re-arm no longer stops the others' re-arming. (2) The failure
@@ -3177,6 +3193,43 @@ second test's final `report.reclaimed == 1` assertion failed against
 against an unshielded wait, which cancels the in-flight re-arm). No schema
 migration was added.
 
+### `EP-M1` supervisor lifetime, guarded-draft spooling, and per-draft retry repair (2026-12-31)
+
+The assessment on `096fa350` (request `EP480-096fa350-20261231T093548Z`, reply
+8250347119) found three more retention gaps. (1) A new draft could miss the
+keepalive supervisor: `HoldKeepalive._supervise` exited when it saw an empty
+retained set, so a draft arriving after the set emptied (draft A preserved and
+removed while its retry stalled in spool resolve) found no supervisor and,
+because a retry worker was still running, `schedule_retry` did not restart one.
+The supervisor now runs until `stop()`, so a later draft is picked up and
+re-armed. (2) A refused guard re-arm could not spool its draft during initial
+preservation: the guarded draft lived only inside `HoldGuard`, while
+`_spawn_spool_offer` looked only at the retained set. `RetainedDraftUsage` now
+keeps a `_guards` view exposed by `guarded_hold` for exactly the guard's
+lifetime, and the refused-re-arm callback offers guarded drafts as well, so a
+lost hold connection during stalled first preservation still places the draft
+in the durable spool. (3) A stalled retry round could prevent other drafts from
+retrying: `_retry_loop` awaited every draft in a round. Each retained draft now
+has its own `_retry_draft` worker (`schedule_retry` starts one per draft through
+`_ensure_retry`, and `resume` restarts them after a bounded close), so a
+stalled retry of one draft never delays another's. `close` now signals the
+workers cooperatively (they wake from `_wait_before_retry` and drain instead of
+being cancelled) and `start_loops` was replaced by `resume`. The spool lookup
+and resolve helpers moved to `retained_draft_spool.py` (`spool_row_present`,
+`spool_resolve`). Covered by real-PostgreSQL tests
+`test_new_draft_is_guarded_after_run_a_empties_the_set`,
+`test_refused_rearm_during_first_preservation_spools_the_draft`, and
+`test_run_b_recovers_while_run_a_retry_stays_stalled`, with unit tests
+`test_keepalive_keeps_running_after_the_last_draft_is_released`,
+`test_guarded_draft_is_spooled_when_its_rearm_is_refused`, and
+`test_stalled_retry_of_one_draft_does_not_stop_another_retrying`. Negative
+controls against `096fa350`: with the old exit-on-empty supervisor and old
+`schedule_retry` guard the supervisor test times out waiting for run B's
+re-arm; with `_spawn_spool_offer` limited to retained drafts the refused-re-arm
+test times out waiting for the spool row; with `_retry_draft` awaiting a
+snapshot round the stalled-retry test times out waiting for run B's
+preservation. No schema migration was added.
+
 ### `EP-M1` per-draft keepalive, initial-preservation guard, and release coordination repair (2026-12-31)
 
 The assessment on `c0b9e015` (request `EP480-c0b9e015-20261231T082200Z`, reply
@@ -4076,7 +4129,12 @@ offer. The c0b9e015 repair adds `HoldKeepalive`'s per-draft workers and
 `HeldRows.enter_rearm`/`leave_rearm`/`wait_idle`, and moves `CommittedFailure`
 and `notify_committed_failure` to
 `episodic/generation/launcher_failure_notify.py` (re-exported by
-`launcher_failure`).
+`launcher_failure`). The 096fa350 repair adds `guarded_hold` and
+`_ExposingGuard` to `retained_hold_keepalive`, `RetainedDraftUsage._guards`,
+`_retry_draft`, `_wait_before_retry`, `resume`, `_held_drafts`,
+`_ensure_retry`, and the guard exposure helpers; replaces `_retry_loop`,
+`_bounded_delay`, and `start_loops`; and adds `spool_row_present` and
+`spool_resolve` to `retained_draft_spool`.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -4904,6 +4962,19 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_delayed_read_shortens_the_graphs_remaining_deadline`, with negative
   controls recorded under `EP-M1`; interfaces, ADR-0032, ADR-0040, the
   developer and user guides, and the migration doc were updated.
+- 2026-12-31 (assessment repair for the three findings on `096fa350`): the
+  keepalive supervisor now lives until `stop()`, so a draft added after the
+  retained set emptied is still re-armed; guarded drafts are exposed to the
+  keepalive and the refused-re-arm spool offer via `guarded_hold`, so a refused
+  re-arm during initial preservation still spools the draft; and each retained
+  draft has its own retry worker with cooperative `close` and `resume`, so a
+  stalled retry of one draft does not delay another. Covered by real-PostgreSQL
+  tests `test_new_draft_is_guarded_after_run_a_empties_the_set`,
+  `test_refused_rearm_during_first_preservation_spools_the_draft`, and
+  `test_run_b_recovers_while_run_a_retry_stays_stalled`, with negative controls
+  recorded under `EP-M1`; the EP-M1 repair section, progress bullet,
+  interfaces, ADR-0032, ADR-0040, the developer guide, and the migration note
+  were updated.
 - 2026-12-31 (assessment repair for the three findings on `c0b9e015`): each
   retained draft has its own keepalive worker so a stalled re-arm cannot stop
   the others' re-arming; the failure writer's first preservation attempt runs

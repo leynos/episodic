@@ -243,7 +243,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             await self._retained_usage.close(
                 deadline_seconds=max(0.0, deadline_at - loop.time())
             )
-        self._retained_usage.start_loops()
+        self._retained_usage.resume()
         holds = shared_holds(self.usage_hold_session_factory)
         busy = self._scheduler.active_run_ids
         for owner in tuple(self._hold_owners):
