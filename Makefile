@@ -235,6 +235,30 @@ test: build crosshair test-workflow-contracts $(VENV_TOOLS) ## Run tests, includ
 check-migrations: build $(VENV_TOOLS) ## Check for schema drift between models and migrations
 	$(UV_ENV) $(UV) run python -m episodic.canonical.storage.migration_check
 
+# Isolate this read-only check from both applications' source trees.
+define KHUFU_DISCOVERY
+import sys
+from pathlib import Path
+from importlib.metadata import distribution
+from khufu.adapters.contract import Checkout
+from khufu.application import contract
+installed = Path(distribution("khufu-cli").locate_file("khufu/application/contract.py"))
+if sys.prefix == sys.base_prefix or not installed.resolve().is_relative_to(Path(sys.prefix).resolve()):
+    sys.exit("Install the Khufu wheel in the selected virtual environment")
+if installed.resolve() != Path(contract.__file__).resolve():
+    sys.exit("Khufu must be imported from the installed wheel")
+if contract.discover(Checkout(Path.cwd())).application != "episodic":
+    sys.exit("Expected the Episodic application")
+print("Episodic contract discovered")
+endef
+
+.PHONY: khufu-contract
+khufu-contract: export KHUFU_DISCOVERY := $(KHUFU_DISCOVERY)
+khufu-contract: ## Check the contract against an installed Khufu candidate
+	@test -n "$$KHUFU_VENV" && test -f "$$KHUFU_VENV/pyvenv.cfg" || { \
+	  echo "Set KHUFU_VENV to the candidate virtual environment" >&2; exit 2; }
+	@"$$KHUFU_VENV/bin/python" -I -c "$$KHUFU_DISCOVERY"
+
 local-k8s-up: build ## Create or update the local Kubernetes preview
 	$(UV_ENV) $(UV) run --group dev scripts/local_k8s.py up \
 	  --engine $(LOCAL_K8S_ENGINE) --provider $(LOCAL_K8S_PROVIDER)

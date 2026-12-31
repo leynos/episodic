@@ -695,6 +695,14 @@ Container and Kubernetes deployment:
   ExternalSecret support.
 - Default chart probes call `/health/live` and `/health/ready`.
 
+To check the proposed `.khufu.toml` with an independently installed candidate,
+run `make khufu-contract KHUFU_VENV=/absolute/path/to/venv`. The virtual
+environment must contain the Khufu wheel with the discovery API described in
+[the candidate plan](execplans/khufu-2.6.4-delegate.md). Discovery checks the
+application identity, schema and referenced files. It does not create resources
+or execute checks. The local preview remains the operational entry point until
+authenticated validation passes with a qualified release.
+
 Local Kubernetes preview:
 
 ```shell
