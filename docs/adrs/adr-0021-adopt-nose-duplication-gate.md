@@ -116,11 +116,11 @@ favour of the incumbent.
 
 The gate is now the installed `df12-duplication` command from
 `df12-python-lints`, provisioned by `make duplication` and run in CI through
-the shared-actions `df12-duplication` action. `[tool.nose] version` is the only
-detector pin; the vendored gate scripts, `make install-nose`,
-`make duplication-test`, the `cargo-binstall` install and the CI binary cache
-were removed. The command refuses a saturated report, so `top` is `0`: the
-earlier gate adjudicated 30 of 171 families and left the rest unenforced. All
-171 were adjudicated: the clock and identifier providers, the generation field
-validator and the positive-integer validator were refactored, and every other
-family carries a reasoned entry in `[tool.duplication_gate]`.
+`make lint`. `[tool.nose] version` is the only detector pin; the vendored gate
+scripts, `make install-nose`, `make duplication-test`, the `cargo-binstall`
+install and the CI binary cache were removed. The command refuses a saturated
+report, so `top` is `0`: the earlier gate adjudicated 30 of 171 families and
+left the rest unenforced. All 171 were adjudicated: the clock and identifier
+providers, the generation field validator and the positive-integer validator
+were refactored, and every other family carries a reasoned entry in
+`[tool.duplication_gate]`.

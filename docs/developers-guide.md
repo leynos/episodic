@@ -431,17 +431,16 @@ the complete `make lint` pipeline.
 Skylos runs as the installed `df12-skylos` command from `df12-python-lints`,
 pinned by `DF12_GATES_SHA` in the Makefile; the package's `skylos` extra
 carries the one Skylos pin. `make lint` runs it through the `skylos`
-prerequisite and CI runs the shared-actions `df12-skylos` action. It runs
-locally and non-interactively under CPython 3.14. Keep this interpreter
-requirement: Skylos's runtime `ast` parser must understand the project's Python
-3.14 syntax. The production roots (`alembic`, `episodic` and
-`openai_test_types.py`) live in `[tool.df12_skylos]`. The command disables
-uploads and provenance collection, selects only dead-code analysis, fixes the
-hash seed that Skylos's module naming depends on, and fails when an unexplained
-finding remains. It does not invoke cloud or Large Language Model (LLM)
-analysis and never modifies source files. `make skylos` runs the gate alone; it
-validates the `pyproject.toml` configuration's shape before it scans, so a
-malformed rule fails there.
+prerequisite, and CI runs `make lint`. It runs locally and non-interactively
+under CPython 3.14. Keep this interpreter requirement: Skylos's runtime `ast`
+parser must understand the project's Python 3.14 syntax. The production roots
+(`alembic`, `episodic` and `openai_test_types.py`) live in
+`[tool.df12_skylos]`. The command disables uploads and provenance collection,
+selects only dead-code analysis, fixes the hash seed that Skylos's module
+naming depends on, and fails when an unexplained finding remains. It does not
+invoke cloud or Large Language Model (LLM) analysis and never modifies source
+files. `make skylos` runs the gate alone; it validates the `pyproject.toml`
+configuration's shape before it scans, so a malformed rule fails there.
 
 Treat every new finding as dead code until its runtime caller is verified.
 Remove genuine dead code. For framework callbacks, protocol implementations, or
@@ -523,14 +522,14 @@ holds the code.
 
 `make lint` (and the standalone `make duplication` target) runs
 `df12-duplication check`, the installed duplication command from
-`df12-python-lints` (pinned by `DF12_GATES_SHA` in the Makefile; CI also runs
-the shared-actions `df12-duplication` action). It drives the nose detector with
-the `[tool.nose]` settings in `pyproject.toml` and fails while unsuppressed
-duplication families remain. Findings name every member as a
-`path:start-end ~ path:start-end` family, with nose's unit name appended to
-each location it named, followed by the witness kind and refactoring value, so
-a finding can be pasted directly into a refactoring task or coding-agent
-prompt. The tool choice, settings, and exception policy follow ADR-021 and
+`df12-python-lints` (pinned by `DF12_GATES_SHA` in the Makefile; CI runs it
+through `make lint`). It drives the nose detector with the `[tool.nose]`
+settings in `pyproject.toml` and fails while unsuppressed duplication families
+remain. Findings name every member as a `path:start-end ~ path:start-end`
+family, with nose's unit name appended to each location it named, followed by
+the witness kind and refactoring value, so a finding can be pasted directly
+into a refactoring task or coding-agent prompt. The tool choice, settings, and
+exception policy follow ADR-021 and
 [the duplication head-to-head](pychase-pyscn-duplication-head-to-head.md).
 
 The target first runs `df12-duplication install`, which downloads the nose
