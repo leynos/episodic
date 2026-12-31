@@ -158,9 +158,8 @@ readers.
 The decision is recorded in
 [ADR 023](adrs/adr-0023-adopt-the-shared-cv005-contract-library.md). What stays
 local is what the library does not know:
-`tests/test_action_revisions_contract.py` records each approved shared-action
-revision with the actions nested in it and refuses any unrecorded revision or
-retired pin.
+`tests/test_action_revisions_contract.py` refuses retired action pins and
+requires the coverage composites to be pinned to a full commit SHA.
 
 ### Production-only coverage scope
 
@@ -326,7 +325,9 @@ those nested actions after the composite SHA was published, causing a job to
 fail during action preparation before its first step runs.
 
 The [retired-revision list](../tests/support/retired_action_revisions.json)
-names the revisions known to be retired. The
+names the revisions known to be retired. When GitHub retires a nested action,
+add it and each composite revision that reaches it, because the check reads
+only what the workflows name. The
 [action-revision contract](../tests/test_action_revisions_contract.py) checks
 the workflows against it without network access, and requires the coverage
 composites to be pinned to a full commit SHA. It keeps no list of approved
@@ -680,25 +681,16 @@ If a workflow's behaviour genuinely depends on a feature only present from a
 particular commit onwards, express that as a comment or a changelog note, not
 as a test assertion on the SHA string.
 
-### Exception: the coverage composites
+### Retired action revisions
 
-The two shared coverage actions are the one exception, and the exception is
-deliberate. A composite action's full SHA freezes the composite, not the
-third-party actions nested inside it, so a retired nested pin can break job
-preparation on a revision that never changed. Guarding against that needs a
-record of which revisions have been inspected, which only an allowlist of
-revision values can express.
-
-`generate-coverage` and `upload-codescene-coverage` therefore carry their
-current revisions in
+A composite action's full SHA freezes the composite, not the third-party
+actions nested inside it, so a retired nested pin can break job preparation on
+a revision that never changed. The contract in
 [`tests/test_action_revisions_contract.py`](../tests/test_action_revisions_contract.py)
-and in the approved-revision fixture. A Dependabot bump of either action is
-expected to fail the contract until the fixture is refreshed with the new
-revision's nested pins. That failure is the review step, not a chore: it is
-what makes the dependency change visible alongside the caller change.
-
-The exception is narrow. It covers those two actions alone. Every other
-reusable-workflow caller follows the pattern-matching rule above.
+refuses the revisions listed in `tests/support/retired_action_revisions.json`.
+It does not inspect nested dependencies and keeps no list of approved
+revisions, so a Dependabot update needs no edit to the tests. The coverage
+composites follow the same pattern-matching rule as every other caller.
 
 ### The Vidai Mock pin
 
