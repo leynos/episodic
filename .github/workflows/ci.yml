@@ -188,5 +188,8 @@ jobs:
           # imports as the nought it is.
           python-source: episodic,alembic
           with-ratchet: 'true'
+          # Stays serial because py-pglite startup can terminate other xdist
+          # workers' database processes. See section 7 of
+          # docs/testing-sqlalchemy-with-pytest-and-py-pglite.md.
           pytest-workers: ''
           publish-artefact: 'false'
