@@ -90,7 +90,8 @@ class GenerationRunPersistence:
         *,
         on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None]
         | None = None,
-        on_pricing_snapshot: cabc.Callable[[PricingSnapshot], None] | None = None,
+        on_pricing_snapshot: cabc.Callable[[PricingSnapshot, dt.datetime], None]
+        | None = None,
     ) -> dt.datetime:
         """Record that draft generation returned a provider response.
 
@@ -99,8 +100,8 @@ class GenerationRunPersistence:
         cancellation during cleanup keeps the billable draft. With a cost
         recorder, the selected pricing snapshot is embedded in the event and
         pinned separately, so a crash between commits leaves it in the event.
-        ``on_pricing_snapshot`` runs once resolution succeeds; failures
-        propagate to the caller.
+        ``on_pricing_snapshot`` runs with the selected snapshot and event
+        instant once resolution succeeds; failures propagate to the caller.
 
         Returns
         -------
@@ -115,7 +116,9 @@ class GenerationRunPersistence:
             fallback=occurred_at,
         )
         async with self.runtime.uow_factory() as uow:
-            record = await self._select_draft_snapshot(uow, record, on_pricing_snapshot)
+            record = await self._select_draft_snapshot(uow, record)
+            if on_pricing_snapshot is not None and record.pricing_snapshot is not None:
+                on_pricing_snapshot(record.pricing_snapshot, occurred_at)
             await uow.generation_runs.append_event(
                 run_id,
                 kind="draft.generated",
@@ -142,14 +145,11 @@ class GenerationRunPersistence:
         self,
         uow: CanonicalUnitOfWork,
         record: DraftCostRecord,
-        on_pricing_snapshot: cabc.Callable[[PricingSnapshot], None] | None,
     ) -> DraftCostRecord:
-        """Resolve the snapshot, retain it on the record, and notify the caller."""
+        """Resolve the snapshot and retain it on the record."""
         resolved = await self._resolve_draft_snapshot(uow, record)
         if resolved is None:
             return record
-        if on_pricing_snapshot is not None:
-            on_pricing_snapshot(resolved.snapshot)
         return dc.replace(record, pricing_snapshot=resolved.snapshot)
 
     async def _resolve_draft_snapshot(

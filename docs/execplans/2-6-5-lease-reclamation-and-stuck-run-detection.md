@@ -753,6 +753,25 @@ deploying the deadline-bearing release before enabling the CronJob.
   tests. Negative controls recorded under `EP-M1`. Conformance check: all three
   findings are addressed within the approved scope with no new milestone,
   dependency, or schema change.
+- [x] (2026-12-31) Assessment repair round for the finding on `c2649bb3`
+  (`EP480-c2649bb-20261231T165036Z`). Pricing selected after a hold re-arm is
+  refused now reaches the durable spool with the writer's event instant: the
+  optional `on_pricing_snapshot` callback takes `(snapshot, occurred_at)` and
+  `remember_snapshot` stores `BillableDraft(result, occurred_at, snapshot)`
+  instead of the provisional provider-return instant; `refresh_guarded`
+  re-offers a guarded draft whose refused-re-arm spool offer was already
+  requested (`_spool_requested`); and the spool save, moved to
+  `episodic/canonical/storage/usage_spool_save.py`, merges an existing
+  suspended row so a snapshot-bearing payload upgrades a snapshot-less one and
+  a later captured instant wins, while an older snapshot-less offer cannot
+  downgrade the row (`_prefer_incoming`, `_payload_instant`). New
+  real-PostgreSQL race
+  `test_refused_rearm_spools_selected_snapshot_across_period_boundary` covers
+  removed and edited June cards with a missing provider call start across the
+  May/June billing boundary and has negative controls recorded under `EP-M1`.
+  Conformance check: the finding is addressed within the approved scope with no
+  new milestone, dependency, or schema change; interfaces, ADR-0032, ADR-0040,
+  the developer guide, and the migration note were updated.
 - [x] (2026-12-31) Assessment repair round for the finding on `5f28f80`
   (`EP480-5f28f80-20261231T144837Z`). The session's initial `draft.generated`
   event write and its cancellation cleanup now run under
@@ -1644,7 +1663,13 @@ alert. Each phase can fail without undoing an earlier one.
   pricing snapshot, so usage that outlives the process's hold or the process
   itself is replayed into the reclaiming transaction before `run.failed` and
   costed exactly once. The public event response omits the embedded
-  `pricing_snapshot` while the stored event keeps it. The entries' pricing card
+  `pricing_snapshot` while the stored event keeps it, and the durable spool
+  hand-off carries the selected snapshot and the event's pricing instant even
+  when a spool offer made before selection is still in flight or already
+  committed: a refused-re-arm offer that was requested causes the guard refresh
+  to re-offer the refreshed draft, and a save merges an existing suspended row
+  by preferring a snapshot-bearing payload and then the later captured instant,
+  so an older offer cannot downgrade the row. The entries' pricing card
   selection, billing period, and `recorded_at` values use the captured call
   start instant when the provider recorded one and the event's `occurred_at`
   otherwise; the billing period is that instant's UTC calendar month. A delayed
@@ -3255,6 +3280,44 @@ second test's final `report.reclaimed == 1` assertion failed against
 against an unshielded wait, which cancels the in-flight re-arm). No schema
 migration was added.
 
+### `EP-M1` spooled-snapshot hand-off and off-instant repair (2026-12-31)
+
+The assessment on `c2649bb3` (request `EP480-c2649bb-20261231T165036Z`, reply
+8260158212) found that the draft-event guard starts before the pricing snapshot
+is selected, so a refused re-arm can spool a snapshot-less draft while the
+writer is still choosing a card and the later save reuses that older row
+without updating its payload; recovery after a card change can then resolve the
+changed catalogue again. The same hand-off retained the provisional
+provider-return instant when the writer's selected snapshot was chosen at its
+own event instant, so a missing provider call start across a billing-period
+boundary could pair the snapshot with the wrong timestamp. The writer now
+passes the selected snapshot and its event `occurred_at` through the optional
+`on_pricing_snapshot` callback; `_LauncherRunSession`'s `remember_snapshot`
+stores both on `BillableDraft`; `RetainedDraftUsage.refresh_guarded` re-offers
+the refreshed guarded draft when a refused-re-arm spool offer was already
+requested (`_spool_requested`, added on spawn and cleared when the guard hides
+without retention or the draft is removed); and the SQL spool save, moved to
+`episodic/canonical/storage/usage_spool_save.py` to keep `usage_spool.py`
+within the size limit, locks the existing row and merges a suspended row: a
+snapshot-bearing payload beats one without a snapshot, and equal presence keeps
+the later captured instant (`_prefer_incoming`, `_payload_instant`), so an
+older in-flight or already-committed snapshot-less offer cannot downgrade the
+row. Covered by the real-PostgreSQL race
+`test_refused_rearm_spools_selected_snapshot_across_period_boundary` in
+`tests/canonical_storage/test_generation_run_usage_hold_spool_snapshot_race.py`:
+the guard's re-arm is refused while the pricing resolution is paused, the
+first spool save stalls and a second offer commits a snapshot-less May row, the
+resolution returns the June snapshot and the refreshed offer updates the row,
+releasing the stalled save leaves the June snapshot intact, the event write is
+then interrupted, shutdown with the fault live releases the hold, the June card
+is removed or edited, and the sweep costs the draft at 300 minor units in period
+`2026-06` with `recorded_at` at the June event instant and the June pinned
+snapshot. Negative controls: reverting `remember_snapshot` to the provisional
+captured instant fails the spool-row assertion; removing the `refresh_guarded`
+re-offer and disabling the merge update each time out waiting for the
+snapshot-bearing row; and allowing the older stalled offer to overwrite the row
+fails the post-release snapshot assertion. No schema migration was added.
+
 ### `EP-M1` draft-write cleanup guard and hold-limit reconciliation repair (2026-12-31)
 
 The assessment on `5f28f80` (request `EP480-5f28f80-20261231T144837Z`, reply
@@ -4368,7 +4431,17 @@ optional fields to `_LauncherRunSession`,
 `GuardedDrafts.update_draft(run_id, draft)`; `HoldGuard` reads its draft through
 `self.draft` so a refresh reaches its keepalive view; and
 `LeaseSettings.usage_hold_seconds` is documented as the server-side hold
-lifetime rather than a deadline for a live worker.
+lifetime rather than a deadline for a live worker. The spool-snapshot hand-off
+repair changes the optional `on_pricing_snapshot` callback to
+`Callable[[PricingSnapshot, datetime.datetime], None]` so the writer passes the
+event instant with the selected snapshot, stores that instant on
+`BillableDraft` in `_LauncherRunSession`, adds
+`RetainedDraftUsage._spool_requested` so `refresh_guarded` re-offers a guarded
+draft when a refused re-arm was already requested (discarding the flag when the
+guard hides and the draft is not retained), and moves the SQL spool's
+save/merge policy to `episodic/canonical/storage/usage_spool_save.py` with
+public `idempotency_key(run_id, provider_response_id)` and
+`save_locked(session, record, key)`.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -5196,6 +5269,19 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_delayed_read_shortens_the_graphs_remaining_deadline`, with negative
   controls recorded under `EP-M1`; interfaces, ADR-0032, ADR-0040, the
   developer and user guides, and the migration doc were updated.
+- 2026-12-31 (assessment repair for the finding on `c2649bb3`): the
+  `on_pricing_snapshot` callback now carries the writer's event instant with
+  the selected snapshot, `remember_snapshot` stores that instant on
+  `BillableDraft`, `refresh_guarded` re-offers a guarded draft when a refused
+  re-arm already requested a spool offer, and the SQL spool save merges an
+  existing suspended row by preferring a snapshot-bearing payload and the later
+  captured instant so an older offer cannot downgrade it. Covered by the
+  real-PostgreSQL race
+  `test_refused_rearm_spools_selected_snapshot_across_period_boundary` (removed
+  and edited June card cases, missing call start across the May/June boundary)
+  with negative controls recorded under `EP-M1`; the EP-M1 repair section,
+  interfaces, ADR-0032, ADR-0040, the developer guide, and the migration note
+  were updated.
 - 2026-12-31 (assessment repair for the finding on `5f28f80`): the session's
   `draft.generated` event write and its cancellation cleanup run under
   `RetainedDraftUsage.guard_hold` (`_LauncherRunSession._write_draft_event` and

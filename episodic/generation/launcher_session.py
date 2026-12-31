@@ -193,19 +193,18 @@ class _LauncherRunSession:
         self.billable = BillableDraft(result, self.clock())
         selected_snapshot: PricingSnapshot | None = None
 
-        def remember_snapshot(snapshot: PricingSnapshot) -> None:
-            """Retain a snapshot selected before an interrupted event write."""
+        def remember_snapshot(
+            snapshot: PricingSnapshot, occurred_at: dt.datetime
+        ) -> None:
+            """Retain the selected snapshot and its event instant."""
             nonlocal selected_snapshot
             selected_snapshot = snapshot
-            captured_at = (
-                self.clock()
-                if self.billable is None
-                else (self.billable.captured_at or self.clock())
-            )
-            self.billable = BillableDraft(result, captured_at, snapshot)
+            # The writer selected the snapshot at this event instant, so the
+            # hand-off must match it even when provider call start is absent.
+            self.billable = BillableDraft(result, occurred_at, snapshot)
             if self.retained_usage is not None:
                 # A refused re-arm mid-write spools the draft: keep the
-                # freshly selected immutable price on the guarded copy.
+                # freshly selected price and instant on the guarded copy.
                 self.retained_usage.refresh_guarded(claimed.run.id, self.billable)
 
         def hand_off(_result: DraftScriptResult, occurred_at: dt.datetime) -> None:
@@ -245,7 +244,7 @@ class _LauncherRunSession:
         result: DraftScriptResult,
         *,
         on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None],
-        on_pricing_snapshot: cabc.Callable[[PricingSnapshot], None],
+        on_pricing_snapshot: cabc.Callable[[PricingSnapshot, dt.datetime], None],
     ) -> dt.datetime:
         """Record the draft event while a hold guard keeps the hold alive."""
         guard = self._draft_event_guard(run_id)

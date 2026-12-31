@@ -131,26 +131,30 @@ unit-of-work cleanup stalled after rollback, runs under the same guard, and the
 failure writer's first preservation attempt runs under the same guard, so a
 first preservation stalled at its lock keeps its hold, and a release waits for
 any in-flight re-arm and closes a replacement opened for a released owner; the
-guarded draft is refreshed with the pricing snapshot the event write selects,
-so a refused re-arm mid-write spools the same immutable price; a re-arm that
-fails or is refused re-offers the draft to the spool, so a fault that outlasts
-the hold's server timeout still leaves the run locked while retries continue,
-and a shutdown that cannot preserve the draft leaves that row for lease
-reclamation, which replays it into the reclaiming transaction before
-`run.failed` and costs the draft exactly once. A spool save locks the run row
-key-share and refuses a missing or terminal run, and the store refuses a
-terminal transition while a suspended spool row exists, so a save can never
-commit behind a completed reclamation or be stranded against a terminal run. A
-cancelled task keeps its draft: the executor's cancellation write hands the
-draft to retention and the scheduler skips its fallback write for a claim with
-a recorded outcome; shutdown keeps a draft whose spool save fails, and releases
-a hold only when no draft is retained and the run is neither still executing
-nor awaiting a cancellation write. Shutdown bounds `RetainedDraftUsage.close`
-with `deadline_seconds` and logs
-`generation_run_launcher.draft_usage_close_timeout` when a stalled database
-call exceeds it; a draft retained after `close` (a cancellation write that
-finished after shutdown's wait) is still kept and spooled and starts its own
-retention loop through `retain`, and `resume()` restarts retry workers for
+guarded draft is refreshed with the pricing snapshot the event write selects
+and the writer's event instant, so a refused re-arm mid-write spools the same
+immutable price and timestamp even when provider call start is absent; a
+refused re-arm mid-write re-offers the refreshed draft to the spool, and a
+spool save merges an existing suspended row by preferring a snapshot-bearing
+payload and then the later captured instant, so an older in-flight or committed
+offer cannot downgrade it; a re-arm that fails or is refused re-offers the
+draft to the spool, so a fault that outlasts the hold's server timeout still
+leaves the run locked while retries continue, and a shutdown that cannot
+preserve the draft leaves that row for lease reclamation, which replays it into
+the reclaiming transaction before `run.failed` and costs the draft exactly
+once. A spool save locks the run row key-share and refuses a missing or
+terminal run, and the store refuses a terminal transition while a suspended
+spool row exists, so a save can never commit behind a completed reclamation or
+be stranded against a terminal run. A cancelled task keeps its draft: the
+executor's cancellation write hands the draft to retention and the scheduler
+skips its fallback write for a claim with a recorded outcome; shutdown keeps a
+draft whose spool save fails, and releases a hold only when no draft is
+retained and the run is neither still executing nor awaiting a cancellation
+write. Shutdown bounds `RetainedDraftUsage.close` with `deadline_seconds` and
+logs `generation_run_launcher.draft_usage_close_timeout` when a stalled
+database call exceeds it; a draft retained after `close` (a cancellation write
+that finished after shutdown's wait) is still kept and spooled and starts its
+own retention loop through `retain`, and `resume()` restarts retry workers for
 drafts that survive a bounded `close`; each retained draft has its own retry
 worker that stops once its own draft leaves retention, and the hold keepalive
 supervisor lives until stopped so a later draft is still re-armed; re-arms of

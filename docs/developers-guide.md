@@ -3750,27 +3750,28 @@ and updates it through a synchronous post-commit callback passed to
 `record_draft_generated`, before unit-of-work cleanup can be cancelled and
 before TEI validation, while `draft` keeps its validation meaning. An optional
 `on_pricing_snapshot` callback retains a snapshot as soon as resolution
-succeeds, so a fallback `draft.generated` event or the terminal in-memory cost
-path uses that immutable price rather than resolving a changed catalogue. The
-callback runs after the `draft.generated` commit and before the separate
-pricing-pin transaction, so a pin failure or cancellation cannot lose the
-handed-off draft, and a cancellation while the event write is still blocked
-still costs the draft because the terminal writers receive the in-memory
-`BillableDraft`. The event payload includes `provider_name`,
-`provider_operation`, the provider call's detailed `provider_call_usage` facts
-(`usage_metrics`, `usage_source`, `usage_complete`, `started_at`, and
-`latency_ms`), and the selected immutable `pricing_snapshot` serialized by
-`episodic.cost.pricing_snapshot_payload`, so the event alone is enough to cost
-a later reclamation with the same cached, audio, and other metrics as the
-in-process path. `record_draft_generated` resolves that snapshot before the
-event commits, embeds it in the payload, commits the `draft.generated` event,
-and then pins the embedded snapshot in a separate transaction immediately
-afterwards; a process stop between the commits, or a card edit or removal
-later, cannot change the cost because pinning and recovery pass the embedded
-snapshot as `selected_snapshot` rather than resolving the catalogue. If that
-pin fails or is cancelled, the committed event keeps the returned usage for a
-terminal or recovery retry. The payload decoder lives in
-`episodic/generation/draft_cost_payload.py`; an event without a
+succeeds, together with the writer's event instant, so a fallback
+`draft.generated` event or the terminal in-memory cost path uses that immutable
+price and timestamp rather than resolving a changed catalogue or keeping a
+provisional provider-return instant. The callback runs after the
+`draft.generated` commit and before the separate pricing-pin transaction, so a
+pin failure or cancellation cannot lose the handed-off draft, and a
+cancellation while the event write is still blocked still costs the draft
+because the terminal writers receive the in-memory `BillableDraft`. The event
+payload includes `provider_name`, `provider_operation`, the provider call's
+detailed `provider_call_usage` facts (`usage_metrics`, `usage_source`,
+`usage_complete`, `started_at`, and `latency_ms`), and the selected immutable
+`pricing_snapshot` serialized by `episodic.cost.pricing_snapshot_payload`, so
+the event alone is enough to cost a later reclamation with the same cached,
+audio, and other metrics as the in-process path. `record_draft_generated`
+resolves that snapshot before the event commits, embeds it in the payload,
+commits the `draft.generated` event, and then pins the embedded snapshot in a
+separate transaction immediately afterwards; a process stop between the
+commits, or a card edit or removal later, cannot change the cost because
+pinning and recovery pass the embedded snapshot as `selected_snapshot` rather
+than resolving the catalogue. If that pin fails or is cancelled, the committed
+event keeps the returned usage for a terminal or recovery retry. The payload
+decoder lives in `episodic/generation/draft_cost_payload.py`; an event without a
 `pricing_snapshot` key is a legacy event that still resolves the catalogue at
 its captured instant, while a present but malformed, hash-mismatched, or
 mismatched-subject snapshot is counted as unledgered rather than repriced.
@@ -3820,10 +3821,15 @@ hold expires; usage that outlives the hold or the process is costed from the
 spool when the sweep reclaims the run. A spool save locks the run row
 `FOR KEY SHARE` and refuses a missing or terminal run, a run with a suspended
 spool row refuses terminal transitions, and the failure writer replays
-suspended spool rows before its terminal write; shutdown keeps a draft whose
-spool save fails, and releases an owner's hold only when the run has no
-retained draft and is neither still executing nor awaiting a cancellation write
-(`GenerationRunScheduler.active_run_ids`). Shutdown bounds
+suspended spool rows before its terminal write; a save to an existing suspended
+row merges rather than reusing it unchanged, preferring a snapshot-bearing
+payload and then the later captured instant (`usage_spool_save.py`), and a
+refused re-arm that already requested a spool offer makes `refresh_guarded`
+re-offer the draft so the selected snapshot and event instant reach the durable
+row even while an earlier offer is in flight or committed; shutdown keeps a
+draft whose spool save fails, and releases an owner's hold only when the run
+has no retained draft and is neither still executing nor awaiting a
+cancellation write (`GenerationRunScheduler.active_run_ids`). Shutdown bounds
 `RetainedDraftUsage.close(deadline_seconds=...)` to the cancellation-write
 timeout: a stalled final preservation or spool save logs
 `generation_run_launcher.draft_usage_close_timeout` and leaves the draft, its

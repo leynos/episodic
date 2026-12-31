@@ -21,87 +21,26 @@ any row that committed before they took the run's row lock.
 import collections.abc as cabc  # ruff: ignore[typing-only-standard-library-import] - autospec resolves annotations
 import dataclasses as dc
 import datetime as dt
-import hashlib
 import typing as typ
 import uuid
 
 import sqlalchemy as sa
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession  # ruff: ignore[typing-only-third-party-import] - autospec resolves annotations
 
 from episodic.canonical.domain import WorkflowCheckpointStatus
 from episodic.canonical.generation_usage_spool_ports import (
-    USAGE_SPOOL_STEP_NAME,
     USAGE_SPOOL_WORKFLOW_TYPE,
     GenerationUsageSpoolPort,
     UsageSpoolRecord,
 )
 from episodic.logging import log_event
 
-from .generation_run_models import GenerationEventRecord, GenerationRunRecord
+from .generation_run_models import GenerationEventRecord
+from .usage_spool_save import idempotency_key, save_locked
 from .workflow_checkpoint_models import WorkflowCheckpointRecord
 
 if typ.TYPE_CHECKING:
     type SessionFactory = cabc.Callable[[], AsyncSession]
-
-_KEY_PREFIX = "generation-draft-usage"
-
-
-def _idempotency_key(run_id: uuid.UUID, provider_response_id: str) -> str:
-    """Return one deterministic key for a run and provider response."""
-    digest = hashlib.sha256(provider_response_id.encode("utf-8")).hexdigest()
-    return f"{_KEY_PREFIX}:{run_id}:{digest}"
-
-
-async def _save_locked(
-    session: AsyncSession,
-    record: UsageSpoolRecord,
-    key: str,
-) -> None:
-    """Lock the run row key-share, then insert *record* once."""
-    locked = (
-        await session.execute(
-            sa
-            .select(GenerationRunRecord.id, GenerationRunRecord.status)
-            .where(GenerationRunRecord.id == record.run_id)
-            .with_for_update(key_share=True)
-        )
-    ).one_or_none()
-    if locked is None or locked.status.is_terminal():
-        msg = f"generation run {record.run_id} cannot accept spooled usage"
-        raise RuntimeError(msg)
-    row = WorkflowCheckpointRecord(
-        id=uuid.uuid7(),
-        workflow_id=str(record.run_id),
-        workflow_type=USAGE_SPOOL_WORKFLOW_TYPE,
-        step_name=USAGE_SPOOL_STEP_NAME,
-        idempotency_key=key,
-        payload=_encode_record(record),
-        status=WorkflowCheckpointStatus.SUSPENDED,
-    )
-    try:
-        async with session.begin_nested():
-            session.add(row)
-            await session.flush()
-    except IntegrityError:
-        log_event(
-            "debug",
-            "generation_usage_spool.save.reused",
-            run_id=str(record.run_id),
-        )
-
-
-def _encode_record(record: UsageSpoolRecord) -> dict[str, object]:
-    """Encode *record* into a JSON-compatible checkpoint payload."""
-    return {
-        "run_id": str(record.run_id),
-        "provider_response_id": record.provider_response_id,
-        "claim_proof": (
-            None if record.claim_proof is None else str(record.claim_proof)
-        ),
-        "captured_at": record.captured_at.isoformat(),
-        "draft_payload": record.draft_payload,
-    }
 
 
 def _decode_record(
@@ -162,11 +101,11 @@ class SqlAlchemyGenerationUsageSpool(GenerationUsageSpoolPort):
         RuntimeError
             If the run is missing or terminal, or the save did not commit.
         """
-        key = _idempotency_key(record.run_id, record.provider_response_id)
+        key = idempotency_key(record.run_id, record.provider_response_id)
         async with self._session_factory() as session:
             try:
                 async with session.begin():
-                    await _save_locked(session, record, key)
+                    await save_locked(session, record, key)
             except Exception as error:
                 msg = f"generation run {record.run_id} spool save did not commit"
                 raise RuntimeError(msg) from error
@@ -177,7 +116,7 @@ class SqlAlchemyGenerationUsageSpool(GenerationUsageSpoolPort):
         provider_response_id: str,
     ) -> None:
         """Mark the spool record for one response resolved."""
-        key = _idempotency_key(run_id, provider_response_id)
+        key = idempotency_key(run_id, provider_response_id)
         async with self._session_factory() as session, session.begin():
             result = await session.execute(
                 sa.select(WorkflowCheckpointRecord).where(
@@ -196,7 +135,7 @@ class SqlAlchemyGenerationUsageSpool(GenerationUsageSpoolPort):
         provider_response_id: str,
     ) -> bool:
         """Return whether the spool row for one response is committed."""
-        key = _idempotency_key(run_id, provider_response_id)
+        key = idempotency_key(run_id, provider_response_id)
         async with self._session_factory() as session:
             record = (
                 await session.execute(

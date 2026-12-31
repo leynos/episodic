@@ -394,16 +394,19 @@ selects, exposed to the refused-re-arm spool offer, and withheld from the
 persistent keepalive while the guard re-arms it, other drafts still re-armed),
 re-arms of one hold are serialized through `HeldRows.enter_rearm_lock`, a
 release waits for in-flight re-arms and closes a replacement for a released
-owner, and a re-arm that fails or is refused re-offers the spool, so a storage
-fault outlasting the hold's server timeout does not leave the run reclaimable
-ahead of a retry (a cancellation during the failure writer's first preservation
-hands the draft and its hold to retention, and finished keepalive workers leave
-the registry); one absolute execution deadline covers hold acquisition, the
-quality-mode read, and the graph; and an invocation that ends with no returned
-usage releases its own hold at once. Whether a session factory can serve
-concurrent sessions is probed at doubling deadlines, and when three probes all
-time out the run stays pending and is not claimed rather than being claimed
-without a hold.
+owner, a re-arm that fails or is refused re-offers the spool, a refreshed
+guarded draft is re-offered with its selected snapshot and event instant, and
+an existing suspended spool row is merged so a snapshot-bearing payload wins
+over one without a snapshot and an older offer cannot downgrade it, so a
+storage fault outlasting the hold's server timeout does not leave the run
+reclaimable ahead of a retry (a cancellation during the failure writer's first
+preservation hands the draft and its hold to retention, and finished keepalive
+workers leave the registry); one absolute execution deadline covers hold
+acquisition, the quality-mode read, and the graph; and an invocation that ends
+with no returned usage releases its own hold at once. Whether a session factory
+can serve concurrent sessions is probed at doubling deadlines, and when three
+probes all time out the run stays pending and is not claimed rather than being
+claimed without a hold.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed
