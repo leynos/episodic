@@ -115,6 +115,9 @@ jobs:
           python-source: episodic,alembic
           with-ratchet: 'true'
           publish-baseline: 'always'
+          # Stays serial because py-pglite startup can terminate other xdist
+          # workers' database processes. See section 7 of
+          # docs/testing-sqlalchemy-with-pytest-and-py-pglite.md.
           pytest-workers: ''
 
       - name: Check CodeScene token availability
