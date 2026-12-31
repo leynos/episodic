@@ -351,11 +351,14 @@ hydrates the run before it returns, so the lifetime starts at that re-arm
 rather than exactly at the claim instant), and a delayed step cannot leave it
 expiring before the lease, replacing a hold that already lapsed on its own
 claimed row while the lease is unexpired and rolling back and closing the
-replaced session; the retention loop re-arms each retained draft's hold between
-retry rounds, re-offering the spool when a re-arm fails or is refused, so a
-storage fault outlasting the hold's server timeout does not leave the run
-reclaimable ahead of a retry; and shutdown bounds its hold-release wait with
-`deadline_seconds`, logging
+replaced session; a hold keepalive runs in a task of its own and re-arms each
+retained draft's hold every third of the hold lifetime, with each re-arm a
+detached task that a cancellation of the keepalive (a shutdown deadline, a
+repeated cancel) awaits under a shield rather than cancels, so a stalled retry,
+spool save, or shutdown never lets the hold lapse; a re-arm that fails or is
+refused re-offers the draft to the spool, so a storage fault outlasting the
+hold's server timeout does not leave the run reclaimable ahead of a retry; and
+shutdown bounds its hold-release wait with `deadline_seconds`, logging
 `generation_run_launcher.usage_hold_release_timeout` without cancelling a
 stalled commit. One absolute execution deadline bounds hold acquisition, the
 quality-mode read, and the graph. A draft retained after shutdown's final pass

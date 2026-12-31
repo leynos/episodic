@@ -120,10 +120,13 @@ retried once at twice the deadline, and a configured factory's claim is
 deferred when three probes at doubling deadlines all time out rather than
 claiming the run unheld. A retained draft is spooled to a suspended
 `workflow_checkpoints` row with its claim proof, captured instant, and
-`draft.generated` payload; the retention loop re-arms the draft's own hold
-before each background round and between slices of its wait (capped below the
-hold lifetime, and shielded from cancellation so a stopped loop never aborts an
-in-flight re-arm and drops the lock), so a fault that outlasts the hold's
+`draft.generated` payload; a hold keepalive in a task of its own re-arms the
+draft's hold every third of the hold lifetime, independent of the retry loop
+and its spool saves, and each re-arm is a detached task that a cancellation of
+the keepalive (a shutdown deadline, a repeated cancel) awaits under a shield
+rather than cancels, so a stalled retry or a stalled re-arm through shutdown
+never aborts the re-arm SQL and drops the lock; a re-arm that fails or is
+refused re-offers the draft to the spool, so a fault that outlasts the hold's
 server timeout still leaves the run locked while retries continue, and a
 shutdown that cannot preserve the draft leaves that row for lease reclamation,
 which replays it into the reclaiming transaction before `run.failed` and costs
@@ -254,13 +257,14 @@ rerun by hand with a higher limit. A committed reclamation cannot be undone.
   server-side timeout, and the process then exits, the in-memory draft dies
   with it and no database write can make it durable: the sweep reclaims the run
   without the draft. The hold keeps the run skipped until it lapses, and no
-  cost is invented. While the process stays alive the retention loop re-arms
-  the draft's hold, so a transient storage failure does not leave the run
-  reclaimable ahead of a retry; a re-arm that fails or is refused re-offers the
-  draft to the spool, so this limit applies only once the process is gone, or
-  the re-arms fail and the spool save cannot commit either. A spool save that
-  can commit, or preservation that can commit, removes this limit; a persistent
-  database outage does not.
+  cost is invented. While the process stays alive the hold keepalive re-arms
+  the draft's hold independently of stalled retries and spool saves, so a
+  transient storage failure does not leave the run reclaimable ahead of a
+  retry; a re-arm that fails or is refused re-offers the draft to the spool, so
+  this limit applies only once the process is gone, or the re-arms fail and the
+  spool save cannot commit either. A spool save that can commit, or
+  preservation that can commit, removes this limit; a persistent database
+  outage does not.
 
 ### Neutral
 

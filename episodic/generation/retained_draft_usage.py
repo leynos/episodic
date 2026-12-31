@@ -28,9 +28,9 @@ until the hold lapses and the process exits, the in-memory copy is lost
 """
 
 import asyncio
-import contextlib
 import dataclasses as dc
 import typing as typ
+import uuid
 
 from episodic.generation import retained_draft_spool
 from episodic.generation.draft_usage_preservation import preserve_draft_usage
@@ -40,13 +40,13 @@ from episodic.generation.launcher_support import (
     drain_tasks,
     log_launcher_failure,
 )
+from episodic.generation.retained_hold_keepalive import HoldKeepalive
 from episodic.logging import get_logger, log_info
 
 logger = get_logger(__name__)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import uuid
 
     from episodic.canonical.generation_usage_spool_ports import (
         GenerationUsageSpoolPort,
@@ -97,12 +97,13 @@ class RetainedDraftUsage:
         Durable spool that keeps a retained draft's usage recoverable when
         preservation outlasts the hold or the process.
     keep_hold : KeepHoldHook | None
-        Re-arms a retained draft's usage hold before each retry round and at
-        least once per hold lifetime, so storage recovering after the hold's
+        Re-arms a retained draft's usage hold from a keepalive task of its
+        own every third of the hold lifetime, so a stalled retry or spool
+        call cannot let the hold lapse and storage recovering after the hold's
         server-side timeout still meets a live row lock.
     hold_lifetime_seconds : float | None
-        Lifetime each retained draft's hold covers, used to cap the retry
-        delay so a round lands inside the lifetime.
+        Lifetime each retained draft's hold covers, used to set the keepalive
+        interval and to cap the retry delay so a round lands inside it.
     retry_delay_seconds : float
         Delay before the first background retry; each later retry waits twice
         as long, up to ``max_retry_delay_seconds``.
@@ -127,6 +128,7 @@ class RetainedDraftUsage:
         repr=False,
     )
     _is_closed: bool = dc.field(default=False, init=False, repr=False)
+    _keepalive: HoldKeepalive | None = dc.field(default=None, init=False, repr=False)
 
     def schedule_retry(self) -> None:
         """Start a preservation loop unless nothing is retained or one runs."""
@@ -134,6 +136,7 @@ class RetainedDraftUsage:
             task = asyncio.create_task(self._retry_loop())
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+            self._start_keepalive()
 
     def start_loops(self) -> None:
         """Restart a loop for drafts left after shutdown stopped the earlier."""
@@ -141,6 +144,23 @@ class RetainedDraftUsage:
             task = asyncio.create_task(self._retry_loop())
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+            self._start_keepalive()
+
+    def _start_keepalive(self) -> None:
+        """Start the detached hold keepalive when re-arming is configured."""
+        lifetime = self._hold_lifetime()
+        if self.keep_hold is None or lifetime is None:
+            return
+        if not self._retained:
+            return
+        if self._keepalive is None:
+            self._keepalive = HoldKeepalive(
+                keep_hold=self.keep_hold,
+                lifetime_seconds=lifetime,
+                drafts=lambda: tuple(self._retained.values()),
+                on_refused=self._spawn_spool_offer,
+            )
+        self._keepalive.start()
 
     def _loop_running(self) -> bool:
         """Return whether a non-cancelled preservation loop is still running."""
@@ -154,13 +174,15 @@ class RetainedDraftUsage:
     async def retain(self, request: RetainedDraft) -> None:
         """Keep *request*'s billable draft after its preservation failed.
 
-        A draft arriving after ``close`` ran is still kept: a cancellation
-        write can finish after shutdown stopped waiting for it, and the draft
-        it retains must stay protected until the spool confirms it.
+        The retry loop and its hold keepalive start before the spool offer is
+        awaited, so a stalled spool save cannot delay either. A draft arriving
+        after ``close`` ran is still kept: a cancellation write can finish
+        after shutdown stopped waiting for it, and the draft it retains must
+        stay protected until the spool confirms it.
         """
         self._retained[request.run_id] = request
-        await self._offer_spool(request.run_id)
         self.schedule_retry()
+        await self._offer_spool(request.run_id)
 
     def has_draft(self, run_id: uuid.UUID) -> bool:
         """Return whether *run_id* has a draft retained for retry."""
@@ -206,17 +228,13 @@ class RetainedDraftUsage:
         checks the live set again, so a draft retained mid-round stays. The
         loop keeps no stop flag of its own, so a draft retained after
         ``close`` is still preserved by the loop ``retain`` or ``start_loops``
-        starts. Before each round it re-arms every retained draft's hold and
-        caps its sleep below the hold lifetime, so storage that recovers after
-        the hold's server-side timeout finds a live row lock instead of a
-        reclaimable run.
+        starts. Its sleep is capped below the hold lifetime so a round lands
+        inside it; the hold keepalive, not this loop, keeps each hold alive.
         """
         delay = self.retry_delay_seconds
         while self._retained:
-            await self._wait_between_rounds(self._bounded_delay(delay))
-            drafts = tuple(self._retained.values())
-            await self._keep_holds(drafts)
-            await self._preserve_all(drafts)
+            await asyncio.sleep(self._bounded_delay(delay))
+            await self._preserve_all(tuple(self._retained.values()))
             delay = min(delay * 2, self.max_retry_delay_seconds)
 
     def _bounded_delay(self, delay: float) -> float:
@@ -232,58 +250,25 @@ class RetainedDraftUsage:
             return None
         return self.hold_lifetime_seconds
 
-    async def _wait_between_rounds(self, delay: float) -> None:
-        """Sleep *delay*, re-arming the holds between slices of the wait."""
-        lifetime = self._hold_lifetime()
-        if lifetime is None:
-            await asyncio.sleep(delay)
+    def _spawn_spool_offer(self, run_id: uuid.UUID) -> None:
+        """Offer *run_id* to the spool after a refused keepalive re-arm."""
+        if run_id not in self._retained:
             return
-        step = lifetime / 6
-        remaining = delay
-        while remaining > 0:
-            chunk = min(step, remaining)
-            await asyncio.sleep(chunk)
-            remaining -= chunk
-            await self._keep_holds(tuple(self._retained.values()))
+        task = asyncio.create_task(self._offer_spool(run_id))
+        task.add_done_callback(self._consume_result)
 
-    async def _keep_holds(self, drafts: tuple[RetainedDraft, ...]) -> None:
-        """Re-arm each draft's hold, ignoring one whose re-arm fails."""
-        if self.keep_hold is None:
+    @staticmethod
+    def _consume_result(task: asyncio.Task[object]) -> None:
+        """Log an unexpected failure from a detached spool-offer task."""
+        if task.cancelled():
             return
-        await asyncio.gather(
-            *(self._keep_hold(draft) for draft in drafts if draft.hold is not None),
-        )
-
-    async def _keep_hold(self, draft: RetainedDraft) -> None:
-        """Re-arm one draft's hold; a failed re-arm re-offers the spool.
-
-        The re-arm is shielded; a cancel lets it finish, then re-raises.
-
-        Raises
-        ------
-        asyncio.CancelledError
-            If cancelled while awaiting the shielded re-arm.
-        """  # Re-raised after the shielded re-arm.
-        if self.keep_hold is None:
-            return
-        task = asyncio.ensure_future(self.keep_hold(draft))
-        try:
-            kept = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            # Wait for the in-flight re-arm: cancelling its SQL would drop
-            # the hold's connection and row lock.
-            with contextlib.suppress(Exception):
-                await task
-            raise
-        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # A failed re-arm must not stop the other drafts' retries.
+        error = task.exception()
+        if isinstance(error, Exception):
             log_launcher_failure(
-                "generation_run_launcher.draft_usage_hold_rearm_failed",
-                draft.run_id,
+                "generation_run_launcher.draft_usage_spool_failed",
+                uuid.UUID(int=0),
                 error,
             )
-            kept = False
-        if not kept and self._retained.get(draft.run_id) is draft:
-            await self._offer_spool(draft.run_id)
 
     async def _preserve_all(self, retained: tuple[RetainedDraft, ...]) -> None:
         """Try each retained draft once."""
@@ -371,6 +356,8 @@ class RetainedDraftUsage:
         for task in tuple(self._tasks):
             if not task.done():
                 task.cancel()
+        if self._keepalive is not None:
+            self._keepalive.start()
         if deadline_seconds is None:
             await self._close_unbounded()
             return
@@ -390,7 +377,6 @@ class RetainedDraftUsage:
         """Make one preservation attempt, then confirm or spool each draft."""
         drafts = tuple(self._retained.values())
         if drafts:
-            await self._keep_holds(drafts)
             await self._preserve_all(drafts)
         for retained in tuple(self._retained.values()):
             if await self._offer_spool(retained.run_id):

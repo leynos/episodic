@@ -3831,17 +3831,23 @@ hold and its spool row attempt behind. A draft retained after `close` is still
 kept and offered to the spool, and `retain` starts a new retention loop for it
 whenever no live loop is running, so a failed first spool save is retried
 without another `start_loops()` call; `start_loops()` restarts loops for drafts
-that survive a bounded `close`. Before each background round, and between
-slices of its (hold-lifetime-capped) wait, `RetainedDraftUsage._retry_loop`
-re-arms each retained draft's hold through `_LauncherHoldHooks.keep_hold`
-(`launcher_hold_hooks.py`) and `shared_holds(...).rearm`, and a re-arm that
-raises or is refused offers the draft to the spool again, so a storage fault
-that outlasts the hold's server timeout does not leave the run reclaimable
-ahead of a retry once storage recovers. If every database write path fails past
-the hold's server timeout and the process exits, the in-memory draft is lost
-and the sweep reclaims the run without it; this is the accepted storage-failure
-limit, and the hold keeps the run skipped until then. The worker opens the hold
-on a dedicated transaction before it claims the run
+that survive a bounded `close`. A hold keepalive (`HoldKeepalive` in
+`episodic/generation/retained_hold_keepalive.py`), started by `retain` before
+it awaits the first spool save and restarted by `close` and `start_loops`, runs
+in a task of its own and re-arms each retained draft's hold every third of the
+hold lifetime through `_LauncherHoldHooks.keep_hold` (`launcher_hold_hooks.py`)
+and `shared_holds(...).rearm`, so a stalled retry or spool save cannot let the
+hold lapse. Each re-arm is a detached task that the keepalive awaits under a
+shield and never cancels, and repeated cancels of the keepalive are absorbed
+until the in-flight re-arm finishes, so a shutdown deadline or a second cancel
+cannot abort re-arm SQL and drop the row lock; a re-arm that raises or is
+refused offers the draft to the spool again. A storage fault that outlasts the
+hold's server timeout therefore does not leave the run reclaimable ahead of a
+retry once storage recovers. If every database write path fails past the hold's
+server timeout and the process exits, the in-memory draft is lost and the sweep
+reclaims the run without it; this is the accepted storage-failure limit, and
+the hold keeps the run skipped until then. The worker opens the hold on a
+dedicated transaction before it claims the run
 (`episodic/generation/usage_hold.py`), and releases it once the usage is
 durable or the invocation ends with no returned usage to preserve. A terminal
 or cancellation write receives the returned draft and the invocation's hold

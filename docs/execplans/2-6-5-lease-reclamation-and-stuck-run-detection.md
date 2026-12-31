@@ -753,6 +753,28 @@ deploying the deadline-bearing release before enabling the CronJob.
   tests. Negative controls recorded under `EP-M1`. Conformance check: all three
   findings are addressed within the approved scope with no new milestone,
   dependency, or schema change.
+- [x] (2026-12-31) Assessment repair round for the two findings on `4ca2ccc3`
+  (`EP480-4ca2ccc3-20261231T073400Z`). (1) A stalled retry or spool call could
+  stop hold re-arming because `_retry_loop` re-armed only between rounds and
+  `retain` awaited the first spool offer first; hold re-arming is now a
+  `HoldKeepalive` (`episodic/generation/retained_hold_keepalive.py`) in its own
+  task, started before the first spool offer and restarted by `close` and
+  `start_loops`. (2) A close deadline's cancellation could reach a re-arm's SQL
+  after the first cancel; each re-arm is a detached task whose completion the
+  keepalive awaits under `asyncio.shield`, absorbing repeated cancellations and
+  re-raising one `CancelledError` only after the in-flight re-arms finish. New
+  real-PostgreSQL tests
+  `test_stalled_retry_beyond_hold_lifetime_keeps_the_hold` and
+  `test_shutdown_deadline_does_not_cancel_a_stalled_rearm`
+  (`tests/canonical_storage/test_generation_run_usage_hold_keepalive_race.py`),
+  with negative controls against `4ca2ccc3` recorded under `EP-M1`; new unit
+  tests `test_stalled_initial_spool_offer_does_not_delay_rearming`
+  (`tests/test_generation_run_retained_draft_usage.py`) and
+  `test_repeated_cancellation_waits_for_the_in_flight_rearm`
+  (`tests/test_generation_run_retained_hold_keepalive.py`). Conformance check:
+  both findings are addressed within the approved scope with no new milestone,
+  dependency, or schema change; interfaces, ADR-0032, ADR-0040, the developer
+  guide, and the migration note were updated.
 - [x] (2026-12-31) Assessment repair round for the finding on `18d39e68`
   (`EP480-18d39e68-20261231T034600Z`). A sweep could overtake a retry after the
   usage hold's server-side timeout lapsed: preservation and spool saves could
@@ -3112,6 +3134,33 @@ bounds lock waits, not every stalled server response. Unit tests
 capped wait, and the spool offer after a failed or refused re-arm. No schema
 migration was added.
 
+### `EP-M1` keepalive decoupling and stale-claim sweep repair (2026-12-31)
+
+The assessment on `4ca2ccc3` (request `EP480-4ca2ccc3-20261231T073400Z`, reply
+8247777860) found two remaining gaps. (1) A retry loop that awaited every
+preservation attempt in a round before re-arming any hold let a stalled attempt
+or spool call expire the holds, and `retain` awaited the initial spool offer
+before starting the loop. Hold re-arming is now a `HoldKeepalive`
+(`episodic/generation/retained_hold_keepalive.py`) in its own task, started
+before `retain` awaits the spool offer and restarted by `close` and
+`start_loops`; it re-arms every held draft every third of the hold lifetime
+without waiting for the retry loop. (2) The retry loop awaited a re-arm task
+without a shield after its first cancellation, so shutdown's deadline could
+cancel the re-arm SQL, invalidate its connection, and release the row lock.
+Each re-arm is now a detached task whose completion the keepalive awaits under
+`asyncio.shield`, absorbing any number of cancellations and re-raising one
+`CancelledError` only after the in-flight re-arms finish. Covered by
+real-PostgreSQL tests `test_stalled_retry_beyond_hold_lifetime_keeps_the_hold`
+and `test_shutdown_deadline_does_not_cancel_a_stalled_rearm` (both fail against
+`4ca2ccc3`, which fails to re-arm the hold while the retry is paused; the
+second test's final `report.reclaimed == 1` assertion failed against
+`4ca2ccc3`) and unit tests `test_retry_loop_rearms_holds_and_caps_its_wait`,
+`test_failed_or_refused_rearm_reoffers_the_draft_to_the_spool`,
+`test_stalled_initial_spool_offer_does_not_delay_rearming`, and
+`test_repeated_cancellation_waits_for_the_in_flight_rearm` (the last fails
+against an unshielded wait, which cancels the in-flight re-arm). No schema
+migration was added.
+
 ### `EP-M1` cancellation retention, spool hand-off, and per-invocation hold repair (2026-12-30)
 
 The assessment on `5fa940ff` found four remaining gaps. (1) The scheduler's
@@ -3973,7 +4022,12 @@ repair adds `RetainedDraftUsage.keep_hold` (a
 `RunUsageHolds.rearm(hold, lease.usage_hold_seconds, claim_proof=proof)`) and
 `hold_lifetime_seconds`, and `ReleaseHoldHook` accepts a `None` token; the
 spool helpers move to `episodic/generation/retained_draft_spool.py`
-(`spool_retained_draft`, `spool_call`).
+(`spool_retained_draft`, `spool_call`). The keepalive repair adds
+`HoldKeepalive` in `episodic/generation/retained_hold_keepalive.py` (`start()`,
+with re-arms spawned and awaited under a shield) and removes the private
+`_keep_holds`, `_keep_hold`, and `_wait_between_rounds` methods from
+`RetainedDraftUsage`; `retain` starts the retry loop before awaiting the spool
+offer.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -4801,6 +4855,22 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_delayed_read_shortens_the_graphs_remaining_deadline`, with negative
   controls recorded under `EP-M1`; interfaces, ADR-0032, ADR-0040, the
   developer and user guides, and the migration doc were updated.
+- 2026-12-31 (assessment repair for the two findings on `4ca2ccc3`): hold
+  re-arming moved out of the retry loop into a `HoldKeepalive` task
+  (`episodic/generation/retained_hold_keepalive.py`), started before `retain`
+  awaits the first spool offer and restarted by `close` and `start_loops`, so a
+  stalled retry or spool save cannot let the hold lapse; each re-arm is a
+  detached task awaited under `asyncio.shield`, absorbing repeated
+  cancellations and re-raising one `CancelledError` only after the in-flight
+  re-arms finish, so a shutdown deadline cannot abort re-arm SQL and drop the
+  row lock. Covered by real-PostgreSQL tests
+  `test_stalled_retry_beyond_hold_lifetime_keeps_the_hold` and
+  `test_shutdown_deadline_does_not_cancel_a_stalled_rearm` and unit tests
+  `test_stalled_initial_spool_offer_does_not_delay_rearming` and
+  `test_repeated_cancellation_waits_for_the_in_flight_rearm`, with negative
+  controls recorded under `EP-M1`; the EP-M1 repair section, progress bullet,
+  interfaces, ADR-0032, ADR-0040, the developer guide, and the migration note
+  were updated.
 - 2026-12-31 (assessment repair for the finding on `18d39e68`): a retained
   draft's retry loop waits (sliced and capped by the hold lifetime) and then
   re-arms its own hold before each round, shielded from cancellation, without a
