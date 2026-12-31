@@ -31,6 +31,7 @@ from episodic.generation.launcher_deadline import (
     run_within_lease,
 )
 from episodic.generation.launcher_failure import GenerationRunFailurePersistence
+from episodic.generation.launcher_hold_hooks import _LauncherHoldHooks
 from episodic.generation.launcher_observations import (
     record_run_observations,
     record_timeout_cause,
@@ -98,7 +99,6 @@ if typ.TYPE_CHECKING:
         DraftScriptGenerator,
         DraftScriptSource,
     )
-    from episodic.generation.usage_hold_token import UsageHoldToken
 
 __all__ = [
     "GenerationRunLauncher",
@@ -183,6 +183,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         GenerationRunFailurePersistence,
     ] = dc.field(init=False)
     _retained_usage: RetainedDraftUsage = dc.field(init=False)
+    _hold_hooks: _LauncherHoldHooks = dc.field(init=False)
     _scheduler: GenerationRunScheduler = dc.field(init=False)
 
     _hold_owners: weakref.WeakSet[LauncherHoldOwner] = dc.field(
@@ -191,13 +192,16 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
 
     def __post_init__(self) -> None:
         """Compose the long-lived components over the launcher's ports."""
+        self._hold_hooks = _LauncherHoldHooks(self)
         claimer = GenerationRunClaimer(runtime=_LauncherClaimerRuntime(self))
         persistence = GenerationRunPersistence(
             runtime=_LauncherPersistenceRuntime(self)
         )
         self._retained_usage = RetainedDraftUsage(
-            release_hold=self._release_token,
+            release_hold=self._hold_hooks.release_hold,
             spool=self.usage_spool,
+            keep_hold=self._hold_hooks.keep_hold,
+            hold_lifetime_seconds=self.lease.usage_hold_seconds,
         )
         self._components = (
             claimer,
@@ -206,7 +210,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 runtime=_LauncherPersistenceRuntime(self),
                 claim_for_failure=claimer.claim_for_failure,
                 record_costs=persistence.record_costs,
-                on_hold_release=lambda _run_id, hold: self._release_token(hold),
+                on_hold_release=self._hold_hooks.release_owned_hold,
                 retained_usage=self._retained_usage,
             ),
         )
@@ -248,11 +252,6 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 continue
             remaining = max(0.0, deadline_at - loop.time())
             await holds.release_owned(owner, deadline_seconds=remaining)
-
-    async def _release_token(self, hold: UsageHoldToken | None) -> None:
-        """Release one usage hold token through the shared registry."""
-        if hold is not None:
-            await shared_holds(self.usage_hold_session_factory).release_nowait(hold)
 
     @property
     def _failures(self) -> GenerationRunFailurePersistence:

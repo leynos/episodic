@@ -17,9 +17,9 @@ dropped and the hold released, but its usage was written to the durable spool,
 so a later sweep replays it and still costs the run.
 
 The fourth test keeps a preservation fault live past a short usage hold's
-server-side timeout, so the row lock lapses while retries still need the
-usage; the durable spool lets the sweep after that expiry replay the draft and
-cost it.
+server-side timeout: the retry loop re-arms the hold between rounds, so the
+row lock outlives the timeout and a sweep skips the run until the fault clears
+and the draft is preserved.
 """
 
 import asyncio
@@ -223,32 +223,42 @@ async def test_shutdown_while_preservation_fails_spools_usage_for_sweep(
 
 
 @pytest.mark.asyncio
-async def test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool(
+async def test_live_hold_survives_its_server_side_timeout_while_retrying(
     postgres_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """A hold that lapses under a live fault still leaves recoverable usage."""
+    """The retry loop's re-arm outlives the hold's server-side timeout."""
     factory = postgres_factory
     run_id, _ = await prepare_pending_run(factory)
     fault = failed_race._PreservationFault()
     base_launcher, gate = _launcher(factory, fault)
-    run_launcher = dc.replace(
-        base_launcher,
-        lease=LeaseSettings(lease_seconds=1.0, margin_seconds=0.5),
-    )
+    lease = LeaseSettings(lease_seconds=1.0, margin_seconds=0.5)
+    run_launcher = dc.replace(base_launcher, lease=lease)
 
     await run_launcher.launch(run_id)
     await asyncio.wait_for(gate.started.wait(), failed_race._TIMEOUT_SECONDS)
     gate.release.set()
     await asyncio.wait_for(run_launcher.drain(), failed_race._TIMEOUT_SECONDS)
     # Wait through several background rounds so the 1.5s usage hold's
-    # server-side idle timeout lapses while the fault is still live.
+    # server-side idle timeout would have lapsed without re-arming.
     await failed_race._wait_for(
         functools.partial(_reached_failures, fault, 9),
         description="the fault outlasts the hold's server-side timeout",
     )
+    assert await failed_race._draft_event_count(factory, run_id) == 0, "fault live"
+    report = await asyncio.wait_for(
+        failed_race._recovery(factory).sweep(), failed_race._TIMEOUT_SECONDS
+    )
+    assert report.reclaimed == 0, report
+
+    fault.active = False
     holds = shared_holds(factory)
-    assert await failed_race._draft_event_count(factory, run_id) == 0, (
-        "the fault must keep the draft out of the run"
+    await failed_race._wait_for(
+        functools.partial(_is_draft_preserved, factory, run_id),
+        description="the retained draft is preserved after the fault clears",
+    )
+    await failed_race._wait_for(
+        functools.partial(failed_race._is_not_held, holds, run_id),
+        description="preservation released the hold",
     )
     report = await asyncio.wait_for(
         failed_race._recovery(factory).sweep(), failed_race._TIMEOUT_SECONDS
@@ -256,8 +266,5 @@ async def test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool(
     assert report.reclaimed == 1, report
     assert report.unledgered_drafts == 0, report
     await failed_race._assert_costed_failed_run(factory, run_id)
-    # The sweep costed the spooled usage while the hold's row lock had lapsed;
-    # whatever the worker still owns is now stale, and shutdown releases it.
     await asyncio.wait_for(run_launcher.shutdown(), failed_race._TIMEOUT_SECONDS)
-    assert not holds.is_held(run_id), "shutdown released the stale hold"
     assert run_launcher._retained_usage.retained_count == 0, "draft dropped"

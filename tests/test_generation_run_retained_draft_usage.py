@@ -1,17 +1,20 @@
 """Unit checks for the retained draft usage retry loop."""
 
 import asyncio
+import dataclasses as dc
 import typing as typ
 import uuid
 
 import pytest
 
+from episodic.generation import retained_draft_spool as spool_module
 from episodic.generation import retained_draft_usage as retention
 from episodic.generation.launcher_support import BillableDraft, RunClaim
 from episodic.generation.retained_draft_usage import (
     RetainedDraft,
     RetainedDraftUsage,
 )
+from episodic.generation.usage_hold_token import UsageHoldToken
 from tests.generation_run_launcher_support import (
     NOW,
     draft_result,
@@ -75,7 +78,7 @@ async def test_retry_loop_keeps_retrying_a_draft_added_during_a_round(
         return "preserved"
 
     monkeypatch.setattr(retention, "preserve_draft_usage", fake_preserve)
-    monkeypatch.setattr(retention, "spool_retained_draft", _no_spool)
+    monkeypatch.setattr(spool_module, "spool_retained_draft", _no_spool)
     usage = RetainedDraftUsage(
         retry_delay_seconds=0.01,
         max_retry_delay_seconds=0.01,
@@ -131,7 +134,7 @@ async def test_close_deadline_bounds_stalled_preservation(
         return False
 
     monkeypatch.setattr(retention, "preserve_draft_usage", never_preserve)
-    monkeypatch.setattr(retention, "spool_retained_draft", never_spool)
+    monkeypatch.setattr(spool_module, "spool_retained_draft", never_spool)
     usage = RetainedDraftUsage(retry_delay_seconds=60.0, max_retry_delay_seconds=60.0)
     usage._retained[run_id] = _retained(run_id)
     loop = asyncio.get_running_loop()
@@ -159,7 +162,7 @@ async def test_retain_after_close_keeps_and_spools_the_draft(
         saved.append(retained.run_id)
         return True
 
-    monkeypatch.setattr(retention, "spool_retained_draft", record_spool)
+    monkeypatch.setattr(spool_module, "spool_retained_draft", record_spool)
     usage = RetainedDraftUsage()
     await usage.close()
     await usage.retain(_retained(run_id))
@@ -188,7 +191,7 @@ async def test_late_draft_gets_a_preservation_loop_after_bounded_close(
         return "preserved"
 
     monkeypatch.setattr(retention, "preserve_draft_usage", fake_preserve)
-    monkeypatch.setattr(retention, "spool_retained_draft", _no_spool)
+    monkeypatch.setattr(spool_module, "spool_retained_draft", _no_spool)
     usage = RetainedDraftUsage(retry_delay_seconds=0.01, max_retry_delay_seconds=0.01)
     try:
         await usage.close()
@@ -232,7 +235,7 @@ async def test_late_draft_retries_a_failed_spool_save(
         return "exhausted"
 
     monkeypatch.setattr(retention, "preserve_draft_usage", fake_preserve)
-    monkeypatch.setattr(retention, "spool_retained_draft", flaky_spool)
+    monkeypatch.setattr(spool_module, "spool_retained_draft", flaky_spool)
     usage = RetainedDraftUsage(retry_delay_seconds=0.01, max_retry_delay_seconds=0.01)
     try:
         await usage.close()
@@ -247,3 +250,112 @@ async def test_late_draft_retries_a_failed_spool_save(
         assert usage.retained_count == 0, "the spooled draft was dropped"
     finally:
         await usage.close()
+
+
+@pytest.mark.asyncio
+async def test_retry_loop_rearms_holds_and_caps_its_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each round re-arms the hold, and a long delay is sliced below it."""
+    run_id = uuid.uuid7()
+    rearmed: list[int] = []
+    preserved = 0
+
+    async def fake_preserve(
+        runtime: object,
+        target: uuid.UUID,
+        billable: object,
+        claim: object,
+    ) -> str:
+        """Preserve the draft once so the loop finishes."""
+        nonlocal preserved
+        del runtime, target, billable, claim
+        await asyncio.sleep(0)
+        preserved += 1
+        return "preserved"
+
+    async def keep_hold(retained: RetainedDraft) -> bool:
+        """Record one hold re-arm."""
+        del retained
+        await asyncio.sleep(0)
+        rearmed.append(preserved)
+        return True
+
+    monkeypatch.setattr(retention, "preserve_draft_usage", fake_preserve)
+    monkeypatch.setattr(spool_module, "spool_retained_draft", _no_spool)
+    usage = RetainedDraftUsage(
+        keep_hold=keep_hold,
+        hold_lifetime_seconds=0.04,
+        retry_delay_seconds=10.0,
+        max_retry_delay_seconds=10.0,
+    )
+    draft = dc.replace(_retained(run_id), hold=UsageHoldToken(run_id, object()))
+    started_at = asyncio.get_running_loop().time()
+    await usage.retain(draft)
+    await asyncio.wait_for(usage.drain(), 5.0)
+    elapsed = asyncio.get_running_loop().time() - started_at
+    assert preserved == 1, "the draft was preserved once"
+    assert rearmed, "the retry loop must re-arm the held draft"
+    assert rearmed == sorted(rearmed), rearmed
+    assert elapsed < 2.0, (
+        f"the 10 s delay must be capped by the hold lifetime: {elapsed}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_failed_or_refused_rearm_reoffers_the_draft_to_the_spool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hold that cannot be kept leaves the draft offered to the spool."""
+    run_id = uuid.uuid7()
+    rearmed = 0
+    spooled = 0
+    holding = asyncio.Event()
+
+    async def fake_preserve(
+        runtime: object,
+        target: uuid.UUID,
+        billable: object,
+        claim: object,
+    ) -> str:
+        """Keep the draft retryable until the test releases it."""
+        await asyncio.sleep(0)
+        del runtime, target, billable, claim
+        return "exhausted"
+
+    async def keep_hold(retained: RetainedDraft) -> bool:
+        """Raise on the first re-arm and refuse the second one."""
+        nonlocal rearmed
+        del retained
+        await asyncio.sleep(0)
+        rearmed += 1
+        if rearmed == 1:
+            message = "re-arm failed"
+            raise RuntimeError(message)
+        holding.set()
+        return False
+
+    async def counting_spool(runtime: object, retained: RetainedDraft) -> bool:
+        """Count each offered spool save without touching persistence."""
+        nonlocal spooled
+        del runtime, retained
+        spooled += 1
+        await asyncio.sleep(0)
+        return True
+
+    monkeypatch.setattr(retention, "preserve_draft_usage", fake_preserve)
+    monkeypatch.setattr(spool_module, "spool_retained_draft", counting_spool)
+    usage = RetainedDraftUsage(
+        keep_hold=keep_hold,
+        hold_lifetime_seconds=0.03,
+        retry_delay_seconds=0.01,
+        max_retry_delay_seconds=0.01,
+    )
+    await usage.retain(
+        dc.replace(_retained(run_id), hold=UsageHoldToken(run_id, object()))
+    )
+    await asyncio.wait_for(holding.wait(), 5.0)
+    await usage.close()
+    assert spooled >= 4, (
+        f"the retain, exhausted, failed re-arm, and refused re-arm offers: {spooled}"
+    )

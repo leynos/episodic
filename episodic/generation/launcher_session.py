@@ -177,7 +177,10 @@ class _LauncherRunSession:
         self.usage_hold = token
 
     async def _rearm_hold_at_claim(self) -> None:
-        """Re-arm this invocation's hold from the claim instant.
+        """Re-arm this invocation's hold after the claim returns.
+
+        The claim also hydrates the run before it returns, so the lifetime
+        starts at this re-arm rather than exactly at the claim instant.
 
         Raises
         ------

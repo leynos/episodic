@@ -364,23 +364,29 @@ spooled and retried by its own loop, shutdown bounds its final draft cleanup to
 the cancellation write timeout, and shutdown keeps a draft whose spool save
 fails as well as the hold of a run whose cancellation write is still in flight.
 If every database write path fails past the hold timeout and the process exits,
-the draft is lost and the sweep fails the run without costing it. A hold
-belongs to the invocation that took it, so a duplicate invocation, even on the
-same launcher, cannot release the owner's hold; a launcher's shutdown releases
-only its own holds while their drafts are unretained, bounding its hold-release
-wait to the cancellation write timeout and leaving a stalled commit logged and
-protected; each invocation's hold is its own row-lock transaction tracked per
-`(run, owner)`, so a later claimant's hold outlives an earlier holder's lapse
-and no join touches another owner's session; an invocation re-arms its own hold
-to the full lease plus margin right after its claim commits (replacing a lapsed
-hold on its own claimed row while the lease is unexpired and closing the
-replaced session), so the lifetime starts at the claim instant and a delayed
-step cannot leave the hold expiring before the lease; one absolute execution
-deadline covers hold acquisition, the quality-mode read, and the graph; and an
-invocation that ends with no returned usage releases its own hold at once.
-Whether a session factory can serve concurrent sessions is probed at doubling
-deadlines, and when three probes all time out the run stays pending and is not
-claimed rather than being claimed without a hold.
+the draft is lost and the sweep fails the run without costing it; while the
+process lives, the retry loop keeps the hold re-armed so a transient fault
+cannot let a sweep overtake the retry. A hold belongs to the invocation that
+took it, so a duplicate invocation, even on the same launcher, cannot release
+the owner's hold; a launcher's shutdown releases only its own holds while their
+drafts are unretained, bounding its hold-release wait to the cancellation write
+timeout and leaving a stalled commit logged and protected; each invocation's
+hold is its own row-lock transaction tracked per `(run, owner)`, so a later
+claimant's hold outlives an earlier holder's lapse and no join touches another
+owner's session; an invocation re-arms its own hold to the full lease plus
+margin right after its claim returns (the claim also hydrates the run before it
+returns, so the lifetime starts at that re-arm, not exactly at the claim
+instant; replacing a lapsed hold on its own claimed row while the lease is
+unexpired and closing the replaced session), and a delayed step cannot leave
+the hold expiring before the lease; a retained draft's retry loop re-arms that
+hold between rounds, re-offering the spool when a re-arm fails or is refused,
+so a storage fault outlasting the hold's server timeout does not leave the run
+reclaimable ahead of a retry; one absolute execution deadline covers hold
+acquisition, the quality-mode read, and the graph; and an invocation that ends
+with no returned usage releases its own hold at once. Whether a session factory
+can serve concurrent sessions is probed at doubling deadlines, and when three
+probes all time out the run stays pending and is not claimed rather than being
+claimed without a hold.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed

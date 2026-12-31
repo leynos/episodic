@@ -19,17 +19,19 @@ connection or row lock.
 
 An invocation takes its hold before the claim, while the row is still
 ``pending``, but the lease it protects starts when the claim commits. Right
-after that claim, :meth:`RunUsageHolds.rearm` re-arms the invocation's own
-hold to the full lease plus margin starting at the claim instant, replacing a
-hold that already lapsed with one on its own claimed row; the hold can
-therefore never expire before the lease it covers.
+after that claim returns, :meth:`RunUsageHolds.rearm` re-arms the invocation's
+own hold to the full lease plus margin from that re-arm, replacing a hold that
+already lapsed with one on its own claimed row; the claim also hydrates the
+run before it returns, so the re-arm is not exactly at the claim instant, and
+the hold can therefore never expire before the lease it covers.
 
 A hold taken before a failed preservation stays open while the failed invocation
 retains its billable draft and retries preservation on a timer. An open hold is
 bounded by a server-side ``idle_in_transaction_session_timeout`` derived from
-the lease, so a hold that outlives its timeout lapses; the draft's usage is
-also kept in a durable spool that recovery replays before reclaiming the run,
-so a lapsed hold or a terminated worker never loses the paid call.
+the lease, so a hold that outlives its timeout lapses unless the retry loop
+re-arms it between rounds, which it does; the draft's usage is also kept in a
+durable spool that recovery replays before reclaiming the run, so a lapsed hold
+or a terminated worker never loses the paid call.
 
 Whether a factory can serve a second session is probed on first use, with a
 timeout retried at growing deadlines. Repeated timeouts leave the capability
@@ -266,10 +268,11 @@ class RunUsageHolds:
         """Re-arm *token*'s own hold to *ttl_seconds* from now.
 
         Only the owning invocation calls this on its own hold, right after its
-        claim commits, so the lifetime starts at the claim instant; a join
-        never runs SQL on another owner's session. With *claim_proof*, a hold
-        that already lapsed is replaced by one on the invocation's own
-        running row while its lease is unexpired.
+        claim commits and returns, so the lifetime starts at the re-arm rather
+        than at the claim instant (the claim also hydrates the run before it
+        returns); a join never runs SQL on another owner's session. With
+        *claim_proof*, a hold that already lapsed is replaced by one on the
+        invocation's own running row while its lease is unexpired.
 
         Returns
         -------

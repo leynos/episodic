@@ -3831,9 +3831,15 @@ hold and its spool row attempt behind. A draft retained after `close` is still
 kept and offered to the spool, and `retain` starts a new retention loop for it
 whenever no live loop is running, so a failed first spool save is retried
 without another `start_loops()` call; `start_loops()` restarts loops for drafts
-that survive a bounded `close`. If every database write path fails past the
-hold's server timeout and the process exits, the in-memory draft is lost and
-the sweep reclaims the run without it; this is the accepted storage-failure
+that survive a bounded `close`. Before each background round, and between
+slices of its (hold-lifetime-capped) wait, `RetainedDraftUsage._retry_loop`
+re-arms each retained draft's hold through `_LauncherHoldHooks.keep_hold`
+(`launcher_hold_hooks.py`) and `shared_holds(...).rearm`, and a re-arm that
+raises or is refused offers the draft to the spool again, so a storage fault
+that outlasts the hold's server timeout does not leave the run reclaimable
+ahead of a retry once storage recovers. If every database write path fails past
+the hold's server timeout and the process exits, the in-memory draft is lost
+and the sweep reclaims the run without it; this is the accepted storage-failure
 limit, and the hold keeps the run skipped until then. The worker opens the hold
 on a dedicated transaction before it claims the run
 (`episodic/generation/usage_hold.py`), and releases it once the usage is
@@ -3865,26 +3871,27 @@ claimant's hold outlives an earlier holder's lapse and no join shares or
 touches another owner's session; a commit that fails on a lapsed transaction is
 logged and its connection discarded. Because the hold opens before the
 quality-mode read while the lease starts at claim time, the owning invocation
-re-arms its own hold through `RunUsageHolds.rearm` right after its claim commits
+re-arms its own hold through `RunUsageHolds.rearm` right after its claim returns
 (`_RowLockHold.set_timeout` on its own session, replacing a lapsed hold on its
 own `running` row while the stored claim proof and unexpired lease match, and
 rolling back and closing the replaced session through `_RowLockHold.discard`),
-so the lifetime starts at the claim instant and a delayed step cannot leave the
-hold expiring before the lease; a join still never runs SQL on another owner's
-session. Whether a session factory can serve two concurrent sessions is probed
-rather than inferred from the connection URL, so a regular PostgreSQL
-Unix-socket server is held while a serializing test backend such as py-pglite
-is left unheld. The probe (`episodic/generation/usage_hold_concurrency.py`)
-treats a timeout as inconclusive and retries at doubling deadlines; with a
-configured session factory, three inconclusive probes make `RunUsageHolds.hold`
-return `None`, and `_LauncherRunSession.acquire_usage_hold` raises
-`RunNotClaimedError` so the run stays `pending` and unclaimed rather than being
-claimed unheld. Pool contention on a concurrent server therefore never disables
-holds for the registry's life. Holds are shared per session factory in a
-weak-keyed registry, bounded by a lease-derived
-`idle_in_transaction_session_timeout`, and best-effort: a hold failure logs
-`generation_run_launcher.usage_hold_failed` without failing the draft. A
-preservation failure is logged as
+so the lifetime starts at that re-arm (the claim also hydrates the run before
+it returns, so it is not exactly the claim instant) and a delayed step cannot
+leave the hold expiring before the lease; a join still never runs SQL on
+another owner's session. Whether a session factory can serve two concurrent
+sessions is probed rather than inferred from the connection URL, so a regular
+PostgreSQL Unix-socket server is held while a serializing test backend such as
+py-pglite is left unheld. The probe
+(`episodic/generation/usage_hold_concurrency.py`) treats a timeout as
+inconclusive and retries at doubling deadlines; with a configured session
+factory, three inconclusive probes make `RunUsageHolds.hold` return `None`, and
+`_LauncherRunSession.acquire_usage_hold` raises `RunNotClaimedError` so the run
+stays `pending` and unclaimed rather than being claimed unheld. Pool contention
+on a concurrent server therefore never disables holds for the registry's life.
+Holds are shared per session factory in a weak-keyed registry, bounded by a
+lease-derived `idle_in_transaction_session_timeout`, and best-effort: a hold
+failure logs `generation_run_launcher.usage_hold_failed` without failing the
+draft. A preservation failure is logged as
 `generation_run_launcher.draft_usage_preservation_failed` without masking the
 original failure. Captured call or event instants drive pricing and billing,
 while terminal run timestamps keep the terminal transaction instant.

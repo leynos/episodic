@@ -85,8 +85,10 @@ class _RowLockHold:
         Only the invocation that opened the hold calls this on its own
         session: a joining invocation never runs SQL on another owner's
         connection, because a cancelled query there could invalidate it and
-        drop the owner's row lock. ``lock_timeout`` still bounds the wait for
-        the server to answer a transaction whose idle timeout already lapsed.
+        drop the owner's row lock. ``lock_timeout`` bounds the wait for a lock
+        on the re-arm statement, but it does not bound every stalled server
+        response, so the idle timeout is the limit that releases a hold whose
+        connection stops answering.
         """
         await _apply_limits(self._session, ttl_seconds)
 

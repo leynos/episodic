@@ -8,8 +8,8 @@ The launcher takes its usage hold before reading the quality mode and before
 claiming, while the lease starts at claim time. A delayed pre-claim read once
 left the hold expiring before the lease it was meant to cover. The tests
 delay that read (and let an earlier hold lapse), re-arm the invocation's own
-hold at the claim instant, and sweep with the returned usage still only in
-memory.
+hold right after the claim returns, and sweep with the returned usage still
+only in memory.
 """
 
 import asyncio
@@ -229,9 +229,10 @@ async def test_delayed_pre_claim_read_keeps_the_hold_past_the_lease(
     The lease starts at claim time, while the hold opened before the delayed
     read. With a 3 s lease and a 1 s margin, the original hold (4 s from
     launch) would expire before a claim at 1.5 s plus a 3 s lease. The
-    post-claim re-arm anchors the hold at the claim instant, so a sweep
-    0.3 s after the lease expires must skip the row while the returned usage
-    is still only in memory.
+    post-claim re-arm anchors the hold at that re-arm (the claim also
+    hydrates the run before returning), so a sweep 0.3 s after the lease
+    expires must skip the row while the returned usage is still only in
+    memory.
     """
     setup = await _delayed_claim_setup(postgres_factory)
     launched_at = _wall_clock()

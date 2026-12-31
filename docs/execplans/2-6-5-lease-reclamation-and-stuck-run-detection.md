@@ -626,7 +626,10 @@ deploying the deadline-bearing release before enabling the CronJob.
   inside the reclaiming transaction before appending `run.failed`, so a held
   row skipped by `FOR UPDATE SKIP LOCKED` is never replayed early and a
   reclaimed run is costed exactly once. Real-PostgreSQL tests
-  `test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool` and
+  `test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool` (later
+  replaced by
+  `test_restored_storage_after_hold_expiry_cannot_overtake_the_retry` once the
+  retry loop re-armed the hold) and
   `test_shutdown_while_preservation_fails_spools_usage_for_sweep` in
   `tests/canonical_storage/test_generation_run_usage_hold_retention_race.py`
   keep the fault live past the hold's server timeout and through shutdown, then
@@ -750,6 +753,34 @@ deploying the deadline-bearing release before enabling the CronJob.
   tests. Negative controls recorded under `EP-M1`. Conformance check: all three
   findings are addressed within the approved scope with no new milestone,
   dependency, or schema change.
+- [x] (2026-12-31) Assessment repair round for the finding on `18d39e68`
+  (`EP480-18d39e68-20261231T034600Z`). A sweep could overtake a retry after the
+  usage hold's server-side timeout lapsed: preservation and spool saves could
+  fail past the timeout, leaving the draft only in memory, and after storage
+  recovered a sweep could lock the expired run before the next retry wrote,
+  then fail it without costing or counting the usage.
+  `RetainedDraftUsage._retry_loop` now waits (sliced and capped by the hold
+  lifetime) and then re-arms each retained draft's hold before each round,
+  shielded from cancellation, re-offers the spool when a re-arm fails or is
+  refused, and does not re-arm at the loop's start where shutdown's
+  cancellation can abort it; `_LauncherHoldHooks`
+  (`episodic/generation/launcher_hold_hooks.py`) wires `keep_hold` to
+  `RunUsageHolds.rearm` with the draft's claim proof. The spool helpers moved to
+  `episodic/generation/retained_draft_spool.py`. New real-PostgreSQL test
+  `test_restored_storage_after_hold_expiry_cannot_overtake_the_retry`
+  (`tests/canonical_storage/test_generation_run_usage_hold_retry_race.py`),
+  with the fourth retention test renamed
+  `test_live_hold_survives_its_server_side_timeout_while_retrying`; unit tests
+  `test_retry_loop_rearms_holds_and_caps_its_wait` and
+  `test_failed_or_refused_rearm_reoffers_the_draft_to_the_spool` cover the
+  hook, the capped wait, and the spool offer after a failed or refused re-arm;
+  the negative control neutralized `_keep_holds` and the first sweep then
+  reclaimed one run. Two wording corrections: the lifetime starts at the
+  post-claim re-arm (the claim also hydrates the run), and `lock_timeout`
+  bounds lock waits, not every stalled server response. Conformance check: the
+  finding is addressed within the approved scope with no new milestone,
+  dependency, or schema change; additive interfaces are recorded under
+  `Interfaces and dependencies`.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -3005,16 +3036,17 @@ the lease, the delayed-claim test did not inject the delay it claimed to, and a
 replacement hold did not close the session it replaced.
 `_RowLockHold.set_timeout` is restored for the owner's own session only.
 `RunUsageHolds.rearm(token, ttl_seconds=None, *, claim_proof=None)` now runs
-right after `claimer.claim` commits, from
+right after `claimer.claim` returns, from
 `_LauncherRunSession._rearm_hold_at_claim` (raising `RuntimeError` when the
-hold cannot cover the claim), so the server-side idle timeout starts at the
-claim instant. A hold whose transaction already lapsed is replaced through
-`_RowLockHold.open(..., claim_proof=...)`, whose guard accepts the invocation's
-own `running` row while the stored claim proof and an unexpired lease match;
-the replaced session is rolled back and closed through `_RowLockHold.discard`
-and `_discard_tracked` so it is never left checked out retaining its lock. A
-joining invocation still never touches another owner's session. The
-real-PostgreSQL test
+hold cannot cover the claim), so the server-side idle timeout starts at that
+re-arm; the claim also hydrates the run before it returns, so the re-arm is not
+exactly at the claim instant. A hold whose transaction already lapsed is
+replaced through `_RowLockHold.open(..., claim_proof=...)`, whose guard accepts
+the invocation's own `running` row while the stored claim proof and an
+unexpired lease match; the replaced session is rolled back and closed through
+`_RowLockHold.discard` and `_discard_tracked` so it is never left checked out
+retaining its lock. A joining invocation still never touches another owner's
+session. The real-PostgreSQL test
 `test_delayed_pre_claim_read_keeps_the_hold_past_the_lease` in
 `tests/canonical_storage/test_generation_run_usage_hold_claim_lifetime_race.py`
 delays the quality-mode read by 1.5 s against a 3 s lease on a wall clock,
@@ -3030,6 +3062,55 @@ delayed-claim test fail with
 `AssertionError: the re-armed hold still protects the row`; disabling
 `_discard_tracked` made the replacement test fail with
 `AssertionError: the replaced session is closed`. No schema migration was added.
+
+A further assessment on `18d39e68` found that a sweep could overtake a retry
+once the hold lapsed: preservation and spool saves could fail past the hold's
+server-side timeout, leaving the draft only in memory, and after storage
+recovered a sweep could lock the expired run before the next retry wrote, then
+fail the run without costing or counting the usage. `RetainedDraftUsage` now
+takes optional `keep_hold` and `hold_lifetime_seconds`; `_retry_loop` waits
+(sliced at a sixth of the hold lifetime, capped at a third) and then re-arms
+every retained draft's hold before each round; the re-arm runs shielded from
+cancellation so a stopped loop never cancels in-flight SQL and drops the row
+lock, and it is not run at the loop's start before its first wait, where
+shutdown's cancellation could abort it; when a re-arm raises or is refused, the
+draft is offered to the spool again. `_LauncherHoldHooks` (new module
+`episodic/generation/launcher_hold_hooks.py`) is the launcher's live view for
+the release, release-owned, and keep hooks (keep calling
+`shared_holds(...).rearm(hold, lease.usage_hold_seconds, claim_proof=proof)`),
+so `launcher.py` stays within the module length limit; the spool helpers moved
+to `episodic/generation/retained_draft_spool.py`. The real-PostgreSQL test
+`test_restored_storage_after_hold_expiry_cannot_overtake_the_retry` (new module
+`tests/canonical_storage/test_generation_run_usage_hold_retry_race.py`) keeps
+preservation and the spool save failing past a 3 s hold's timeout, restores
+both, pauses the next retry at its preservation lock, sweeps, and asserts the
+sweep reclaimed nothing while the row stays `running` with only `run.started`;
+once the paused retry preserves the draft and releases the hold, a sweep
+reclaims one run with the draft costed. The fourth test in
+`test_generation_run_usage_hold_retention_race.py` (renamed
+`test_live_hold_survives_its_server_side_timeout_while_retrying`, replacing
+`test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool`) now keeps
+the fault live past the 1.5 s hold timeout and asserts the hold is still held
+and the sweep reclaims nothing, then clears the fault and verifies recovery.
+Negative control (2026-12-31): neutralizing `_keep_holds` made the overtaking
+test fail with `assert 1 == 0` on the first sweep's `report.reclaimed`,
+reverted afterwards. During the full-gate run two existing real-PostgreSQL tests
+(`test_shutdown_bounds_a_stalled_hold_release_commit` and
+`test_shutdown_keeps_the_draft_when_spool_save_fails`) failed because the
+loop's first re-arm ran immediately at loop start, before its first wait, where
+shutdown's cancellation could abort the in-flight SQL and drop the lock;
+removing that re-arm (the post-wait re-arm before each round remains, now
+shielded with `asyncio.shield` so a cancelled loop lets an in-flight re-arm
+finish) restored both tests, and the 56 related usage-hold, spool, recovery,
+and retained-draft tests pass. Two wording corrections: the hold lifetime
+starts at the post-claim re-arm (the claim also hydrates the run before it
+returns), and `usage_hold_row_lock._RowLockHold` documents that `lock_timeout`
+bounds lock waits, not every stalled server response. Unit tests
+`test_retry_loop_rearms_holds_and_caps_its_wait` and
+`test_failed_or_refused_rearm_reoffers_the_draft_to_the_spool` in
+`tests/test_generation_run_retained_draft_usage.py` check the re-arm, the
+capped wait, and the spool offer after a failed or refused re-arm. No schema
+migration was added.
 
 ### `EP-M1` cancellation retention, spool hand-off, and per-invocation hold repair (2026-12-30)
 
@@ -3339,7 +3420,9 @@ delays every probe of a first run past its deadline (2 s, 4 s, 6 s), asserts
 the launcher opens six sessions and leaves the run `pending` with no events and
 no hold, then runs a gated launcher whose draft write fails and rolls back,
 sweeps while held, releases, shuts down, and asserts the owner costs the draft;
-`test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool` and
+`test_fault_beyond_the_hold_timeout_is_recovered_through_the_spool` (later
+replaced by
+`test_restored_storage_after_hold_expiry_cannot_overtake_the_retry`) and
 `test_shutdown_while_preservation_fails_spools_usage_for_sweep` in
 `tests/canonical_storage/test_generation_run_usage_hold_retention_race.py` keep
 the preservation fault live past the short lease's hold timeout (1.5 s) and
@@ -3882,7 +3965,15 @@ and `_LauncherPersistenceRuntime`, backed by the module helpers
 `close(deadline_seconds: float | None = None)`, the
 `GenerationRunScheduler.active_run_ids` property (run ids of unfinished tasks
 plus pending cancellation writes, so shutdown keeps their holds), and the
-`spool_retained_draft(runtime, retained) -> bool` helper.
+`spool_retained_draft(runtime, retained) -> bool` helper. The hold-keepalive
+repair adds `RetainedDraftUsage.keep_hold` (a
+`KeepHoldHook = Callable[[RetainedDraft], Awaitable[bool]]`, wired by
+`InProcessGenerationRunLauncher` through
+`launcher_hold_hooks._LauncherHoldHooks` to
+`RunUsageHolds.rearm(hold, lease.usage_hold_seconds, claim_proof=proof)`) and
+`hold_lifetime_seconds`, and `ReleaseHoldHook` accepts a `None` token; the
+spool helpers move to `episodic/generation/retained_draft_spool.py`
+(`spool_retained_draft`, `spool_call`).
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -4631,7 +4722,7 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   recorded under `EP-M1`; `INV-COST`, the EP-M1 repair sections, interfaces,
   ADR-0032, ADR-0040, the developer and user guides, and the migration doc were
   updated.
-- 2026-12-30 (assessment repair for the four findings on `5fa940ff`): a
+- 2026-12-31 (assessment repair for the finding on `18d39e68`): a
   cancelled task no longer gets a draft-free second cancellation write (the
   scheduler and its shutdown fallback skip a claim with a recorded outcome, and
   the hold survives while a draft is retained); spool saves lock the run row,
@@ -4668,11 +4759,12 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   migration note were updated.
 - 2026-12-31 (assessment repair for the finding on `63060a7a`): an invocation
   re-arms its own hold to the full lease plus margin right after its claim
-  commits (`RunUsageHolds.rearm(token, ttl_seconds=None, claim_proof=None)` via
+  returns (`RunUsageHolds.rearm(token, ttl_seconds=None, claim_proof=None)` via
   `_LauncherRunSession._rearm_hold_at_claim`, with `_RowLockHold.set_timeout`
-  on the owner's own session only), so the lifetime starts at the claim instant
-  and a delayed step cannot leave the hold expiring before the lease; a hold
-  that already lapsed is replaced through
+  on the owner's own session only), so the lifetime starts at that re-arm (the
+  claim also hydrates the run before it returns, so it is not exactly the claim
+  instant) and a delayed step cannot leave the hold expiring before the lease;
+  a hold that already lapsed is replaced through
   `_RowLockHold.open(..., claim_proof=...)` on the invocation's own running row
   while its lease is unexpired, and the replaced session is rolled back and
   closed through `_RowLockHold.discard` and `_discard_tracked` so it never
@@ -4709,6 +4801,22 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_delayed_read_shortens_the_graphs_remaining_deadline`, with negative
   controls recorded under `EP-M1`; interfaces, ADR-0032, ADR-0040, the
   developer and user guides, and the migration doc were updated.
+- 2026-12-31 (assessment repair for the finding on `18d39e68`): a retained
+  draft's retry loop waits (sliced and capped by the hold lifetime) and then
+  re-arms its own hold before each round, shielded from cancellation, without a
+  re-arm at the loop's start where shutdown's cancellation could abort it
+  (`RetainedDraftUsage.keep_hold` and `hold_lifetime_seconds`, wired by
+  `InProcessGenerationRunLauncher` through `_LauncherHoldHooks` to
+  `RunUsageHolds.rearm`), so storage recovering after the hold's server timeout
+  meets a live hold instead of a reclaimable run; a failed or refused re-arm
+  re-offers the spool, the spool helpers move to `retained_draft_spool.py`, and
+  two timing descriptions were corrected (the lifetime starts at the post-claim
+  re-arm, and `lock_timeout` bounds lock waits, not every stalled server
+  response). Covered by the real-PostgreSQL test
+  `test_restored_storage_after_hold_expiry_cannot_overtake_the_retry` and unit
+  test `test_retry_loop_rearms_holds_and_caps_its_wait`, with the negative
+  control recorded under `EP-M1`; the EP-M1 repair section, interfaces,
+  ADR-0032, ADR-0040, the developer guide, and the migration note were updated.
 - 2026-12-30 (assessment repair for the three findings on `cd93da8c`): a draft
   retained after `close()` -- a cancellation write that outlived shutdown's
   wait -- is still kept and offered to the spool, and `start_loops()` restarts
