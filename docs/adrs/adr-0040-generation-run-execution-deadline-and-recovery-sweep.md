@@ -142,10 +142,12 @@ invocation on the same launcher cannot release it. Each invocation opens its
 own row-lock transaction under its own lifetime, tracked per `(run, owner)`, so
 a later claimant's hold outlives an earlier holder's lapse and no join touches
 another owner's session; an invocation re-arms its own hold to the full lease
-plus margin at claim time (replacing a lapsed hold while the row is still
-`pending`) so a delayed pre-claim step cannot leave the hold expiring before
-the lease; shutdown bounds its hold-release wait with `deadline_seconds` and
-logs `generation_run_launcher.usage_hold_release_timeout` without cancelling a
+plus margin right after its claim commits so the lifetime starts at the claim
+instant and a delayed step cannot leave the hold expiring before the lease,
+replacing a lapsed hold on its own claimed row while the lease is unexpired and
+rolling back and closing the replaced session; shutdown bounds its hold-release
+wait with `deadline_seconds` and logs
+`generation_run_launcher.usage_hold_release_timeout` without cancelling a
 stalled commit. One absolute execution deadline bounds hold acquisition, the
 quality-mode read, and the graph. The public event response omits the embedded
 `pricing_snapshot` while the stored event keeps it for recovery. A reclaimed

@@ -18,15 +18,11 @@ isolated, so one invocation's cancellation or commit never touches another's
 connection or row lock.
 
 An invocation takes its hold before the claim, while the row is still
-``pending``, but the lease that covers its execution starts when the claim
-commits. :meth:`RunUsageHolds.rearm` is called by that invocation on its own
-hold immediately before it claims: it re-arms the hold's server-side
-``idle_in_transaction_session_timeout`` to the full lease plus margin, so a
-slow pre-claim step cannot leave the hold expiring before the lease does. If
-the hold already lapsed, a fresh hold replaces it while the row is still
-``pending``; if that fails the invocation does not claim, because a claimant
-without a live hold could let a sweep reclaim usage it has not yet made
-durable.
+``pending``, but the lease it protects starts when the claim commits. Right
+after that claim, :meth:`RunUsageHolds.rearm` re-arms the invocation's own
+hold to the full lease plus margin starting at the claim instant, replacing a
+hold that already lapsed with one on its own claimed row; the hold can
+therefore never expire before the lease it covers.
 
 A hold taken before a failed preservation stays open while the failed invocation
 retains its billable draft and retries preservation on a timer. An open hold is
@@ -57,13 +53,17 @@ import dataclasses as dc
 import typing as typ
 import weakref
 
-from episodic.generation.launcher_support import log_launcher_failure
 from episodic.generation.usage_hold_concurrency import (
     _PROBE_SECONDS,
     next_probe_seconds,
     probe_session_concurrency,
 )
-from episodic.generation.usage_hold_registry import HeldRows
+from episodic.generation.usage_hold_registry import (
+    HeldRows,
+    _discard_tracked,
+    _log_hold_failure,
+    _release_tracked,
+)
 from episodic.generation.usage_hold_row_lock import _RowLockHold
 from episodic.generation.usage_hold_token import UsageHoldToken
 from episodic.logging import get_logger
@@ -92,7 +92,6 @@ def shared_holds(
     session_factory: async_sessionmaker[AsyncSession] | None,
     *,
     ttl_seconds: float | None = None,
-    probe_seconds: float | None = None,
 ) -> RunUsageHolds:
     """Return the holds shared by every component using *session_factory*.
 
@@ -102,9 +101,6 @@ def shared_holds(
         Session factory for the holds' rows; ``None`` is inert.
     ttl_seconds : float | None
         Lifetime applied to the first registry built for this factory.
-    probe_seconds : float | None
-        Deadline for each concurrency-probe attempt applied to the first
-        registry built for this factory.
 
     Returns
     -------
@@ -118,7 +114,7 @@ def shared_holds(
         shared = RunUsageHolds(
             session_factory,
             ttl_seconds=_DEFAULT_HOLD_SECONDS if ttl_seconds is None else ttl_seconds,
-            probe_seconds=_PROBE_SECONDS if probe_seconds is None else probe_seconds,
+            probe_seconds=_PROBE_SECONDS,
         )
         _SHARED_HOLDS[session_factory] = shared
     return shared
@@ -208,13 +204,20 @@ class RunUsageHolds:
         factory: async_sessionmaker[AsyncSession],
         run_id: uuid.UUID,
         ttl_seconds: float | None,
+        *,
+        claim_proof: uuid.UUID | None = None,
     ) -> _RowLockHold | None:
         """Probe concurrency and open a dedicated row-lock hold."""
         if not await self._can_hold(factory):
             return None
         ttl = self._ttl_seconds if ttl_seconds is None else ttl_seconds
         try:
-            return await _RowLockHold.open(factory, run_id, ttl)
+            return await _RowLockHold.open(
+                factory,
+                run_id,
+                ttl,
+                claim_proof=claim_proof,
+            )
         except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # A hold is best-effort and must never fail a paid draft.
             _log_hold_failure(run_id, error)
             return None
@@ -257,27 +260,21 @@ class RunUsageHolds:
         self,
         token: UsageHoldToken,
         ttl_seconds: float | None = None,
+        *,
+        claim_proof: uuid.UUID | None = None,
     ) -> bool:
         """Re-arm *token*'s own hold to *ttl_seconds* from now.
 
-        Only the invocation that owns *token* calls this on its own hold, right
-        before it claims; a joining invocation never runs SQL on another
-        owner's session. A hold whose server-side idle timeout already lapsed
-        is replaced by a fresh one while the row is still ``pending``.
-
-        Parameters
-        ----------
-        token : UsageHoldToken
-            Ownership token of the hold to re-arm.
-        ttl_seconds : float | None
-            Lifetime from now; the registry default when omitted.
+        Only the owning invocation calls this on its own hold, right after its
+        claim commits, so the lifetime starts at the claim instant; a join
+        never runs SQL on another owner's session. With *claim_proof*, a hold
+        that already lapsed is replaced by one on the invocation's own
+        running row while its lease is unexpired.
 
         Returns
         -------
         bool
-            ``True`` when the hold now covers *ttl_seconds* from now; ``False``
-            when this registry has no hold for *token* or a lapsed hold could
-            not be replaced.
+            ``True`` when the hold now covers *ttl_seconds* from now.
         """
         row_hold = self._rows.get(token.run_id, token.owner)
         if row_hold is None:
@@ -286,21 +283,34 @@ class RunUsageHolds:
         try:
             await row_hold.set_timeout(ttl)
         except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # A lapsed hold is replaced below.
-            return await self._replace_lapsed(token, ttl, error)
+            return await self._replace_lapsed(token, ttl, error, claim_proof)
         return True
 
     async def _replace_lapsed(
-        self, token: UsageHoldToken, ttl_seconds: float, error: Exception
+        self,
+        token: UsageHoldToken,
+        ttl_seconds: float,
+        error: Exception,
+        claim_proof: uuid.UUID | None,
     ) -> bool:
         """Replace a hold whose idle timeout lapsed on the server."""
         _log_hold_failure(token.run_id, error)
         factory = self._session_factory
         if factory is None:
             return False
-        replacement = await self._open_row_hold(factory, token.run_id, ttl_seconds)
+        replacement = await self._open_row_hold(
+            factory,
+            token.run_id,
+            ttl_seconds,
+            claim_proof=claim_proof,
+        )
         if replacement is None:
             return False
-        self._rows.replace(token.run_id, token.owner, replacement)
+        stale = self._rows.replace(token.run_id, token.owner, replacement)
+        if stale is not None:
+            # Roll back and return the lapsed connection; a replaced session
+            # must never stay checked out retaining a lock.
+            await _discard_tracked(token.run_id, stale)
         return True
 
     async def release(self, token: UsageHoldToken) -> None:
@@ -373,22 +383,6 @@ class LauncherHoldOwner:
     """One launcher invocation's identity; weakly held so shutdown finds its holds."""
 
     run_id: uuid.UUID
-
-
-async def _release_tracked(
-    run_id: uuid.UUID,
-    row_hold: _RowLockHold,
-) -> None:
-    """Release one hold, logging failures without raising."""
-    try:
-        await row_hold.release()
-    except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # Release is best-effort; the session closes in release.
-        _log_hold_failure(run_id, error)
-
-
-def _log_hold_failure(run_id: uuid.UUID, error: Exception) -> None:
-    """Log one failed usage-hold operation without raising."""
-    log_launcher_failure("generation_run_launcher.usage_hold_failed", run_id, error)
 
 
 __all__ = [

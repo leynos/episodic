@@ -3865,10 +3865,12 @@ claimant's hold outlives an earlier holder's lapse and no join shares or
 touches another owner's session; a commit that fails on a lapsed transaction is
 logged and its connection discarded. Because the hold opens before the
 quality-mode read while the lease starts at claim time, the owning invocation
-re-arms its own hold through `RunUsageHolds.rearm` immediately before it claims
-(`_RowLockHold.set_timeout` on its own session, replacing a lapsed hold while
-the row is still `pending`), so a slow pre-claim step cannot leave the hold
-expiring before the lease; a join still never runs SQL on another owner's
+re-arms its own hold through `RunUsageHolds.rearm` right after its claim commits
+(`_RowLockHold.set_timeout` on its own session, replacing a lapsed hold on its
+own `running` row while the stored claim proof and unexpired lease match, and
+rolling back and closing the replaced session through `_RowLockHold.discard`),
+so the lifetime starts at the claim instant and a delayed step cannot leave the
+hold expiring before the lease; a join still never runs SQL on another owner's
 session. Whether a session factory can serve two concurrent sessions is probed
 rather than inferred from the connection URL, so a regular PostgreSQL
 Unix-socket server is held while a serializing test backend such as py-pglite

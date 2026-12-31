@@ -1,22 +1,20 @@
-"""Real-PostgreSQL check: a claimant's hold covers the lease it claimed.
+"""Real-PostgreSQL checks: a claimant's hold covers the lease it claimed.
 
-py-pglite serves one connection, so the worker's quality-mode read cannot
-outlast its hold's server-side idle timeout while a sweep still runs beside
-it. This test runs only when ``EPISODIC_TEST_POSTGRES_DSN`` names a
-disposable PostgreSQL server.
+py-pglite serves one connection, so a delayed quality-mode read cannot
+overlap a sweep while the hold's idle timeout runs. These tests run only when
+``EPISODIC_TEST_POSTGRES_DSN`` names a disposable PostgreSQL server.
 
 The launcher takes its usage hold before reading the quality mode and before
-claiming, while the lease starts at claim time. A delayed pre-claim read
-therefore once left the hold expiring before the lease it was meant to
-cover. The test delays the read past the initial hold timeout, lets the
-invocation claim, fails the draft write and every preservation and spool
-save, and sweeps after the lease expires while the returned usage is still
-in memory: the sweep must skip the re-armed hold, and the retained draft is
-costed once the fault clears.
+claiming, while the lease starts at claim time. A delayed pre-claim read once
+left the hold expiring before the lease it was meant to cover. The tests
+delay that read (and let an earlier hold lapse), re-arm the invocation's own
+hold at the claim instant, and sweep with the returned usage still only in
+memory.
 """
 
 import asyncio
 import dataclasses as dc
+import datetime as dt
 import functools
 import typing as typ
 
@@ -38,6 +36,10 @@ from tests.generation_run_launcher_draft_gate_support import (
     DraftWriteGate,
     FaultingUnitOfWork,
 )
+from tests.generation_run_launcher_read_fault_support import (
+    RunReadFaultStore,
+    delayed_read_fault,
+)
 from tests.generation_run_launcher_support import (
     RecordingDraftGenerator,
     draft_result,
@@ -51,33 +53,46 @@ if typ.TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from episodic.canonical.generation_run_ports import GenerationRunPort
     from episodic.canonical.generation_usage_spool_ports import (
         GenerationUsageSpoolPort,
         UsageSpoolRecord,
     )
+    from episodic.canonical.storage import SqlAlchemyUnitOfWork
     from episodic.generation.launcher import InProcessGenerationRunLauncher
     from episodic.generation.run_recovery_report import RecoveryReport
+    from tests.generation_run_launcher_read_fault_support import ReadFault
 
 __all__ = ["postgres_factory"]
 
 
-async def _is_preserved_and_released(
-    factory: async_sessionmaker[AsyncSession],
-    run_id: uuid.UUID,
-) -> bool:
-    """Report a durable draft and, at the same moment, no live hold."""
-    await asyncio.sleep(0)
-    return await failed_race._draft_event_count(
-        factory, run_id
-    ) == 1 and not shared_holds(factory).is_held(run_id)
+def _wall_clock() -> dt.datetime:
+    """Return the real wall clock, matching PostgreSQL's ``now()``."""
+    return dt.datetime.now(dt.UTC)
 
 
-async def _sweep(factory: async_sessionmaker[AsyncSession]) -> RecoveryReport:
-    """Run one recovery sweep against *factory*."""
-    return await asyncio.wait_for(
-        lifecycle_race._recovery(factory).sweep(),
-        lifecycle_race._TIMEOUT_SECONDS,
-    )
+class _DelayedReadUnitOfWork(FaultingUnitOfWork):
+    """Faulting unit of work whose first run read is delayed."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        fault: failed_race._PreservationFault,
+        gate: DraftWriteGate,
+        read_fault: ReadFault,
+    ) -> None:
+        """Open the faulting unit of work with a delayed run read."""
+        super().__init__(session_factory, fault, gate)
+        self._read_fault = read_fault
+
+    async def __aenter__(self) -> SqlAlchemyUnitOfWork:
+        """Wrap the run read with the delay fault."""
+        uow = await super().__aenter__()
+        uow.generation_runs = typ.cast(
+            "GenerationRunPort",
+            RunReadFaultStore(uow.generation_runs, self._read_fault),
+        )
+        return uow
 
 
 class _FailingSpool:
@@ -113,6 +128,7 @@ class _DelayedClaimSetup:
     factory: async_sessionmaker[AsyncSession]
     run_id: uuid.UUID
     lease: LeaseSettings
+    delay_seconds: float
     fault: failed_race._PreservationFault
     gate: DraftWriteGate
     spool: _FailingSpool
@@ -122,54 +138,135 @@ class _DelayedClaimSetup:
 async def _delayed_claim_setup(
     factory: async_sessionmaker[AsyncSession],
 ) -> _DelayedClaimSetup:
-    """Persist a pending run and build its faulted delayed-claim launcher."""
+    """Persist a pending run and build its delayed-claim launcher."""
     run_id, _ = await prepare_pending_run(factory)
-    lease = LeaseSettings(lease_seconds=1.2, margin_seconds=0.3)
-    # Shorten the first probe's deadline so the delayed pre-claim read
-    # outlasts the hold's initial idle timeout without waiting long.
-    shared_holds(factory, probe_seconds=0.6)
+    lease = LeaseSettings(lease_seconds=3.0, margin_seconds=1.0)
+    delay_seconds = 1.5
     fault = failed_race._PreservationFault()
     gate = DraftWriteGate(fail=True)
     spool = _FailingSpool(SqlAlchemyGenerationUsageSpool(factory))
     run_launcher = dc.replace(
         launcher(factory, RecordingDraftGenerator(draft_result(valid_tei()))),
         cost_recorder_factory=lifecycle_race._cost_recorder_factory(),
-        uow_factory=lambda: FaultingUnitOfWork(factory, fault, gate),
+        uow_factory=lambda: _DelayedReadUnitOfWork(
+            factory,
+            fault,
+            gate,
+            delayed_read_fault(delay_seconds),
+        ),
+        clock=_wall_clock,
         lease=lease,
         usage_hold_session_factory=factory,
         usage_spool=spool,
     )
-    return _DelayedClaimSetup(factory, run_id, lease, fault, gate, spool, run_launcher)
+    return _DelayedClaimSetup(
+        factory,
+        run_id,
+        lease,
+        delay_seconds,
+        fault,
+        gate,
+        spool,
+        run_launcher,
+    )
+
+
+async def _claim_times(
+    factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> tuple[dt.datetime, dt.datetime, dt.datetime]:
+    """Return the run's ``started_at``, lease expiry, and database ``now()``."""
+    async with factory() as session:
+        row = (
+            await session.execute(
+                sa.text(
+                    "SELECT started_at, lease_expires_at, now() "
+                    "FROM generation_runs WHERE id = :run_id"
+                ),
+                {"run_id": run_id},
+            )
+        ).one()
+    return row[0], row[1], row[2]
+
+
+async def _assert_lease_expired_within_the_hold(
+    setup: _DelayedClaimSetup,
+) -> None:
+    """Assert the sweep lands after lease expiry and before the hold expires."""
+    started_at, lease_expires_at, database_now = await _claim_times(
+        setup.factory, setup.run_id
+    )
+    assert started_at is not None, "the run must have been claimed"
+    assert lease_expires_at is not None, "the claim must carry a lease"
+    # The pre-claim delay really postponed the claim relative to the launch.
+    assert lease_expires_at - started_at == dt.timedelta(
+        seconds=setup.lease.lease_seconds
+    ), (started_at, lease_expires_at)
+    assert database_now >= lease_expires_at, (
+        "the sweep must run after the lease expires"
+    )
+    hold_deadline = started_at + dt.timedelta(seconds=setup.lease.usage_hold_seconds)
+    assert database_now < hold_deadline, "the re-armed hold must still cover the sweep"
+
+
+async def _sleep_past_lease(
+    setup: _DelayedClaimSetup,
+) -> None:
+    """Wait until the lease has expired while an un-re-armed hold has lapsed."""
+    _started, lease_expires_at, database_now = await _claim_times(
+        setup.factory, setup.run_id
+    )
+    remaining = (lease_expires_at - database_now).total_seconds()
+    await asyncio.sleep(max(0.0, remaining) + 0.3)
 
 
 @pytest.mark.asyncio
-async def test_delayed_claimants_hold_covers_its_lease(
+async def test_delayed_pre_claim_read_keeps_the_hold_past_the_lease(
     postgres_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """A claim delayed past the first hold's timeout still sweeps safely.
+    """A delayed quality-mode read cannot leave the hold expiring early.
 
-    The invocation opens its hold, then stalls in the quality-mode read for
-    longer than the hold's initial idle timeout (lease plus margin). It then
-    claims, so its lease expires later than the hold would have done if the
-    hold had not been re-armed at claim time. The draft write and every
-    preservation and spool save fail, so the returned usage stays in memory
-    while a sweep runs after the lease expires; the sweep must skip the row.
+    The lease starts at claim time, while the hold opened before the delayed
+    read. With a 3 s lease and a 1 s margin, the original hold (4 s from
+    launch) would expire before a claim at 1.5 s plus a 3 s lease. The
+    post-claim re-arm anchors the hold at the claim instant, so a sweep
+    0.3 s after the lease expires must skip the row while the returned usage
+    is still only in memory.
     """
     setup = await _delayed_claim_setup(postgres_factory)
+    launched_at = _wall_clock()
     try:
-        await _assert_rearmed_hold_covers_claim(setup)
+        await setup.run_launcher.launch(setup.run_id)
+        await asyncio.wait_for(
+            setup.gate.started.wait(),
+            lifecycle_race._TIMEOUT_SECONDS,
+        )
+        started_at, _lease, _now = await _claim_times(setup.factory, setup.run_id)
+        assert started_at is not None, "the run must have been claimed"
+        assert (started_at - launched_at).total_seconds() >= setup.delay_seconds, (
+            "the quality-mode read must actually have been delayed"
+        )
+        setup.gate.release.set()
+        await asyncio.wait_for(
+            setup.run_launcher.drain(),
+            lifecycle_race._TIMEOUT_SECONDS + 5.0,
+        )
+        await _sleep_past_lease(setup)
+        await _assert_lease_expired_within_the_hold(setup)
+        report = await _sweep(setup.factory)
+        assert report.reclaimed == 0, "the re-armed hold still protects the row"
+        status, kinds = await lifecycle_race._load(setup.factory, setup.run_id)
+        assert status is GenerationRunStatus.RUNNING, (status, kinds)
+        assert kinds == ["run.started"], kinds
+        assert setup.run_launcher._retained_usage.retained_count == 1, (
+            "the cancelled draft must be retained"
+        )
     finally:
-        # The fault and every spool save are still failing, so shutdown's
-        # final pass leaves the draft retained and its hold in place; the
-        # sweep above must have skipped the re-armed hold's row.
         await asyncio.wait_for(
             setup.run_launcher.shutdown(),
             lifecycle_race._TIMEOUT_SECONDS,
         )
-    assert setup.run_launcher._retained_usage.retained_count == 1, "draft kept"
-    assert shared_holds(setup.factory).is_held(setup.run_id), "shutdown kept the hold"
-    # Clear the fault: the retention loop's retry preserves the draft, which
-    # then releases the re-armed hold and lets a later sweep cost it.
+    assert shared_holds(setup.factory).is_held(setup.run_id), "draft kept"
     setup.fault.active = False
     setup.spool.fail_saves = False
     await failed_race._wait_for(
@@ -181,40 +278,20 @@ async def test_delayed_claimants_hold_covers_its_lease(
     assert report.unledgered_drafts == 0, report
 
 
-async def _assert_rearmed_hold_covers_claim(setup: _DelayedClaimSetup) -> None:
-    """Delay the claim, expire the lease, and assert the sweep skips the row."""
-    factory, run_id = setup.factory, setup.run_id
-    await setup.run_launcher.launch(run_id)
-    await asyncio.wait_for(
-        setup.gate.started.wait(),
+async def _is_preserved_and_released(
+    factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+) -> bool:
+    """Report a durable draft and, at the same moment, no live hold."""
+    await asyncio.sleep(0)
+    return await failed_race._draft_event_count(
+        factory, run_id
+    ) == 1 and not shared_holds(factory).is_held(run_id)
+
+
+async def _sweep(factory: async_sessionmaker[AsyncSession]) -> RecoveryReport:
+    """Run one recovery sweep against *factory*."""
+    return await asyncio.wait_for(
+        lifecycle_race._recovery(factory).sweep(),
         lifecycle_race._TIMEOUT_SECONDS,
     )
-    # The delayed read has outlasted the hold's initial idle timeout, so only
-    # the re-arm at claim time keeps the registry's hold live.
-    assert shared_holds(factory).owners_of(run_id), "the claim is held"
-    setup.gate.release.set()
-    await asyncio.wait_for(
-        setup.run_launcher.drain(),
-        lifecycle_race._TIMEOUT_SECONDS + 5.0,
-    )
-    # Sweep after the lease expires, while an un-re-armed hold opened at hold
-    # time (lease plus margin) would already have lapsed.
-    lease = setup.lease
-    await asyncio.sleep(lease.usage_hold_seconds + 0.3 - lease.lease_seconds)
-    # The lease has expired with the draft still only in memory.
-    async with factory() as session:
-        expired = await session.scalar(
-            sa.text(
-                "SELECT lease_expires_at <= now() FROM generation_runs "
-                "WHERE id = :run_id"
-            ),
-            {"run_id": run_id},
-        )
-    assert expired is True, "the lease must have expired before the sweep"
-    assert setup.spool.saves > 0, "every spool save must have been attempted"
-    report = await _sweep(factory)
-    assert report.reclaimed == 0, "the re-armed hold still protects the row"
-    status, kinds = await lifecycle_race._load(factory, run_id)
-    assert status is GenerationRunStatus.RUNNING, (status, kinds)
-    assert kinds == ["run.started"], kinds
-    assert setup.run_launcher._retained_usage.retained_count == 1, "draft retained"

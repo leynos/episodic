@@ -346,9 +346,12 @@ still active or awaiting a cancellation write; each invocation opens its own
 row-lock transaction under its own owner and lifetime, tracked per
 `(run, owner)` so a later claimant's hold outlives an earlier holder's lapse
 without touching another owner's session; an invocation re-arms its own hold to
-the full lease plus margin immediately before it claims, so a delayed pre-claim
-step cannot leave the hold expiring before the lease; and shutdown bounds its
-hold-release wait with `deadline_seconds`, logging
+the full lease plus margin right after its claim commits, so the hold's
+lifetime starts at the claim instant and a delayed step cannot leave it
+expiring before the lease, replacing a hold that already lapsed on its own
+claimed row while the lease is unexpired and rolling back and closing the
+replaced session; and shutdown bounds its hold-release wait with
+`deadline_seconds`, logging
 `generation_run_launcher.usage_hold_release_timeout` without cancelling a
 stalled commit. One absolute execution deadline bounds hold acquisition, the
 quality-mode read, and the graph. A draft retained after shutdown's final pass

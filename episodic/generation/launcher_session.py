@@ -157,23 +157,15 @@ class _LauncherRunSession:
     async def acquire_usage_hold(self) -> None:
         """Take this invocation's usage hold before the claim; defer if none.
 
-        Called again just before the claim so a hold taken before a slow
-        pre-claim step is re-armed to cover the lease the claim is about to
-        write. The row is still ``pending`` until the claim commits, so a
-        hold that lapsed in the meantime is replaced by a fresh one.
-
         Raises
         ------
         RunNotClaimedError
-            If no usage hold can be established or re-armed, including a
-            missing or already-terminal run, so the claim must be deferred.
+            If no usage hold can be established, including a missing or
+            already-terminal run, so the claim must be deferred.
         """
-        holds = shared_holds(self.usage_hold_session_factory)
         if self.usage_hold is not None:
-            if not await holds.rearm(self.usage_hold, self.usage_hold_ttl_seconds):
-                msg = f"generation run {self.run_id} lost its usage hold"
-                raise RunNotClaimedError(msg)
             return
+        holds = shared_holds(self.usage_hold_session_factory)
         token = await holds.hold(
             self.run_id,
             self.usage_hold_ttl_seconds,
@@ -183,6 +175,26 @@ class _LauncherRunSession:
             msg = f"generation run {self.run_id} could not take a usage hold"
             raise RunNotClaimedError(msg)
         self.usage_hold = token
+
+    async def _rearm_hold_at_claim(self) -> None:
+        """Re-arm this invocation's hold from the claim instant.
+
+        Raises
+        ------
+        RuntimeError
+            If the hold cannot be re-armed to cover the claimed lease.
+        """
+        if self.usage_hold is None:
+            return
+        holds = shared_holds(self.usage_hold_session_factory)
+        proof = self.token.proof if self.token is not None else self.claim.proof
+        if not await holds.rearm(
+            self.usage_hold,
+            self.usage_hold_ttl_seconds,
+            claim_proof=proof,
+        ):
+            msg = f"generation run {self.run_id} hold did not cover its claim"
+            raise RuntimeError(msg)
 
     def take_usage_hold(self) -> UsageHoldToken | None:
         """Return this invocation's hold token, clearing the session's copy."""
@@ -208,8 +220,6 @@ class _LauncherRunSession:
             claimed by another worker, so the graph must stop before spending
             inference.
         """
-        # Re-armed right before the claim so the hold's idle timeout starts
-        # with the lease rather than with the pre-claim quality-mode read.
         await self.acquire_usage_hold()
         claimed = await self.claimer.claim(self.run_id, self.claim)
         if claimed is None:
@@ -218,6 +228,8 @@ class _LauncherRunSession:
             raise RunNotClaimedError(msg)
         self.claimed = claimed
         self.token = claimed.token
+        # Re-armed after the claim so its lifetime starts with the lease.
+        await self._rearm_hold_at_claim()
         if claimed.run.quality_mode is QualityMode.DRAFT_WITHOUT_QA:
             # Reported, not recorded: the launcher records the metric once the
             # run has finished, so the session holds no metrics sink.

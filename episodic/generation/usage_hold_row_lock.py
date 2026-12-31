@@ -40,16 +40,24 @@ class _RowLockHold:
         session_factory: async_sessionmaker[AsyncSession],
         run_id: uuid.UUID,
         ttl_seconds: float,
+        *,
+        claim_proof: uuid.UUID | None = None,
     ) -> _RowLockHold | None:
-        """Open a transaction and hold a pending run row ``FOR KEY SHARE``.
+        """Open a transaction and hold a run row ``FOR KEY SHARE``.
 
-        The row must still be ``pending`` after the lock is acquired, so a
-        claim or a sweep that already won the row refuses the hold.
+        Without *claim_proof* the row must still be ``pending`` after the lock
+        is acquired, so a claim or a sweep that already won the row refuses the
+        hold. With *claim_proof*, a replacement hold taken after this
+        invocation claimed also accepts its own ``running`` row while the
+        stored claim and an unexpired lease match, so a hold that lapsed
+        before the claim can be re-established for the invocation that owns
+        the run.
 
         Returns
         -------
         _RowLockHold | None
-            The open hold, or ``None`` when the row is missing or not pending.
+            The open hold, or ``None`` when the row is missing, already
+            owned by another writer, terminal, or no longer eligible.
         """
         session = session_factory()
         transaction = await session.begin()
@@ -58,15 +66,10 @@ class _RowLockHold:
             # The key-share lock conflicts with a sweep's FOR UPDATE (which
             # writes every column, including the primary key), so a sweep that
             # won the row makes this wait until the sweep commits; the row's
-            # status is then re-read and a terminal or foreign row is refused.
+            # state is then re-read and a terminal or foreign row is refused.
             guarded = await session.scalar(
-                sa.text(
-                    "SELECT id FROM generation_runs "
-                    "WHERE id = :run_id "
-                    "AND status::text = :pending "
-                    "FOR KEY SHARE"
-                ),
-                {"run_id": run_id, "pending": _PENDING_STATUS},
+                _guard_statement(claim_proof),
+                {"run_id": run_id, "pending": _PENDING_STATUS, "proof": claim_proof},
             )
         except BaseException:
             await _abort(session, transaction)
@@ -82,9 +85,10 @@ class _RowLockHold:
         Only the invocation that opened the hold calls this on its own
         session: a joining invocation never runs SQL on another owner's
         connection, because a cancelled query there could invalidate it and
-        drop the owner's row lock.
+        drop the owner's row lock. ``lock_timeout`` still bounds the wait for
+        the server to answer a transaction whose idle timeout already lapsed.
         """
-        await _apply_limits(self._session, ttl_seconds, lock_timeout=False)
+        await _apply_limits(self._session, ttl_seconds)
 
     async def release(self) -> None:
         """Commit the hold transaction and close its session."""
@@ -93,16 +97,33 @@ class _RowLockHold:
         finally:
             await self._session.close()
 
+    async def discard(self) -> None:
+        """Roll back and close a hold that another row lock replaced."""
+        await _abort(self._session, self._transaction)
 
-async def _apply_limits(
-    session: AsyncSession,
-    ttl_seconds: float,
-    *,
-    lock_timeout: bool = True,
-) -> None:
+
+def _guard_statement(claim_proof: uuid.UUID | None) -> sa.TextClause:
+    """Build the row predicate a hold must still satisfy to be opened."""
+    if claim_proof is None:
+        return sa.text(
+            "SELECT id FROM generation_runs "
+            "WHERE id = :run_id "
+            "AND status::text = :pending "
+            "FOR KEY SHARE"
+        )
+    return sa.text(
+        "SELECT id FROM generation_runs "
+        "WHERE id = :run_id "
+        "AND (status::text = :pending OR ("
+        "status::text = 'running' AND claim_token = :proof "
+        "AND lease_expires_at > now())) "
+        "FOR KEY SHARE"
+    )
+
+
+async def _apply_limits(session: AsyncSession, ttl_seconds: float) -> None:
     """Bound the hold transaction's lock wait and idle lifetime."""
-    if lock_timeout:
-        await session.execute(sa.text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
+    await session.execute(sa.text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
     await session.execute(
         sa.text(
             "SET LOCAL idle_in_transaction_session_timeout = "

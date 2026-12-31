@@ -68,9 +68,11 @@ class HeldRows:
         run_id: uuid.UUID,
         owner: object,
         row_hold: _RowLockHold,
-    ) -> None:
-        """Record a fresh row-lock hold for *run_id*'s existing *owner*."""
+    ) -> _RowLockHold | None:
+        """Swap in a fresh row-lock hold and return the one it replaced."""
+        stale = self._rows.get((run_id, owner))
         self._rows[run_id, owner] = row_hold
+        return stale
 
     def forget(self, run_id: uuid.UUID, owner: object) -> _RowLockHold | None:
         """Drop *owner*'s registration and return its row-lock hold, if any."""
@@ -122,7 +124,20 @@ async def _release_tracked(
     try:
         await row_hold.release()
     except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # Release is best-effort; the session closes in release.
-        log_launcher_failure("generation_run_launcher.usage_hold_failed", run_id, error)
+        _log_hold_failure(run_id, error)
+
+
+async def _discard_tracked(run_id: uuid.UUID, row_hold: _RowLockHold) -> None:
+    """Roll back and close a replaced hold, logging without raising."""
+    try:
+        await row_hold.discard()
+    except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # Discard is best-effort; a replaced hold is already unusable.
+        _log_hold_failure(run_id, error)
+
+
+def _log_hold_failure(run_id: uuid.UUID, error: Exception) -> None:
+    """Log one failed usage-hold operation without raising."""
+    log_launcher_failure("generation_run_launcher.usage_hold_failed", run_id, error)
 
 
 __all__ = ["HeldRows"]

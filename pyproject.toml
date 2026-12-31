@@ -618,12 +618,13 @@ full_name = [
     "episodic.generation.usage_hold.RunUsageHolds._can_hold",
     "episodic.generation.usage_hold.RunUsageHolds._sessions_are_concurrent",
     "episodic.generation.usage_hold.RunUsageHolds.rows",
-    "episodic.generation.usage_hold._release_tracked",
-    "episodic.generation.usage_hold._log_hold_failure",
     "episodic.generation.usage_hold.shared_holds",
+    "episodic.generation.launcher_session._LauncherRunSession._rearm_hold_at_claim",
     "episodic.generation.usage_hold_row_lock._RowLockHold.open",
     "episodic.generation.usage_hold_row_lock._RowLockHold.set_timeout",
     "episodic.generation.usage_hold_row_lock._RowLockHold.release",
+    "episodic.generation.usage_hold_row_lock._RowLockHold.discard",
+    "episodic.generation.usage_hold_row_lock._guard_statement",
     "episodic.generation.usage_hold_row_lock._apply_limits",
     "episodic.generation.usage_hold_row_lock._abort",
     "episodic.generation.usage_hold_registry.HeldRows",
@@ -638,6 +639,8 @@ full_name = [
     "episodic.generation.usage_hold_registry.HeldRows.schedule_release",
     "episodic.generation.usage_hold_registry.HeldRows.drain",
     "episodic.generation.usage_hold_registry._release_tracked",
+    "episodic.generation.usage_hold_registry._discard_tracked",
+    "episodic.generation.usage_hold_registry._log_hold_failure",
     "episodic.generation.retained_draft_usage.RetainedDraftUsage.schedule_retry",
     "episodic.generation.retained_draft_usage.RetainedDraftUsage.retain",
     "episodic.generation.retained_draft_usage.RetainedDraftUsage.close",
@@ -647,7 +650,7 @@ full_name = [
     "episodic.generation.retained_draft_usage.RetainedDraftUsage._release",
     "episodic.generation.retained_draft_usage.RetainedDraftUsage.retained_count",
 ]
-reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. _write_failure delegates to _commit_failure and, when an in-memory draft is held, to _preserve_draft_usage, which delegates to draft_usage_preservation.preserve_draft_usage and is_durable_preservation. _commit_failure delegates to _draft_cost_source. _LauncherRunSession.generate_draft takes a usage hold through usage_hold.shared_holds and releases it after the draft event commits; the launcher's _release_usage_hold and shutdown use the same shared registry, with shutdown calling release_owned. RunUsageHolds.hold opens a per-owner row hold through _open_row_hold, and HeldRows tracks each (run, owner) row through private helpers Skylos does not follow from the class entrypoints. RunUsageHolds.rearm is called by _LauncherRunSession.acquire_usage_hold immediately before the claim; it calls _RowLockHold.set_timeout on the invocation's own hold and _replace_lapsed when the hold already lapsed. release_nowait and release_owned schedule commits through HeldRows, and failed holds log through _log_hold_failure. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run, _drive_run or _attempt_run on the same class, with _execution_deadline deriving the deadline it passes down. _release_token is passed as the RetainedDraftUsage release hook, and RetainedDraftUsage.retain is called by _write_failure while its background task calls the other private methods."
+reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. _write_failure delegates to _commit_failure and, when an in-memory draft is held, to _preserve_draft_usage, which delegates to draft_usage_preservation.preserve_draft_usage and is_durable_preservation. _commit_failure delegates to _draft_cost_source. _LauncherRunSession.generate_draft takes a usage hold through usage_hold.shared_holds and releases it after the draft event commits; the launcher's _release_usage_hold and shutdown use the same shared registry, with shutdown calling release_owned. RunUsageHolds.hold opens a per-owner row hold through _open_row_hold, and HeldRows tracks each (run, owner) row through private helpers Skylos does not follow from the class entrypoints. RunUsageHolds.rearm is called by _LauncherRunSession._rearm_hold_at_claim right after the claim commits; it calls _RowLockHold.set_timeout on the invocation's own hold and _replace_lapsed when the hold already lapsed, and _replace_lapsed rolls back and closes the replaced session through _discard_tracked. _RowLockHold.open builds its row guard through _guard_statement. release_nowait and release_owned schedule commits through HeldRows, and failed holds log through _log_hold_failure. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run, _drive_run or _attempt_run on the same class, with _execution_deadline deriving the deadline it passes down. _release_token is passed as the RetainedDraftUsage release hook, and RetainedDraftUsage.retain is called by _write_failure while its background task calls the other private methods."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"
