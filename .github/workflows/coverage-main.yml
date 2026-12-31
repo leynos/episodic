@@ -94,7 +94,7 @@ jobs:
           "$HOME/.local/bin/vidaimock" --version
 
       - name: Generate coverage
-        uses: leynos/shared-actions/.github/actions/generate-coverage@dbe2e22ceaf498d85512679ccded38be9dbe7777
+        uses: leynos/shared-actions/.github/actions/generate-coverage@20f4777cfc7619634408ce15b3761ec1f244d7ef
         env:
           # Slipcover starts before pytest and runs coverage in the same process.
           # Load the test plug-ins explicitly so pytest does not try to rewrite Slipcover.
@@ -141,7 +141,7 @@ jobs:
         # coverage for an automerge, which is the case the dispatch exists
         # to cover.
         if: steps.codescene_token.outputs.available == 'true' && github.ref == 'refs/heads/main'
-        uses: leynos/shared-actions/.github/actions/upload-codescene-coverage@dbe2e22ceaf498d85512679ccded38be9dbe7777
+        uses: leynos/shared-actions/.github/actions/upload-codescene-coverage@20f4777cfc7619634408ce15b3761ec1f244d7ef
         with:
           format: cobertura
           mode: upload
