@@ -18,7 +18,7 @@ UV_GATE ?= python3 scripts/uv_gate.py
 UV ?= $(shell command -v uv 2>/dev/null || printf '%s/.local/bin/uv' "$$HOME")
 # The helper finds uv on PATH, so a caller's UV=/path/to/uv is honoured by putting
 # that uv's directory first on PATH for every recipe.
-export PATH := $(if $(findstring /,$(UV)),$(patsubst %/,%,$(dir $(UV))):)$(PATH)
+export PATH := $(if $(filter-out file,$(origin UV)),$(if $(findstring /,$(UV)),$(patsubst %/,%,$(dir $(UV))):))$(PATH)
 TOOLS =
 VENV_TOOLS = pytest
 
