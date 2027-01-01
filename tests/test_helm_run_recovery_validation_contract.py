@@ -66,6 +66,22 @@ def test_alert_route_date_is_schema_checked_and_annotated() -> None:
     assert invalid.returncode != 0, invalid.stdout
     assert "runRecovery/alertRouteVerifiedOn" in invalid.stderr, invalid.stderr
 
+    impossible = run_helm([
+        "template",
+        "episodic",
+        str(CHART_PATH),
+        "--set",
+        "runRecovery.enabled=true",
+        "--set",
+        "runRecovery.operationalOwner=Platform rota",
+        "--set",
+        "runRecovery.observeOnly=false",
+        "--set",
+        "runRecovery.alertRouteVerifiedOn=2027-02-29",
+    ])
+    assert impossible.returncode != 0, impossible.stdout
+    assert "runRecovery/alertRouteVerifiedOn" in impossible.stderr, impossible.stderr
+
     manifest = _render_enabled(
         "--set",
         "runRecovery.observeOnly=false",
@@ -79,6 +95,17 @@ def test_alert_route_date_is_schema_checked_and_annotated() -> None:
         "episodic.dev/alert-route-verified-on": "2026-12-20",
     }, metadata["annotations"]
     assert _recovery_container(cronjob)["args"] == ["--max-reclaim", "20"], cronjob
+
+    leap = _render_enabled(
+        "--set",
+        "runRecovery.observeOnly=false",
+        "--set",
+        "runRecovery.alertRouteVerifiedOn=2028-02-29",
+    )
+    assert _recovery_container(_cronjob(leap))["args"] == [
+        "--max-reclaim",
+        "20",
+    ], leap
 
 
 def test_sentry_provider_requires_and_wires_dsn() -> None:

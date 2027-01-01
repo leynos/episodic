@@ -243,7 +243,9 @@ async def _assert_costed_failed_run(
     assert status is GenerationRunStatus.FAILED, (status, kinds)
     assert kinds.count("draft.generated") == 1, kinds
     ledger_rows = await _rows(factory, CostLedgerEntryRecord, run_id)
-    assert [row.scope for row in ledger_rows] == ["provider_call", "task"], ledger_rows
+    assert sorted(row.scope for row in ledger_rows) == ["provider_call", "task"], (
+        ledger_rows
+    )
     pin_rows = await _rows(factory, RunPricingPinRecord, run_id)
     assert len(pin_rows) == 1, pin_rows
 

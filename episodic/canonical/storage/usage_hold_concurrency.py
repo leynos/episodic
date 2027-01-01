@@ -12,7 +12,12 @@ or a slow query on a real server can outlast the probe's timeout too. Such a
 probe is inconclusive, so the answer is ``None`` rather than ``False``, the
 caller tries again with a longer deadline, and a factory that keeps timing out
 is left to probe again on the next hold rather than being cached as
-serializing.
+serializing. A probe that fails with an exception other than a timeout is
+inconclusive for the same reason: a transient connection failure on a
+serializing backend must not establish concurrency, and a transient failure on
+a concurrent one must not withhold holds once the server recovers. Only a
+second session that answers while the first transaction stays open reports
+``True``.
 """
 
 import asyncio
@@ -38,11 +43,11 @@ async def probe_session_concurrency(
 
     The first session keeps one connection checked out (and its transaction
     open) while a second runs a trivial query under *timeout_seconds*. When
-    the second answers the backend is concurrent (``True``); when it cannot
-    connect at all the server is unreachable and lets the hold attempt report
-    the failure (``True``). A timeout alone is inconclusive (``None``): a
-    serializing backend produces one, but so can pool contention or a slow
-    query on a concurrent server. The first session then rolls back so the
+    the second answers the backend is concurrent (``True``). A timeout or any
+    other probe failure is inconclusive (``None``): a serializing backend
+    produces a timeout, pool contention or a slow query can produce one on a
+    concurrent server, and a transient connection failure says nothing about
+    concurrency in either direction. The first session then rolls back so the
     waiting probe can finish, or is cancelled when it cannot.
 
     Parameters
@@ -56,9 +61,9 @@ async def probe_session_concurrency(
     Returns
     -------
     bool | None
-        ``True`` when the second session answered or the database was
-        unreachable, and ``None`` when it timed out and the probe could not
-        decide.
+        ``True`` only when the second session answered while the first
+        transaction stayed open, and ``None`` when the probe timed out or
+        failed and could not decide.
     """
     first = factory()
     probe: asyncio.Task[None] | None = None
@@ -72,8 +77,8 @@ async def probe_session_concurrency(
             await asyncio.shield(probe)
     except TimeoutError:
         is_concurrent: bool | None = None
-    except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # An unreachable database lets the hold attempt report the failure.
-        is_concurrent = True
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # A failed probe is inconclusive, never proof of concurrency.
+        is_concurrent = None
     else:
         is_concurrent = True
     finally:

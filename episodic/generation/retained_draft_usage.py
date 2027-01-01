@@ -13,7 +13,7 @@ import contextlib
 import dataclasses as dc
 import typing as typ
 
-from episodic.generation import retained_draft_spool
+from episodic.generation import retained_draft_keepalive, retained_draft_spool
 from episodic.generation.draft_usage_preservation import preserve_draft_usage
 from episodic.generation.launcher_support import (
     BillableDraft,
@@ -25,7 +25,6 @@ from episodic.generation.retained_hold_guards import GuardedDrafts
 from episodic.generation.retained_hold_keepalive import (
     GuardHooks,
     HoldGuard,
-    HoldKeepalive,
     keepalive_refusal,
 )
 from episodic.logging import get_logger, log_info
@@ -100,28 +99,40 @@ class RetainedDraftUsage:
     _spool_closed: set[uuid.UUID] = dc.field(
         default_factory=set, init=False, repr=False
     )
-    _keepalive: HoldKeepalive | None = dc.field(default=None, init=False, repr=False)
+    _keepalive: retained_draft_keepalive.RetainedDraftKeepalive = dc.field(init=False)
     _is_closing: bool = dc.field(default=False, init=False, repr=False)
     retry_scheduler: RetainedDraftScheduler = dc.field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Build the retry scheduler over this usage's timing and retention."""
+        """Build the retry scheduler and keepalive over this usage's retention."""
         self.retry_scheduler = RetainedDraftScheduler(
             attempt=self._try_preserve,
             is_active=self._should_retry,
             delay_seconds=self.retry_delay_seconds,
             max_delay_seconds=self.max_retry_delay_seconds,
         )
+        self._keepalive = retained_draft_keepalive.RetainedDraftKeepalive(
+            hooks=retained_draft_keepalive.KeepaliveHooks(
+                keep_hold=self._keep_for_keepalive,
+                lifetime_seconds=self._hold_lifetime(),
+                drafts=self._retained_drafts,
+                on_refused=self._spool_unrearmed,
+            ),
+            has_protected=self._needs_keepalive,
+        )
 
     def schedule_retry(self) -> None:
         """Start a retry worker per retained draft that lacks one, and keepalive."""
         self.retry_scheduler.ensure_all(self._retained)
-        self._start_keepalive()
+        self._keepalive.start()
 
     def resume(self) -> None:
-        """Resume background retries after a bounded close left drafts behind."""
+        """Resume protection after a close while any draft still needs it."""
         self._is_closing = False
-        self.schedule_retry()
+        if self._needs_keepalive():
+            self.schedule_retry()
+        else:
+            self._keepalive.suspend()
 
     @property
     def retained_run_ids(self) -> tuple[uuid.UUID, ...]:
@@ -131,8 +142,7 @@ class RetainedDraftUsage:
     def stop_background_work(self) -> tuple[RetainedDraft, ...]:
         """Stop keepalive re-arms and drop retained drafts to model exit."""
         dropped = tuple(self._retained.values())
-        if self._keepalive is not None:
-            self._keepalive.suspend()
+        self._keepalive.suspend()
         self._is_closing = True
         self._retained.clear()
         return dropped
@@ -141,21 +151,9 @@ class RetainedDraftUsage:
         """Return the hold lifetime when this usage keeps its holds alive."""
         return None if self.keep_hold is None else self.hold_lifetime_seconds
 
-    def _start_keepalive(self) -> None:
-        """Start the detached hold keepalive when re-arming is configured."""
-        keep_hold = self.keep_hold
-        lifetime = self._hold_lifetime()
-        if keep_hold is None or lifetime is None:
-            return
-        if self._keepalive is None:
-            self._keepalive = HoldKeepalive(
-                keep_hold=self._keep_for_keepalive,
-                lifetime_seconds=lifetime,
-                drafts=self._retained_drafts,
-                on_refused=self._spool_unrearmed,
-            )
-        # The supervisor lives until stopped, so a later draft is still guarded.
-        self._keepalive.start()
+    def _needs_keepalive(self) -> bool:
+        """Return whether a retained or guarded draft still needs protection."""
+        return bool(self._retained) or self._guards.has_exposed()
 
     async def _keep_for_keepalive(self, draft: RetainedDraft) -> bool:
         """Re-arm *draft* and spool it if the re-arm is refused."""
@@ -169,8 +167,7 @@ class RetainedDraftUsage:
         if run_id in self._retained:
             self._spawn_spool_offer(run_id)
             return
-        is_open = run_id not in self._spool_closed
-        if is_open and self._guards.exposed(run_id, None):
+        if run_id not in self._spool_closed and self._guards.exposed(run_id, None):
             self._spawn_spool_offer(run_id)
 
     def _retained_drafts(self) -> tuple[RetainedDraft, ...]:
@@ -235,6 +232,7 @@ class RetainedDraftUsage:
         if not self._guards.exposed(run_id, None) and run_id not in self._retained:
             self._spool_requested.discard(run_id)
             self._spool_closed.discard(run_id)
+            await self._keepalive.stop_if_idle()
         return True
 
     async def refresh_guarded(self, run_id: uuid.UUID, billable: BillableDraft) -> None:
@@ -335,6 +333,7 @@ class RetainedDraftUsage:
         del self._retained[run_id]
         self._spool_requested.discard(run_id)
         self._spool_closed.discard(run_id)
+        await self._keepalive.stop_if_idle()
         # Durable usage, or a terminal, absent, or foreign-claimed run that no
         # later retry can write to: the spool row has nothing left to replay
         # and the hold has nothing left to protect. Outstanding offers are
@@ -397,3 +396,4 @@ class RetainedDraftUsage:
                 self._retained.pop(run_id, None)
                 self._spool_requested.discard(run_id)
                 self._spool_closed.discard(run_id)
+        await self._keepalive.stop_if_idle()

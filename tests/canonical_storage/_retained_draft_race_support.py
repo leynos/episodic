@@ -65,6 +65,19 @@ class _CountingRearmSession:
         """Delegate every other session attribute to the real session."""
         return getattr(self._inner, name)
 
+    async def __aenter__(self) -> _CountingRearmSession:
+        """Enter the real session and return this proxy."""
+        await self._inner.__aenter__()
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        """Exit the real session."""
+        await self._inner.__aexit__(
+            typ.cast("typ.Any", exc_type),
+            typ.cast("typ.Any", exc),
+            typ.cast("typ.Any", tb),
+        )
+
     async def scalar(
         self, statement: object, *args: object, **kwargs: object
     ) -> object:

@@ -262,9 +262,11 @@ async def test_sweep_cannot_overtake_usage_preservation(
         event.kind for event in events
     ]
     ledger_rows = await _rows(factory, CostLedgerEntryRecord, run.id)
-    assert [row.scope for row in ledger_rows] == ["provider_call", "task"], ledger_rows
-    assert ledger_rows[0].usage == {"input_tokens": 10, "output_tokens": 20}, (
-        ledger_rows[0]
+    assert sorted(row.scope for row in ledger_rows) == ["provider_call", "task"], (
+        ledger_rows
     )
+    assert [row.usage for row in ledger_rows if row.scope == "provider_call"] == [
+        {"input_tokens": 10, "output_tokens": 20}
+    ], ledger_rows
     pin_rows = await _rows(factory, RunPricingPinRecord, run.id)
     assert len(pin_rows) == 1, pin_rows

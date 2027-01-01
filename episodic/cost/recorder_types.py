@@ -38,7 +38,13 @@ _RECORDED_AT_TIMEZONE_ERROR = (
 
 @dc.dataclass(frozen=True, slots=True)
 class ProviderCallRecord:
-    """Application request to record one provider call."""
+    """Application request to record one provider call.
+
+    ``selected_snapshot`` carries the immutable snapshot captured for this
+    call, such as a draft event's embedded snapshot. When present it is
+    authoritative for pricing this call, even if the run already holds a
+    run-level pin for the same provider operation and billing month.
+    """
 
     idempotency_key: IdempotencyKey
     parent_cost_entry_id: CostLedgerEntryId | None
@@ -55,6 +61,7 @@ class ProviderCallRecord:
     billing_period_key: BillingPeriodKey
     workflow_run_id: str
     recorded_at: dt.datetime
+    selected_snapshot: PricingSnapshot | None = None
 
     def __post_init__(self) -> None:
         """Require a priced service and an unambiguous instant before pricing."""
@@ -63,6 +70,25 @@ class ProviderCallRecord:
             self.recorded_at,
             field="recorded_at",
             error_message=_RECORDED_AT_TIMEZONE_ERROR,
+        )
+        if (
+            self.selected_snapshot is not None
+            and self.selected_snapshot.subject != self.subject
+        ):
+            msg = (
+                f"selected snapshot prices {self.selected_snapshot.subject!r}, "
+                f"not {self.subject!r}."
+            )
+            raise ValueError(msg)
+
+    @property
+    def subject(self) -> PricingSubject:
+        """The priced subject this call requests."""
+        return PricingSubject(
+            service_kind=self.provider_type,
+            provider_name=self.provider_name,
+            model=self.model,
+            operation=self.operation,
         )
 
 

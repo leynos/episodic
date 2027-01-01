@@ -146,8 +146,11 @@ async def _assert_final_state(
     assert status is GenerationRunStatus.FAILED, (status, kinds)
     assert kinds.count("draft.generated") == 1, kinds
     ledger = await _rows(factory, CostLedgerEntryRecord, run_id)
-    assert [row.scope for row in ledger] == ["provider_call", "task"], ledger
-    assert ledger[0].usage == {"input_tokens": 10, "output_tokens": 20}, ledger[0]
+    assert sorted(row.scope for row in ledger) == ["provider_call", "task"], ledger
+    calls = [row for row in ledger if row.scope == "provider_call"]
+    assert [row.usage for row in calls] == [
+        {"input_tokens": 10, "output_tokens": 20}
+    ], calls
     pin_rows = await _rows(factory, RunPricingPinRecord, run_id)
     assert len(pin_rows) == 1, pin_rows
 

@@ -39,4 +39,5 @@ def test_a_latency_setting_reaches_the_child(
             f"argv: {context.process.args!r}"
         )
     finally:
-        terminate_process_gracefully(context.process, context.stderr_file)
+        if context.process is not None:
+            terminate_process_gracefully(context.process, context.stderr_file)

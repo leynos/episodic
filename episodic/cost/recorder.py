@@ -33,10 +33,6 @@ from episodic.cost.ports import (
     TaskRollupLedgerEntry,
     UsageSource,
 )
-from episodic.cost.pricing_snapshot import (
-    PricingSnapshot,
-    PricingSubject,
-)
 from episodic.cost.pricing_snapshot_ports import PricingSnapshotIntegrityError
 from episodic.cost.primitives import billing_period_key_for
 from episodic.cost.recorder_types import (
@@ -67,6 +63,10 @@ def _run_pricing_key(
 
 if typ.TYPE_CHECKING:
     from episodic.cost.engine import PricingEngine
+    from episodic.cost.pricing_snapshot import (
+        PricingSnapshot,
+        PricingSubject,
+    )
     from episodic.cost.pricing_snapshot_ports import PricingSnapshotRepository
     from episodic.cost.primitives import PricingSnapshotId
 
@@ -195,12 +195,7 @@ class CostRecorder:
     @staticmethod
     def _record_subject(record: ProviderCallRecord) -> PricingSubject:
         """Return the priced subject a provider-call record describes."""
-        return PricingSubject(
-            service_kind=record.provider_type,
-            provider_name=record.provider_name,
-            model=record.model,
-            operation=record.operation,
-        )
+        return record.subject
 
     async def _read_pinned_snapshot(
         self, record: ProviderCallRecord
@@ -257,6 +252,40 @@ class CostRecorder:
         ensured = await self.snapshots.ensure(snapshot)
         return ensured.pricing_snapshot_id
 
+    async def _call_snapshot(
+        self,
+        record: ProviderCallRecord,
+    ) -> tuple[PricingSnapshot, PricingSnapshotId]:
+        """Select the snapshot and identifier that price *record*.
+
+        A call carrying its own captured snapshot is priced from it: two drafts
+        in one billing month across a card change keep their separate captured
+        prices even though the run pin holds only the first one. A call without
+        a captured snapshot reuses the run's pin, or resolves at its captured
+        instant when the run has no pin and persists the result first.
+
+        Returns
+        -------
+        tuple[PricingSnapshot, PricingSnapshotId]
+            The snapshot the call is priced from and its stored identifier.
+        """
+        selected = record.selected_snapshot
+        if selected is not None:
+            return selected, await self._persist_snapshot(selected)
+        pinned = await self._read_pinned_snapshot(record)
+        if pinned is not None:
+            return pinned
+        # Resolve at the instant the call was captured, not at wall-clock now:
+        # a card that became effective in between must not reprice it.
+        snapshot = await self._resolve_pricing_snapshot(
+            self._record_subject(record),
+            at=record.recorded_at,
+        )
+        # An unpinned call must persist the snapshot before the ledger row
+        # references it; a pin's foreign key already guarantees its row.
+        pricing_snapshot_id = await self._persist_snapshot(snapshot)
+        return snapshot, pricing_snapshot_id
+
     async def record_provider_call(
         self,
         record: ProviderCallRecord,
@@ -280,19 +309,7 @@ class CostRecorder:
         CostAccountingError
             If pricing or ledger validation fails.
         """  # ruff: ignore[extraneous-docstring-exception]  # Collaborating ports propagate these domain exceptions.
-        pinned = await self._read_pinned_snapshot(record)
-        if pinned is None:
-            # Resolve at the instant the call was captured, not at wall-clock
-            # now: a card that became effective in between must not reprice it.
-            snapshot = await self._resolve_pricing_snapshot(
-                self._record_subject(record),
-                at=record.recorded_at,
-            )
-            # An unpinned call must persist the snapshot before the ledger row
-            # references it; a pin's foreign key already guarantees its row.
-            pricing_snapshot_id = await self._persist_snapshot(snapshot)
-        else:
-            snapshot, pricing_snapshot_id = pinned
+        snapshot, pricing_snapshot_id = await self._call_snapshot(record)
         priced_call = self.pricing_engine.price(
             snapshot,
             PricingRequest(

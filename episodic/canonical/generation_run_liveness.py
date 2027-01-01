@@ -158,6 +158,16 @@ def is_reclaimable(observation: RunObservation, *, now: dt.datetime) -> bool:
 
     Examples
     --------
+    >>> import datetime as dt
+    >>> import uuid
+    >>> instant = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.UTC)
+    >>> observation = RunObservation(
+    ...     run_id=uuid.UUID(int=0),
+    ...     status=GenerationRunStatus.RUNNING,
+    ...     created_at=instant - dt.timedelta(hours=1),
+    ...     updated_at=instant - dt.timedelta(minutes=5),
+    ...     lease_expires_at=instant,
+    ... )
     >>> is_reclaimable(observation, now=instant)
     True
     """
@@ -203,7 +213,17 @@ def classify_run_liveness(
 
     Examples
     --------
-    >>> classify_run_liveness(observation, policy, now=instant).state
+    >>> import datetime as dt
+    >>> import uuid
+    >>> instant = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.UTC)
+    >>> observation = RunObservation(
+    ...     run_id=uuid.UUID(int=0),
+    ...     status=GenerationRunStatus.RUNNING,
+    ...     created_at=instant - dt.timedelta(minutes=10),
+    ...     updated_at=instant,
+    ...     lease_expires_at=instant + dt.timedelta(minutes=10),
+    ... )
+    >>> classify_run_liveness(observation, StuckRunPolicy(), now=instant).state
     <LivenessState.HEALTHY: 'healthy'>
     """
     if observation.status.is_terminal():

@@ -26,7 +26,8 @@ class RecoveryFindingDefinition:
     severity : FindingSeverity
         Default severity; observe-only mode overrides backlog to warning.
     summary_template : str
-        Summary catalogue text, optionally formatted with ``count``.
+        Summary catalogue text, optionally formatted with ``count`` and
+        ``lease`` (the singular or plural word for the count).
     runbook : str
         Anchor in the developers' guide with diagnosis and remedy.
     allowed_attributes : tuple[str, ...]
@@ -64,7 +65,7 @@ RECOVERY_FINDING_CATALOGUE: tuple[RecoveryFindingDefinition, ...] = (
         condition="reclaim.refused_mass_expiry",
         kind=FindingKind.STATE,
         severity=FindingSeverity.CRITICAL,
-        summary_template="Recovery sweep refused to reclaim {count} expired leases.",
+        summary_template="Recovery sweep refused to reclaim {count} expired {lease}.",
         runbook="#runbook-reclaim-refused-mass-expiry",
         allowed_attributes=("reclaimable",),
     ),
@@ -108,7 +109,7 @@ RECOVERY_FINDING_CATALOGUE: tuple[RecoveryFindingDefinition, ...] = (
         condition="reclaim.performed",
         kind=FindingKind.OCCURRENCE,
         severity=FindingSeverity.WARNING,
-        summary_template="Recovery sweep reclaimed {count} expired leases.",
+        summary_template="Recovery sweep reclaimed {count} expired {lease}.",
         runbook="#runbook-reclaim-performed",
     ),
     RecoveryFindingDefinition(

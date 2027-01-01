@@ -24,11 +24,13 @@ the claim instant, and the hold can therefore never expire before the lease it
 covers.
 
 Whether a factory can serve a second session is probed on first use, with a
-timeout retried at growing deadlines. Repeated timeouts leave the capability
-inconclusive rather than caching a serializing answer; a later hold probes
-again. A configured factory that cannot establish a hold within the probe
-budget is refused, so a run never starts unheld and a sweep can never reclaim
-it without costing returned usage.
+timeout retried at growing deadlines. A timeout or a failed probe leaves the
+capability inconclusive rather than caching either answer; only a second
+session that answers while the first transaction stays open is cached as
+concurrent, and a later hold probes again after an inconclusive attempt. A
+configured factory that cannot establish a hold within the probe budget is
+refused, so a run never starts unheld and a sweep can never reclaim it without
+costing returned usage.
 """
 
 import typing as typ
@@ -166,8 +168,9 @@ class SqlAlchemyUsageHolds:
     ) -> bool:
         """Decide whether a second session can run while the first is open.
 
-        A timeout is inconclusive and probed again with a longer deadline;
-        only a conclusive ``True`` is cached. Exhausting the budget refuses.
+        A timeout or a failed probe is inconclusive and probed again with a
+        longer deadline; only a conclusive ``True`` is cached. Exhausting the
+        budget refuses.
 
         Returns
         -------

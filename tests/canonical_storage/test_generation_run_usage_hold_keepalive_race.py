@@ -319,11 +319,24 @@ async def _finish_after_release(case: _StalledRearmCase) -> None:
     await asyncio.wait_for(run_launcher.shutdown(), failed_race._TIMEOUT_SECONDS)
 
 
+async def _release_stalled_rearm(case: _StalledRearmCase) -> None:
+    """Unblock the stalled re-arm and shut the launcher down on every exit."""
+    case.fault.active = False
+    case.stall_gate.release.set()
+    await asyncio.wait_for(
+        typ.cast("typ.Any", case.run_launcher).shutdown(),
+        failed_race._TIMEOUT_SECONDS,
+    )
+
+
 @pytest.mark.asyncio
 async def test_shutdown_deadline_does_not_cancel_a_stalled_rearm(
     postgres_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """A re-arm stalled through shutdown's deadline still keeps the lock."""
     case = await _launch_with_stalled_rearm(postgres_factory)
-    await _shutdown_with_stalled_rearm(case)
-    await _finish_after_release(case)
+    try:
+        await _shutdown_with_stalled_rearm(case)
+        await _finish_after_release(case)
+    finally:
+        await _release_stalled_rearm(case)

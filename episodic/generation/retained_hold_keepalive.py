@@ -167,15 +167,20 @@ class HoldKeepalive:
         self._task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
-        """Start the supervisor once; later calls are no-ops.
-
-        The supervisor stays alive until :meth:`stop`, even while no draft is
-        held: a draft can arrive after another was released, and a stopped
-        supervisor would leave the newcomer's hold unguarded.
-        """
+        """Start the supervisor once; later calls are no-ops."""
         if self._task is not None and not self._task.done():
             return
         self._task = asyncio.create_task(self._supervise())
+
+    @property
+    def is_running(self) -> bool:
+        """Report whether the supervisor task is alive."""
+        return self._task is not None and not self._task.done()
+
+    @property
+    def worker_run_ids(self) -> tuple[uuid.UUID, ...]:
+        """The run ids of the per-draft workers."""
+        return tuple(self._workers)
 
     async def stop(self) -> None:
         """Stop the supervisor and workers after their in-flight re-arms."""

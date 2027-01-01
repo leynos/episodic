@@ -59,7 +59,11 @@ _LATER = NOW + dt.timedelta(hours=1)
 _LATER_DRAFT_AT = dt.datetime(2026, 6, 24, 13, 30, tzinfo=dt.UTC)
 _CARD_EFFECTIVE = dt.datetime(2026, 6, 1, tzinfo=dt.UTC)
 _CARD_RATES = {"input_tokens": 10, "output_tokens": 10}
+_CHANGED_CARD_EFFECTIVE = dt.datetime(2026, 6, 20, tzinfo=dt.UTC)
+_EARLIER_DRAFT_AT = dt.datetime(2026, 6, 10, 8, 30, tzinfo=dt.UTC)
+_CHANGED_RATES = {"input_tokens": 20, "output_tokens": 20}
 _FIRST_COST = 300  # (10 + 20) tokens at 10 minor per token.
+_CHANGED_COST = 600  # (10 + 20) tokens at 20 minor per token.
 _SECOND_COST = 700  # (30 + 40) tokens at 10 minor per token.
 _SOURCE_COST = 300  # The draft_result fixture's (10 + 20) tokens.
 
@@ -231,6 +235,16 @@ def _recorder(
     return recorder
 
 
+def _draft_at(draft: DraftScriptResult, started_at: dt.datetime) -> DraftScriptResult:
+    """Return *draft* with its provider call captured at *started_at*."""
+    usage = draft.provider_call_usage
+    assert usage is not None, "the draft fixture needs provider usage"
+    return dc.replace(
+        draft,
+        provider_call_usage=dc.replace(usage, started_at=started_at),
+    )
+
+
 def _second_draft(first_draft: DraftScriptResult) -> DraftScriptResult:
     """Return a second draft with its own response id and later call start."""
     usage = first_draft.provider_call_usage
@@ -306,6 +320,47 @@ async def test_success_transaction_rolls_up_two_committed_drafts_once(
     assert rollup.computed_cost_minor == _FIRST_COST + _FIRST_COST, rollup
     assert rollup.recorded_at == _LATER_DRAFT_AT, rollup
     assert rollup.billing_period_key == "2026-06", rollup
+
+
+@pytest.mark.asyncio
+async def test_two_drafts_across_a_same_month_card_change_keep_their_prices(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: pathlib.Path,
+) -> None:
+    """Each draft's captured snapshot prices its own call despite one month pin."""
+    factory = session_factory
+    pricing_pin_race._write_card(
+        tmp_path,
+        filename="openai-2026-06-01.yaml",
+        effective_from=_CARD_EFFECTIVE,
+        rates={"input_tokens": 10, "output_tokens": 10},
+    )
+    pricing_pin_race._write_card(
+        tmp_path,
+        filename="openai-2026-06-24.yaml",
+        effective_from=_CHANGED_CARD_EFFECTIVE,
+        rates=_CHANGED_RATES,
+    )
+    persistence = _persistence(factory, pricing_pin_race._catalogue(tmp_path))
+    run_id, claimed_run = await _claimed_run(factory)
+    first_draft = _draft_at(draft_result(valid_tei()), _EARLIER_DRAFT_AT)
+    second_draft = _second_draft(first_draft)
+    await persistence.record_draft_generated(run_id, first_draft)
+    await persistence.record_draft_generated(run_id, second_draft)
+
+    await persistence.persist_success(claimed_run, first_draft)
+
+    rows = await pricing_pin_race._ledger_rows(factory, run_id)
+    assert sorted(row.scope for row in rows) == [
+        "provider_call",
+        "provider_call",
+        "task",
+    ], rows
+    assert _provider_costs(rows) == sorted([_FIRST_COST, _CHANGED_COST]), rows
+    rollup = _single_rollup(rows)
+    assert rollup.computed_cost_minor == _FIRST_COST + _CHANGED_COST, rollup
+    pins = await pricing_pin_race._pin_rows(factory, run_id)
+    assert len(pins) == 1, pins
 
 
 __all__: tuple[str, ...] = ()

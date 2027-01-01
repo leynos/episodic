@@ -85,8 +85,8 @@ use the normalized form so equivalent paths such as `/srv/./pricing/` and
 `PRICING_SNAPSHOT_DIRECTORY` and on a copied mount that uses `subPathExpr`. The
 CronJob's Pod template carries the chart's `nodeSelector`, `affinity`, and
 `tolerations`. The CronJob and its Job and Pod templates use the recovery-only
-`app.kubernetes.io/name` label, never the API selector labels, so deleting Jobs
-by that label does not select the API Deployment.
+`app.kubernetes.io/name: <fullname>-run-recovery` label, never the API selector
+labels, so deleting Jobs by that label does not select the API Deployment.
 
 ### Rollout order
 

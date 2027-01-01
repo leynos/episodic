@@ -101,20 +101,19 @@ def _socket_dirs(dsn: str) -> list[str]:
 
 
 def _candidate_dsns(dsn: str) -> list[str]:
-    """List Unix-socket DSNs for the sockets present on this host."""
+    """List Unix-socket DSNs for this server's port on this host."""
     directories = _socket_dirs(dsn)
     override = os.environ.get(_SOCKET_DIR_VARIABLE)
     if override:
         directories.insert(0, override)
+    port = make_url(dsn).port or 5432
     candidates: list[str] = []
     for directory in directories:
-        sockets = sorted(pathlib.Path(directory).glob(".s.PGSQL.*"))
-        ports = {path.name.rsplit(".", 1)[-1] for path in sockets}
-        for port in ports:
-            if port.isdigit():
-                url = make_url(dsn).set(host=None, port=int(port))
-                url = url.update_query_dict({"host": directory})
-                candidates.append(url.render_as_string(hide_password=False))
+        socket = pathlib.Path(directory) / f".s.PGSQL.{port}"
+        if socket.exists():
+            url = make_url(dsn).set(host=None, port=port)
+            url = url.update_query_dict({"host": directory})
+            candidates.append(url.render_as_string(hide_password=False))
     return candidates
 
 
@@ -248,7 +247,7 @@ async def _assert_unix_socket_hold_skips_sweep(
     factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """Pause a worker after rollback and sweep; the Unix-socket hold must hold."""
-    run_id, _ = await prepare_pending_run(factory)
+    run_id = (await prepare_pending_run(factory))[0]
     gate = DraftWriteGate(fail=True, pause_after_rollback=True)
     run_launcher = _launcher(factory, gate)
 
@@ -276,6 +275,7 @@ async def _assert_unix_socket_hold_skips_sweep(
     assert status is GenerationRunStatus.FAILED, (status, kinds)
     assert kinds.count("draft.generated") == 1, kinds
     ledger_rows = await _rows(factory, CostLedgerEntryRecord, run_id)
-    assert [row.scope for row in ledger_rows] == ["provider_call", "task"], ledger_rows
+    scopes = sorted(row.scope for row in ledger_rows)
+    assert scopes == ["provider_call", "task"], ledger_rows
     pin_rows = await _rows(factory, RunPricingPinRecord, run_id)
     assert len(pin_rows) == 1, pin_rows

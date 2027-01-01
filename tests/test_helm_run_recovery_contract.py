@@ -253,6 +253,9 @@ def test_observe_only_cronjob_matches_the_safe_deployment_contract() -> None:
     assert metadata_labels["app.kubernetes.io/component"] == "run-recovery", (
         metadata_labels
     )
+    assert metadata_labels["app.kubernetes.io/name"] == "episodic-run-recovery", (
+        "the CronJob must carry only the recovery-only name label"
+    )
     assert _string_key_mapping(metadata["annotations"], "CronJob annotations") == {
         "episodic.dev/operational-owner": "Platform rota",
     }, metadata["annotations"]

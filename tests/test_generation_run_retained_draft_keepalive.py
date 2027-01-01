@@ -88,8 +88,11 @@ async def test_finished_keepalive_workers_leave_the_registry(
         assert all(run_id in preserved for run_id in run_ids), preserved
         workers_empty = await asyncio.wait_for(_workers_empty(usage), 1.0)
         assert workers_empty is True, "resolved workers left the registry"
-        assert usage._keepalive is not None, "the supervisor stays alive"
-        assert usage._keepalive._workers == {}, "resolved workers left the registry"
+        supervisor_stopped = await asyncio.wait_for(_supervisor_stopped(usage), 1.0)
+        assert supervisor_stopped is True, "the drained supervisor stops"
+        assert usage._keepalive.worker_run_ids == (), (
+            "resolved workers left the registry"
+        )
     finally:
         await asyncio.wait_for(usage.close(), 1.0)
 
@@ -106,12 +109,83 @@ async def _all_preserved(
 async def _workers_empty(usage: RetainedDraftUsage) -> bool:
     """Poll until every draft resolved and the keepalive holds no worker."""
     for _ in range(200):
-        keepalive = usage._keepalive
-        workers = {} if keepalive is None else keepalive._workers
-        if usage.retained_count == 0 and not workers:
+        if usage.retained_count == 0 and not usage._keepalive.worker_run_ids:
             return True
         await asyncio.sleep(0.005)
     return False
+
+
+async def _supervisor_stopped(usage: RetainedDraftUsage) -> bool:
+    """Poll until the drained keepalive's supervisor has stopped."""
+    for _ in range(200):
+        if not usage._keepalive.is_running:
+            return True
+        await asyncio.sleep(0.005)
+    return False
+
+
+async def _worker_present(usage: RetainedDraftUsage, run_id: uuid.UUID) -> bool:
+    """Poll until *run_id* has a live keepalive worker."""
+    for _ in range(200):
+        if run_id in usage._keepalive.worker_run_ids:
+            return True
+        await asyncio.sleep(0.005)
+    return False
+
+
+@pytest.mark.asyncio
+async def test_keepalive_restarts_for_a_draft_retained_after_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later retained draft restarts the supervisor a drained one stopped."""
+    first_id, second_id = uuid.uuid7(), uuid.uuid7()
+    preserved: set[uuid.UUID] = set()
+
+    async def fake_preserve(
+        runtime: object,
+        target: uuid.UUID,
+        billable: object,
+        claim: object,
+    ) -> str:
+        """Preserve a draft once, or leave the second one for retention."""
+        del runtime, billable, claim
+        await asyncio.sleep(0)
+        if target == second_id:
+            return "exhausted"
+        preserved.add(target)
+        return "preserved"
+
+    async def keep_hold(retained: RetainedDraft) -> bool:
+        """Accept every re-arm request."""
+        await asyncio.sleep(0)
+        del retained
+        return True
+
+    monkeypatch.setattr(retention, "preserve_draft_usage", fake_preserve)
+    monkeypatch.setattr(spool_module, "spool_retained_draft", _no_spool)
+    usage = RetainedDraftUsage(
+        keep_hold=keep_hold,
+        hold_lifetime_seconds=0.03,
+        retry_delay_seconds=0.005,
+        max_retry_delay_seconds=0.005,
+    )
+    try:
+        await usage.retain(
+            dc.replace(_retained(first_id), hold=UsageHoldToken(first_id, object()))
+        )
+        await asyncio.wait_for(_all_preserved(preserved, [first_id]), 1.0)
+        assert await asyncio.wait_for(_supervisor_stopped(usage), 1.0) is True, (
+            "the supervisor stops once no draft remains protected"
+        )
+        await usage.retain(
+            dc.replace(_retained(second_id), hold=UsageHoldToken(second_id, object()))
+        )
+        assert usage._keepalive.is_running, "retaining a draft restarts the supervisor"
+        assert await asyncio.wait_for(_worker_present(usage, second_id), 1.0) is True, (
+            "the restarted supervisor re-arms the retained draft"
+        )
+    finally:
+        await asyncio.wait_for(usage.close(), 1.0)
 
 
 @pytest.mark.asyncio

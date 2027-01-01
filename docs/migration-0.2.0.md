@@ -335,29 +335,32 @@ event use the sweep instant. A draft's `draft.generated` event embeds its
 selected immutable pricing snapshot and commits before its pricing pin is
 written in a separate transaction, so a pin failure or process stop between the
 commits leaves the returned usage and selected price durable for a terminal or
-recovery retry. Legacy events without an embedded snapshot still resolve the
-catalogue at their captured instant, events without detailed usage fall back to
-aggregate usage, and malformed usage or an invalid embedded snapshot is
-reported as unledgered. In-process terminal writes cost an in-memory draft whose
-`draft.generated` event never committed and refuse the write when a committed
-draft event cannot be decoded, leaving the run non-terminal for recovery.
-Before a terminal failure write is attempted while the session holds an
-in-memory draft, a `draft.generated` event preserves its provider response,
-usage, and any pricing snapshot selected before an interrupted event write, so
-an expired-lease sweep cannot overtake preservation and later card changes
-cannot reprice it; a later recovery sweep costs or counts the preserved draft.
-While returned usage is only in memory, the worker also holds its run row
-`FOR KEY SHARE` from before the claim commits so the sweep's
-`FOR UPDATE SKIP LOCKED` query skips it, preservation compares the claim proof
-with the stored claim under the row lock, a failed preservation is retried a
-bounded number of times with the hold open, and a draft that still cannot be
-preserved is retained and retried in the background while the hold stays open,
-with an exhausted retry keeping the draft for a later attempt. Each retained
-draft is also stored in a durable usage spool in the existing
-`workflow_checkpoints` table (no schema change), so usage from a fault that
-outlasts the hold or is lost at shutdown is replayed into the reclaiming
-transaction and costed by the sweep; a save locks the run row and refuses a
-terminal run, and a run with a suspended spool row refuses a terminal
+recovery retry. That preservation prevents repricing only when the selected
+snapshot is included: if snapshot resolution failed, the draft can be written
+without one, and later recovery resolves the catalogue again at the draft's
+captured instant, so a card change in between can still change its price.
+Legacy events without an embedded snapshot still resolve the catalogue at their
+captured instant, events without detailed usage fall back to aggregate usage,
+and malformed usage or an invalid embedded snapshot is reported as unledgered.
+In-process terminal writes cost an in-memory draft whose `draft.generated`
+event never committed and refuse the write when a committed draft event cannot
+be decoded, leaving the run non-terminal for recovery. Before a terminal
+failure write is attempted while the session holds an in-memory draft, a
+`draft.generated` event preserves its provider response, usage, and any pricing
+snapshot selected before an interrupted event write, so an expired-lease sweep
+cannot overtake preservation and later card changes cannot reprice it; a later
+recovery sweep costs or counts the preserved draft. While returned usage is
+only in memory, the worker also holds its run row `FOR KEY SHARE` from before
+the claim commits so the sweep's `FOR UPDATE SKIP LOCKED` query skips it,
+preservation compares the claim proof with the stored claim under the row lock,
+a failed preservation is retried a bounded number of times with the hold open,
+and a draft that still cannot be preserved is retained and retried in the
+background while the hold stays open, with an exhausted retry keeping the draft
+for a later attempt. Each retained draft is also stored in a durable usage
+spool in the existing `workflow_checkpoints` table (no schema change), so usage
+from a fault that outlasts the hold or is lost at shutdown is replayed into the
+reclaiming transaction and costed by the sweep; a save locks the run row and
+refuses a terminal run, and a run with a suspended spool row refuses a terminal
 transition until recovery replays it. A cancelled task keeps its retained draft
 and spool row rather than getting a draft-free cancellation write, a draft
 retained by a cancellation write that finishes after shutdown is still kept,

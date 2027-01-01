@@ -508,7 +508,8 @@ The command has three subcommands:
   with a higher limit only after confirming the cause. Ordinary observation
   errors, reclamation errors, and collaborator timeouts all produce an `error`
   report, publish the `sweep.failed` finding, and finish the heartbeat as
-  failed; only expiry of the sweep's own operation timeout is `interrupted`.
+  failed; expiry of the sweep's own operation timeout, or a `SIGTERM` or
+  `SIGINT` that cancels the sweep, is `interrupted`.
 - `episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]`
   fails one abandoned pending run.
 - `episodic-run-recovery alert-test` sends a marked test finding and complete

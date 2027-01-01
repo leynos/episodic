@@ -262,7 +262,7 @@ async def _assert_owner_costs_draft(
     assert status is GenerationRunStatus.FAILED, (status, kinds)
     assert kinds.count("draft.generated") == 1, kinds
     ledger = await _rows(factory, CostLedgerEntryRecord, run_id)
-    assert [row.scope for row in ledger] == ["provider_call", "task"], ledger
+    assert sorted(row.scope for row in ledger) == ["provider_call", "task"], ledger
     pin_rows = await _rows(factory, RunPricingPinRecord, run_id)
     assert len(pin_rows) == 1, pin_rows
 
@@ -275,8 +275,11 @@ async def _hold_after_delayed_probe(
     """Hold *run_id* after the delayed first probe retries and succeeds."""
     token = await holds.acquire(run_id, 30.0, owner="invocation")
     assert token is not None, "the retried probe must confirm concurrency"
-    assert holds.is_held(run_id), "the run must be held after the retry"
-    assert delayed._opened >= 5, "the first probe must have timed out once"
+    try:
+        assert holds.is_held(run_id), "the run must be held after the retry"
+        assert delayed._opened >= 5, "the first probe must have timed out once"
+    finally:
+        await holds.release(token)
 
 
 async def _assert_each_run_held(

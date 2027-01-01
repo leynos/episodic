@@ -1657,19 +1657,24 @@ snapshot pinning strategy, and deterministic pricing rules for this design.
   immutable snapshot is embedded in the `draft.generated` payload and pinned in
   a separate transaction immediately after that event commits, so a process
   stop between the commits and later card edits or removal do not change the
-  cost and a pin failure cannot roll back the committed draft usage. The public
-  event response omits the embedded snapshot; in-process terminal writes cost
-  an uncommitted draft from the session's in-memory copy and refuse the write
-  when a committed draft event cannot be decoded. Before a terminal failure
-  write is attempted while the session holds that in-memory draft, a
-  `draft.generated` event preserves its provider response, usage, and any
-  pricing snapshot selected before an interrupted event write, so an
-  expired-lease sweep cannot reclaim the run without it and later card changes
-  cannot reprice it; a later recovery sweep costs or counts the preserved
-  draft. While that usage is only in memory, the worker holds its run row
-  `FOR KEY SHARE` so the sweep's `FOR UPDATE SKIP LOCKED` skips it, and
-  preservation compares the claim proof with the stored claim under the row
-  lock.
+  cost and a pin failure cannot roll back the committed draft usage; the
+  selected snapshot is authoritative for that draft's own provider call even
+  when the run already holds a pin for the same operation and month. The
+  selected snapshot and event instant become durable only when the pricing
+  hand-off commits: before that, recovery may replay a provisional
+  snapshot-less row against the catalogue available at recovery, so a later
+  card edit can still change the price. The public event response omits the
+  embedded snapshot; in-process terminal writes cost an uncommitted draft from
+  the session's in-memory copy and refuse the write when a committed draft
+  event cannot be decoded. Before a terminal failure write is attempted while
+  the session holds that in-memory draft, a `draft.generated` event preserves
+  its provider response, usage, and any pricing snapshot selected before an
+  interrupted event write, so an expired-lease sweep cannot reclaim the run
+  without it and later card changes cannot reprice it; a later recovery sweep
+  costs or counts the preserved draft. While that usage is only in memory, the
+  worker holds its run row `FOR KEY SHARE` so the sweep's
+  `FOR UPDATE SKIP LOCKED` skips it, and preservation compares the claim proof
+  with the stored claim under the row lock.
 - `PricingEngine` computes the cost of an individual call deterministically
   from the pricing snapshot's provider, model, operation, and exact rates, plus
   the call's usage metrics and operation. The billing period is not an input:

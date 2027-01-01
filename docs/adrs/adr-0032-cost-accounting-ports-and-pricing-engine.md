@@ -297,8 +297,15 @@ embedded in the `draft.generated` payload before the event commits, so a
 process stop between the two transactions cannot make recovery resolve a
 changed or removed card; `CostProviderOperation.selected_snapshot` carries it to
 `pin_run_pricing`, and `CostRecorder.resolve_pricing_snapshot` returns the
-selection paired with its operation. `pinned_at` remains the wall-clock instant
-at which the pin row is created and is metadata, not the pricing instant. The
+selection paired with its operation. A draft's captured snapshot is
+authoritative for its own provider call: `ProviderCallRecord.selected_snapshot`
+carries it to `record_provider_call`, which prices and persists that snapshot
+rather than reusing a run-level pin, so two drafts in one billing month across
+a same-month card change keep their separate captured prices even though
+`run_pricing_pins` holds only the first draft's pin. A provider call without a
+captured snapshot, such as a planning call, still reuses the run pin or
+resolves at its recorded instant. `pinned_at` remains the wall-clock instant at
+which the pin row is created and is metadata, not the pricing instant. The
 terminal run status, `ended_at`, and `run.failed` event still use the
 reclaiming transaction's sweep or database instant under ADR-0040's `L-INSTANT`.
 
@@ -360,11 +367,13 @@ with no returned usage to preserve releases its own hold immediately.
 Preservation locks the run and compares the caller's claim proof with the
 stored claim under that lock. Whether a session factory can serve two
 concurrent sessions is probed rather than inferred from a Unix-socket URL, so
-regular PostgreSQL servers keep the hold; a timed-out probe is inconclusive and
-retried once at twice the deadline, and a configured factory's claim is
-deferred when three probes at doubling deadlines all time out, so pool
-contention cannot disable holds for the registry's life. Usage that outlives
-the process's hold or the process itself is spooled to a suspended
+regular PostgreSQL servers keep the hold; a timed-out or otherwise failed probe
+is inconclusive and retried at doubling deadlines, comprising the initial probe
+followed by two retries, and a configured factory's claim is deferred when
+three probes at doubling deadlines all time out or fail, so pool contention or
+a transient connection failure cannot disable holds for the registry's life and
+a failed probe is never cached as concurrency. Usage that outlives the
+process's hold or the process itself is spooled to a suspended
 `workflow_checkpoints` row with its claim proof and pricing snapshot and
 replayed into the reclaiming transaction before `run.failed`, so the sweep
 costs it exactly once; the spool reuses the existing table and adds no schema
@@ -404,15 +413,17 @@ draft is refreshed with the pricing snapshot the event write selects, and a
 release waits for any in-flight re-arm before committing and closes a
 replacement whose owner was released; a re-arm that fails or is refused
 re-offers the draft to the spool (including a draft still under the
-initial-preservation guard), the keepalive supervisor stays alive until stopped
-so a later draft is still re-armed, and each retained draft has its own retry
-worker so a stalled retry of one draft does not delay another's and it exits
-once its own draft leaves retention, re-arms of one hold are serialized through
-`HeldRows.enter_rearm_lock`, and a draft under the initial-preservation guard
-is withheld from the persistent keepalive while the guard re-arms it (other
-drafts keep being re-armed), so no two workers re-arm one session, so a storage
-fault outlasting the hold's server timeout does not leave the run reclaimable
-ahead of a retry, a cancellation that interrupts the failure writer's first
+initial-preservation guard), the keepalive supervisor runs while any retained
+or guarded draft needs protection and stops once none remains so a closed
+launcher can be collected, with a later retained draft restarting it, and each
+retained draft has its own retry worker so a stalled retry of one draft does
+not delay another's and it exits once its own draft leaves retention, re-arms
+of one hold are serialized through `HeldRows.enter_rearm_lock`, and a draft
+under the initial-preservation guard is withheld from the persistent keepalive
+while the guard re-arms it (other drafts keep being re-armed), so no two
+workers re-arm one session, so a storage fault outlasting the hold's server
+timeout does not leave the run reclaimable ahead of a retry while re-arms
+continue to succeed, a cancellation that interrupts the failure writer's first
 preservation hands the draft and its hold to retention so a fallback
 cancellation write cannot terminalize the run without it, and finished
 keepalive workers leave the registry; and shutdown bounds its hold-release wait
@@ -425,8 +436,11 @@ starts its own retry loop, shutdown bounds its cleanup with `deadline_seconds`
 and logs `generation_run_launcher.draft_usage_close_timeout` when it expires,
 and the only accepted gap is a database outage in which neither preservation
 nor any spool save can commit before the hold lapses and the process exits. The
-events API omits the embedded `pricing_snapshot` from the serialized payload;
-the stored event keeps it for recovery.
+protection is also qualified while a storage outage continues: if re-arms and
+spool saves both keep failing until the hold expires, the run can become
+reclaimable while its process is still alive, so a sweep may fail it before a
+retry succeeds. The events API omits the embedded `pricing_snapshot` from the
+serialized payload; the stored event keeps it for recovery.
 
 ## References
 

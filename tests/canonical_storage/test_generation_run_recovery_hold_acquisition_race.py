@@ -247,8 +247,8 @@ async def _assert_completed_with_costs(
     status, kinds = await _load(factory, run_id)
     assert status is GenerationRunStatus.SUCCEEDED, (status, kinds)
     assert kinds.count("draft.generated") == 1, kinds
-    ledger_rows = await _rows(factory, CostLedgerEntryRecord, run_id)
-    assert [row.scope for row in ledger_rows] == ["provider_call", "task"], ledger_rows
+    rows = await _rows(factory, CostLedgerEntryRecord, run_id)
+    assert sorted(row.scope for row in rows) == ["provider_call", "task"], rows
     pin_rows = await _rows(factory, RunPricingPinRecord, run_id)
     assert len(pin_rows) == 1, pin_rows
 

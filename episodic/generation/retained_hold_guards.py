@@ -44,6 +44,10 @@ class GuardedDrafts:
         guard = self._guards.get(run_id)
         return None if guard is None else guard.draft
 
+    def has_exposed(self) -> bool:
+        """Report whether any draft is under an exposed guard."""
+        return bool(self._guards)
+
     def exposed(self, run_id: uuid.UUID, guard: HoldGuard | None) -> bool:
         """Report whether *run_id* has an exposed guard or the guard *guard*."""
         return (

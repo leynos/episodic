@@ -3792,33 +3792,41 @@ commits the `draft.generated` event, and then pins the embedded snapshot in a
 separate transaction immediately afterwards; a process stop between the
 commits, or a card edit or removal later, cannot change the cost because
 pinning and recovery pass the embedded snapshot as `selected_snapshot` rather
-than resolving the catalogue. If that pin fails or is cancelled, the committed
-event keeps the returned usage for a terminal or recovery retry. The payload
-decoder lives in `episodic/generation/draft_cost_payload.py`; an event without a
-`pricing_snapshot` key is a legacy event that still resolves the catalogue at
-its captured instant, while a present but malformed, hash-mismatched, or
-mismatched-subject snapshot is counted as unledgered rather than repriced.
-Success records costs through `GenerationRunPersistence`; escalation, failure,
-cancellation, and execution timeout write costs in their terminal transaction,
-and the failure and cancellation writers reconcile committed `draft.generated`
-events strictly and cost the in-memory `BillableDraft` when no committed event
-carries its provider response identifier, so neither a cancelled event write
-nor a cancelled cleanup after commit can leave a draft unbilled. A terminal
-write that cannot price a committed draft, including one whose committed event
-cannot be decoded (which raises `DraftCostDecodeError` before any cost is
-recorded), rolls back rather than committing a terminal state that omits its
-cost; the run remains non-terminal with the committed usage for recovery to
-retry or count. Before attempting a terminal failure write while holding an
-in-memory `BillableDraft`, `GenerationRunFailurePersistence` commits a
-`draft.generated` event carrying its provider response, usage, and any pricing
-snapshot selected before an interrupted event write in a separate best-effort
-transaction guarded by the invoking claim under the run's row lock (unless a
-committed event already names that response), so an expired-lease sweep cannot
-overtake the preservation and reclaim the run without its draft; a failed
-terminal transaction retries preservation before propagating, and recovery
-costs the preserved snapshot rather than a changed catalogue. Preservation
-locks the run (`GenerationRunRepository.lock_mutable_run`) and compares the
-caller's claim proof with the stored claim under that lock; a mismatch logs
+than resolving the catalogue. A draft's captured snapshot is authoritative for
+its own provider call: `record_draft_cost` forwards it as
+`ProviderCallRecord.selected_snapshot`, and `record_provider_call` prices and
+persists that snapshot in preference to a run-level pin, so two drafts in one
+billing month across a same-month card change keep their separate captured
+prices even though `run_pricing_pins` holds one row per run and pricing key. A
+call without a captured snapshot, such as a planning call, still reuses the run
+pin or resolves at its recorded instant. If that pin fails or is cancelled, the
+committed event keeps the returned usage for a terminal or recovery retry. The
+payload decoder lives in `episodic/generation/draft_cost_payload.py`; an event
+without a `pricing_snapshot` key is a legacy event that still resolves the
+catalogue at its captured instant, while a present but malformed,
+hash-mismatched, or mismatched-subject snapshot is counted as unledgered rather
+than repriced. Success records costs through `GenerationRunPersistence`;
+escalation, failure, cancellation, and execution timeout write costs in their
+terminal transaction, and the failure and cancellation writers reconcile
+committed `draft.generated` events strictly and cost the in-memory
+`BillableDraft` when no committed event carries its provider response
+identifier, so neither a cancelled event write nor a cancelled cleanup after
+commit can leave a draft unbilled. A terminal write that cannot price a
+committed draft, including one whose committed event cannot be decoded (which
+raises `DraftCostDecodeError` before any cost is recorded), rolls back rather
+than committing a terminal state that omits its cost; the run remains
+non-terminal with the committed usage for recovery to retry or count. Before
+attempting a terminal failure write while holding an in-memory `BillableDraft`,
+`GenerationRunFailurePersistence` commits a `draft.generated` event carrying
+its provider response, usage, and any pricing snapshot selected before an
+interrupted event write in a separate best-effort transaction guarded by the
+invoking claim under the run's row lock (unless a committed event already names
+that response), so an expired-lease sweep cannot overtake the preservation and
+reclaim the run without its draft; a failed terminal transaction retries
+preservation before propagating, and recovery costs the preserved snapshot
+rather than a changed catalogue. Preservation locks the run
+(`GenerationRunRepository.lock_mutable_run`) and compares the caller's claim
+proof with the stored claim under that lock; a mismatch logs
 `generation_run_launcher.draft_usage_preservation_failed` and refuses. A failed
 preservation is retried a bounded number of times (three attempts with short
 backoff) and returns one of `PreservationResult`'s outcomes: durable usage
@@ -4006,9 +4014,9 @@ connection URL, so a regular PostgreSQL Unix-socket server is held while a
 serializing test backend such as py-pglite is left unheld. The probe
 (`probe_session_concurrency` in
 `episodic/canonical/storage/usage_hold_concurrency.py`) starts its second
-session only after the first session's transaction is open, treats a timeout as
-inconclusive and retries at doubling deadlines; with three inconclusive probes
-`SqlAlchemyUsageHolds.acquire` returns `None`, and
+session only after the first session's transaction is open, treats a timeout or
+probe failure as inconclusive and retries at doubling deadlines; with three
+inconclusive probes `SqlAlchemyUsageHolds.acquire` returns `None`, and
 `_LauncherRunSession.acquire_usage_hold` (`launcher_session_holds.py`) raises
 `RunNotClaimedError` so the run stays `pending` and unclaimed rather than being
 claimed unheld. Pool contention on a concurrent server therefore never disables
@@ -4432,12 +4440,14 @@ Each entry names the diagnosis, the action, and the verification. The report's
 ##### Runbook: sweep failed
 
 **Diagnosis.** The finding is active when a sweep report's outcome is `error` or
-`interrupted`. `error` means a reclamation batch raised; the log carries
-`generation_run_recovery.reclaim_failed` with `error_type`. `interrupted` means
-`SIGTERM`/`SIGINT` or the 120-second operation budget expired. An open batch
-rolled back; batches committed before the fault stand. A failure before a
-report exists prints `{"schema": 1, "outcome": "error", "error_type": "..."}`
-and is visible through the failed Job and missed heartbeat instead.
+`interrupted`. `error` means a reclamation batch raised, logged as
+`generation_run_recovery.reclaim_failed` with `error_type`, or an ordinary
+observation exception, logged as `generation_run_recovery.sweep_failed`;
+inspect both log entries. `interrupted` means `SIGTERM`/`SIGINT` or the
+120-second operation budget expired. An open batch rolled back; batches
+committed before the fault stand. A failure before a report exists prints
+`{"schema": 1, "outcome": "error", "error_type": "..."}` and is visible through
+the failed Job and missed heartbeat instead.
 
 **Action.** Read the Job logs and the report line. If the cause is a database
 connection, lock, or query fault, repair it and rerun one sweep; do not reset

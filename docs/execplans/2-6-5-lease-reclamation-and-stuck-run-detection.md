@@ -45,7 +45,9 @@ After this change:
   cancellation cannot begin new paid work.
 - A run that ends after its provider call returned keeps the cost of that
   call, whether the run then succeeds, fails, times out, is cancelled, or is
-  reclaimed.
+  reclaimed, except for the accepted storage-failure limit recorded below: if
+  preservation and spool saves both keep failing until the hold lapses and the
+  process exits, recovery may reclaim the run without its draft cost.
 - A scheduled _recovery sweep_ fails every run whose lease has expired. Each
   such run receives exactly one `run.failed` event and one terminal transition,
   however many sweeps overlap, crash, or repeat.
@@ -1048,6 +1050,31 @@ deploying the deadline-bearing release before enabling the CronJob.
   instead of five. Both modules score 10.00 and `cs delta 314d6d2e` reports no
   issues. Conformance check: repaired within the approved scope with no new
   milestone, dependency, or schema change; the two additive dataclasses are
+  recorded under `Interfaces and dependencies`.
+- [x] (2027-01-01) Review-body and assessment repair on `6861a398`: the two
+  remaining assessment findings (a failed concurrency probe cached as
+  concurrent; multi-draft pricing conflicting with run-level pins) and the 22
+  informal review-body findings were repaired within the approved scope. A
+  probe that raises is now inconclusive and never cached (`None` until a probe
+  proves concurrency), with real-PostgreSQL regression
+  `test_failed_probe_is_inconclusive_until_the_backend_recovers`; a draft's
+  captured snapshot is now authoritative for that draft's own provider call
+  (`ProviderCallRecord.selected_snapshot`), with the same-month two-draft
+  regression
+  `test_two_drafts_across_a_same_month_card_change_keep_their_prices`; the
+  keepalive supervisor now stops once no protected draft remains and a later
+  retained draft restarts it (`RetainedDraftKeepalive` in
+  `episodic/generation/retained_draft_keepalive.py`,
+  `GuardedDrafts.has_exposed`, and the lifecycle tests in
+  `tests/test_generation_run_keepalive_lifecycle.py`); the liveness doctests
+  are self-contained; the Helm schema rejects impossible calendar dates
+  including `2027-02-29` while accepting `2028-02-29`; the CronJob metadata
+  carries recovery-only labels; the recovery findings use singular `lease` for
+  a count of one; and the race tests release gates and tokens in finalizers
+  (with `_CountingRearmSession` implementing the async session context manager,
+  without which every probe under the delayed factory failed once probe
+  exceptions became inconclusive). Conformance check: every finding is repaired
+  with no new milestone, dependency, or schema change; additive interfaces are
   recorded under `Interfaces and dependencies`.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
@@ -3590,6 +3617,107 @@ holding the scheduler, retained usage, hold port, hold owners and timeout.
 dataclasses. All three modules score 10.00 and `cs delta 314d6d2e` reports no
 issues. No schema migration was added.
 
+### `EP-M1` review-body and assessment repair on `6861a398` (2027-01-01)
+
+The assessment reply 8283722587 on `6861a398` raised two remaining findings and
+the informal review body 6582838227 raised 22 more; all were repaired in one
+commit on top of the documentation-only commit `6861a398`.
+
+1. **A failed concurrency probe was cached as concurrency.** The probe's
+   exception branch returned `True`, so a transient connection failure on a
+   serializing backend would establish holds without proof that another session
+   could proceed. `probe_session_concurrency` now returns `None` for a timeout
+   or any other probe exception, and `_sessions_are_concurrent` caches `True`
+   only after such a conclusive answer; three inconclusive probes refuse the
+   acquisition without caching. Regression:
+   `tests/canonical_storage/test_generation_run_usage_hold_probe_failure_race.py`
+   (`test_failed_probe_is_inconclusive_until_the_backend_recovers`) fails
+   probe sessions, asserts the acquisition is refused after six probe openings,
+   then clears the failure and acquires. The `_DelayedSession` probe support
+   gained `failing_indexes` for this.
+
+2. **Multi-draft pricing versus run-level pins.** Two drafts in one billing
+   month across a same-month card change could both be priced from the first
+   draft's pin. The captured snapshot is now authoritative per call:
+   `ProviderCallRecord` gains `selected_snapshot` (validated to price the
+   record's own subject), `record_provider_call` persists and uses that
+   snapshot through `CostRecorder._call_snapshot` rather than reusing a
+   run-level pin, and `record_draft_cost` forwards `record.pricing_snapshot`. A
+   call without a selected snapshot (a planning call) still reuses the pin or
+   resolves at its recorded instant, and a run-level pin row is still written
+   once per run. Regression:
+   `test_two_drafts_across_a_same_month_card_change_keep_their_prices` in
+   `tests/canonical_storage/test_generation_run_draft_rollup.py` writes a card
+   at 10 for June 1 and at 20 for June 20, costs one draft captured June 10 and
+   a second captured June 24, and asserts provider costs 300 and 600, a roll-up
+   of 900, and one pin row; `tests/test_cost_recorder.py` adds
+   `test_call_selected_snapshot_overrides_a_run_pin` and
+   `test_call_record_rejects_a_snapshot_for_another_subject`. ADR-0032,
+   `docs/episodic-podcast-generation-system-design.md` and
+   `docs/migration-0.2.0.md` were aligned (the snapshot is durable only when
+   the hand-off commits).
+
+3. **Keepalive supervisor lifetime.** `HoldKeepalive._supervise` stayed alive
+   until `stop()`, leaking a task for any launcher that ever retained a draft,
+   and `resume()` unconditionally restarted it. The supervisor now lives in
+   `RetainedDraftKeepalive`
+   (`episodic/generation/retained_draft_keepalive.py`), starting only when a
+   protected draft exists and stopping once `GuardedDrafts.has_exposed()` and
+   the retained set are both empty; a later retained draft restarts it.
+   `RetainedDraftUsage.resume()` re-schedules only when a draft still needs
+   protection. Covered by `_supervisor_stopped`,
+   `test_keepalive_restarts_for_a_draft_retained_after_drain` and
+   `test_finished_keepalive_workers_leave_the_registry` in
+   `tests/test_generation_run_retained_draft_keepalive.py` and the new
+   `tests/test_generation_run_keepalive_lifecycle.py`. ADR-0032 and ADR-0040
+   now record that the supervisor stops once no protected draft remains, and
+   qualify the storage-outage limit: re-arms and spool saves that both keep
+   failing can make a live run reclaimable.
+
+4. **Documentation and contract corrections.** The liveness doctests in
+   `episodic/canonical/generation_run_liveness.py` are self-contained and pass
+   under `doctest.testmod` (10 attempted). The Helm schema's
+   `alertRouteVerifiedOn` pattern now rejects impossible calendar dates
+   (`2027-02-29`) and accepts `2028-02-29`;
+   `tests/test_helm_run_recovery_validation_contract.py` covers both. The
+   recovery CronJob metadata carries recovery-only labels
+   (`app.kubernetes.io/name: episodic-run-recovery`) rather than the API
+   selector labels, with `tests/test_helm_run_recovery_contract.py` and
+   `charts/episodic/README.md` updated. The recovery finding templates use
+   `{lease}` so a count of one reads `1 expired lease` (snapshot
+   `tests/__snapshots__/test_sentry_alert_adapter.ambr` updated). The developer
+   guide's sweep-failed runbook now names the observation-exception log
+   `generation_run_recovery.sweep_failed` beside `reclaim_failed`; the users'
+   guide records `SIGTERM`/`SIGINT` interruption; the developer guide and ADRs
+   use the initial-probe-plus-two-retries wording; and the plan goal qualifies
+   the storage-failure limit.
+
+5. **Race-test hygiene.** The recovery race tests assert sorted ledger scopes
+   and provider-call usage by scope rather than positional row order, the
+   Unix-socket candidate check probes the real socket path for the DSN's port,
+   the keepalive and guard-scope tests release gates and tokens in a `finally`
+   or finalizer, `_hold_after_delayed_probe` releases its token after its
+   assertions, and the vidaimock latency fixture guards `terminate` on a
+   missing process. `_CountingRearmSession` in
+   `tests/canonical_storage/_retained_draft_race_support.py` now implements
+   `__aenter__`/`__aexit__`: without them the proxy delegated the context
+   manager to the real session and every probe under the delayed factory
+   raised, which the old `True` branch had masked.
+
+Negative controls were run on each new guard alone on top of the repair: with
+the probe exception branch restored to `is_concurrent = True`,
+`test_generation_run_usage_hold_probe_failure_race.py` fails
+(`a failed probe must not establish a hold`); with `selected_snapshot` dropped
+from `record_draft_cost`,
+`test_two_drafts_across_a_same_month_card_change_keep_their_prices` fails; with
+`stop_if_idle` disabled,
+`test_close_stops_the_supervisor_and_resume_leaves_it_stopped` times out; with
+`_CountingRearmSession.__aenter__` removed,
+`test_guard_does_not_stop_rearming_other_retained_drafts` times out; and with a
+loose date pattern, `test_alert_route_date_is_schema_checked_and_annotated`
+fails on `2027-02-29`. The targeted real-PostgreSQL race suite passed (24
+passed, one Unix-socket skip). No schema migration was added.
+
 ### `EP-M1` keepalive decoupling and stale-claim sweep repair (2026-12-31)
 
 The assessment on `4ca2ccc3` (request `EP480-4ca2ccc3-20261231T073400Z`, reply
@@ -4970,7 +5098,18 @@ hold methods move to `episodic/generation/launcher_session_holds.py` (
 `timeout_factory` are added, and `retained_draft_spool.wait_while_retained` is
 removed; the chart adds `runRecovery.allowedVolumeMounts`, rejects a
 Secret-based `PRICING_SNAPSHOT_DIRECTORY` and copied `subPathExpr` mounts, and
-carries `nodeSelector`, `affinity` and `tolerations` into the recovery Pod.
+carries `nodeSelector`, `affinity` and `tolerations` into the recovery Pod. The
+review-body and assessment repair adds `ProviderCallRecord.selected_snapshot`
+(validated to price the record's own subject, with a `subject` property) and
+`CostRecorder._call_snapshot`, makes a draft's captured snapshot authoritative
+for its provider call, adds `RetainedDraftKeepalive` in
+`episodic/generation/retained_draft_keepalive.py` (`start`, `stop_if_idle`,
+`suspend`, `is_running`, `worker_run_ids`) — now held by `RetainedDraftUsage`
+in place of a bare `HoldKeepalive` — `HoldKeepalive.is_running` and
+`worker_run_ids`, and `GuardedDrafts.has_exposed()`;
+`probe_session_concurrency` returns `None` for any failed probe; and the
+recovery CronJob's metadata labels use `episodic.runRecoveryName` rather than
+the API selector labels.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -6058,3 +6197,18 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   duplication, and the argument-heavy `record_owned_failure` and
   `shutdown_launcher` now take the `OwnedFailure` and `LauncherShutdown`
   dataclasses respectively.
+- 2027-01-01 (review-body and assessment repair on `6861a398`): a failed
+  concurrency probe is now inconclusive rather than cached as concurrency
+  (`test_failed_probe_is_inconclusive_until_the_backend_recovers`), and a
+  draft's captured pricing snapshot is authoritative for its own provider call
+  (`ProviderCallRecord.selected_snapshot`, with
+  `test_two_drafts_across_a_same_month_card_change_keep_their_prices`); the
+  keepalive supervisor stops once no protected draft remains and restarts for a
+  later one (`RetainedDraftKeepalive`, `GuardedDrafts.has_exposed`); the
+  liveness doctests are self-contained, the Helm date pattern rejects
+  impossible calendar dates, the recovery CronJob metadata carries
+  recovery-only labels, and the recovery findings read `1 expired lease`; the
+  race-test gates and tokens are released in finalizers, with
+  `_CountingRearmSession` implementing the async session context manager, and
+  the developer guide, users' guide, design document, migration note, ADR-0032
+  and ADR-0040 were aligned.

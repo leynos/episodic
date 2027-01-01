@@ -66,8 +66,11 @@ kind: CronJob
 metadata:
   name: {{ include "episodic.runRecoveryName" . }}
   labels:
-    {{- include "episodic.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ include "episodic.runRecoveryName" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: run-recovery
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    helm.sh/chart: {{ include "episodic.chart" . }}
   annotations:
     episodic.dev/operational-owner: {{ $owner | quote }}
     {{- if not .Values.runRecovery.observeOnly }}

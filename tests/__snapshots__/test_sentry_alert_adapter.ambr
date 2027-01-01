@@ -42,7 +42,7 @@
           'production',
         ]),
         'level': 'fatal',
-        'message': 'Recovery sweep refused to reclaim 1 expired leases.',
+        'message': 'Recovery sweep refused to reclaim 1 expired lease.',
         'tags': dict({
           'condition': 'reclaim.refused_mass_expiry',
           'count': '1',

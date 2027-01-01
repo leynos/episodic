@@ -53,6 +53,8 @@ _MARGIN_SECONDS = 1.0
 # One hold lifetime after A's claim: the guard's own re-arm interval has run
 # at least once, so the keepalive must have re-armed B since then.
 _LIFETIME_SECONDS = _LEASE_SECONDS + _MARGIN_SECONDS
+# The provider response id carried by the draft_result fixture.
+_DRAFT_RESPONSE = "resp-draft-1"
 
 
 @dc.dataclass(slots=True)
@@ -66,17 +68,22 @@ class _GuardScopeCase:
     rearm_factory: _CountingRearmFactory
     b_at_guard_start: int
     run_launcher: typ.Any
+    faults: tuple[failed_race._PreservationFault, _AppendFault]
 
 
 def _scoped_launcher(
     factory: async_sessionmaker[AsyncSession],
-) -> tuple[typ.Any, stalled_retry_race._StalledLock]:
-    """Build the faulted launcher and the lock that stalls run A."""
+) -> tuple[
+    typ.Any,
+    stalled_retry_race._StalledLock,
+    tuple[failed_race._PreservationFault, _AppendFault],
+]:
+    """Build the faulted launcher, the lock that stalls run A, and its faults."""
     stalled = stalled_retry_race._StalledLock(uuid.uuid4())
     faults = (failed_race._PreservationFault(), _AppendFault())
     base = stalled_retry_race._ordered_launcher(factory, faults, stalled)
     lease = LeaseSettings(lease_seconds=_LEASE_SECONDS, margin_seconds=_MARGIN_SECONDS)
-    return dc.replace(base, lease=lease), stalled
+    return dc.replace(base, lease=lease), stalled, faults
 
 
 async def _guard_scope_case(
@@ -85,7 +92,7 @@ async def _guard_scope_case(
     """Retain run B, then launch run A so its first preservation stalls."""
     run_a, _ = await prepare_pending_run(factory)
     run_b = await stalled_retry_race._second_pending_run(factory, run_a)
-    run_launcher, stalled = _scoped_launcher(factory)
+    run_launcher, stalled, faults = _scoped_launcher(factory)
     stalled.run_id = run_a
     spool = typ.cast("_DraftSpool", run_launcher.usage_spool)
     spool.allowed.add("never")
@@ -104,7 +111,14 @@ async def _guard_scope_case(
     )
     b_at_guard_start = rearm_factory.counts.get(run_b, 0)
     return _GuardScopeCase(
-        factory, run_a, run_b, stalled, rearm_factory, b_at_guard_start, run_launcher
+        factory,
+        run_a,
+        run_b,
+        stalled,
+        rearm_factory,
+        b_at_guard_start,
+        run_launcher,
+        faults,
     )
 
 
@@ -121,6 +135,27 @@ async def _b_rearmed_while_a_guarded(case: _GuardScopeCase) -> bool:
         database_now > guard_started
         and case.rearm_factory.counts.get(case.run_b, 0) > case.b_at_guard_start
     )
+
+
+async def _release_and_shut_down(case: _GuardScopeCase) -> None:
+    """Restore durable writes, then shut down and wait until both holds go."""
+    spool = typ.cast("_DraftSpool", case.run_launcher.usage_spool)
+    spool.allowed.update({_DRAFT_RESPONSE, "never"})
+    spool.resolve_gate.set()
+    for fault in case.faults:
+        fault.active = False
+    case.stalled.release.set()
+    case.rearm_factory.hold.set()
+    holds = holds_of(case.run_launcher)
+    try:
+        for run_id in (case.run_b, case.run_a):
+            await failed_race._wait_for(
+                functools.partial(failed_race._is_not_held, holds, run_id),
+                description=f"run {run_id}'s hold was released",
+            )
+    finally:
+        await asyncio.wait_for(case.run_launcher.shutdown(), _TIMEOUT_SECONDS)
+        await holds.drain()
 
 
 @pytest.mark.asyncio
@@ -146,6 +181,4 @@ async def test_guard_does_not_stop_rearming_other_retained_drafts(
         assert kinds_b == ["run.started"], kinds_b
         assert not case.rearm_factory.overlapped, "one hold's re-arms overlapped"
     finally:
-        case.stalled.release.set()
-        case.rearm_factory.hold.set()
-        await asyncio.wait_for(case.run_launcher.shutdown(), _TIMEOUT_SECONDS)
+        await _release_and_shut_down(case)

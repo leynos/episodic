@@ -5,7 +5,9 @@ first is open. To exercise a probe deadline without touching the database
 server, these wrappers delay the probe session's first query as pool
 contention would. Tests select which opened sessions are delayed by index, so
 one probe, both a probe and its retry, or a later hold can be slowed
-independently.
+independently. A probe session selected to fail raises a transient connection
+error instead, so a test can show that a failed probe is inconclusive and is
+not cached as concurrency.
 """
 
 import asyncio
@@ -24,11 +26,13 @@ class _DelayedSession:
         delay: float,
         *,
         is_delayed: bool,
+        is_failing: bool = False,
     ) -> None:
-        """Wrap a real session, delaying its first query when asked."""
+        """Wrap a real session, delaying or failing its first query when asked."""
         self._inner = inner
         self._delay = delay
         self._is_delayed = is_delayed
+        self._is_failing = is_failing
         self._has_delayed = False
 
     def __getattr__(self, name: str) -> object:
@@ -36,11 +40,21 @@ class _DelayedSession:
         return getattr(self._inner, name)
 
     async def execute(self, *args: object, **kwargs: object) -> object:
-        """Delay this session's first query, then run it for real."""
-        if self._is_delayed and not self._has_delayed:
+        """Delay or fail this session's first query, then run it for real."""
+        await self._before_first_query()
+        return await typ.cast("typ.Any", self._inner.execute)(*args, **kwargs)
+
+    async def _before_first_query(self) -> None:
+        """Apply the selected delay or failure once, before the first query."""
+        if self._has_delayed:
+            return
+        if self._is_failing:
+            self._has_delayed = True
+            msg = "simulated transient probe connection failure"
+            raise RuntimeError(msg)
+        if self._is_delayed:
             self._has_delayed = True
             await asyncio.sleep(self._delay)
-        return await typ.cast("typ.Any", self._inner.execute)(*args, **kwargs)
 
     async def __aenter__(self) -> AsyncSession:
         """Enter the real session and return this proxy."""
@@ -72,8 +86,9 @@ class DelayedProbeFactory:
         delay: float,
         *,
         delayed_indexes: frozenset[int] = frozenset({2}),
+        failing_indexes: frozenset[int] = frozenset(),
     ) -> None:
-        """Wrap *inner* and delay the first query of *delayed_indexes*.
+        """Wrap *inner* and delay or fail selected opened sessions' first query.
 
         Parameters
         ----------
@@ -85,14 +100,18 @@ class DelayedProbeFactory:
             One-based session opening indexes whose first query is delayed.
             The probe opens its first session at index 1 and its probe session
             at index 2, so the default delays the probe's second session.
+        failing_indexes : frozenset[int]
+            One-based session opening indexes whose first query raises a
+            simulated transient connection failure instead.
         """
         self._inner = inner
         self._delay = delay
         self._delayed_indexes = delayed_indexes
+        self._failing_indexes = failing_indexes
         self._opened = 0
 
     def __call__(self) -> AsyncSession:
-        """Open a real session, delaying its first query when selected."""
+        """Open a real session, delaying or failing its first query when selected."""
         self._opened += 1
         session = self._inner()
         return typ.cast(
@@ -101,6 +120,7 @@ class DelayedProbeFactory:
                 session,
                 self._delay,
                 is_delayed=self._opened in self._delayed_indexes,
+                is_failing=self._opened in self._failing_indexes,
             ),
         )
 

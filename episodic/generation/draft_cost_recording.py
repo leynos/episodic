@@ -224,6 +224,7 @@ async def record_draft_cost(
             billing_period_key=billing_period_key,
             workflow_run_id=str(record.run_id),
             recorded_at=record.recorded_at,
+            selected_snapshot=record.pricing_snapshot,
         )
     )
 

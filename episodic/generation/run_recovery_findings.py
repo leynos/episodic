@@ -330,6 +330,7 @@ def _finding(
     severity = fields.get("severity")
     count = fields.get("count")
     summary_count = 0 if count is None else count
+    lease_word = "lease" if summary_count == 1 else "leases"
     return OperationalFinding(
         identity=FindingIdentity(
             source=SOURCE,
@@ -339,7 +340,9 @@ def _finding(
         kind=definition.kind,
         severity=definition.severity if severity is None else severity,
         is_active=fields["is_active"],
-        summary=definition.summary_template.format(count=summary_count),
+        summary=definition.summary_template.format(
+            count=summary_count, lease=lease_word
+        ),
         runbook=definition.runbook,
         observed_at=observed_at,
         since=fields.get("since"),
