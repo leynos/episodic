@@ -80,7 +80,9 @@ jobs:
 
       - name: Install CLI tools
         run: |
-          for tool in mbake ty ruff; do uv tool install "${tool}"; done
+          uv tool install mbake==1.4.6
+          uv tool install ty==0.0.32
+          uv tool install ruff==0.17.8
 
       - name: Install VidaiMock
         # The behavioural fixtures require `--isolated`, added in 0.2.8.
