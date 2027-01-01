@@ -3698,13 +3698,14 @@ commit on top of the documentation-only commit `6861a398`.
    (`app.kubernetes.io/name: episodic-run-recovery`) rather than the API
    selector labels, with `tests/test_helm_run_recovery_contract.py` and
    `charts/episodic/README.md` updated. The recovery finding templates use
-   `{lease}` so a count of one reads `1 expired lease` (snapshot
-   `tests/__snapshots__/test_sentry_alert_adapter.ambr` updated). The developer
-   guide's sweep-failed runbook now names the observation-exception log
-   `generation_run_recovery.sweep_failed` beside `reclaim_failed`; the users'
-   guide records `SIGTERM`/`SIGINT` interruption; the developer guide and ADRs
-   use the initial-probe-plus-two-retries wording; and the plan goal qualifies
-   the storage-failure limit.
+   `{lease_word}` so a count of one reads `1 expired lease` (snapshot
+   `tests/__snapshots__/test_sentry_alert_adapter.ambr` updated, and
+   `tests/test_operational_findings.py` formats the same placeholder). The
+   developer guide's sweep-failed runbook now names the observation-exception
+   log `generation_run_recovery.sweep_failed` beside `reclaim_failed`; the
+   users' guide records `SIGTERM`/`SIGINT` interruption; the developer guide
+   and ADRs use the initial-probe-plus-two-retries wording; and the plan goal
+   qualifies the storage-failure limit.
 
 5. **Race-test hygiene.** The recovery race tests assert sorted ledger scopes
    and provider-call usage by scope rather than positional row order, the

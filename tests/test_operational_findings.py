@@ -123,8 +123,10 @@ def test_snapshot_names_each_condition_once_and_only_allowlisted_data(
             condition,
             finding.attributes,
         )
+        summary_count = 0 if finding.count is None else finding.count
         assert finding.summary == definition.summary_template.format(
-            count=0 if finding.count is None else finding.count
+            count=summary_count,
+            lease_word="lease" if summary_count == 1 else "leases",
         ), condition
     _assert_no_sample_run_ids(snapshot, report)
 

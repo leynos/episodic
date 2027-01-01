@@ -65,7 +65,9 @@ RECOVERY_FINDING_CATALOGUE: tuple[RecoveryFindingDefinition, ...] = (
         condition="reclaim.refused_mass_expiry",
         kind=FindingKind.STATE,
         severity=FindingSeverity.CRITICAL,
-        summary_template="Recovery sweep refused to reclaim {count} expired {lease}.",
+        summary_template=(
+            "Recovery sweep refused to reclaim {count} expired {lease_word}."
+        ),
         runbook="#runbook-reclaim-refused-mass-expiry",
         allowed_attributes=("reclaimable",),
     ),
@@ -109,7 +111,7 @@ RECOVERY_FINDING_CATALOGUE: tuple[RecoveryFindingDefinition, ...] = (
         condition="reclaim.performed",
         kind=FindingKind.OCCURRENCE,
         severity=FindingSeverity.WARNING,
-        summary_template="Recovery sweep reclaimed {count} expired {lease}.",
+        summary_template=("Recovery sweep reclaimed {count} expired {lease_word}."),
         runbook="#runbook-reclaim-performed",
     ),
     RecoveryFindingDefinition(

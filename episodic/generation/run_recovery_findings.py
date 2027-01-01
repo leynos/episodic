@@ -341,7 +341,7 @@ def _finding(
         severity=definition.severity if severity is None else severity,
         is_active=fields["is_active"],
         summary=definition.summary_template.format(
-            count=summary_count, lease=lease_word
+            count=summary_count, lease_word=lease_word
         ),
         runbook=definition.runbook,
         observed_at=observed_at,
