@@ -23,6 +23,7 @@ from episodic.canonical.generation_run_lease_ports import lease_reclamation_limi
 
 if typ.TYPE_CHECKING:
     import datetime as dt
+    import uuid
 
     from episodic.canonical.domain import GenerationRun
 
@@ -35,6 +36,7 @@ class InMemoryGenerationRunLeaseReclamationMixin:
         *,
         now: dt.datetime,
         limit: int = 100,
+        run_ids: tuple[uuid.UUID, ...] | None = None,
     ) -> tuple[GenerationRun, ...]:
         """Reclaim nothing, because this adapter cannot store a lease.
 
@@ -52,6 +54,8 @@ class InMemoryGenerationRunLeaseReclamationMixin:
             Maximum batch size. Accepted for protocol parity and ignored, but
             still validated: the port contract rejects a non-positive limit, and
             an argument check is not storage behaviour.
+        run_ids : tuple[uuid.UUID, ...] | None
+            Optional allow-list accepted for protocol parity and ignored.
 
         Returns
         -------
@@ -66,4 +70,5 @@ class InMemoryGenerationRunLeaseReclamationMixin:
         though no lease is stored here.
         """
         lease_reclamation_limit(limit)
+        _ = run_ids
         return ()

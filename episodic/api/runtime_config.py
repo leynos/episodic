@@ -13,7 +13,13 @@ import os
 import pathlib
 import typing as typ
 
+from episodic.api.runtime_config_lease import lease_settings_from_environment
+from episodic.canonical.execution_deadline import (
+    PROVIDER_START_HEADROOM_SECONDS,
+)
 from episodic.generation import GenerationSourceLimits
+from episodic.generation.launcher_deadline import LeaseSettings
+from episodic.generation.pricing_snapshot_settings import resolve_pricing_directory
 from episodic.logging import get_logger, log_info, log_warning
 from episodic.request_correlation import (
     CorrelationConfigurationError,
@@ -26,11 +32,11 @@ if typ.TYPE_CHECKING:
 
 _DEFAULT_DRAFT_MODEL = "gpt-4o-mini"
 _DEFAULT_LLM_TIMEOUT_SECONDS = 30.0
+# Matches ``OpenAICompatibleLLMConfig.max_attempts``; runtime wiring leaves the
+# adapter at its default, so the full retry schedule is that many timeouts.
+_DEFAULT_PROVIDER_MAX_ATTEMPTS = 3
 _DEFAULT_GENERATION_MAX_OUTPUT_TOKENS = 4_096
 _DEFAULT_GENERATION_MAX_RESPONSE_BYTES = 1_048_576
-_REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
-_DEFAULT_PRICING_DIRECTORY = _REPOSITORY_ROOT / "config/pricing-snapshots"
-_PRICING_DIRECTORY_SETTING = "PRICING_SNAPSHOT_DIRECTORY"
 
 logger = get_logger(__name__)
 
@@ -81,6 +87,10 @@ class RuntimeConfig:
     correlation : CorrelationSettings
         Validated request-correlation header, trust, validation, and response
         echoing settings. Defaults to trusting no caller.
+    generation_run_lease : LeaseSettings
+        Lease length and the margin kept between execution deadline and lease
+        expiry, read from ``GENERATION_RUN_LEASE_SECONDS`` and
+        ``GENERATION_RUN_LEASE_MARGIN_SECONDS``.
 
     Examples
     --------
@@ -103,6 +113,7 @@ class RuntimeConfig:
     llm_token_limit_param: str = "max_tokens"  # ruff: ignore[hardcoded-password-string] - parameter name, not a secret.
     llm_timeout_seconds: float = _DEFAULT_LLM_TIMEOUT_SECONDS
     correlation: CorrelationSettings = dc.field(default_factory=CorrelationSettings)
+    generation_run_lease: LeaseSettings = dc.field(default_factory=LeaseSettings)
 
 
 class RuntimeConfigurationError(RuntimeError):
@@ -287,18 +298,49 @@ def _llm_timeout_seconds(environment: cabc.Mapping[str, str]) -> float:
     return value
 
 
+def _generation_run_lease(environment: cabc.Mapping[str, str]) -> LeaseSettings:
+    """Read and validate the generation-run lease settings."""
+    try:
+        return lease_settings_from_environment(environment)
+    except ValueError as exc:
+        raise RuntimeConfigurationError(str(exc)) from exc
+
+
+def _validate_lease_admits_provider(
+    lease: LeaseSettings,
+    llm_timeout_seconds: float,
+) -> None:
+    """Enforce L-CONFIG and warn when the retry schedule will not fit."""
+    attempt_budget_seconds = llm_timeout_seconds + PROVIDER_START_HEADROOM_SECONDS
+    if attempt_budget_seconds > lease.execution_seconds:
+        msg = (
+            "OPENAI_TIMEOUT_SECONDS plus the provider start headroom must not "
+            "exceed GENERATION_RUN_LEASE_SECONDS minus "
+            "GENERATION_RUN_LEASE_MARGIN_SECONDS."
+        )
+        raise RuntimeConfigurationError(msg)
+    if (
+        attempt_budget_seconds * _DEFAULT_PROVIDER_MAX_ATTEMPTS
+        > lease.execution_seconds
+    ):
+        log_warning(
+            logger,
+            "runtime_config_provider_retry_schedule_exceeds_lease "
+            "provider_attempts=%s timeout_seconds=%s execution_seconds=%s",
+            _DEFAULT_PROVIDER_MAX_ATTEMPTS,
+            llm_timeout_seconds,
+            lease.execution_seconds,
+        )
+
+
 def _pricing_snapshot_directory(
     environment: cabc.Mapping[str, str],
 ) -> pathlib.Path:
     """Return the configured immutable pricing-catalogue directory."""
-    configured = environment.get(_PRICING_DIRECTORY_SETTING, "").strip()
-    candidate = pathlib.Path(configured) if configured else _DEFAULT_PRICING_DIRECTORY
-    directory = candidate if candidate.is_absolute() else _REPOSITORY_ROOT / candidate
-    resolved = directory.resolve()
-    if not resolved.is_dir():
-        msg = f"{_PRICING_DIRECTORY_SETTING} must name an existing directory."
-        raise RuntimeConfigurationError(msg)
-    return resolved
+    return resolve_pricing_directory(
+        environment,
+        error_type=RuntimeConfigurationError,
+    )
 
 
 def _correlation_settings(
@@ -322,6 +364,9 @@ def _load_runtime_config(
     pricing_snapshot_directory = _pricing_snapshot_directory(environment)
     authorization = _authorization_settings(environment)
     output_limits = _generation_output_limits(environment)
+    llm_timeout_seconds = _llm_timeout_seconds(environment)
+    generation_run_lease = _generation_run_lease(environment)
+    _validate_lease_admits_provider(generation_run_lease, llm_timeout_seconds)
     config = RuntimeConfig(
         database_url=_required_setting(
             environment,
@@ -334,7 +379,8 @@ def _load_runtime_config(
         llm_reasoning_effort=llm_request_options[0],
         llm_service_tier=llm_request_options[1],
         llm_token_limit_param=llm_request_options[2],
-        llm_timeout_seconds=_llm_timeout_seconds(environment),
+        llm_timeout_seconds=llm_timeout_seconds,
+        generation_run_lease=generation_run_lease,
         draft_model=_draft_model(environment),
         pricing_snapshot_directory=pricing_snapshot_directory,
         authorization_bearer_token=authorization[0],

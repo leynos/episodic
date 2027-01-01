@@ -13,14 +13,18 @@ patchable seam at call time, because existing tests replace that seam.
 import dataclasses as dc
 import typing as typ
 
+from episodic.generation.launcher_persistence_runtime import read_claim_token
 from episodic.generation.launcher_support import BoundedSourceLoader
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import uuid
 
+    from episodic.canonical.generation_usage_spool_ports import GenerationUsageSpoolPort
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import DraftScriptGenerator
+    from episodic.generation.launcher_deadline import LeaseSettings
     from episodic.generation.launcher_support import (
         Clock,
         CostRecorderFactory,
@@ -100,8 +104,8 @@ class _ClaimerHost(typ.Protocol):
         """Factory for the per-request TEI identifier generator."""
 
     @property
-    def lease_seconds(self) -> int:
-        """Claim lease duration recorded with the started run."""
+    def lease(self) -> LeaseSettings:
+        """Lease settings used for the started run's claim and deadline."""
 
     @property
     def reconcile_timeout_seconds(self) -> float:
@@ -143,6 +147,10 @@ class _PersistenceHost(typ.Protocol):
     @property
     def metrics(self) -> ValueMetricsPort:
         """Sink for terminal-state metrics."""
+
+    @property
+    def usage_spool(self) -> GenerationUsageSpoolPort | None:
+        """Durable spool storing a retained draft's usage for recovery."""
 
 
 @typ.runtime_checkable
@@ -230,6 +238,15 @@ class _LauncherPersistenceRuntime:
         """The launcher's current metrics sink."""
         return self.launcher.metrics
 
+    @property
+    def usage_spool(self) -> GenerationUsageSpoolPort | None:
+        """The launcher's current durable usage spool."""
+        return self.launcher.usage_spool
+
+    async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the stored claim proof owning a run, if any."""
+        return await read_claim_token(self.launcher.uow_factory, run_id)
+
 
 @dc.dataclass(frozen=True, slots=True)
 class _LauncherSourceLoadRuntime:
@@ -305,6 +322,6 @@ class _LauncherClaimerRuntime:
         return self.launcher.reconcile_timeout_seconds
 
     @property
-    def lease_seconds(self) -> int:
-        """The launcher's current lease duration."""
-        return self.launcher.lease_seconds
+    def lease(self) -> LeaseSettings:
+        """The launcher's current lease settings."""
+        return self.launcher.lease

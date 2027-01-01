@@ -8,12 +8,14 @@ import uuid
 from episodic.canonical.domain import (
     CanonicalEpisode,
     EpisodeTeiUpdate,
+    GenerationEvent,
     GenerationRun,
     GenerationRunStatus,
 )
 from episodic.canonical.domain_enums import ApprovalState, EpisodeStatus
 from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.cost.ports import BillingPeriodKey, CostLedgerEntryId
+from episodic.cost.recorder import ResolvedProviderPricing
 from episodic.generation.launcher_persistence import (
     GenerationRunPersistence,
     PersistenceContext,
@@ -26,6 +28,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.canonical.generation_run_ports import GenerationRunStatusUpdate
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.cost.recorder import CostProviderOperation, ProviderCallRecord
     from episodic.generation.draft_script import DraftScriptResult
 
@@ -130,7 +133,24 @@ class RecordingGenerationRuns:
     status_updates: list[tuple[uuid.UUID, GenerationRunStatusUpdate]] = dc.field(
         default_factory=list
     )
+    replayed: list[uuid.UUID] = dc.field(default_factory=list)
     status_error: Exception | None = None
+
+    async def replay_suspended_usage(self, run_id: uuid.UUID) -> int:
+        """Record one replay request and report that nothing was replayed.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Identifier of the run whose suspended spool rows were replayed.
+
+        Returns
+        -------
+        int
+            Always zero; the fake records the request without replaying.
+        """
+        self.replayed.append(run_id)
+        return 0
 
     async def append_event(
         self,
@@ -143,6 +163,67 @@ class RecordingGenerationRuns:
         """Record one appended event."""
         self.events.append((run_id, kind, dict(payload), occurred_at))
         return object()
+
+    async def list_events(
+        self,
+        run_id: uuid.UUID,
+        *,
+        after_seq: int | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[GenerationEvent, ...]:
+        """Return recorded events for one run with simple pagination.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Identifier of the run whose events are requested.
+        after_seq : int | None, optional
+            Return only events whose sequence number exceeds this value.
+        limit : int, optional
+            Maximum number of events returned.
+        offset : int, optional
+            Number of matching events skipped before returning results.
+
+        Returns
+        -------
+        tuple[GenerationEvent, ...]
+            Recorded events for the run, ordered by sequence number.
+        """
+        run_events = [event for event in self.events if event[0] == run_id]
+        events = tuple(
+            GenerationEvent(
+                id=uuid.uuid4(),
+                generation_run_id=run_id,
+                seq=seq,
+                kind=kind,
+                payload=payload,
+                created_at=occurred_at,
+                occurred_at=occurred_at,
+            )
+            for seq, (_run_id, kind, payload, occurred_at) in enumerate(run_events, 1)
+        )
+        if after_seq is not None:
+            events = tuple(event for event in events if event.seq > after_seq)
+        return events[offset : offset + limit]
+
+    @staticmethod
+    async def lock_mutable_run(run_id: uuid.UUID) -> object:
+        """Report that no run is stored to lock.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Identifier of the run whose preservation lock was requested.
+
+        Raises
+        ------
+        RunNotFound
+            Always, because the fake stores no runs to lock.
+        """
+        from episodic.canonical.generation_run_errors import RunNotFound
+
+        raise RunNotFound(run_id)
 
     async def update_run_status(
         self,
@@ -196,17 +277,67 @@ class RecordingCostRecorder:
     pins: list[tuple[str, tuple[CostProviderOperation, ...], BillingPeriodKey]] = (
         dc.field(default_factory=list)
     )
+    pin_instants: list[dt.datetime | None] = dc.field(default_factory=list)
     provider_calls: list[ProviderCallRecord] = dc.field(default_factory=list)
     finalized: list[tuple[str, str | None]] = dc.field(default_factory=list)
+    finalized_instants: list[dt.datetime | None] = dc.field(default_factory=list)
+    pin_error: Exception | None = None
+    snapshot: PricingSnapshot | None = None
+    resolve_error: Exception | None = None
+    resolved_instants: list[dt.datetime | None] = dc.field(default_factory=list)
+
+    async def resolve_pricing_snapshot(
+        self,
+        provider: CostProviderOperation,
+        *,
+        at: dt.datetime | None = None,
+    ) -> ResolvedProviderPricing:
+        """Select the configured snapshot, or raise the configured failure.
+
+        Parameters
+        ----------
+        provider : CostProviderOperation
+            Provider operation the snapshot prices.
+        at : dt.datetime | None, optional
+            Instant the snapshot is selected for; recorded for assertions.
+
+        Returns
+        -------
+        ResolvedProviderPricing
+            The configured snapshot bound to *provider*.
+
+        Raises
+        ------
+        AssertionError
+            If no snapshot was configured on the fake.
+        Exception
+            The configured :attr:`resolve_error`, raised unchanged before
+            selection to model a pricing-lookup failure.
+        """  # ruff: ignore[extraneous-docstring-exception]  # resolve_error is a configured exception raised unchanged.
+        if self.resolve_error is not None:
+            raise self.resolve_error
+        if self.snapshot is None:
+            msg = "RecordingCostRecorder needs a snapshot to resolve"
+            raise AssertionError(msg)
+        self.resolved_instants.append(at)
+        return ResolvedProviderPricing(
+            operation=provider,
+            snapshot=self.snapshot,
+        )
 
     async def pin_run_pricing(
         self,
         workflow_run_id: str,
         providers: tuple[CostProviderOperation, ...],
         billing_period_key: BillingPeriodKey,
+        *,
+        at: dt.datetime | None = None,
     ) -> None:
-        """Capture one pricing pin."""
+        """Capture one pricing pin, or raise the configured pin failure."""
+        if self.pin_error is not None:
+            raise self.pin_error
         self.pins.append((workflow_run_id, providers, billing_period_key))
+        self.pin_instants.append(at)
 
     async def record_provider_call(
         self,
@@ -220,42 +351,13 @@ class RecordingCostRecorder:
         self,
         workflow_run_id: str,
         workflow_node: str | None,
+        *,
+        recorded_at: dt.datetime | None = None,
     ) -> CostLedgerEntryId:
         """Capture one final roll-up request."""
         self.finalized.append((workflow_run_id, workflow_node))
+        self.finalized_instants.append(recorded_at)
         return CostLedgerEntryId("entry:rollup")
-
-
-@dc.dataclass(slots=True)
-class RecordingMetrics:
-    """Metrics fake capturing counters and scalar observations."""
-
-    counters: list[tuple[str, dict[str, str]]] = dc.field(default_factory=list)
-    values: list[tuple[str, float, dict[str, str]]] = dc.field(default_factory=list)
-
-    def increment_counter(self, name: str, *, labels: cabc.Mapping[str, str]) -> None:
-        """Capture one counter increment."""
-        self.counters.append((name, dict(labels)))
-
-    def observe_latency_ms(  # ruff: ignore[unused-self]  # The metrics protocol fixes this instance method.
-        self,
-        name: str,
-        value: float,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Accept latency observations outside this component's scope."""
-        _ = (name, value, labels)
-
-    def observe_value(
-        self,
-        name: str,
-        value: float,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Capture one scalar observation."""
-        self.values.append((name, value, dict(labels)))
 
 
 def unit_of_work(

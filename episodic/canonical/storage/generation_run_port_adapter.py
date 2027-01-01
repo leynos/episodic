@@ -39,7 +39,7 @@ if typ.TYPE_CHECKING:
     from .review_checkpoints import SqlAlchemyReviewCheckpointStore
 
 
-class SqlAlchemyGenerationRunPortAdapter:
+class SqlAlchemyGenerationRunPortAdapter:  # ruff: ignore[too-many-public-methods]  # Explicit port forwarding, not independent behaviour.
     """Compose the run/event and review-checkpoint stores into one port."""
 
     def __init__(
@@ -145,6 +145,14 @@ class SqlAlchemyGenerationRunPortAdapter:
         """Return the token of the claim that owns a run, if any."""
         return await self._runs.claim_token_for(run_id)
 
+    async def lock_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
+        """Lock a non-terminal run for the rest of the transaction."""
+        return await self._runs.lock_mutable_run(run_id)
+
+    async def replay_suspended_usage(self, run_id: uuid.UUID) -> int:
+        """Replay suspended spooled usage under the run's row lock."""
+        return await self._runs.replay_suspended_usage(run_id)
+
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
     async def append_event(
         self,
@@ -202,9 +210,14 @@ class SqlAlchemyGenerationRunPortAdapter:
         *,
         now: dt.datetime,
         limit: int = 100,
+        run_ids: tuple[uuid.UUID, ...] | None = None,
     ) -> tuple[GenerationRun, ...]:
         """Fail runs whose execution lease expired at or before ``now``."""
-        return await self._runs.fail_expired_leases(now=now, limit=limit)
+        return await self._runs.fail_expired_leases(
+            now=now,
+            limit=limit,
+            run_ids=run_ids,
+        )
 
     async def create_checkpoint(self, checkpoint: Checkpoint) -> Checkpoint:
         """Persist a checkpoint."""

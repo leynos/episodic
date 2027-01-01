@@ -81,3 +81,12 @@ An empty or whitespace-only config value falls back to the API default.
 {{- end -}}
 {{- default "X-Correlation-ID" $configured -}}
 {{- end -}}
+
+{{/*
+Create the run-recovery CronJob name. The base is truncated so the
+-run-recovery suffix survives within the 52-character limit Kubernetes needs
+for the scheduled Job name it appends.
+*/}}
+{{- define "episodic.runRecoveryName" -}}
+{{- printf "%s-run-recovery" (include "episodic.fullname" . | trunc 39 | trimSuffix "-") -}}
+{{- end -}}

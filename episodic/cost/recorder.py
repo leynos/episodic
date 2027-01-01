@@ -28,107 +28,47 @@ from episodic.cost.ports import (
     LedgerScope,
     PricedCall,
     PricingCataloguePort,
-    PricingModel,
     ProviderCallLedgerEntry,
     RunPricingKey,
     TaskRollupLedgerEntry,
     UsageSource,
-    require_priced_service,
-)
-from episodic.cost.pricing_snapshot import (
-    PricedService,
-    PricingSnapshot,
-    PricingSubject,
-    pricing_subject_of,
 )
 from episodic.cost.pricing_snapshot_ports import PricingSnapshotIntegrityError
+from episodic.cost.primitives import billing_period_key_for
+from episodic.cost.recorder_types import (
+    CostProviderOperation,
+    CostRecorderPort,
+    ProviderCallRecord,
+    ResolvedProviderPricing,
+)
 from episodic.logging import get_logger, log_warning
 
 _log = get_logger(__name__)
-_RECORDED_AT_TIMEZONE_ERROR = (
-    "provider call recorded_at must include timezone information."
-)
+
+
+def _run_pricing_key(
+    workflow_run_id: str,
+    provider: CostProviderOperation,
+    billing_period_key: BillingPeriodKey,
+) -> RunPricingKey:
+    """Build the ledger key identifying one provider operation's run pin."""
+    return RunPricingKey(
+        workflow_run_id=workflow_run_id,
+        provider_name=provider.provider_name,
+        model=provider.model,
+        operation=provider.operation,
+        billing_period_key=billing_period_key,
+    )
+
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
     from episodic.cost.engine import PricingEngine
+    from episodic.cost.pricing_snapshot import (
+        PricingSnapshot,
+        PricingSubject,
+    )
     from episodic.cost.pricing_snapshot_ports import PricingSnapshotRepository
     from episodic.cost.primitives import PricingSnapshotId
-
-
-@dc.dataclass(frozen=True, slots=True)
-class ProviderCallRecord:
-    """Application request to record one provider call."""
-
-    idempotency_key: IdempotencyKey
-    parent_cost_entry_id: CostLedgerEntryId | None
-    provider_type: PricedService
-    provider_name: str
-    model: str
-    workflow_node: str
-    operation: str
-    usage: cabc.Mapping[str, int]
-    usage_source: UsageSource
-    usage_complete: bool
-    pricing_model: PricingModel
-    retry_attempt: int
-    billing_period_key: BillingPeriodKey
-    workflow_run_id: str
-    recorded_at: dt.datetime
-
-    def __post_init__(self) -> None:
-        """Require a priced service and an unambiguous instant before pricing."""
-        require_priced_service(self.provider_type)
-        require_aware(
-            self.recorded_at,
-            field="recorded_at",
-            error_message=_RECORDED_AT_TIMEZONE_ERROR,
-        )
-
-
-@dc.dataclass(frozen=True, slots=True)
-class CostProviderOperation:
-    """Provider operation whose pricing should be pinned for a run."""
-
-    service_kind: PricedService
-    provider_name: str
-    model: str
-    operation: str
-
-    @property
-    def subject(self) -> PricingSubject:
-        """The priced subject this operation pins."""
-        return pricing_subject_of(self)
-
-
-@typ.runtime_checkable
-class CostRecorderPort(typ.Protocol):
-    """Application port for recording the costs of one workflow run."""
-
-    async def pin_run_pricing(
-        self,
-        workflow_run_id: str,
-        providers: tuple[CostProviderOperation, ...],
-        billing_period_key: BillingPeriodKey,
-    ) -> None:
-        """Pin pricing snapshots before recording provider calls."""
-        raise NotImplementedError
-
-    async def record_provider_call(
-        self,
-        record: ProviderCallRecord,
-    ) -> CostLedgerEntryId:
-        """Record one priced provider call and return its ledger entry id."""
-        raise NotImplementedError
-
-    async def finalize_run(
-        self,
-        workflow_run_id: str,
-        workflow_node: str | None,
-    ) -> CostLedgerEntryId:
-        """Write the final run roll-up and return its ledger entry id."""
-        raise NotImplementedError
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -146,30 +86,56 @@ class CostRecorder:
         *,
         at: dt.datetime | None = None,
     ) -> PricingSnapshot:
-        """Resolve the snapshot that a run should use for this subject.
+        """Resolve the pricing snapshot effective for *subject* at *at*."""
+        return await self.pricing_catalogue.resolve(subject, at=at)
+
+    async def resolve_pricing_snapshot(
+        self,
+        provider: CostProviderOperation,
+        *,
+        at: dt.datetime | None = None,
+    ) -> ResolvedProviderPricing:
+        """Select and return the immutable snapshot *provider* pins at *at*.
 
         Parameters
         ----------
-        subject : PricingSubject
-            Service kind, provider, model, and operation to price.
-        at : datetime.datetime or None, optional
-            Timezone-aware instant the call was captured at. Defaults to now,
-            which is correct when pinning a run before its calls are made.
+        provider : CostProviderOperation
+            Provider operation whose pricing card should be selected.
+        at : datetime.datetime | None, optional
+            Captured call instant used to select the card; ``None`` resolves
+            at the current time.
 
         Returns
         -------
-        PricingSnapshot
-            Immutable snapshot that should be pinned for the run.
+        ResolvedProviderPricing
+            The operation paired with the snapshot a pin for it at *at* would
+            persist.
         """
-        return await self.pricing_catalogue.resolve(subject, at=at)
+        if at is not None:
+            require_aware(at, field="at")
+        snapshot = (
+            provider.selected_snapshot
+            if provider.selected_snapshot is not None
+            else await self._resolve_pricing_snapshot(provider.subject, at=at)
+        )
+        return ResolvedProviderPricing(
+            operation=dc.replace(provider, selected_snapshot=None),
+            snapshot=snapshot,
+        )
 
     async def pin_run_pricing(
         self,
         workflow_run_id: str,
         providers: tuple[CostProviderOperation, ...],
         billing_period_key: BillingPeriodKey,
+        *,
+        at: dt.datetime | None = None,
     ) -> None:
         """Resolve and persist pricing pins for one workflow run.
+
+        A provider carrying ``selected_snapshot`` pins that immutable snapshot
+        directly rather than resolving the catalogue, so a snapshot embedded in
+        durable state keeps its price after a card edit or removal.
 
         Raises
         ------
@@ -178,19 +144,19 @@ class CostRecorder:
         CostAccountingError
             If pricing or ledger validation fails.
         """  # ruff: ignore[extraneous-docstring-exception]  # Collaborating ports propagate these domain exceptions.
+        if at is not None:
+            require_aware(at, field="at")
         pinned_at = dt.datetime.now(dt.UTC)
         for provider in providers:
-            key = RunPricingKey(
-                workflow_run_id=workflow_run_id,
-                provider_name=provider.provider_name,
-                model=provider.model,
-                operation=provider.operation,
-                billing_period_key=billing_period_key,
-            )
+            key = _run_pricing_key(workflow_run_id, provider, billing_period_key)
             existing_pin = await self.ledger.get_run_pricing_pin(key)
             if existing_pin is not None:
                 continue
-            snapshot = await self._resolve_pricing_snapshot(provider.subject)
+            snapshot = (
+                provider.selected_snapshot
+                if provider.selected_snapshot is not None
+                else await self._resolve_pricing_snapshot(provider.subject, at=at)
+            )
             ensured = await self.snapshots.ensure(snapshot)
             await self.ledger.pin_run_pricing(
                 key,
@@ -229,12 +195,7 @@ class CostRecorder:
     @staticmethod
     def _record_subject(record: ProviderCallRecord) -> PricingSubject:
         """Return the priced subject a provider-call record describes."""
-        return PricingSubject(
-            service_kind=record.provider_type,
-            provider_name=record.provider_name,
-            model=record.model,
-            operation=record.operation,
-        )
+        return record.subject
 
     async def _read_pinned_snapshot(
         self, record: ProviderCallRecord
@@ -291,6 +252,40 @@ class CostRecorder:
         ensured = await self.snapshots.ensure(snapshot)
         return ensured.pricing_snapshot_id
 
+    async def _call_snapshot(
+        self,
+        record: ProviderCallRecord,
+    ) -> tuple[PricingSnapshot, PricingSnapshotId]:
+        """Select the snapshot and identifier that price *record*.
+
+        A call carrying its own captured snapshot is priced from it: two drafts
+        in one billing month across a card change keep their separate captured
+        prices even though the run pin holds only the first one. A call without
+        a captured snapshot reuses the run's pin, or resolves at its captured
+        instant when the run has no pin and persists the result first.
+
+        Returns
+        -------
+        tuple[PricingSnapshot, PricingSnapshotId]
+            The snapshot the call is priced from and its stored identifier.
+        """
+        selected = record.selected_snapshot
+        if selected is not None:
+            return selected, await self._persist_snapshot(selected)
+        pinned = await self._read_pinned_snapshot(record)
+        if pinned is not None:
+            return pinned
+        # Resolve at the instant the call was captured, not at wall-clock now:
+        # a card that became effective in between must not reprice it.
+        snapshot = await self._resolve_pricing_snapshot(
+            self._record_subject(record),
+            at=record.recorded_at,
+        )
+        # An unpinned call must persist the snapshot before the ledger row
+        # references it; a pin's foreign key already guarantees its row.
+        pricing_snapshot_id = await self._persist_snapshot(snapshot)
+        return snapshot, pricing_snapshot_id
+
     async def record_provider_call(
         self,
         record: ProviderCallRecord,
@@ -314,19 +309,7 @@ class CostRecorder:
         CostAccountingError
             If pricing or ledger validation fails.
         """  # ruff: ignore[extraneous-docstring-exception]  # Collaborating ports propagate these domain exceptions.
-        pinned = await self._read_pinned_snapshot(record)
-        if pinned is None:
-            # Resolve at the instant the call was captured, not at wall-clock
-            # now: a card that became effective in between must not reprice it.
-            snapshot = await self._resolve_pricing_snapshot(
-                self._record_subject(record),
-                at=record.recorded_at,
-            )
-            # An unpinned call must persist the snapshot before the ledger row
-            # references it; a pin's foreign key already guarantees its row.
-            pricing_snapshot_id = await self._persist_snapshot(snapshot)
-        else:
-            snapshot, pricing_snapshot_id = pinned
+        snapshot, pricing_snapshot_id = await self._call_snapshot(record)
         priced_call = self.pricing_engine.price(
             snapshot,
             PricingRequest(
@@ -346,18 +329,21 @@ class CostRecorder:
         self,
         workflow_run_id: str,
         workflow_node: str | None,
+        *,
+        recorded_at: dt.datetime | None = None,
     ) -> CostLedgerEntryId:
         """Record the final run roll-up from persisted provider-call costs."""
+        instant = dt.datetime.now(dt.UTC) if recorded_at is None else recorded_at
+        require_aware(instant, field="recorded_at")
         total_cost_minor = await self.ledger.sum_provider_call_costs(workflow_run_id)
-        recorded_at = dt.datetime.now(dt.UTC)
         rollup = TaskRollupLedgerEntry(
             idempotency_key=IdempotencyKey(f"run:{workflow_run_id}:rollup"),
             workflow_run_id=workflow_run_id,
             workflow_node=workflow_node,
             computed_cost_minor=total_cost_minor,
             currency=CurrencyCode("USD"),
-            billing_period_key=BillingPeriodKey(recorded_at.strftime("%Y-%m")),
-            recorded_at=recorded_at,
+            billing_period_key=billing_period_key_for(instant),
+            recorded_at=instant,
         )
         return await self.record_task_rollup(rollup)
 
@@ -383,3 +369,12 @@ class CostRecorder:
         `ledger.record_task_rollup`.
         """
         return await self.ledger.record_task_rollup(rollup)
+
+
+__all__ = [
+    "CostProviderOperation",
+    "CostRecorder",
+    "CostRecorderPort",
+    "ProviderCallRecord",
+    "ResolvedProviderPricing",
+]

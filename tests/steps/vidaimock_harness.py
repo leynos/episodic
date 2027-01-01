@@ -115,12 +115,16 @@ class VidaiMockLaunch:
         Scenario label naming this server in failure messages.
     host : str
         Interface the child binds and the readiness probe targets.
+    latency_ms : int | None
+        Optional artificial response delay in milliseconds, passed to the
+        child's ``--latency`` flag.
     """
 
     executable: str
     config_dir: Path
     label: str
     host: str = "127.0.0.1"
+    latency_ms: int | None = None
 
 
 @dc.dataclass(slots=True)
@@ -270,17 +274,20 @@ def _start_once(
     stderr_file: typ.TextIO,
 ) -> subprocess.Popen[str]:
     """Start one Vidai Mock child over the given port with isolation enabled."""
+    arguments = [
+        launch.executable,
+        "--host",
+        launch.host,
+        "--port",
+        str(port),
+        "--config-dir",
+        str(launch.config_dir),
+        "--isolated",
+    ]
+    if launch.latency_ms is not None:
+        arguments += ["--latency", str(launch.latency_ms)]
     return subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed trusted local binary.  # pylint: disable=consider-using-with
-        [
-            launch.executable,
-            "--host",
-            launch.host,
-            "--port",
-            str(port),
-            "--config-dir",
-            str(launch.config_dir),
-            "--isolated",
-        ],
+        arguments,
         stdout=subprocess.DEVNULL,
         stderr=stderr_file,
         text=True,
@@ -367,22 +374,21 @@ def start_vidaimock(launch: VidaiMockLaunch) -> VidaiMockServer:
 def start_vidaimock_process(
     context: VidaiMockProcessContext,
     config_dir: Path,
-    port: int | None = None,
     *,
     label: str = "the behavioural test",
+    latency_ms: int | None = None,
 ) -> None:
     """Start Vidai Mock and record its child, base URL, and stderr on *context*.
 
-    ``port`` is accepted for callers that already selected one. Port selection
-    belongs to the harness so a bind race can retry, so a supplied value is a
-    starting hint only and is not honoured as a fixed binding.
+    Port selection belongs to the harness so a bind race can retry. ``latency_ms``
+    forwards an artificial provider response delay for timing scenarios.
     """
-    del port  # The harness owns port selection so it can retry a bind race.
     server = start_vidaimock(
         VidaiMockLaunch(
             executable=resolve_vidaimock_executable(),
             config_dir=config_dir,
             label=label,
+            latency_ms=latency_ms,
         )
     )
     context.process = server.process

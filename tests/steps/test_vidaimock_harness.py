@@ -74,7 +74,7 @@ def test_a_missing_executable_fails_in_ci_and_skips_locally(
     monkeypatch.setattr("shutil.which", lambda _name: None)
 
     with pytest.raises(outcome, match="vidaimock executable not found"):
-        start_vidaimock_process(_FakeContext(), config_dir=Path(), port=0)
+        start_vidaimock_process(_FakeContext(), config_dir=Path())
 
 
 def test_a_ready_child_records_its_url_and_is_reaped(

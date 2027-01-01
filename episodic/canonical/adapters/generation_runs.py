@@ -166,6 +166,46 @@ class InMemoryGenerationRunStore(
         async with self._lock:
             return self._claim_tokens.tokens.get(run_id)
 
+    async def lock_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
+        """Return a mutable run; the adapter lock serializes all writers."""
+        async with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                raise RunNotFound(run_id)
+            if run.status.is_terminal():
+                raise RunAlreadyTerminal(run_id)
+            return run
+
+    async def replay_suspended_usage(self, run_id: uuid.UUID) -> int:
+        """Replay nothing, because this adapter stores no usage spool rows.
+
+        The in-memory reference adapter keeps runs, events, and checkpoints in
+        process memory only, so it never writes the ``workflow_checkpoints``
+        rows a durable spool replays. Its explicit no-spool behaviour still
+        requires the run to exist and be mutable, matching the SQL adapter's
+        locked replay, then reports that nothing was replayed or retired.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Identifier of the run whose mutable state is checked.
+
+        Returns
+        -------
+        int
+            Always zero: no spool row exists to replay or retire.
+
+        Notes
+        -----
+        Raises ``RunNotFound`` for an unknown identifier and
+        ``RunAlreadyTerminal`` for a terminal run. Those raises live one call
+        away in the lock helper, so this adapter cannot state them as a local
+        ``Raises`` section; the argument contract still applies even though no
+        spool is stored here.
+        """
+        await self.lock_mutable_run(run_id)
+        return 0
+
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
 
     async def list_runs(

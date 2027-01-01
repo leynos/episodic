@@ -20,7 +20,11 @@ from tenacity import RetryError
 
 from episodic.llm.openai_api.utils_logging import _log_error_event
 from episodic.llm.openai_validation import OpenAIUsageDetailError
-from episodic.llm.ports import LLMProviderResponseError, LLMTransientProviderError
+from episodic.llm.ports import (
+    LLMDeadlineExceededError,
+    LLMProviderResponseError,
+    LLMTransientProviderError,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -37,6 +41,8 @@ def _provider_failure_outcome(
             return "cancelled", "provider.cancelled"
         case httpx.TimeoutException():
             return "timeout", "provider.timeout"
+        case LLMDeadlineExceededError():
+            return "error", "provider.deadline_exceeded"
         case httpx.TransportError() | LLMTransientProviderError():
             return "retry", "provider.transient"
         case LLMProviderResponseError():

@@ -172,11 +172,13 @@ resource returns it as well. Read `episode_id` from the polled run resource
 before requesting the episode TEI. Lifecycle details are available from
 `GET /v1/generation-runs/{run_id}/events`. This endpoint uses the `after_seq`
 cursor and a `limit` cap; it returns `items`, `after_seq`, `limit`, `offset`,
-and `total`. Do not combine a non-zero `offset` with `after_seq`: that request
-is rejected as invalid. This cursor contract is distinct from the general
-offset-pagination guidance. Replaying the original request with the same key
-and body returns the same run and polling headers; changing the body under that
-key returns `409 Conflict`.
+and `total`. Event payloads omit the server-private pricing snapshot embedded
+in a draft's stored `draft.generated` event, so internal rates and source
+documents are not exposed through the API. Do not combine a non-zero `offset`
+with `after_seq`: that request is rejected as invalid. This cursor contract is
+distinct from the general offset-pagination guidance. Replaying the original
+request with the same key and body returns the same run and polling headers;
+changing the body under that key returns `409 Conflict`.
 
 ##### Regenerate an existing episode
 
@@ -256,9 +258,10 @@ Poll the run until it is terminal:
   returns `404`, but the run's inference cost is still recorded.
 - A run that fails before any QA decision keeps `qa_status=pending`: a draft
   error (`provider.*` or `tei.invalid`), an evaluator set that is unavailable
-  at execution time (`qa.unavailable`), and a shutdown cancellation
-  (`launcher.shutdown`) all end `failed` with `pending`, because no verdict was
-  ever reached.
+  at execution time (`qa.unavailable`), an execution or lease timeout
+  (`launcher.execution_timeout` or `launcher.lease_expired`), and a shutdown
+  cancellation (`launcher.shutdown`) all end `failed` with `pending`, because
+  no verdict was ever reached.
 
 The `qa.escalated` event is the stable signal that a run escalated; the
 `qa.escalation_required` category is specific to this release. Evaluator errors
@@ -333,8 +336,9 @@ provider request:
 - `OPENAI_TOKEN_LIMIT_PARAM` selects the request field used to cap output
   tokens: `max_tokens` (the default) or `max_completion_tokens`, which
   reasoning models require instead. Any other value is rejected at boot.
-- `OPENAI_TIMEOUT_SECONDS` sets the provider HTTP timeout in seconds. It must
-  be a positive number and defaults to `30`.
+- `OPENAI_TIMEOUT_SECONDS` bounds the total elapsed time of each provider
+  attempt in seconds, while also setting HTTPX's per-operation timeouts. It
+  must be a positive number and defaults to `30`.
 
 #### Resumable orchestration
 
@@ -386,6 +390,171 @@ Poll a generation run until its status is `succeeded`, `failed`, or
 `ended_at`; the event log retains the node where execution stopped.
 Non-terminal runs may report their current orchestration node, and clients
 should continue polling until a terminal status is returned.
+
+Terminal failures include `launcher.execution_timeout` when a run reaches its
+lease-derived execution deadline — one absolute deadline covering hold
+acquisition, the quality-mode read, and the graph (or a provider or evaluator
+attempt would not finish before it) — and `launcher.lease_expired` when the
+scheduled recovery sweep fails a run whose worker disappeared and whose lease
+then expired. An operator who fails an abandoned pending run records
+`operator.abandoned`. A failed run is final and keeps its idempotency key, so
+start a new attempt with a new key; see
+[Recover abandoned generation runs](#recover-abandoned-generation-runs).
+
+#### Recover abandoned generation runs
+
+When the deployment enables the recovery `CronJob`,
+`episodic-run-recovery sweep` runs on its schedule (five minutes by default in
+`Etc/UTC`) and fails each `running` generation run whose worker disappeared and
+whose lease has expired. The run ends `failed` with
+`error_category=launcher.lease_expired`, one `run.failed` event,
+`current_node=null`, and an `ended_at` value. A healthy worker stops its own
+work at the execution deadline, normally 60 seconds before the lease expires,
+and records `launcher.execution_timeout`; with the default 900-second lease and
+the default five-minute sweep schedule, an abandoned run is therefore failed
+within one lease plus one sweep interval, normally within 20 minutes of its
+claim. The default chart ships with the CronJob disabled and, when enabled,
+observe-only; observe-only reports reclaimable runs without failing them. When
+enabled, the chart's CronJob mounts only the `volumeMounts` that cover
+`config.PRICING_SNAPSHOT_DIRECTORY` (the same path, a parent directory, or a
+child mount such as a `subPath` card) plus any absolute mount path listed in
+`runRecovery.allowedVolumeMounts`, and the `volumes` they reference, so a
+volume-supplied pricing catalogue is readable without mounting unrelated
+volumes. Both paths are normalized before comparison, so equivalent forms such
+as `/srv/./pricing/` and `/srv/pricing` match; an enabled CronJob rejects a
+relative pricing directory or relative `mountPath`, also rejects any `..` path
+segment because lexical cleaning can differ from the runtime's filesystem
+resolution across symlinks, and renders the selected mount path in canonical
+form. Rendering rejects a `secretEnvFromKeys` entry for
+`PRICING_SNAPSHOT_DIRECTORY` and any copied mount that uses `subPathExpr`. The
+CronJob's Pod template receives the chart's `nodeSelector`, `affinity`, and
+`tolerations`. A reclaimed draft is priced and billed at its captured provider
+call start or `draft.generated` event instant, not at the later sweep instant,
+so a rate change or billing-month boundary after the call cannot reprice it. A
+draft's `draft.generated` event commits first with its selected immutable
+pricing snapshot embedded in the payload, and that snapshot is pinned
+immediately afterwards in a separate transaction, so a process stop between the
+commits and later edits or removal of the source rate card do not change its
+cost while a pin failure cannot roll back the committed usage. If the pin fails
+or is cancelled, the committed event retains the snapshot and usage for a
+terminal write or recovery sweep to retry, and a terminal write that cannot
+price it rolls back rather than committing a terminal state without its cost. A
+cancellation or deadline that arrives while the `draft.generated` write is
+still in progress also keeps the returned usage: the terminal write costs the
+in-memory draft when its event never committed, and a committed event whose
+embedded snapshot is malformed refuses the in-process terminal write, leaving
+the run non-terminal for recovery to report as unledgered. Before that terminal
+cost write is attempted, the returned usage is still recorded in a
+`draft.generated` event together with any pricing snapshot already selected, so
+an expired-lease sweep cannot reclaim the run without it and, once the hand-off
+commits the selected snapshot and event instant, a later card edit or removal
+cannot reprice it; a later recovery sweep costs it or reports it as an
+unledgered draft rather than losing it. A provisional snapshot-less usage row
+that commits before the process exits, or a hand-off that has not committed
+when it exits, can still be repriced by recovery against the catalogue in force
+at recovery. While that usage is only in memory, the worker holds the run row
+from before the claim commits so an expired-lease sweep skips it, a failed
+preservation is retried before the hold ends, and a draft whose preservation
+still fails is retained and retried while that hold stays open; a background
+retry that keeps failing keeps the draft and hold for a later attempt. The
+draft is also persisted in a durable usage spool backed by the existing
+database, so usage that outlives the hold or is still unpreserved at shutdown
+is costed and counted by the sweep that reclaims the run, and a draft cancelled
+during shutdown is kept and spooled rather than terminalized without it. When
+the database cannot confirm that a hold can be taken after three probes, the
+run stays pending and is not claimed rather than being claimed without a hold.
+An invocation that ends without returned usage releases its hold at once, so
+repeated provider failures do not leave runs held until the timeout. One
+launcher's shutdown releases only the holds that launcher owns, so it never
+releases a hold another launcher sharing the database is still protecting.
+Shutdown bounds its final draft cleanup to the cancellation write timeout: if
+preservation or the spool save stalls, the draft and its hold stay behind, and
+only usage already committed to the spool can be retried after restart (a
+stalled spool save is not retried after the process exits), and a stalled
+hold-release commit is logged and left to finish without holding shutdown open,
+so its row stays protected until the commit lands or the hold lapses. A
+cancellation write that finishes after shutdown returned still keeps and spools
+its draft and gets its own retry loop, and shutdown keeps the hold of a run
+whose write is still in flight. If the database is unavailable long enough for
+the hold to lapse and the process to exit, the draft cannot be recovered and
+the sweep fails the run without costing it.
+
+Stuck detection is read-only. A run left `pending` for at least four hours is
+reported as `pending_unclaimed` and is never failed automatically, because it
+may still be claimable. After confirming that no launcher will claim it, an
+operator fails that one run by identifier:
+
+<!-- tested-example: users-guide-recovery-fail-pending -->
+
+```shell
+episodic-run-recovery fail-pending RUN_ID
+```
+
+The command records `operator.abandoned` and refuses a run that is not pending
+or is younger than the minimum age. It keeps the run's idempotency key and
+principal, as every terminal failure does, so a client that wants another
+attempt must send a new `Idempotency-Key`. A run awaiting a human review
+checkpoint is never reclaimed; its open checkpoint is protected by the sweep.
+
+The command has three subcommands:
+
+- `episodic-run-recovery sweep` with optional `--observe-only`, `--batch-size`
+  (default 20), and `--max-reclaim` (default 20) prints one JSON report line. A
+  completed or refused sweep exits 0 even when it finds stuck runs, an
+  incomplete or failed sweep exits 1, invalid arguments or settings exit 2, and
+  a completed or refused sweep whose alert or heartbeat was not delivered exits
+  3. A sweep that observes more reclaimable runs than `--max-reclaim` refuses
+  to reclaim any of them and leaves the decision to the operator; rerun by hand
+  with a higher limit only after confirming the cause. Ordinary observation
+  errors, reclamation errors, and collaborator timeouts all produce an `error`
+  report, publish the `sweep.failed` finding, and finish the heartbeat as
+  failed; expiry of the sweep's own operation timeout, or a `SIGTERM` or
+  `SIGINT` that cancels the sweep, is `interrupted`.
+- `episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]`
+  fails one abandoned pending run.
+- `episodic-run-recovery alert-test` sends a marked test finding and complete
+  heartbeat to the configured alert provider without using the database; it
+  exits 0 when every request is acknowledged and 3 otherwise.
+
+The recovery command reads these environment settings:
+
+- `DATABASE_URL` is the PostgreSQL connection URL used by `sweep` and
+  `fail-pending`.
+- `EPISODIC_LOG_LEVEL` sets the command log level and defaults to `INFO`.
+- `GENERATION_RUN_RECOVERY_OWNER` names the operational owner in the report
+  when configured; an unset value is reported as `null`, and an enabled recovery
+  `CronJob` requires it.
+- `PRICING_SNAPSHOT_DIRECTORY` names an existing pricing-snapshot directory,
+  defaults to `config/pricing-snapshots`, and is validated for `sweep` and
+  `fail-pending`; the sweep uses it to cost reclaimed drafts at the draft's
+  captured call or event instant, reusing any pricing pin committed for the
+  draft immediately after its `draft.generated` event or the immutable pricing
+  snapshot embedded in that event when the pin never committed. The recovery
+  CronJob mounts matching chart volumes covering this path, requires an
+  absolute path, rejects `..` segments, and normalizes both configured and
+  mount paths before rendering.
+- `EPISODIC_ALERT_PROVIDER` selects `log` (the default) or `sentry`.
+- `EPISODIC_ALERT_ENVIRONMENT` sets the finding and heartbeat scope and
+  defaults to `production`.
+- `SENTRY_DSN` is required when the provider is `sentry`; it is parsed once
+  and never logged.
+- `GENERATION_RUN_RECOVERY_SCHEDULE` sets the crontab expression sent to the
+  heartbeat monitor and defaults to `*/5 * * * *`; set it to match the CronJob's
+  `runRecovery.schedule`.
+
+The HTTP runtime derives the execution deadline from
+`GENERATION_RUN_LEASE_SECONDS` (default 900) and
+`GENERATION_RUN_LEASE_MARGIN_SECONDS` (default 60). The margin must be positive
+and smaller than the lease. `OPENAI_TIMEOUT_SECONDS` plus the one-second
+provider start headroom must not exceed the execution window
+(`lease - margin`), or startup fails; it bounds each provider attempt in total,
+not just inactivity between chunks. A provider may still charge for a request
+that this system timed out or closed; because no usage response was received,
+that spend cannot appear in the cost ledger. A draft whose usage was received
+before failure is costed, and reclamation preserves the detailed provider usage
+recorded in the `draft.generated` event; a reclaimed draft whose event predates
+provider metadata is counted in the report as `unledgered_drafts` rather than
+guessed.
 
 #### Failure behaviour
 
@@ -758,10 +927,14 @@ application pod restart, re-upload the source documents and attach the fresh
 uploads before starting a generation run.
 
 The chart's `volumes` and `volumeMounts` values are passed through verbatim to
-the pod template and container spec, so any writable path needed under the
-chart's default `readOnlyRootFilesystem` (such as the source-intake object
-store root) must be declared there. `charts/episodic/values.local.yaml` sets
-both to mount the `emptyDir` described above at `/tmp`.
+the Deployment pod template and container spec, so any writable path needed
+under the chart's default `readOnlyRootFilesystem` (such as the source-intake
+object store root) must be declared there. The recovery CronJob copies only the
+mounts covering `config.PRICING_SNAPSHOT_DIRECTORY` and their referenced
+volumes; when enabled it requires absolute pricing and mount paths, rejects
+`..` path segments, canonicalizes both for comparison, and renders the selected
+mount's canonical path. `charts/episodic/values.local.yaml` sets both to mount
+the `emptyDir` described above at `/tmp`.
 
 If a cluster with the configured name already exists, `local-k8s-up` reuses it
 only when its ingress port matches the requested port. `local-k8s-status` and
@@ -1376,7 +1549,17 @@ corrected rate only when the corrected card is the applicable card for its
 subject, meaning it has the latest `effective_from` that is not in the future.
 An unpinned call resolves its card at the instant the call was recorded, not at
 the moment its cost is written, so a card that becomes effective while the call
-runs cannot reprice it.
+runs cannot reprice it. A generated draft resolves and bills its cost at the
+provider call's captured start instant when the provider recorded one, and at
+the `draft.generated` event instant otherwise, even when the run ends later, so
+a delayed failure or recovery reclamation does not apply a later card or UTC
+billing month; its selected snapshot is embedded in `draft.generated` and
+pinned in a separate transaction immediately after that event commits, so
+removing or editing the source card later — or stopping between the two commits
+— cannot alter the cost, and a pin failure leaves the committed event and its
+usage durable for terminal or recovery retry. A `draft.generated` event whose
+embedded snapshot is malformed or fails its content hash is treated as
+unledgered rather than repriced from the current catalogue.
 
 Cards written for the earlier `2.4.4` format are rejected at startup with an
 error naming the file and the legacy fields it found (`pricing_snapshot_id`,
@@ -1389,7 +1572,10 @@ tokens, so it becomes `amount_minor: <value>`, `per_units: 1000000`, and
 the snapshot.
 
 A missing pinned snapshot or a stored row that no longer matches its content
-hash fails the generation under the stable `cost.pricing_snapshot` category. An
+hash fails the operation under the stable `cost.pricing_snapshot` category.
+When that happens while pricing a draft whose `draft.generated` event is
+already committed, the terminal write rolls back and leaves the run
+non-terminal so recovery can retry; the committed draft usage is not lost. An
 invalid card stops the process at startup with an error naming the file.
 
 See [Migrating to Episodic 0.2.0](migration-0.2.0.md) for the release upgrade

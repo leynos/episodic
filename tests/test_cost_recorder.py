@@ -157,6 +157,45 @@ async def test_cost_recorder_prices_provider_call_with_pinned_snapshot() -> None
     )
 
 
+@pytest.mark.asyncio
+async def test_call_selected_snapshot_overrides_a_run_pin() -> None:
+    """A call's own captured snapshot prices it even when the run is pinned."""
+    pinned_snapshot = _snapshot(input_token_rate=1_000_000)
+    selected_snapshot = _snapshot(input_token_rate=9_000_000)
+    ledger = RecordingLedger(pinned_snapshot_id=surrogate_snapshot_id(pinned_snapshot))
+    snapshots = RecordingSnapshots(snapshot=pinned_snapshot)
+    recorder = CostRecorder(
+        ledger=ledger,
+        snapshots=snapshots,
+        pricing_catalogue=_DriftingCatalogue(latest_snapshot=pinned_snapshot),
+        pricing_engine=PricingEngine(),
+    )
+    record = dc.replace(
+        _provider_call_record(),
+        selected_snapshot=selected_snapshot,
+    )
+
+    await recorder.record_provider_call(record)
+
+    assert ledger.recorded_call is not None, "Expected value to be present"
+    assert ledger.recorded_call.pricing_snapshot_id == surrogate_snapshot_id(
+        selected_snapshot
+    ), "the call must use its captured snapshot rather than the run pin"
+    assert ledger.recorded_call.computed_cost_minor == 27, (
+        "cost must be computed from the captured 9_000_000 rate"
+    )
+    assert snapshots.calls == [("ensure", surrogate_snapshot_id(selected_snapshot))], (
+        "only the captured snapshot is persisted; the run pin is not read"
+    )
+
+
+def test_call_record_rejects_a_snapshot_for_another_subject() -> None:
+    """A selected snapshot that prices another subject is refused at build."""
+    other = dc.replace(_snapshot(input_token_rate=1_000_000), operation="synthesize")
+    with pytest.raises(ValueError, match="selected snapshot prices"):
+        dc.replace(_provider_call_record(), selected_snapshot=other)
+
+
 def _capture_pin_refusals(
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[tuple[str, tuple[object, ...]]]:
@@ -316,3 +355,42 @@ async def test_cost_recorder_persists_snapshot_before_pinning() -> None:
         ("ensure", surrogate_snapshot_id(snapshot)),
         ("pin", surrogate_snapshot_id(snapshot)),
     ], f"the snapshot must be persisted before it is pinned; got {calls!r}"
+
+
+@pytest.mark.asyncio
+async def test_resolved_snapshot_pins_without_resolving_catalogue() -> None:
+    """A snapshot selected earlier pins directly after the catalogue drifts."""
+    captured = dt.datetime(2026, 5, 31, 23, 30, tzinfo=dt.UTC)
+    drifted = _snapshot(input_token_rate=9_000_000)
+    catalogue = _DriftingCatalogue(latest_snapshot=drifted)
+    calls: list[tuple[str, PricingSnapshotId]] = []
+    ledger = RecordingLedger(pinned_snapshot_id=None, calls=calls)
+    snapshots = RecordingSnapshots(snapshot=drifted, calls=calls)
+    recorder = CostRecorder(
+        ledger=ledger,
+        snapshots=snapshots,
+        pricing_catalogue=catalogue,
+        pricing_engine=PricingEngine(),
+    )
+    operation = CostProviderOperation(
+        service_kind=PricedService.LLM,
+        provider_name="openai",
+        model="gpt-4o-mini",
+        operation="chat_completions",
+    )
+
+    resolved = await recorder.resolve_pricing_snapshot(operation, at=captured)
+    await recorder.pin_run_pricing(
+        "run-selected",
+        (resolved.pinned_operation,),
+        BillingPeriodKey("2026-05"),
+        at=captured,
+    )
+
+    assert resolved.snapshot == drifted, resolved
+    assert catalogue.resolved_at == [captured], catalogue.resolved_at
+    assert snapshots.ensured_snapshots == [drifted], snapshots.ensured_snapshots
+    assert calls == [
+        ("ensure", surrogate_snapshot_id(drifted)),
+        ("pin", surrogate_snapshot_id(drifted)),
+    ], calls

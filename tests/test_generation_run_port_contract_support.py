@@ -136,11 +136,20 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
         _ = run_id
         return None
 
+    async def lock_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
+        """Reject every lock because this implementation stores no runs."""
+        raise RunNotFound(run_id)
+
+    async def replay_suspended_usage(self, run_id: uuid.UUID) -> int:
+        """Reject replay because this stub stores no runs or spool rows."""
+        raise RunNotFound(run_id)
+
     async def fail_expired_leases(
         self,
         *,
         now: dt.datetime,
         limit: int = 100,
+        run_ids: tuple[uuid.UUID, ...] | None = None,
     ) -> tuple[GenerationRun, ...]:
         """Reclaim no runs because this implementation stores none.
 
@@ -150,6 +159,8 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
             Instant the expiry predicate would use, ignored here.
         limit
             Maximum batch size accepted by the port contract and ignored here.
+        run_ids
+            Optional allow-list accepted by the port contract and ignored here.
 
         Returns
         -------

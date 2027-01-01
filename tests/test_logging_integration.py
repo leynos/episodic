@@ -62,22 +62,11 @@ def _wait_for_record_count(
         time.sleep(0.01)
 
 
-@pytest.fixture
-def isolated_femtologging() -> cabc.Generator[None]:
-    """Reset the process-wide backend manager around each integration case."""
-    import femtologging
-
-    femtologging.reset_manager()
-    yield
-    femtologging.reset_manager()
-
-
 @pytest.mark.parametrize(
     "logger_factory",
     [episodic_logging.get_logger, episodic_logging.getLogger],
 )
 def test_logging_port_delivers_records_to_backend(
-    isolated_femtologging: None,
     logger_factory: cabc.Callable[[str], episodic_logging.LoggerHandle],
 ) -> None:
     """Both logger constructors deliver formatted and exception records."""
@@ -88,6 +77,7 @@ def test_logging_port_delivers_records_to_backend(
     collector = _RecordCollector()
     backend.clear_handlers()
     backend.set_propagate(False)
+    backend.set_level("INFO")
     backend.add_handler(collector)
 
     logger = logger_factory(logger_name)

@@ -117,6 +117,18 @@
           'content_hash': '<sha256>',
           'finish_reason': 'stop',
           'model': 'gpt-4o-mini',
+          'provider_call_usage': dict({
+            'latency_ms': 125,
+            'started_at': '2026-06-24T12:00:00+00:00',
+            'usage_complete': True,
+            'usage_metrics': dict({
+              'input_tokens': 10,
+              'output_tokens': 20,
+            }),
+            'usage_source': 'provider',
+          }),
+          'provider_name': 'openai',
+          'provider_operation': 'chat_completions',
           'provider_response_id': 'resp-draft-1',
           'usage': dict({
             'input_tokens': 10,
@@ -590,6 +602,18 @@
           'content_hash': '<sha256>',
           'finish_reason': 'stop',
           'model': 'gpt-4o-mini',
+          'provider_call_usage': dict({
+            'latency_ms': 125,
+            'started_at': '2026-06-24T12:00:00+00:00',
+            'usage_complete': True,
+            'usage_metrics': dict({
+              'input_tokens': 10,
+              'output_tokens': 20,
+            }),
+            'usage_source': 'provider',
+          }),
+          'provider_name': 'openai',
+          'provider_operation': 'chat_completions',
           'provider_response_id': 'resp-draft-1',
           'usage': dict({
             'input_tokens': 10,

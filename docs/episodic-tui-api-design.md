@@ -303,6 +303,15 @@ actor, episode and optional status before applying the limit and offset. The
 [ADR-033](adrs/adr-0033-generation-run-rest-completion.md) for idempotency,
 checkpoint submission and transaction details.
 
+A failed run records a stable `error_category` alongside its `error_message`.
+Two categories cover endings introduced by the execution deadline and the
+recovery sweep: `launcher.execution_timeout` when a run exceeds its execution
+deadline or a provider or evaluator request cannot fit inside it, and
+`launcher.lease_expired` when the recovery sweep reclaims an expired lease. A
+failed run is terminal, so a new attempt requires a new idempotency key. An
+operator may fail an abandoned pending run by identifier, which records
+`operator.abandoned`.
+
 #### Generation runs: implementation status
 
 Roadmap item `2.6.3` is delivered. All five routes above exist, and the run and
@@ -1032,7 +1041,7 @@ projections, export jobs, voice previews) require corresponding port
 definitions owned by the domain layer:
 
 - `GenerationRunPort` — persistence and lifecycle for generation runs,
-  events, checkpoints, and lease reclamation.
+  events, checkpoints, lease reclamation, and suspended-usage replay.
 - `AudioRunPort` — persistence and lifecycle for audio synthesis runs,
   previews, and feedback.
 - `ScriptProjectionPort` — read and patch structured script
@@ -1094,6 +1103,7 @@ updated_at: datetime
 started_at: datetime | None
 ended_at: datetime | None
 error_message: str | None
+error_category: str | None
 ```
 
 #### GenerationEvent (append-only)
@@ -1395,6 +1405,7 @@ classDiagram
         +datetime started_at
         +datetime ended_at
         +str error_message
+        +str error_category
     }
 
     class GenerationEvent {
@@ -1535,6 +1546,16 @@ classDiagram
         +fail_expired_leases(datetime now, int limit)
     }
 
+    class GenerationRunUsageReplayPort {
+        <<interface>>
+        +replay_suspended_usage(UUID run_id)
+    }
+
+    class GenerationRunLivenessPort {
+        <<interface>>
+        +observe_non_terminal_runs(int page_size)
+    }
+
     class GenerationRunPort {
         <<interface>>
         <<composite>>
@@ -1603,6 +1624,9 @@ classDiagram
     GenerationRunPort ..|> GenerationEventLog
     GenerationRunPort ..|> GenerationCheckpointPort
     GenerationRunPort ..|> GenerationRunLeaseReclamationPort
+    GenerationRunPort ..|> GenerationRunUsageReplayPort
+    GenerationRunLivenessPort ..> GenerationRun : observes
+    GenerationRunLivenessPort ..> Checkpoint : checks open
 
     AudioRunPort ..> AudioRun
     AudioRunPort ..> PreviewAsset

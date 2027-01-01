@@ -54,8 +54,9 @@ from episodic.canonical.generation_run_errors import (
     CheckpointNotFound,
     RunNotFound,
 )
-from episodic.canonical.generation_run_ports import (
-    GenerationRunPort,
+from episodic.canonical.generation_run_ports import GenerationRunPort
+from episodic.canonical.generation_run_usage_replay_ports import (
+    GenerationRunUsageReplayPort,
 )
 
 if typ.TYPE_CHECKING:
@@ -223,8 +224,9 @@ TERMINAL_CASE_IDS = tuple(
 async def scenario_store_satisfies_generation_run_port(  # ruff: ignore[unused-async]  # Shares the scenario calling convention, so it must be a coroutine.
     store: GenerationRunPort,
 ) -> None:
-    """Check the adapter satisfies the composite port and its checkpoint port."""
+    """Check the adapter satisfies the composite port and its sub-ports."""
     assert isinstance(store, GenerationCheckpointPort), "checkpoint sub-port"
+    assert isinstance(store, GenerationRunUsageReplayPort), "replay sub-port"
     assert isinstance(store, GenerationRunPort), "composite port"
 
 

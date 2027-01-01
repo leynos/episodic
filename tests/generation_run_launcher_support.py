@@ -154,15 +154,21 @@ class RecordingCostRecorder:
 
     provider_calls: list[ProviderCallRecord] = dc.field(default_factory=list)
     finalized_runs: list[tuple[str, str | None]] = dc.field(default_factory=list)
+    pins: list[tuple[str, tuple[CostProviderOperation, ...], BillingPeriodKey]] = (
+        dc.field(default_factory=list)
+    )
 
-    @staticmethod
     async def pin_run_pricing(
+        self,
         workflow_run_id: str,
         providers: tuple[CostProviderOperation, ...],
         billing_period_key: BillingPeriodKey,
+        *,
+        at: dt.datetime | None = None,
     ) -> None:
-        """Accept pricing pins for the fake recorder."""
-        _ = (workflow_run_id, providers, billing_period_key)
+        """Capture one pricing pin for the fake recorder."""
+        _ = at
+        self.pins.append((workflow_run_id, providers, billing_period_key))
 
     async def record_provider_call(
         self,
@@ -176,8 +182,11 @@ class RecordingCostRecorder:
         self,
         workflow_run_id: str,
         workflow_node: str | None,
+        *,
+        recorded_at: dt.datetime | None = None,
     ) -> CostLedgerEntryId:
         """Capture final run roll-up requests."""
+        _ = recorded_at
         self.finalized_runs.append((workflow_run_id, workflow_node))
         return CostLedgerEntryId("entry:rollup")
 

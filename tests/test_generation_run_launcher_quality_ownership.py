@@ -21,12 +21,15 @@ from tests.generation_run_launcher_read_fault_support import (
     CancelCommitUnitOfWork,
     ClaimExitFault,
     ClaimExitFaultUnitOfWork,
+    DraftExitFault,
+    DraftExitFaultUnitOfWork,
     ReadFault,
     RunReadFaultUnitOfWork,
     blocking_read_fault,
 )
 from tests.generation_run_launcher_support import (
     LauncherOptions,
+    RecordingCostRecorder,
     RecordingDraftGenerator,
     ReleasableDraftGenerator,
     draft_result,
@@ -247,3 +250,108 @@ async def test_rolled_back_failure_claim_is_not_reused(
     await owner.drain()
     run, kinds = await _load(session_factory, run_id)
     assert run.status is GenerationRunStatus.SUCCEEDED, kinds
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "category"),
+    [
+        ("error", "unexpected"),
+        ("cancel", "launcher.shutdown"),
+    ],
+    ids=["close-error", "cancelled-close"],
+)
+async def test_draft_exit_fault_still_costs_the_committed_draft(
+    session_factory: async_sessionmaker[AsyncSession],
+    mode: str,
+    category: str,
+) -> None:
+    """A close fault or cancellation after the draft commits still costs it."""
+    run_id, _ = await prepare_pending_qa_gated_run(session_factory)
+    fault = DraftExitFault(mode=mode)
+    cost_recorder = RecordingCostRecorder()
+    run_launcher = dc.replace(
+        launcher(
+            session_factory,
+            RecordingDraftGenerator(draft_result(valid_tei())),
+            cost_recorder,
+            options=LauncherOptions(
+                evaluator_set=QualityEvaluatorSet(
+                    (passing_evaluator(),),
+                    evaluator_timeout_seconds=5.0,
+                )
+            ),
+        ),
+        uow_factory=lambda: DraftExitFaultUnitOfWork(session_factory, fault),
+    )
+
+    await run_launcher.launch(run_id)
+    if mode == "cancel":
+        await asyncio.wait_for(fault.closing.wait(), timeout=5)
+        await run_launcher.shutdown()
+        fault.release.set()
+    else:
+        await run_launcher.drain()
+
+    run, kinds = await _load(session_factory, run_id)
+    assert fault.failed, "the draft exit fault must have fired"
+    assert run.status is GenerationRunStatus.FAILED, kinds
+    assert run.error_category == category, run.error_category
+    assert kinds == ["run.started", "draft.generated", "run.failed"], kinds
+    assert len(cost_recorder.provider_calls) == 1, cost_recorder.provider_calls
+    provider_call = cost_recorder.provider_calls[0]
+    assert provider_call.workflow_run_id == str(run_id), provider_call
+    assert provider_call.usage == {"input_tokens": 10, "output_tokens": 20}, (
+        provider_call.usage
+    )
+    assert cost_recorder.finalized_runs == [(str(run_id), "draft")], (
+        cost_recorder.finalized_runs
+    )
+
+
+class _AbandonedDraftWriteError(Exception):
+    """Raised by the rollback test to abort its transaction without committing."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["error", "cancel"])
+async def test_draft_exit_fault_fires_after_a_rolled_back_draft_append(
+    session_factory: async_sessionmaker[AsyncSession],
+    mode: str,
+) -> None:
+    """The close fault fires after an uncommitted draft append is rolled back.
+
+    The store proxy records the append as soon as ``append_event`` returns,
+    so the fault is not limited to committed drafts: exiting the unit of work
+    with an exception rolls the draft back and then runs the fault.
+    """
+    run_id, _ = await prepare_pending_qa_gated_run(session_factory)
+    fault = DraftExitFault(mode=mode)
+
+    async def _append_then_abort() -> None:
+        """Append a draft event, then abort before committing."""
+        async with DraftExitFaultUnitOfWork(session_factory, fault) as uow:
+            await uow.generation_runs.append_event(
+                run_id,
+                kind="draft.generated",
+                payload={"finish_reason": "stop"},
+            )
+            raise _AbandonedDraftWriteError
+
+    write = asyncio.create_task(_append_then_abort())
+    if mode == "cancel":
+        await asyncio.wait_for(fault.closing.wait(), timeout=5)
+        assert not write.done(), "the fault must block the unit of work until released"
+        fault.release.set()
+        with pytest.raises(_AbandonedDraftWriteError):
+            await write
+    else:
+        with pytest.raises(
+            RuntimeError, match="session close fault after draft commit"
+        ):
+            await write
+
+    assert fault.failed, "the close fault must fire after the rollback"
+    run, kinds = await _load(session_factory, run_id)
+    assert kinds == [], kinds
+    assert run.status is GenerationRunStatus.PENDING, run.status

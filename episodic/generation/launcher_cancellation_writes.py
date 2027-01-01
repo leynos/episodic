@@ -11,6 +11,7 @@ import asyncio
 import dataclasses as dc
 import typing as typ
 
+from episodic.generation.launcher_support import NO_DRAFT, DraftFailure
 from episodic.logging import get_logger, log_info
 
 if typ.TYPE_CHECKING:
@@ -25,7 +26,7 @@ _METRIC_CANCELLATION_TIMEOUT = "generation_run_cancellation_write_timeouts_total
 logger = get_logger(__name__)
 
 type CancellationRecorder = cabc.Callable[
-    [uuid.UUID, RunClaim],
+    [uuid.UUID, RunClaim, DraftFailure],
     cabc.Awaitable[ClaimToken | None],
 ]
 
@@ -72,8 +73,22 @@ class CancellationWrites:
         self,
         run_id: uuid.UUID,
         claim: RunClaim,
+        *,
+        draft: DraftFailure = NO_DRAFT,
     ) -> ClaimToken | None:
         """Record a cancellation from a task named for the run (INV-9).
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            The cancelled run.
+        claim : RunClaim
+            The invoking attempt's claim record.
+        draft : DraftFailure
+            The cancelled invocation's billable draft, if its provider call
+            returned one, and its usage hold. The draft's usage is preserved
+            before the cancellation write, and the hold is released once the
+            usage is durable or nothing was returned to preserve.
 
         Returns
         -------
@@ -91,7 +106,7 @@ class CancellationWrites:
 
         async def perform() -> ClaimToken | None:
             """Await the configured recorder and report the token it used."""
-            return await self.record_cancellation(run_id, claim)
+            return await self.record_cancellation(run_id, claim, draft)
 
         write = asyncio.create_task(
             perform(),

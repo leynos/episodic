@@ -1,9 +1,11 @@
 """Wire representations for generation runs, events, and checkpoints.
 
 These serializers live apart from the catalogue serializers because they
-share one server-owned concern: the run's configuration marker is stripped
-before it reaches a client, and the event and checkpoint shapes carry the
-run's review provenance.
+share one server-owned concern: server-owned fields are stripped before they
+reach a client. The run's configuration marker is removed by the mapper, and a
+``draft.generated`` event's embedded pricing snapshot is removed here so the
+durable recovery copy never exposes commercial rates or source documents. The
+event and checkpoint shapes carry the run's review provenance.
 """
 
 import typing as typ
@@ -18,6 +20,11 @@ __all__ = [
     "serialize_generation_event",
     "serialize_generation_run",
 ]
+
+#: Event-payload keys kept durable for pricing and recovery but never sent to a
+#: client. ``pricing_snapshot`` carries negotiated rates, metadata, and any
+#: embedded source document.
+_PRIVATE_EVENT_PAYLOAD_KEYS = frozenset({"pricing_snapshot"})
 
 
 def _isoformat_or_none(value: dt.datetime | None) -> str | None:
@@ -70,14 +77,35 @@ def serialize_generation_checkpoint(checkpoint: Checkpoint) -> dict[str, typ.Any
     }
 
 
+def _public_event_payload(payload: dict[str, object]) -> dict[str, object]:
+    """Copy an event payload without server-private cost fields."""
+    return {
+        key: value
+        for key, value in payload.items()
+        if key not in _PRIVATE_EVENT_PAYLOAD_KEYS
+    }
+
+
 def serialize_generation_event(event: GenerationEvent) -> dict[str, typ.Any]:
-    """Serialize one append-only generation event."""
+    """Serialize one append-only generation event for a client.
+
+    Parameters
+    ----------
+    event : GenerationEvent
+        Stored generation event.
+
+    Returns
+    -------
+    dict[str, typing.Any]
+        Wire representation whose payload omits server-private pricing data
+        while the stored event keeps it for recovery.
+    """
     return {
         "id": str(event.id),
         "generation_run_id": str(event.generation_run_id),
         "seq": int(event.seq),
         "kind": event.kind,
-        "payload": event.payload,
+        "payload": _public_event_payload(event.payload),
         "occurred_at": event.occurred_at.isoformat(),
         "created_at": event.created_at.isoformat(),
     }

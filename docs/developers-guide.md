@@ -983,10 +983,27 @@ Helm conventions:
   `config`, `existingSecretName`, `allowMissingSecret`, `secretEnvFromKeys`,
   `externalSecret`, ingress, and HTTP probes.
 - `volumes` and `volumeMounts` are pass-through chart values (default `[]`)
-  applied verbatim to the pod template and container spec. Use them to make a
-  path writable under the chart's `readOnlyRootFilesystem` default, such as the
-  source-intake object store root; `values.local.yaml` mounts an `emptyDir` at
-  `/tmp` for that purpose.
+  applied verbatim to the Deployment pod template and container spec. Use them
+  to make a path writable under the chart's `readOnlyRootFilesystem` default,
+  such as the source-intake object store root; `values.local.yaml` mounts an
+  `emptyDir` at `/tmp` for that purpose. The recovery CronJob copies only the
+  `volumeMounts` whose `mountPath` equals the pricing snapshot directory, is a
+  parent of it, or is below it (including a `subPath` file card), plus any
+  absolute mount path listed in `runRecovery.allowedVolumeMounts` (for example
+  a database client certificate mount), with the `volumes` they reference, so a
+  volume-supplied pricing catalogue is readable without exposing unrelated
+  volumes. Both the configured `config.PRICING_SNAPSHOT_DIRECTORY` and each
+  `mountPath` are normalized with Helm `clean` before comparison; an enabled
+  CronJob rejects relative paths and any `..` path segment in either, because
+  lexical `clean` can differ from runtime filesystem resolution across
+  symlinks, and renders canonical selected mount paths and environment values,
+  so equivalent paths such as `/srv/./pricing/` and `/srv/pricing` select the
+  same directory. A `secretEnvFromKeys` entry for `PRICING_SNAPSHOT_DIRECTORY`
+  and a copied mount using `subPathExpr` both fail rendering, because the first
+  would point the CronJob at a directory it does not mount and the second
+  depends on environment expansion the CronJob cannot preserve. The CronJob
+  also carries the chart's `nodeSelector`, `affinity`, and `tolerations` into
+  its Pod template.
 - Keep the Deployment pod-template `checksum/config` annotation aligned with
   `templates/configmap.yaml` so ConfigMap-backed environment changes roll pods.
 - Validate chart edits with
@@ -1714,14 +1731,16 @@ The enforced groups are:
   states a domain rule or a port rather than an adapter:
   `episodic.cost.primitives` holds the value types, `episodic.cost.ports` the
   ledger and usage contracts, `episodic.cost.engine` the pricing arithmetic,
-  `episodic.cost.pricing_snapshot` and its `_hash`, `_ports`, and `_values`
-  siblings the snapshot identity and integrity rules, and
-  `episodic.json_canonicalization` the shared canonical encoding those hashes
-  depend on. `tests/test_production_hecate_cost_config.py` is the regression
-  guard: it asserts each of those modules is still grouped as `domain_ports`,
-  that the group may depend only on itself and `logging_port`, that it is
-  matched before `outbound_adapter`, and that every cost module — adapters and
-  the catalogue included — keeps its intended group.
+  `episodic.cost.pricing_snapshot` and its `_hash`, `_payload`, `_ports`, and
+  `_values` siblings the snapshot identity, payload codec, and integrity rules,
+  and `episodic.json_canonicalization` the shared canonical encoding those
+  hashes depend on. `episodic.cost.recorder_types` holds the recorder value
+  objects and ports and belongs to the `application` group beside
+  `episodic.cost.recorder`. `tests/test_production_hecate_cost_config.py` is
+  the regression guard: it asserts each of those modules is still grouped as
+  intended, that the `domain_ports` group may depend only on itself and
+  `logging_port`, that it is matched before `outbound_adapter`, and that every
+  cost module — adapters and the catalogue included — keeps its intended group.
 - `application`: canonical services, profile/template workflows,
   reference-document workflows, generation services, and the QA evaluator
   runtimes (`episodic.qa.chrono` with its LangGraph adapters), which adapt
@@ -2909,8 +2928,12 @@ checkpoint ids, or idempotency keys.
 
 User-facing generation runs live in the canonical domain, separate from the
 LangGraph workflow checkpoint mechanism. The core entities are `GenerationRun`,
-`GenerationEvent`, and `Checkpoint` in `episodic.canonical.domain`; the ports
-live in `episodic.canonical.generation_run_ports`.
+`GenerationEvent`, and `Checkpoint` in `episodic.canonical.domain`. The
+composite `GenerationRunPort` and its run-repository and event-log sub-ports
+live in `episodic.canonical.generation_run_ports`, while the checkpoint,
+lease-reclamation, and usage-replay sub-ports live in their own modules
+(`generation_checkpoint_ports`, `generation_run_lease_ports`, and
+`generation_run_usage_replay_ports`), mixed into the composite.
 
 The port surface is intentionally split:
 
@@ -2965,7 +2988,25 @@ The port surface is intentionally split:
   fails runs abandoned by a worker holding an expired execution lease. It is
   the only sub-port that reads two tables: a run is eligible only when no
   checkpoint is still in `created`, so a run suspended awaiting human review is
-  never reclaimed out from under its reviewer.
+  never reclaimed out from under its reviewer. `RunRecoveryService` is its only
+  production caller; it selects candidates with `FOR UPDATE SKIP LOCKED` and
+  treats a locked candidate as not mine. `fail_expired_leases` takes an optional
+  `run_ids` allow-list, defaulting to `None`; the recovery service supplies
+  the identifiers it observed as reclaimable so the guard, report, and terminal
+  writes share one candidate set. See
+  [Generation-run execution deadline and recovery sweep](#generation-run-execution-deadline-and-recovery-sweep).
+- `GenerationRunUsageReplayPort` declares `replay_suspended_usage(run_id)`,
+  which replays and retires a run's suspended spooled usage inside the caller's
+  open transaction. It is declared on the composite `GenerationRunPort` because
+  the replay appends `draft.generated` under the run's row lock, so it is
+  neither the narrow repository nor the event log alone. Both terminal writers
+  call it through `replay_transaction_usage` inside their terminal transaction
+  (the failure writer after `_failure_authority` returns a token); the SQL
+  adapter forwards to the store, and the in-memory reference adapter implements
+  the explicit no-spool behaviour by requiring a mutable run and returning
+  zero. A store lacking the method raises rather than being read as a zero-row
+  replay. See
+  [Generation-run execution deadline and recovery sweep](#generation-run-execution-deadline-and-recovery-sweep).
 - Generation-run write resources read bodies through
   `episodic.api.request_body.read_bounded_json`, which caps buffering at the 16
   KiB request ceiling before JSON parsing. Episode ownership is one application
@@ -2983,7 +3024,7 @@ The port surface is intentionally split:
   field; `present_field` returns `None` for an absent key and raises the
   field's validation error when a present value has the wrong type. A present
   `null` is not treated as absent. Parsers declare only the rules they need.
-- `GenerationRunPort` composes the four sub-ports for callers that need the
+- `GenerationRunPort` composes the five sub-ports for callers that need the
   complete surface. `CanonicalUnitOfWork.generation_runs` exposes this port, and
   `SqlAlchemyUnitOfWork` binds a `SqlAlchemyGenerationRunPortAdapter` to its
   session, so callers use the same unit of work and own its commit or rollback.
@@ -3164,12 +3205,15 @@ barrier-released submissions are proven to wait together before one wins. A
 normal PGlite run skips the file; the broader concurrency tier remains roadmap
 item `2.6.7`.
 
-A pending run is not covered by the lease-recovery procedure: that procedure
-only accepts a `running` run with an expired lease. A pending run was never
-claimed, so there is no lease to expire. If its launcher task ended without
-claiming it, the task-completion callback releases the process-local offer and
-a same-key retry can offer the run again. If the process died, a restart clears
-the process-local registry.
+Lease reclamation does not fail a pending run: it accepts only a `running` run
+with an expired lease, and a pending run was never claimed, so there is no
+lease to expire. The recovery sweep reports a pending run older than four hours
+as `stuck.pending_unclaimed`, and the operator can fail one such run with
+`episodic-run-recovery fail-pending RUN_ID` after confirming no launcher will
+claim it; the command records `operator.abandoned` and does not reuse the run.
+If its launcher task ended without claiming it, the task-completion callback
+releases the process-local offer and a same-key retry can offer the run again.
+If the process died, a restart clears the process-local registry.
 
 While the HTTP idempotency record for the original request is still completed,
 a same-key replay returns the stored response and does not re-offer the run.
@@ -3262,6 +3306,21 @@ documents. It commits that request-scoped unit of work before calling
 serves the persisted episode TEI as JSON by default or raw
 `application/tei+xml` with content negotiation.
 
+TEI representation selection is centralized in
+`episodic.api.resources.episode_tei.negotiate_tei_media_type`. Keep JSON as the
+default, raw XML for `application/tei+xml`, and `406` for unsupported types.
+Both serialized representations receive representation-specific strong ETags; a
+matching `If-None-Match` (including `*`) returns `304` with no body. Apply
+`Content-Disposition` only to the raw TEI representation.
+
+The end-to-end contract lives in
+`tests/features/no_qa_generation_slice.feature`. Its steps start Vidai Mock
+through the shared process helper, configure deterministic valid and invalid
+draft completions, inject provider failure with `X-Vidai-Chaos-Drop`, and drive
+the real Falcon, SQLAlchemy, launcher, and LLM adapter stack. CI installs the
+pinned Vidai Mock binary before tests; local runs skip only when the binary is
+absent.
+
 `InProcessGenerationRunLauncher` (`episodic/generation/launcher.py`) is the
 orchestration boundary over four purpose-shaped components.
 `GenerationRunScheduler` (`launcher_scheduling.py`) owns the task set,
@@ -3331,9 +3390,10 @@ reported as an episode revision conflict. The surrounding unit of work still
 controls commit or rollback. Materialization and persistence use
 `CanonicalUnitOfWork` repository ports and leave commit or rollback to their
 caller. The launcher therefore uses detached units of work: one to claim and
-load inputs, another for `draft.generated`, and another to persist TEI, cost
-records, ordered terminal events, and status. A request-scoped unit of work
-must never be captured by a background task.
+load inputs, another for `draft.generated`, another to pin the draft's pricing
+snapshot, and another to persist TEI, cost records, ordered terminal events,
+and status. A request-scoped unit of work must never be captured by a
+background task.
 
 When configured, `CostRecorder` records the provider call and final run roll-up
 in the persistence unit of work. It first calls
@@ -3349,11 +3409,34 @@ the resolved catalogue snapshot through to the persisted row without parsing
 it; when the catalogue entry has none, the stored value remains unset. This
 preserves the same effective-date precedence the catalogue used to resolve it.
 `CostRecorder` then records usage with a run-scoped idempotency key.
+`pin_run_pricing` accepts an optional keyword-only `at` instant and
+`finalize_run` accepts an optional keyword-only `recorded_at` instant, both
+validated as timezone-aware datetimes; a draft terminal write supplies the
+captured call start (`provider_call_usage.started_at`) when present or the
+`draft.generated` event's `occurred_at` otherwise through
+`draft_captured_instant`. Card resolution, the billing period (the captured
+instant's UTC calendar month), and ledger timestamps use that captured instant,
+while `pinned_at` remains the wall-clock pin-creation instant and the terminal
+run and failure event keep the terminal transaction instant. When a draft is
+recorded, `record_draft_generated` resolves and embeds the draft's immutable
+pricing snapshot in the `draft.generated` payload, commits the event in one
+transaction, and pins the embedded snapshot immediately afterwards in a
+separate transaction (when a cost recorder is configured), using the captured
+instant and UTC billing month. The event and its usage therefore survive a pin
+failure or cancellation, a process stop between the two commits, and a later
+rate-card edit or removal, because pinning and recovery reuse the embedded
+snapshot instead of resolving the catalogue again; a terminal path reuses the
+existing pin, and a terminal write that cannot price the committed draft rolls
+back rather than committing a terminal state without its cost.
 `PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
 `config/pricing-snapshots`; a configured relative path is resolved from the
 repository root, and startup rejects a path that is not an existing directory.
 The runtime constructs `FilePricingCatalogue` from the validated directory, so
-the same pricing source is used when costs are recorded.
+the same pricing source is used when costs are recorded. The Helm recovery
+CronJob is stricter: when enabled it requires absolute configured and mount
+paths, rejects any `..` path segment because lexical Helm cleaning can differ
+from runtime filesystem resolution across symlinks, and normalizes both before
+deciding which volumes to copy.
 
 Generation input is bounded before it reaches the draft provider. The optional
 `GENERATION_MAX_SOURCE_COUNT`, `GENERATION_MAX_SOURCE_BYTES`,
@@ -3385,20 +3468,24 @@ they contain no request data or principal identity.
 
 `GET /v1/generation-runs/{run_id}/events` returns append-only events after an
 optional `after_seq` cursor, with `items`, `after_seq`, `limit`, `offset`, and
-`total` in its response envelope. It orders by sequence and treats `after_seq`
-as an exclusive lower bound. Cursor pagination is distinct from the general
-offset-pagination convention: callers may use `after_seq` or a non-zero
-`offset`, but not both; the API rejects that combination before the event store
-is queried.
+`total` in its response envelope. `serialize_generation_event` copies each
+event payload without its server-private `pricing_snapshot` key, so the durable
+recovery snapshot is never exposed in the public event response. It orders by
+sequence and treats `after_seq` as an exclusive lower bound. Cursor pagination
+is distinct from the general offset-pagination convention: callers may use
+`after_seq` or a non-zero `offset`, but not both; the API rejects that
+combination before the event store is queried.
 
 Admission is bounded before task allocation. The default capacity is four
 running tasks plus sixteen admitted pending tasks; exhaustion raises
 `GenerationRunAdmissionError`, and the API records `launcher.overloaded` on the
 run before returning `503 Service Unavailable`. Claims remain conditional
 `pending -> running` transitions with a lease. A process restart does not
-recover the in-memory task registry: inspect an expired lease and use the
-documented manual-failure procedure, because this slice has no automatic
-reaper, retry, or reassignment path.
+recover the in-memory task registry: the scheduled recovery sweep fails expired
+leases, as described in
+[Generation-run execution deadline and recovery sweep](#generation-run-execution-deadline-and-recovery-sweep),
+while a pending run left behind is reported and can be failed with
+`episodic-run-recovery fail-pending`. Neither path retries or reassigns a run.
 
 The lifecycle ordering is part of the contract. `launch` retains a strong task
 reference; `drain` waits for all retained tasks; `shutdown` closes admission,
@@ -3626,200 +3713,950 @@ the same graph can be driven by the launcher or by a test double.
   `InFlight` outcome validates again and a malformed body reports its `400`
   rather than a `409`; an acquired request validates once in the work.
 
-### Manual recovery of expired generation-run leases
+### Generation-run execution deadline and recovery sweep
 
-Use this procedure when a process restart or worker loss leaves a run in
-`running`. The `started_at` value records when the conditional claim won, and
-`lease_expires_at` is the deadline used to identify an expired lease. Inspect
-both fields with the run status and event log before taking action:
+`InProcessGenerationRunLauncher` gives each claimed run a lease-derived
+execution deadline. `LeaseSettings`
+(`episodic/generation/launcher_deadline.py`) holds `lease_seconds` (default
+900) and `margin_seconds` (default 60); the execution window is
+`lease_seconds - margin_seconds` (840 seconds by default). The HTTP runtime
+reads `GENERATION_RUN_LEASE_SECONDS` and `GENERATION_RUN_LEASE_MARGIN_SECONDS`,
+rejects a margin that leaves no positive window, and enforces `L-CONFIG`:
+`OPENAI_TIMEOUT_SECONDS` plus the one-second provider start headroom must not
+exceed the execution window. A retry schedule that needs more than the window
+logs a warning, because later attempts will be refused at the deadline rather
+than started. The execution claim writes the lease expiry that covers the run.
 
-```sql
-SELECT id, status, started_at, lease_expires_at,
-       idempotency_principal_id, idempotency_key,
-       error_category, error_message
-FROM generation_runs
-WHERE id = :run_id;
+`run_within_lease` awaits the complete run invocation — hold acquisition, the
+quality-mode read, and the content-generation graph — inside one
+`asyncio.timeout` scope bounded by the invocation's `ExecutionDeadline` (or by
+`execution_seconds` when no deadline is passed) and converts an expired scope
+into `GenerationExecutionTimeoutError`; an inner timeout or external
+cancellation passes through unchanged. The deadline also travels as an
+`ExecutionDeadline` (`episodic/canonical/execution_deadline.py`), a reading of
+the monotonic clock that answers `remaining()` and `admits(seconds)`. The
+launcher creates one deadline and attaches it to `ContentGenerationRequest`,
+the draft `LLMRequest`, and each evaluator's `EvaluationSubject`, so a slow
+pre-graph step shortens the graph's remaining window. Every provider and
+evaluator request made for a run must carry that deadline:
+
+- The OpenAI-compatible adapter checks
+  `deadline.admits(timeout_seconds + PROVIDER_START_HEADROOM_SECONDS)`
+  immediately before every attempt, including retries, and again at the send
+  boundary after instrumentation starts. The one-second headroom keeps
+  instrumentation between admission and the POST from letting the enclosing
+  deadline interrupt an admitted request. If the attempt cannot finish before
+  the deadline it raises `LLMDeadlineExceededError` without sending the
+  request; tenacity does not retry that error. Each attempt is also wrapped in
+  `asyncio.timeout(timeout_seconds)` as a total elapsed-time bound, in addition
+  to HTTPX's per-operation timeout, so a slowly progressing stream cannot
+  outlive the attempt budget. A request without a deadline behaves as before.
+- `_invoke_evaluator` refuses to start an evaluator whose timeout does not fit
+  before the deadline, raising the same error instead of returning a verdict.
+- `classify_failure` maps both timeout errors to the stable
+  `launcher.execution_timeout` category. The launcher records
+  `generation_run_execution_timeouts_total{cause}` with `cause="deadline"` for
+  the outer scope and `cause="provider_start_refused"` for an adapter or
+  evaluator refusal.
+
+A provider may still charge for work that continues after this system times out
+or closes the connection; that spend has no usage response and cannot be shown
+in the ledger.
+
+#### Cost recording on every terminal path
+
+`_LauncherRunSession` records `billable` (a `BillableDraft` pairing the draft
+with its captured instant and any pricing snapshot selected before an
+interrupted event write) as soon as the provider returns, before the
+`draft.generated` event write can be interrupted by a cancellation or deadline,
+and updates it through a synchronous post-commit callback passed to
+`record_draft_generated`, before unit-of-work cleanup can be cancelled and
+before TEI validation, while `draft` keeps its validation meaning. An optional
+`on_pricing_snapshot` callback retains a snapshot as soon as resolution
+succeeds, together with the writer's event instant, so a fallback
+`draft.generated` event or the terminal in-memory cost path uses that immutable
+price and timestamp rather than resolving a changed catalogue or keeping a
+provisional provider-return instant. The callback runs after the
+`draft.generated` commit and before the separate pricing-pin transaction, so a
+pin failure or cancellation cannot lose the handed-off draft, and a
+cancellation while the event write is still blocked still costs the draft
+because the terminal writers receive the in-memory `BillableDraft`. The event
+payload includes `provider_name`, `provider_operation`, the provider call's
+detailed `provider_call_usage` facts (`usage_metrics`, `usage_source`,
+`usage_complete`, `started_at`, and `latency_ms`), and the selected immutable
+`pricing_snapshot` serialized by `episodic.cost.pricing_snapshot_payload`, so
+the event alone is enough to cost a later reclamation with the same cached,
+audio, and other metrics as the in-process path. `record_draft_generated`
+resolves that snapshot before the event commits, embeds it in the payload,
+commits the `draft.generated` event, and then pins the embedded snapshot in a
+separate transaction immediately afterwards; a process stop between the
+commits, or a card edit or removal later, cannot change the cost because
+pinning and recovery pass the embedded snapshot as `selected_snapshot` rather
+than resolving the catalogue. A draft's captured snapshot is authoritative for
+its own provider call: `record_draft_cost` forwards it as
+`ProviderCallRecord.selected_snapshot`, and `record_provider_call` prices and
+persists that snapshot in preference to a run-level pin, so two drafts in one
+billing month across a same-month card change keep their separate captured
+prices even though `run_pricing_pins` holds one row per run and pricing key. A
+call without a captured snapshot, such as a planning call, still reuses the run
+pin or resolves at its recorded instant. If that pin fails or is cancelled, the
+committed event keeps the returned usage for a terminal or recovery retry. The
+payload decoder lives in `episodic/generation/draft_cost_payload.py`; an event
+without a `pricing_snapshot` key is a legacy event that still resolves the
+catalogue at its captured instant, while a present but malformed,
+hash-mismatched, or mismatched-subject snapshot is counted as unledgered rather
+than repriced. Success records costs through `GenerationRunPersistence`;
+escalation, failure, cancellation, and execution timeout write costs in their
+terminal transaction, and the failure and cancellation writers reconcile
+committed `draft.generated` events strictly and cost the in-memory
+`BillableDraft` when no committed event carries its provider response
+identifier, so neither a cancelled event write nor a cancelled cleanup after
+commit can leave a draft unbilled. A terminal write that cannot price a
+committed draft, including one whose committed event cannot be decoded (which
+raises `DraftCostDecodeError` before any cost is recorded), rolls back rather
+than committing a terminal state that omits its cost; the run remains
+non-terminal with the committed usage for recovery to retry or count. Before
+attempting a terminal failure write while holding an in-memory `BillableDraft`,
+`GenerationRunFailurePersistence` commits a `draft.generated` event carrying
+its provider response, usage, and any pricing snapshot selected before an
+interrupted event write in a separate best-effort transaction guarded by the
+invoking claim under the run's row lock (unless a committed event already names
+that response), so an expired-lease sweep cannot overtake the preservation and
+reclaim the run without its draft; a failed terminal transaction retries
+preservation before propagating, and recovery costs the preserved snapshot
+rather than a changed catalogue. Preservation locks the run
+(`GenerationRunRepository.lock_mutable_run`) and compares the caller's claim
+proof with the stored claim under that lock; a mismatch logs
+`generation_run_launcher.draft_usage_preservation_failed` and refuses. A failed
+preservation is retried a bounded number of times (three attempts with short
+backoff) and returns one of `PreservationResult`'s outcomes: durable usage
+(`"preserved"` or `"already-committed"`), a run some other writer owns
+(`"terminal"`, `"missing"`, or `"refused"`), or `"exhausted"` when every
+attempt failed transiently. When even those attempts fail, the launcher keeps
+the real `BillableDraft` in `episodic/generation/retained_draft_usage.py`
+(`RetainedDraftUsage`) and retries preservation in the background while the
+worker's usage hold stays open. An exhausted background attempt keeps the draft
+and its hold, so a later attempt can still preserve the usage; only a terminal,
+missing, or foreign-claimed run ends the retries without durable usage. Each
+retained draft is also saved to a durable usage spool
+(`episodic/canonical/generation_usage_spool_ports.py` and
+`episodic.canonical.storage.usage_spool.SqlAlchemyGenerationUsageSpool`) as a
+suspended `workflow_checkpoints` row holding the run id, provider response
+identifier, claim proof, captured instant, and `draft.generated` payload; a
+shutdown final attempt tries once more and then spools every draft it still
+holds before clearing memory. Lease reclamation replays suspended spool rows
+for the run it has locked inside `_fail_run`, before `run.failed`,
+deduplicating against committed draft events. A sweep therefore skips a held
+run until a retry preserves the usage, the run is terminated elsewhere, or the
+hold expires; usage that outlives the hold or the process is costed from the
+spool when the sweep reclaims the run. A spool save locks the run row
+`FOR KEY SHARE` and refuses a missing or terminal run, a run with a suspended
+spool row refuses terminal transitions, and the failure writer replays
+suspended spool rows inside its authorized terminal transaction after its
+authority check; a save to an existing suspended row merges rather than reusing
+it unchanged, preferring a snapshot-bearing payload and then the later captured
+instant (`usage_spool_save.py`). Recovery replays suspended rows of both spool
+workflow types, grouping them by provider response identifier, costing the
+preferred payload once (snapshot-bearing before snapshot-less, then the later
+captured instant), and resuming every grouped row. A refused re-arm that
+already requested a spool offer makes `refresh_guarded` commit a dedicated
+hand-off row (`save_handoff`, workflow type
+`generation_run_draft_pricing_handoff`) through `spool_handoff` before the
+writer may append its `draft.generated` event, so the selected snapshot and
+event instant are durable from that commit onward; if the process exits after
+selection but before the hand-off row commits, only earlier committed facts
+survive and recovery replays them at their captured instant against the
+catalogue in force at recovery (an offer made before selection carries no
+snapshot and is replayed at its provisional instant). A hand-off row that
+cannot commit raises and aborts the event write, retaining the draft and its
+hold, while the usage-row upgrade that follows is best effort because the
+hand-off row already covers the facts. `SpoolOffers` in
+`retained_draft_spool.py` tracks detached spool offers per run; a committed
+draft event makes `complete_guarded_write` drain every outstanding offer for
+the run and resolve its rows before the writer returns (a failed write clears
+the request), so a late offer cannot leave a suspended row that blocks the
+success transition. A transient resolution failure is harmless as well:
+`persist_success` replays any row still suspended inside its terminal
+transaction through `replay_transaction_usage`, which calls the typed
+`GenerationRunUsageReplayPort.replay_suspended_usage` the composite run port
+declares (the SQL adapter forwards to the store; the in-memory adapter reports
+zero because it stores no durable spool), and the failure writer does the same
+inside its terminal transaction after `_failure_authority` returns a token, so
+the run still succeeds with the usage counted and resumed and an unauthorized
+fallback cancellation write cannot replay a retained draft. `resolve`,
+`is_spooled` and `count_suspended_spool_rows` cover both workflow types, and a
+failed spool save is treated as a hand-off only when a committed row of either
+type is resolved or its payload covers the offered facts
+(`is_spooled(…, expected=…)`, `payload_covers`, `spool_row_covers`). Shutdown
+keeps a draft whose spool save fails and keeps a draft and its hold whose only
+committed row is provisional, and releases an owner's hold only when the run
+has no retained draft and is neither still executing nor awaiting a
+cancellation write (`GenerationRunScheduler.active_run_ids`). Shutdown bounds
+`RetainedDraftUsage.close(deadline_seconds=...)` to the cancellation-write
+timeout: a stalled final preservation or spool save logs
+`generation_run_launcher.draft_usage_close_timeout` and leaves the draft, its
+hold and its spool row attempt behind. A draft retained after `close` is still
+kept and offered to the spool, and `retain` starts a retry worker for every
+retained draft that lacks one, so a failed first spool save is retried without
+another `resume()` call; `close` stops the workers cooperatively (a sleeping
+worker wakes and drains, and `close` then makes one final preservation and
+spool pass) and `resume()` restarts workers for drafts that survive a bounded
+`close`. Each retained draft has its own `_retry_draft` worker, so a stalled
+retry of one draft never delays another's. Retry timing is its own unit:
+`RetainedDraftScheduler` in `episodic/generation/retained_draft_retry.py` owns
+the per-draft workers, the doubling delay and the early-wake wait, while
+`RetainedDraftUsage` keeps spool policy and hold release, and tests can
+substitute the scheduler through `RetainedDraftUsage.retry_scheduler` or stop
+its `stop_background_work()`. A hold keepalive (`HoldKeepalive` in
+`episodic/generation/retained_hold_keepalive.py`), started by `retain` before
+it awaits the first spool save, gives each held draft its own worker that
+re-arms that draft's hold every third of the hold lifetime through
+`_LauncherHoldHooks.keep_hold` (`launcher_hold_hooks.py`) and
+`UsageHoldPort.rearm`, so a stalled retry, spool save, or another draft's
+stalled re-arm cannot let the hold lapse. The supervisor that starts those
+workers stays alive until `stop()`, so a draft arriving after the retained set
+emptied is still picked up and re-armed; `HoldKeepalive.suspend()` pauses
+re-arming while a guard owns the hold. Each re-arm is a detached task that the
+worker awaits under a shield and never cancels, and repeated cancels are
+absorbed until the in-flight re-arm finishes, so a shutdown deadline or a
+second cancel cannot abort re-arm SQL and drop the row lock. The session's
+`draft.generated` event write, including a unit-of-work cleanup stalled after
+rollback, and the failure writer's first preservation attempt run under
+`RetainedDraftUsage.guard_hold` (`HoldGuard` behind `guarded_hold`), so a draft
+event write or first preservation stalled past the hold lifetime keeps its
+hold; the guarded draft is refreshed with the pricing snapshot the event write
+selects (`RetainedDraftUsage.refresh_guarded`), which the writer awaits as the
+dedicated spool hand-off row before appending the event, and is exposed to the
+keepalive and to the refused-re-arm spool offer for the guard's lifetime only,
+so a refused re-arm during the write or initial preservation still spools the
+draft with that price. A cancellation that interrupts that first preservation
+hands the draft and its hold to retention (`_hand_over_draft`, which flags
+`claim.usage_retained` before `retain` records the draft), so the scheduler's
+fallback cancellation write never terminalizes the run without its usage. While
+a draft is under a guard the persistent keepalive withholds that draft only and
+keeps re-arming every other retained draft (`GuardedDrafts` in
+`episodic/generation/retained_hold_guards.py`), and the guard re-arms the run
+on entry and exit, so one hold's session is never re-armed by two workers at
+once; `HeldRows.enter_rearm_lock` also serializes any number of concurrent
+re-arms of the same hold through an exclusive per-hold flag that is rechecked
+after each wake-up. Each retry worker waits only while its own run is retained
+(`RetainedDraftScheduler.is_active`), and a finished worker removes itself from
+the scheduler's task map through `_forget`, so a resolved draft's worker stops
+while another draft remains retained. A keepalive worker that sees its draft
+leave its view exits and its done callback `_forget_worker` drops it from
+`_workers`. A release waits for in-flight re-arms before committing and closes
+a replacement opened for a released owner; a re-arm that raises or is refused
+offers the draft (retained or guarded) to the spool again. A storage fault that
+outlasts the hold's server timeout therefore does not leave the run reclaimable
+ahead of a retry once storage recovers; `LeaseSettings.usage_hold_seconds` is
+the lifetime one hold covers before its server-side timeout, not a deadline for
+a live worker, and a worker stalled in the draft event write or its cleanup is
+re-armed the same way. If every database write path fails past the hold's
+server timeout and the process exits, the in-memory draft is lost and the sweep
+reclaims the run without it; this is the accepted storage-failure limit, and
+the hold keeps the run skipped until then. The domain port for that guarantee is
+`UsageHoldPort` in `episodic/canonical/generation_usage_hold_ports.py`, with
+`UsageHoldToken` and `InertUsageHolds`; application code in
+`episodic/generation/` never imports SQLAlchemy (a guard test in
+`tests/test_generation_import_purity.py` enforces it). The PostgreSQL adapter is
+`SqlAlchemyUsageHolds` (`episodic/canonical/storage/usage_hold.py`), composed
+once per composition root (`episodic/api/runtime.py`) and injected as the
+launcher's `usage_holds` field, which defaults to `InertUsageHolds` for
+backends without durable hold storage. Each launcher holds only the port
+instance it was given, so two launchers with separate instances keep separate
+hold state. The worker opens the hold through `UsageHoldPort.acquire` on a
+dedicated transaction before it claims the run and releases it once the usage
+is durable or the invocation ends with no returned usage to preserve. A
+terminal or cancellation write receives the returned draft and the invocation's
+hold together as a `DraftFailure` (`episodic/generation/launcher_support.py`),
+so the failure writer releases the hold exactly when preservation makes the
+usage durable, resolves it without retry, or when no draft was returned to
+preserve; `record_failure` returns a `FailureWriteResult` carrying `written`,
+`token` and `usage_retained` instead of mutating the caller's `RunClaim`, and
+the caller (`record_owned_failure` in
+`episodic/generation/launcher_failure_records.py`) schedules the committed
+notification after the write commits. The failure writer's claim step is named
+`resolve_or_claim_failure_authority` to state that it can write. The sweep's
+`FOR UPDATE SKIP LOCKED` skips the held row, while the worker's own appends and
+status transitions lock `FOR NO KEY UPDATE` so they stay compatible with the
+hold. While the row is `pending` the guard is `FOR KEY SHARE`; a missing,
+terminal, or already-running row refuses the hold, so that worker stops before
+claiming. A hold belongs to the invocation that took it:
+`SqlAlchemyUsageHolds.acquire` returns a `UsageHoldToken`, and a release naming
+another invocation's token is ignored, so a duplicate invocation that loses the
+claim cannot release the owner's hold. Each invocation owns its hold through
+its own `LauncherHoldOwner` (`launcher_hold_hooks.py`), and the launcher keeps
+its owners in a weak set: shutdown calls
+`UsageHoldPort.release_owned(owner, deadline_seconds=...)` for each owner whose
+run has no retained draft and is not active, bounded by the remaining
+cancellation-write timeout, so one invocation on the same launcher and one
+launcher's shutdown never release another's hold, and a stalled hold commit logs
+`generation_run_launcher.usage_hold_release_timeout` without being cancelled
+(its transaction keeps protecting the row until the commit lands or the
+server-side idle timeout lapses). Every invocation opens its own row-lock
+transaction under its own owner and lifetime, tracked per `(run, owner)` by
+`HeldRows` (`episodic/canonical/storage/usage_hold_registry.py`), so a later
+claimant's hold outlives an earlier holder's lapse and no join shares or
+touches another owner's session; a commit that fails on a lapsed transaction is
+logged and its connection discarded. Because the hold opens before the
+quality-mode read while the lease starts at claim time, the owning invocation
+re-arms its own hold through `UsageHoldPort.rearm` right after its claim returns
+(`_RowLockHold.set_timeout` in
+`episodic/canonical/storage/usage_hold_row_lock.py` on its own session,
+replacing a lapsed hold on its own `running` row while the stored claim proof
+and unexpired lease match, and rolling back and closing the replaced session
+through `_RowLockHold.discard`), so the lifetime starts at that re-arm (the
+claim also hydrates the run before it returns, so it is not exactly the claim
+instant) and a delayed step cannot leave the hold expiring before the lease; a
+join still never runs SQL on another owner's session. Whether a session factory
+can serve two concurrent sessions is probed rather than inferred from the
+connection URL, so a regular PostgreSQL Unix-socket server is held while a
+serializing test backend such as py-pglite is left unheld. The probe
+(`probe_session_concurrency` in
+`episodic/canonical/storage/usage_hold_concurrency.py`) starts its second
+session only after the first session's transaction is open, treats a timeout or
+probe failure as inconclusive and retries at doubling deadlines; with three
+inconclusive probes `SqlAlchemyUsageHolds.acquire` returns `None`, and
+`_LauncherRunSession.acquire_usage_hold` (`launcher_session_holds.py`) raises
+`RunNotClaimedError` so the run stays `pending` and unclaimed rather than being
+claimed unheld. Pool contention on a concurrent server therefore never disables
+holds for the instance's life. Holds are bounded by a lease-derived
+`idle_in_transaction_session_timeout` and best-effort: a hold failure logs
+`generation_run_launcher.usage_hold_failed` without failing the draft. A
+preservation failure is logged as
+`generation_run_launcher.draft_usage_preservation_failed` without masking the
+original failure. Captured call or event instants drive pricing and billing,
+while terminal run timestamps keep the terminal transaction instant.
+`episodic/generation/draft_cost_recording.py` holds the shared
+`DraftCostRecord`, `record_draft_cost`, `finalize_run_rollup`,
+`pin_draft_pricing`, `draft_cost_record_for_result`, `draft_captured_instant`,
+and `draft_cost_from_event` used by the launcher and the sweep, while
+`episodic/generation/draft_cost_reconciliation.py` holds the
+terminal-transaction reconciliation (`DraftCostSource`, `DraftCostDecodeError`,
+`draft_cost_from_committed_event`, `draft_cost_record_for_source`, and
+`record_run_draft_costs`), and
+`episodic/generation/draft_usage_preservation.py` holds `preserve_draft_usage`,
+the claim-guarded best-effort event write the failure writer calls before a
+terminal transaction and retries after one fails. A reclaimed run has no
+session, so the sweep reads its `draft.generated` events and records each cost
+inside the reclaiming transaction. An event that lacks the provider fields, or
+a draft that cannot be costed, increments `unledgered_drafts` rather than
+guessing a price; events written before the provider fields were added are the
+expected legacy case. Events without `provider_call_usage` but with the
+provider fields fall back to the aggregate `usage` tokens, while a malformed
+usage object is counted as unledgered. Each path records at most once because
+the terminal write is single-shot. `record_draft_cost` records only the draft's
+pricing pin and provider call; the reconciliation helper and the sweep then call
+`finalize_run_rollup` once after every draft is recorded, so a run with more
+than one recorded draft stores a roll-up totalling all of them under its single
+`run:{id}:rollup` idempotency key, stamped with the latest draft's captured
+instant, and a run with no costed draft writes no roll-up. The failure and
+cancellation writers keep the same terminal transaction semantics and
+`record_costs` authority; a failure raised after an escalation adds nothing.
+
+#### The recovery sweep and its phases
+
+`episodic-run-recovery` (`episodic/maintenance/run_recovery.py`) is a one-shot
+Cyclopts command. Its command boundary is typed: `RunContext`
+(`episodic/maintenance/run_recovery_context.py`) carries the validated
+settings, session factory, metrics, tracer, catalogue, alert timeouts and an
+injectable `clock: Clock` defaulting to `utc_now`; `sweep_context()`,
+`fail_pending_context()` and `alert_test_context()` narrow it by type (raising a
+`RuntimeError` naming the missing input) into `SweepContext`,
+`FailPendingContext` and `AlertTestContext`, so `run_recovery_execution.py`
+casts nothing and tests can fix the clock for a deterministic report. Its
+`sweep` subcommand runs `RecoverySweepCoordinator.sweep()`
+(`episodic/generation/run_recovery_coordinator.py`), which composes alert
+delivery around the `RunRecoveryService` observation and reclamation engine
+(`episodic/generation/run_recovery.py`) and hands the final report to a
+`ReportObserver` (`episodic/generation/run_recovery_metrics.py`, defaulting to
+`RecoveryMetrics`, which records the sweep counters and stuck gauges) after
+alerting settles; cancellation during the final alert phase yields an
+`interrupted` report. The sweep runs in four phases, with observation and
+reclamation inside a 120-second `asyncio.timeout`, and a `SIGTERM`/`SIGINT`
+handler that cancels the sweep task:
+
+1. Observe. `SqlAlchemyGenerationRunLivenessReader`
+   (`episodic/canonical/storage/generation_run_liveness.py`) opens one
+   read-only repeatable-read transaction, reads the database's `now()`, and
+   yields every non-terminal run in identifier order through
+   `GenerationRunLivenessPort.observe_non_terminal_runs`. The service
+   classifies each page with `classify_run_liveness` at the database instant
+   and records counts, oldest onset per reason, up to five sample identifiers
+   per stuck reason, and reclaimable identifiers. It stops at 200 pages of 500
+   runs and reports `incomplete` rather than silently truncating.
+2. Reclaim, unless the mode is observe-only, observation was incomplete, or the
+   observed reclaimable count exceeds `max_reclaim` (default 20). In the last
+   case it reclaims nothing and sets outcome `refused`. Otherwise it calls
+   `fail_expired_leases(now, limit, run_ids=observed_candidates)` in a fresh
+   unit of work per batch of at most `batch_size` (default 20) runs, records
+   reclaimed draft costs before the commit, and repeats until the batch is
+   empty or `max_reclaim` runs are done. An empty observed candidate set skips
+   reclamation entirely. Committed batches are never rolled back by a later
+   failure or stop.
+3. Report. Build the immutable `RecoveryReport` from whatever committed, with
+   backlog computed as observed reclaimable identifiers minus those failed. A
+   reclamation exception gives outcome `error`; an ordinary observation
+   exception or a collaborator-raised `TimeoutError` is logged as
+   `generation_run_recovery.sweep_failed` and also gives outcome `error`, so
+   the coordinator still publishes `sweep.failed` and finishes the heartbeat as
+   failed; only an expired sweep operation timeout or cancellation gives
+   `interrupted`; an incomplete observation gives `incomplete`.
+4. Alert. Publish the finding snapshot and finish the heartbeat as described in
+   [Operational alerting port](#operational-alerting-port). Nothing in phases
+   one to three reads a delivery receipt.
+
+`fail_expired_leases` selects only `running` runs with a non-null lease at or
+before the database instant and no `created` checkpoint, using
+`FOR UPDATE SKIP LOCKED` so a locked candidate does not block the batch. When
+the sweep supplies `run_ids`, the statement first restricts candidates to that
+observed allow-list, so a run that becomes reclaimable after observation waits
+for the next sweep. It rechecks the checkpoint guard after the row lock is
+held, then appends `run.failed` with category `launcher.lease_expired` and
+message "Generation lease expired before the run finished." and applies the
+terminal update with the stored claim token in the same transaction. A run
+awaiting review is protected; an expired lease is not proof of abandonment by
+itself, but a healthy worker now cannot outlive the lease because its execution
+deadline fires first. The terminal guard rejects late writes from a worker that
+resumes after reclamation: once the run is `failed`, `update_run_status` and
+`append_event` raise `RunAlreadyTerminal`.
+
+`PendingRunFailer.fail` (the `fail-pending` subcommand) claims one pending run
+without a lease through the shared `claim_run_for_failure` helper, refuses one
+that is not pending or is younger than `minimum_age`, and in one transaction
+appends `run.failed` and sets status `failed` with category
+`operator.abandoned`. Detection never mutates a pending run automatically; it
+only reports it.
+
+Table 2 gives the liveness rule. The first matching row wins, "at least" is
+inclusive, and an open checkpoint means a checkpoint in `created`:
+
+| Order | Condition                                             | Verdict                    | Default    |
+| ----- | ----------------------------------------------------- | -------------------------- | ---------- |
+| 1     | `pending`, created at least this long ago             | stuck: `pending_unclaimed` | 4 hours    |
+| 2     | `pending`                                             | healthy                    |            |
+| 3     | open checkpoint, oldest opened at least this long ago | stuck: `review_overdue`    | 72 hours   |
+| 4     | open checkpoint                                       | healthy                    |            |
+| 5     | `is_reclaimable`: `running`, lease at or before `now` | reclaimable                |            |
+| 6     | `running`, lease after `now`                          | healthy                    |            |
+| 7     | anything else, in that state at least this long       | stuck: `unleased`          | 15 minutes |
+| 8     | anything else                                         | healthy                    |            |
+
+_Table 2: Liveness rule for non-terminal runs._
+
+Rows 7 and 8 cover a `running` run with no lease and any `paused` run; no
+production code writes either today. Row 7 measures from `started_at`, falling
+back to `updated_at` then `created_at`. A reclaimable verdict also marks
+whether the lease expired at least fifteen minutes ago; that drives the overdue
+count in `reclaim.backlog` without changing the verdict. `is_reclaimable` is
+the only definition of eligibility, and a property test requires the SQL
+candidate query to select exactly the runs it accepts.
+
+#### Report schema, command, and exit status
+
+The command prints exactly one compact JSON object to standard output,
+including on failure, with stable keys:
+
+```json
+{
+  "schema": 1,
+  "outcome": "completed",
+  "mode": "reclaim",
+  "owner": "Platform rota",
+  "swept_at": "2026-12-18T10:00:00+00:00",
+  "clock_offset_seconds": 0.4,
+  "observation_complete": true,
+  "non_terminal": 3,
+  "reclaimable": 1,
+  "reclaimed": 1,
+  "backlog": {"count": 0, "overdue": 0},
+  "unledgered_drafts": 0,
+  "stuck": {
+    "pending_unclaimed": {
+      "count": 1,
+      "oldest_since": "2026-12-18T04:00:00+00:00",
+      "sample_run_ids": ["0f3c7a52-5d0e-4c58-9d36-6f0c1f1f6c11"]
+    },
+    "review_overdue": {"count": 0, "oldest_since": null, "sample_run_ids": []},
+    "unleased": {"count": 0, "oldest_since": null, "sample_run_ids": []}
+  },
+  "alerting": {"provider": "sentry", "delivered": true, "heartbeat": true}
+}
 ```
 
-Proceed only when the status is `running`, `lease_expires_at` is non-null and
-earlier than the current UTC time, and the owning process is no longer able to
-finish the run. A worker claim is itself conditional on `status = 'pending'`; a
-claim that updates zero rows has lost the race or found a terminal run. Do not
-reset an expired `running` row to `pending` or launch a replacement: this slice
-has no automatic reaper or reassignment path.
+`outcome` is `completed`, `refused`, `incomplete`, `interrupted`, or `error`;
+`mode` is `reclaim` or `observe_only`; `swept_at` is the database's instant (or
+the sweep clock if interruption happens before the first page). Every reason is
+always present. `sample_run_ids` are for operator follow-up and are never sent
+to an alert provider. `alerting.provider` names the configured or combined
+provider, `delivered` covers the findings snapshot, and `heartbeat` covers both
+start and finish check-ins. A failure before a report exists prints
+`{"schema": 1, "outcome": "error", "error_type": "..."}` and never a message or
+credential.
 
-An expired lease is not by itself proof of abandonment. A run suspended at a
-review checkpoint is legitimately `running` while it waits for a human, and its
-lease expires regardless. Before failing such a run, check whether a checkpoint
-is still open:
+Usage and settings:
 
-```sql
-SELECT id, node, status
-FROM review_checkpoints
-WHERE generation_run_id = :run_id
-  AND status = 'created';
+- `episodic-run-recovery sweep [--observe-only] [--batch-size 20]
+  [--max-reclaim 20]`
+- `episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]`
+- `episodic-run-recovery alert-test`
+
+`sweep` and `fail-pending` read `DATABASE_URL`, `EPISODIC_LOG_LEVEL` (default
+`INFO`), `GENERATION_RUN_RECOVERY_OWNER` (optional, reported as `null`),
+`PRICING_SNAPSHOT_DIRECTORY` (default `config/pricing-snapshots`, must exist;
+relative paths resolve from the repository root at runtime, while the recovery
+CronJob requires an absolute path and canonicalizes it),
+`EPISODIC_ALERT_PROVIDER` (`log` default, or `sentry`), and
+`EPISODIC_ALERT_ENVIRONMENT` (default `production`). The CronJob also sets
+`GENERATION_RUN_RECOVERY_SCHEDULE` (default `*/5 * * * *`) so the heartbeat
+monitor matches its schedule. When the provider is `sentry`, `SENTRY_DSN` is
+required and parsed once without being logged. `alert-test` needs no database
+or pricing directory but uses the alert settings. Invalid arguments or settings
+exit 2. A completed or refused sweep exits 0 regardless of findings; a sweep
+that did not complete (an incomplete observation, an error, or an interruption)
+exits 1; a completed or refused sweep whose findings or heartbeat were not
+delivered exits 3. A refused sweep changed nothing and is not retried over
+automatically; the owner investigates and may run `sweep --max-reclaim <n>` by
+hand. The command and report are the contract; dashboards and alerts must not
+restate the eligibility or stuckness rules.
+
+#### Recovery metrics
+
+All metrics go through `ValueMetricsPort` and carry no run identifiers:
+
+- `generation_run_execution_timeouts_total{cause}` counts timeout outcomes with
+  `cause` of `deadline` or `provider_start_refused`.
+- `generation_run_recovery_sweeps_total{outcome,mode}` increments once per
+  sweep through `RecoveryMetrics.observe`, after the report and alerting
+  settle, so a crash can lose it.
+- `generation_run_recovery_reclaimed_total` increments once per committed
+  reclaimed run, after each batch commit.
+- `generation_run_stuck{reason}` observes the count for each stuck reason as a
+  gauge from the same observer call.
+- `operational_alert_deliveries_total{provider,outcome}` counts each delivery
+  receipt with `outcome` of `delivered` or `failed`.
+
+Metrics and findings are independent statements of related facts; removing the
+alert adapters leaves the metrics and logs unchanged. See also
+[Structured orchestration metrics](#structured-orchestration-metrics) and
+[Review-checkpoint observability](#review-checkpoint-observability) for the
+existing generation-run series.
+
+#### Manual recovery and emergency stop
+
+Automatic reclamation is the ordinary recovery path. An operator must not
+rewrite lease fields or reset a run to `pending`; a failed run is terminal and
+cannot be revived. If a sweep reports `refused`, investigate first: a clock
+fault or a release without the execution deadline can make many leases look
+expired at once. Only after confirming the orphans should the owner run
+`episodic-run-recovery sweep --max-reclaim <n>` once by hand; a committed
+reclamation cannot be undone. A pending run that is never claimed is reported,
+not failed automatically; use `fail-pending` after confirming no launcher can
+claim it. To stop the scheduled sweep immediately, follow
+[Runbook: emergency stop](#runbook-emergency-stop).
+
+### Operational alerting port
+
+`episodic/alerting/ports.py` defines the provider-neutral contract added for
+operational findings and heartbeats. It is separate from metrics, logs, and
+traces; `episodic.observability` and `episodic.logging` are unchanged. The
+contract terms:
+
+- **Actionable finding.** A finding states a condition that an owner should act
+  on, in the system's own vocabulary. It names no provider concept: no issue,
+  monitor, incident, or route. Its `runbook` is an anchor in this guide, so
+  every finding arrives with its remedy.
+- **Identity.** `source`, `condition`, and `scope` identify a finding. The
+  identity never contains a run, a time, or a count, so all reports of one
+  condition in one environment are one finding. Conditions come from a fixed
+  catalogue; an adapter may refuse one it does not know.
+- **Severity.** `critical` means the system has stopped protecting itself and
+  needs a person now. `error` means something is wrong and will not correct
+  itself; act the same day. `warning` means a person should look in working
+  hours. `info` needs no action. Severity belongs to the catalogue entry, with
+  the stated exception for observe-only mode, not to the provider's rules.
+- **Deduplication.** The emitter holds no state. It asserts each active state
+  finding at every evaluation; the adapter maps equal identities to one
+  provider-side object. An occurrence is deduplicated by `occurrence_id`, which
+  the emitter derives from the identity and the evaluation instant, so a
+  retried publish is the same occurrence.
+- **Recurrence.** A state finding that clears and is later active again is the
+  same identity with a new `since`. Whether that pages again is the provider's
+  rule; the contract guarantees only that the adapter is told both transitions.
+  A repeated occurrence is a new occurrence.
+- **Recovery.** Every snapshot lists every state condition of its source, as
+  active or clear. Clear is an explicit statement. An adapter that cannot
+  express it must document what the provider does instead. Occurrences have no
+  recovery.
+- **Delivery failure.** `publish` and `finish` return a receipt and do not raise
+  for transport, authentication, quota, or timeout failures. `delivered` means
+  the provider acknowledged every request, and nothing more: not that a rule
+  matched, and not that a person was told. Delivery is at least once and
+  unordered. An adapter enforces its own time budget. The caller records the
+  receipt and continues.
+- **Sensitive data.** A finding has no field for free text taken from data.
+  `summary` is a catalogue template filled only with counts. `attributes`
+  accepts only keys the catalogue declares for that condition, with scalar
+  values. Run, episode, series, and tenant identifiers, titles, source or
+  script text, prompts, exception messages, hostnames, connection strings, and
+  the owner's name or address must not appear in a finding. An adapter builds
+  its payload from an allow-list of fields, sets nothing implicitly, and treats
+  its credential as a secret.
+- **Scope of use.** The port is for conditions that need a person, not a second
+  logging API. A new source adds a catalogue and a pure function from its own
+  report to a snapshot, as recovery does.
+
+`episodic/generation/run_recovery_findings.py` is the only constructor of
+recovery findings. `build_recovery_findings` maps a `RecoveryReport` to a
+`FindingSnapshot` with `source="generation-run-recovery"` and the configured
+environment as `scope`; `build_delivery_test_snapshot` builds the marked
+occurrence for `alert-test`. Table 3 is the catalogue, defined as data in
+`episodic/generation/run_recovery_finding_catalogue.py`:
+
+| Condition                      | Kind       | Severity | Active when                                          |
+| ------------------------------ | ---------- | -------- | ---------------------------------------------------- |
+| `sweep.failed`                 | state      | error    | outcome is `error` or `interrupted`                  |
+| `sweep.observation_incomplete` | state      | error    | outcome is `incomplete`                              |
+| `reclaim.refused_mass_expiry`  | state      | critical | outcome is `refused`                                 |
+| `reclaim.backlog`              | state      | error    | an overdue reclaimable run remains after reclaiming  |
+| `stuck.pending_unclaimed`      | state      | warning  | its count is above zero                              |
+| `stuck.review_overdue`         | state      | warning  | its count is above zero                              |
+| `stuck.unleased`               | state      | error    | its count is above zero                              |
+| `cost.unledgered_drafts`       | occurrence | warning  | a reclaimed run had a draft that could not be costed |
+| `reclaim.performed`            | occurrence | warning  | this sweep reclaimed at least one run                |
+| `clock.skew`                   | state      | warning  | sweep and database clocks differ by over 15 seconds  |
+| `alerting.delivery_test`       | occurrence | info     | only from `alert-test`                               |
+
+_Table 3: Catalogue of recovery findings._
+
+In observe-only mode `reclaim.backlog` is a warning, because nothing was meant
+to be reclaimed. A state condition that is not active is published as clear. A
+sweep that never starts publishes nothing; the heartbeat covers that. The
+catalogue's `runbook` field names these anchors:
+[`sweep.failed`](#runbook-sweep-failed),
+[`sweep.observation_incomplete`](#runbook-sweep-observation-incomplete),
+[`reclaim.refused_mass_expiry`](#runbook-reclaim-refused-mass-expiry),
+[`reclaim.backlog`](#runbook-reclaim-backlog),
+[`stuck.pending_unclaimed`](#runbook-stuck-pending-unclaimed),
+[`stuck.review_overdue`](#runbook-stuck-review-overdue),
+[`stuck.unleased`](#runbook-stuck-unleased),
+[`cost.unledgered_drafts`](#runbook-cost-unledgered-drafts),
+[`reclaim.performed`](#runbook-reclaim-performed),
+[`clock.skew`](#runbook-clock-skew), and
+[`alerting.delivery_test`](#runbook-alerting-delivery-test).
+
+#### Alert adapters and payload allow-list
+
+`StructuredLogAlertAdapter` and `StructuredLogHeartbeatAdapter`
+(`episodic/alerting/structured_log.py`) write `alert_finding` and
+`alert_heartbeat` events through `log_event`. They are always installed, so
+findings remain in the deployment's log pipeline whatever external provider is
+selected; their receipt is always delivered because the log port cannot report
+a downstream pipeline failure. When `EPISODIC_ALERT_PROVIDER=sentry`,
+`build_alert_ports` in `episodic/maintenance/run_recovery_alerting.py` wraps
+the log adapters and `SentryAlertAdapter` in `FanoutAlertAdapter` and
+`FanoutHeartbeatAdapter`. Fan-out delivers to every adapter, preserves the
+first fixed failure code, and reports the combined provider label; one
+adapter's failure does not stop another.
+
+`SentryAlertAdapter` (`episodic/alerting/sentry.py`) calls Sentry's documented
+HTTP endpoints directly through an injected `httpx.AsyncClient`. It does not use
+`sentry-sdk`, so a short-lived Job gets a per-request receipt and cannot lose
+a background queue at exit. `episodic/alerting/sentry_protocol.py` owns DSN
+parsing and wire payloads without an HTTP client dependency. The DSN is parsed
+once, its public key is excluded from representations, and it is never logged.
+
+- **Heartbeat.** Two check-ins POST to the cron check-in URL for monitor
+  `generation-run-recovery`: `status=in_progress`, then `ok` or `error`, linked
+  by `check_in_id`. The first carries the monitor configuration derived from
+  `GENERATION_RUN_RECOVERY_SCHEDULE`: `checkin_margin` 2 minutes, `max_runtime`
+  5 minutes, `failure_issue_threshold` 2, `recovery_threshold` 1, and time zone
+  UTC. `ok` means outcome `completed` or `refused`. `alert-test` uses monitor
+  `generation-run-recovery-test`.
+- **Findings.** The adapter sends one envelope request per active finding,
+  each carrying one event item, because Sentry permits at most one `event` item
+  per envelope. It dispatches all active envelopes concurrently before
+  inspecting receipts, so a slow request cannot starve later findings such as
+  `cost.unledgered_drafts`; `delivered` means every request was acknowledged.
+  `fingerprint` is `[source, condition, scope]`; `level` is `fatal` for
+  `critical` and otherwise the lowercase severity; `message` is the catalogue
+  summary. An occurrence uses its `occurrence_id` as `event_id`, so a retried
+  request is not a second event; a state finding uses a deterministic event
+  identifier from its identity and evaluation instant. Clear state findings
+  send nothing, because a DSN cannot resolve an issue; the log report remains
+  the authoritative statement of current state.
+- **Delivery.** Each request has a five-second timeout and at most two
+  attempts, with a second attempt only after a transport error or a 5xx status.
+  A 429 or other 4xx fails at once. The receipt records the status code or a
+  fixed failure code and never a response body or the DSN. The sweep gives the
+  heartbeat start five seconds before observation. The twenty-second alert
+  phase budget is split: findings get the phase budget minus a reserved
+  heartbeat-finish budget, and the finish gets the smaller of ten seconds or
+  half the phase budget. Each delivery call has its own timeout, so a hanging
+  findings provider cannot consume the heartbeat finish. Adapter exceptions and
+  timeouts become failed receipts, so alerting never changes what a sweep
+  reclaims.
+- **Payload allow-list.** An event contains only `event_id`, `timestamp`,
+  `level`, `message`, `fingerprint`, and `tags`. Tags are limited to `source`,
+  `condition`, `scope`, `kind`, `severity`, `runbook`, `is_active`, optional
+  `since` and `count`, and the catalogue's scalar attributes `outcome`,
+  `reclaimable`, `backlog_count`, and `overdue`. No run, episode, series, or
+  tenant identifier, stored text, exception message, owner value, hostname, or
+  connection string can enter a payload.
+
+Sentry is the provisional first provider and is qualified in
+[ADR-0036][adr-0036]: the cron monitor fits the heartbeat well and events
+notify adequately on a new finding, but a DSN cannot resolve an issue
+explicitly, state recovery is delayed, and acceptance is neither assured
+delivery nor proof that a person was told. Clear-state recovery is visible in
+the logs. Independent alerts that must not depend on the sweep or its provider
+remain owed work for roadmap items 6.3.2 and 6.3.4; see
+[Generation-run recovery workload][recovery-workload] and ADR-0036.
+
+To add a provider:
+
+1. Implement `OperationalAlertPort` and `HeartbeatPort` in a new module under
+   `episodic/alerting/`, or reuse one adapter object where both fit. Return a
+   `DeliveryReceipt` with a fixed failure code, catch transport errors rather
+   than raise them, and enforce a request timeout.
+2. Build payloads from an explicit allow-list of the finding and heartbeat
+   fields. Never send run, episode, or tenant identifiers, free text, exception
+   messages, the owner value, hostnames, connection strings, credentials, or
+   response bodies.
+3. Register the module in Hecate as an `outbound_adapter` (or its appropriate
+   group), and add tests with a loopback HTTP server covering delivery,
+   retry/failure receipts, payload shape, and credential redaction.
+4. Extend `EPISODIC_ALERT_PROVIDER` validation in
+   `episodic/maintenance/run_recovery_settings.py`, the provider choice in
+   `build_alert_ports`, the chart's `runRecovery.alerting.provider` schema, and
+   this section. When using an external provider, update the egress and route
+   documentation and repeat `alert-test` with the owner.
+
+#### Runbook entries
+
+Each entry names the diagnosis, the action, and the verification. The report's
+`sample_run_ids` are for operator follow-up only and never appear in an alert.
+
+##### Runbook: sweep failed
+
+**Diagnosis.** The finding is active when a sweep report's outcome is `error` or
+`interrupted`. `error` means a reclamation batch raised, logged as
+`generation_run_recovery.reclaim_failed` with `error_type`, or an ordinary
+observation exception, logged as `generation_run_recovery.sweep_failed`;
+inspect both log entries. `interrupted` means `SIGTERM`/`SIGINT` or the
+120-second operation budget expired. An open batch rolled back; batches
+committed before the fault stand. A failure before a report exists prints
+`{"schema": 1, "outcome": "error", "error_type": "..."}` and is visible through
+the failed Job and missed heartbeat instead.
+
+**Action.** Read the Job logs and the report line. If the cause is a database
+connection, lock, or query fault, repair it and rerun one sweep; do not reset
+rows, rewrite lease fields, or delete events. If the stop was deliberate, do
+nothing. If the timeout recurred, investigate database latency and the volume
+of reclaimable runs before rerunning.
+
+**Verification.** The next sweep reports `completed` (or an expected
+`refused`), the heartbeat finishes `ok`, and this finding clears. Runs in
+committed batches remain failed; they are not retried or reassigned.
+
+##### Runbook: sweep observation incomplete
+
+**Diagnosis.** The report has `outcome: incomplete` and
+`observation_complete: false`, meaning observation reached the 200-page ceiling
+of 500 runs (100,000 non-terminal runs). The sweep skipped reclamation when
+observation was incomplete.
+
+**Action.** Treat this as urgent. Use the report's counts and database queries
+to find the non-terminal backlog and stop new runaway creation or address the
+stuck shape. The page ceiling is deliberate protection; do not raise it ad hoc.
+If the deployment legitimately exceeds it, plan a reviewed code change.
+
+**Verification.** A later report has `observation_complete: true` and outcome
+`completed` or `refused`, with `non_terminal` below the ceiling; this finding
+clears.
+
+##### Runbook: reclaim refused mass expiry
+
+**Diagnosis.** The report has `outcome: refused` and `reclaimable` greater than
+`max_reclaim` (20 by default and in the chart). The sweep made no writes.
+Common causes are a clock fault, a release without the execution deadline, too
+short a lease configuration, or many crashed workers. Check `clock.skew`,
+recent deployments, lease settings, database time, and the reclaimable count.
+The finding is critical, and committed reclamation cannot be undone.
+
+**Action.** Do not blindly raise the limit. Confirm the candidates are
+genuinely orphaned and fix the root cause first. Only then may the owner run
+`episodic-run-recovery sweep --max-reclaim <n>` by hand with `n` at least the
+observed reclaimable count; stopping it with `SIGTERM` leaves committed batches
+standing and rolls back the open one.
+
+**Verification.** The manual report has `outcome: completed` and the expected
+`reclaimed` count, with `backlog.overdue` zero. The next scheduled sweep finds
+nothing reclaimable and this finding clears.
+
+##### Runbook: reclaim backlog
+
+**Diagnosis.** The finding is active when overdue reclaimable runs remain after
+reclamation: `backlog.overdue > 0`. In reclaim mode, candidates can be skipped
+by `FOR UPDATE SKIP LOCKED` while another transaction holds their row, or
+dropped by the post-lock checkpoint recheck. In observe-only mode the backlog
+is expected and published as a warning because nothing was meant to be
+reclaimed.
+
+**Action.** In observe-only mode no action is needed beyond the rollout plan.
+In reclaim mode, inspect active transactions and locks with `pg_stat_activity`
+and `pg_locks`; resolve the long-held lock or stalled worker transaction and
+let the next sweep run. Do not force-unlock or update run rows by hand.
+
+**Verification.** The next reclaim sweep reports `backlog.overdue: 0` (or the
+observe-only warning disappears after automatic reclaim is enabled), and this
+finding clears.
+
+##### Runbook: stuck pending unclaimed
+
+**Diagnosis.** One or more `pending` runs have been pending for at least four
+hours. Use the report's `sample_run_ids` to inspect the runs, their events, and
+launcher logs. A pending run is never failed automatically because it may still
+be claimable; a same-key replay does not re-offer a run while the 24-hour HTTP
+idempotency record is completed.
+
+**Action.** Confirm that no launcher can claim the run. Then fail that one run
+with `episodic-run-recovery fail-pending RUN_ID` (the default minimum age is
+14,400 seconds). The command records `operator.abandoned`; it does not fail
+runs automatically or in a batch. The run keeps its idempotency key, so the
+client must start a new attempt with a new key.
+
+**Verification.** The command prints `status: failed` and
+`error_category: operator.abandoned`; the run has one `run.failed` event and
+its status is terminal. The next report's `pending_unclaimed` count falls and
+the finding eventually clears.
+
+##### Runbook: stuck review overdue
+
+**Diagnosis.** A run has an open review checkpoint in `created` older than 72
+hours. The run may be `running` with an expired lease, but reclamation guards
+it out; the report lists sample identifiers. Check the checkpoint's
+`created_at` and owning run with `sample_run_ids`.
+
+**Action.** Route the run to its reviewer or owner and resolve the checkpoint
+through `POST /v1/generation-runs/{run_id}/checkpoint` with one of the allowed
+actions. Do not delete the checkpoint or force the run terminal while reviewer
+work is open. If the workflow cannot resume, escalate to the operational owner;
+roadmap item 2.6.6 will replace this age threshold with a checkpoint deadline.
+
+**Verification.** The checkpoint is terminal and the run proceeds or ends
+normally; no open checkpoint remains older than 72 hours and this finding
+clears.
+
+##### Runbook: stuck unleased
+
+**Diagnosis.** A non-terminal run matches neither pending, a reclaimable lease,
+nor a running lease: it is `running` without a lease or is `paused`, and has
+persisted in that state for at least 15 minutes. No production code writes
+either state today. Use `sample_run_ids` and the event log to identify any new
+writer, manual SQL, migration fault, or data anomaly.
+
+**Action.** Do not mutate the run automatically. Fix the code path that created
+the shape, or escalate to the owner if a new paused or review workflow owns it.
+The classifier measures the condition from `started_at`, then `updated_at`, then
+`created_at`.
+
+**Verification.** The run reaches an expected state with a valid lease or
+terminal status, or the faulty writer is removed; a later sweep reports zero
+`unleased` runs and this finding clears.
+
+##### Runbook: cost unledgered drafts
+
+**Diagnosis.** This occurrence is emitted when a sweep reclaimed a run whose
+`draft.generated` event could not be costed: the event predates provider
+metadata or lacks usable provider/model/response/usage fields, or no recorder
+was available. The report's `unledgered_drafts` count gives the total for the
+sweep.
+
+**Action.** Treat the provider spend as outside the ledger. Reconcile the
+affected runs with provider billing rather than inventing a price, and ensure
+the API or worker release that writes provider fields is deployed before more
+drafts are reclaimed. Do not insert guessed ledger entries.
+
+**Verification.** Later reclaimed drafts produce cost entries and reports with
+`unledgered_drafts: 0`; the occurrence is not repeated for those drafts.
+
+##### Runbook: reclaim performed
+
+**Diagnosis.** This occurrence is emitted when a sweep reclaimed one or more
+expired leases. Confirm the `run.failed` events with category
+`launcher.lease_expired` around the sweep and check for API process restarts,
+out-of-memory kills, or worker loss.
+
+**Action.** No manual reclamation is required. Notify the client to start a new
+run with a new idempotency key if it needs the script; the reclaimed draft's
+cost is recorded when possible. Repeated occurrences warrant the independent
+API-restart and timeout alerts.
+
+**Verification.** Each affected run is `failed` with `current_node: null` and a
+non-null `ended_at`, has exactly one `run.failed` event, and is absent from the
+next sweep's reclaimable set.
+
+##### Runbook: clock skew
+
+**Diagnosis.** The absolute value of the report's `clock_offset_seconds`
+exceeds 15 seconds. The value is the sweep host's clock minus the database's
+`now()` when the first observation page arrives; a slow first query can
+contribute. Classification itself uses the database instant, not the host clock.
+
+**Action.** Check NTP time synchronization on the database server and the
+Kubernetes nodes, and check database latency. Correct the clock source or query
+latency; do not adjust lease or stuck thresholds to compensate.
+
+**Verification.** A later sweep reports `clock_offset_seconds` within 15
+seconds of zero and this finding clears.
+
+##### Runbook: alerting delivery test
+
+**Diagnosis.** This info occurrence is emitted only by
+`episodic-run-recovery alert-test`. That command needs no database or pricing
+directory; it sends a complete heartbeat to monitor
+`generation-run-recovery-test` and one `alerting.delivery_test` occurrence,
+prints the receipts as JSON, and exits 0 when every request is acknowledged or
+3 otherwise. Use the same settings as the CronJob.
+
+**Action.** During rollout, run `episodic-run-recovery alert-test` after
+configuring the provider route. If it fails, inspect the fixed failure code in
+the receipt, the DSN, provider quota or monitor state, alert rules, and egress
+to the ingest host; fix the cause and repeat. Have the operational owner
+acknowledge the test alert in the provider, then record that date in
+`runRecovery.alertRouteVerifiedOn` before setting `observeOnly: false`. Repeat
+the test whenever the provider, route, or owner changes. This is the rollout
+test alert; it proves provider acknowledgement, not that a person acted.
+
+**Verification.** All three receipts report `delivered: true` and the command
+exits 0; the owner acknowledges the alert; the chart carries the
+acknowledgement date. The occurrence itself is not a failure.
+
+##### Runbook: emergency stop
+
+**Action.** To stop recovery immediately, suspend the CronJob and delete its
+running Jobs in this order:
+
+```bash
+kubectl patch cronjob <name>-run-recovery -p '{"spec":{"suspend":true}}'
+kubectl delete jobs -l app.kubernetes.io/name=<name>-run-recovery
 ```
 
-If that returns a row, the run is awaiting review rather than abandoned;
-resolving the checkpoint is the recovery, and failing the run would discard
-queued human work. Both the reclamation primitive and the manual statement
-below encode this guard, so a run awaiting review is not failed by either.
+Suspension stops the next tick but does not affect a Job already started.
+Deleting the Jobs sends `SIGTERM` to their Pods, which roll back the open
+batch, print a report with outcome `interrupted`, and exit within the 30-second
+grace period; if a Pod is killed instead, the database rolls the open batch
+back. Batches committed before the stop stand, and a reclaimed run cannot be
+revived. `helm upgrade --set runRecovery.enabled=false` also removes the
+CronJob and its Jobs, but takes longer to apply.
 
-To fail the run manually, use a privileged database transaction. The locking
-query below selects only a running run with a non-null expired lease and no
-open checkpoint. If it returns no row, execute `ROLLBACK` and stop: this is an
-explicit no-op, and the event and status update must not be executed. If it
-returns the requested run, keep the transaction open and re-check the
-checkpoint guard once more, as the shipped primitive does, before appending the
-failure event and updating the terminal state. The re-check closes the window a
-lock wait opens: under `READ COMMITTED` the locking statement's snapshot can
-predate a checkpoint committed while the statement waited, so the `NOT EXISTS`
-predicate in that statement is not by itself authoritative. The `FOR UPDATE`
-lock does stop a _new_ checkpoint from being inserted while it is held, because
-the checkpoint's foreign key needs `FOR KEY SHARE` on the run row, so the
-second look is conclusive once the lock is held.
+**Verification.** The CronJob shows `spec.suspend: true`, no Job or Pod matches
+the recovery label, and no new Job appears on the next tick. Any interrupted
+Job has an `interrupted` report; committed failures remain as recorded.
 
-```sql
-BEGIN;
-
-SELECT id
-FROM generation_runs
-WHERE id = :run_id
-  AND status = 'running'
-  AND lease_expires_at IS NOT NULL
-  AND lease_expires_at <= CURRENT_TIMESTAMP
-  AND NOT EXISTS (
-      SELECT 1
-      FROM review_checkpoints
-      WHERE review_checkpoints.generation_run_id = generation_runs.id
-        AND review_checkpoints.status = 'created'
-  )
-FOR UPDATE;
-
--- If no row is returned, execute ROLLBACK and stop. Do not execute the
--- statements below.
-
--- The statement above may have waited for the row lock, and its snapshot can
--- predate a checkpoint committed during that wait. Re-check now that the lock
--- is held; the lock blocks a new checkpoint insert, so a missing row here is
--- authoritative.
-SELECT 1
-FROM review_checkpoints
-WHERE generation_run_id = :run_id
-  AND status = 'created';
-
--- If a row is returned, execute ROLLBACK and stop. Do not execute the
--- statements below.
-
--- After the qualifying row is locked, append run.failed with the same
--- error_category and error_message, using the next per-run event sequence.
-INSERT INTO generation_events
-    (id, generation_run_id, seq, kind, payload, occurred_at, created_at)
-SELECT :event_id, :run_id,
-       (SELECT COALESCE(MAX(seq), 0) + 1
-        FROM generation_events
-        WHERE generation_run_id = :run_id),
-       'run.failed',
-       jsonb_build_object(
-           'error_category', 'launcher.lease_expired',
-           'error_message', 'Generation lease expired; failed manually.'
-       ), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP;
-
-UPDATE generation_runs
-SET status = 'failed',
-    current_node = NULL,
-    ended_at = CURRENT_TIMESTAMP,
-    error_message = 'Generation lease expired; failed manually.',
-    error_category = 'launcher.lease_expired',
-    updated_at = CURRENT_TIMESTAMP
-WHERE id = :run_id
-RETURNING id;
-
-COMMIT;
-```
-
-The resulting semantics are compare-and-act: only the qualifying row is locked,
-and a missing row causes an explicit rollback with no persisted event or status
-change. The `run.failed` event and `failed` terminal update are committed
-atomically after that lock succeeds.
-
-The terminal update must clear `current_node` and set `ended_at`. A run in a
-terminal status (`succeeded`, `failed`, or `cancelled`) records where it
-stopped in its events, not in `current_node`, which names only the node a
-_running_ run currently occupies. The SQL adapter validates both fields before
-flushing and rejects a terminal update that leaves a current node
-(`terminal generation runs must not have a current node`) or omits an end time
-(`terminal generation runs must have an end time`), leaving the persisted run
-unchanged. Manual recovery must use `current_node = NULL` and a non-null
-`ended_at`, as shown above; a terminal update omitting either field is rejected
-before persistence.
-
-Keep `idempotency_principal_id` and `idempotency_key` unchanged. They remain
-attached to the failed generation run so a replay is tied to the existing
-record rather than creating an untracked replacement.
-
-#### Reclaiming expired leases through the port
-
-The same reclamation is available as `fail_expired_leases` on the composite
-`GenerationRunPort`, so operators and future schedulers do not have to
-reconstruct the statement by hand:
-
-```python
-async with SqlAlchemyUnitOfWork(session_factory) as uow:
-    reclaimed = await uow.generation_runs.fail_expired_leases(now=now, limit=100)
-    await uow.commit()
-```
-
-Reclaim only after the worker that held the lease can no longer finish its run.
-An expired lease shows only that the run passed the fixed deadline written when
-the launcher claimed it. Nothing renews that deadline -- no heartbeat exists
-anywhere in the tree -- so an active run can pass it without any missed
-heartbeat. Expiry alone therefore establishes neither worker health nor that
-the worker stopped running. A paused, partitioned, or restarted worker can
-resume after its lease lapsed and keep writing to the same run. Stop every
-worker that could still hold the run, or fence it so its later writes cannot
-land, before reclaiming. Once the run is `failed`, the store's mutating paths
-(`update_run_status` and `append_event`) resolve it through
-`_require_mutable_run`, which locks the row and raises `RunAlreadyTerminal`, so
-a resuming worker's later writes are rejected rather than corrupting the
-record. That is still not a substitute for stopping the worker: reclaiming too
-early fails a run out from under work that could have finished, which is the
-outcome fencing prevents.
-
-Each call reclaims at most `limit` runs, oldest expiry first, and returns the
-runs it moved. A full batch means more eligible runs may remain, but it does
-not prove that any do: it can be the last batch of a backlog that held exactly
-`limit` runs. A short or empty batch does not establish exhaustion either,
-because a run selected under the statement's snapshot can be dropped by the
-post-lock checkpoint recheck when a reviewer's checkpoint committed while the
-statement waited for the run lock. Treat the returned count as a lower bound,
-not a completion signal. The call appends each `run.failed` event and its
-terminal update in one transaction and writes one instant, `now`, to the event's
-`occurred_at`, `ended_at`, and `updated_at`. A non-positive `limit` raises
-`ValueError`. Both adapters expose the method: the SQL adapter reclaims, while
-the in-memory adapter necessarily returns `()` because `GenerationRun` carries
-no lease field — its emptiness is a divergence, not a contract, so a shared
-suite must not treat agreement between the two as evidence.
-
-Nothing schedules this method yet. No reaper, worker, or cron entry invokes it,
-so during this slice it runs only when an operator or test calls it, and a
-backlog persists until something does. Periodic reclamation and stuck-run
-detection remain roadmap item `2.6.5`.
-
-TEI representation selection is centralized in
-`episodic.api.resources.episode_tei.negotiate_tei_media_type`. Keep JSON as the
-default, raw XML for `application/tei+xml`, and `406` for unsupported types.
-Both serialized representations receive representation-specific strong ETags; a
-matching `If-None-Match` (including `*`) returns `304` with no body. Apply
-`Content-Disposition` only to the raw TEI representation.
-
-The end-to-end contract lives in
-`tests/features/no_qa_generation_slice.feature`. Its steps start Vidai Mock
-through the shared process helper, configure deterministic valid and invalid
-draft completions, inject provider failure with `X-Vidai-Chaos-Drop`, and drive
-the real Falcon, SQLAlchemy, launcher, and LLM adapter stack. CI installs the
-pinned Vidai Mock binary before tests; local runs skip only when the binary is
-absent.
+[adr-0036]: adrs/adr-0036-operational-alerting-port-and-provisional-sentry-adapter.md
+[recovery-workload]: infrastructure-design.md#generation-run-recovery-workload
 
 ### Maintainer rules
 
@@ -3995,9 +4832,16 @@ Each type checks its instants at construction with `require_aware` from
 `episodic.cost._time`, which raises `ValueError` for a value without a UTC
 offset and `TypeError` for a value that is not a `datetime`.
 `SqlAlchemyCostLedgerStore.pin_run_pricing` applies the same check to
-`pinned_at`. ISO-8601 strings are parsed only at the pricing-catalogue file
-boundary, where `parse_instant` reads rate cards and the loader names the
-offending file.
+`pinned_at`. `CostRecorder.pin_run_pricing(at=...)` and
+`CostRecorder.finalize_run(recorded_at=...)` validate their optional captured
+instants the same way; draft cost paths pass the captured provider call start or
+`draft.generated` event instant, while terminal run and failure-event
+timestamps keep the terminal transaction or sweep instant. The embedded
+`pricing_snapshot` payload encodes `retrieved_at` and `effective_from` as
+ISO-8601 strings and `pricing_snapshot_from_payload` parses them through
+`parse_instant`, rejecting a naive or malformed instant as an unledgered draft.
+ISO-8601 strings are parsed only at the pricing-catalogue file boundary, where
+`parse_instant` reads rate cards and the loader names the offending file.
 
 `ProviderCallRecord.provider_type` and `ProviderCallLedgerEntry.provider_type`
 are `PricedService` members. Construction raises `ValueError` for a plain
@@ -4008,8 +4852,10 @@ string converts it with `PricedService(value)` before constructing the record.
 
 `tests/fixtures/cost.py` provides `v1_pricing_snapshot()` for store and
 recorder tests. `tests/steps/pricing_snapshots_support.py` writes temporary
-cards and drives the real recorder over py-pglite for the behavioural
-scenarios, and `tests/test_shipped_pricing_cards.py` loads the shipped
+cards and drives the real recorder over py-pglite for the behavioural scenarios,
+`tests/test_cost_pricing_snapshot_payload.py` covers the
+`pricing_snapshot_payload` / `pricing_snapshot_from_payload` round trip and
+tamper rejection, and `tests/test_shipped_pricing_cards.py` loads the shipped
 directory and asserts the corrected cached-input rate.
 
 ## LLM adapter boundary
@@ -4045,8 +4891,10 @@ directory and asserts the corrected cached-input rate.
   `service_tier` (read from `OPENAI_SERVICE_TIER`), and `token_limit_param`
   (read from `OPENAI_TOKEN_LIMIT_PARAM`, one of `max_tokens` or
   `max_completion_tokens`, defaulting to `max_tokens`).
-  `OPENAI_TIMEOUT_SECONDS` sets the adapter's HTTP timeout and defaults to
-  `30.0`. `episodic.api.runtime_config` reads these settings and
+  `OPENAI_TIMEOUT_SECONDS` bounds the total elapsed time of each adapter
+  attempt and defaults to `30.0`; HTTPX's own per-operation timeouts are also
+  set to that value, and a total attempt timeout is raised as
+  `httpx.ReadTimeout`. `episodic.api.runtime_config` reads these settings and
   `episodic.api.runtime` builds the adapter configuration; the adapter applies
   the options to provider payloads and the timeout to HTTP requests.
 
@@ -4055,10 +4903,12 @@ including backoff. Each attempt opens its own `llm.provider_request` span and
 emits one counter of the same name and one `llm.provider_request.duration_ms`
 observation. An unexpected exception records `outcome=error` with
 `failure_category=provider.unexpected_error`. Cancellation records
-`outcome=cancelled` with `failure_category=provider.cancelled`. When retries
-run out, the outer span records `outcome=exhausted` and the last attempt's
-fixed failure category. The `openai_adapter.retries_exhausted` counter
-increments once with the operation and that category.
+`outcome=cancelled` with `failure_category=provider.cancelled`. A deadline
+refusal records `outcome=error` with
+`failure_category=provider.deadline_exceeded`. When retries run out, the outer
+span records `outcome=exhausted` and the last attempt's fixed failure category.
+The `openai_adapter.retries_exhausted` counter increments once with the
+operation and that category.
 
 The preflight and post-response checks each log the configured
 `chars_per_token` ratio on rejection. They increment
@@ -4089,6 +4939,13 @@ module remains responsible for HTTP lifecycle and retry orchestration.
 
 - `adapter.py` owns `OpenAICompatibleLLMConfig`,
   `OpenAICompatibleLLMAdapter`, HTTP client lifecycle, and the retry loop.
+- `attempt.py` owns the immutable `ProviderAttempt` request context and
+  `_require_attempt_fits`, which enforce deadline admission before retry
+  scheduling and again at the send boundary. It re-exports the domain-owned
+  `PROVIDER_START_HEADROOM_SECONDS`
+  (`episodic/canonical/execution_deadline.py`) so the adapter and runtime
+  configuration share the one-second start headroom; the adapter is the sole
+  production caller and tests import the constant to model the same boundary.
 - `request.py` coerces provider operations and builds the operation-specific
   endpoint path and JSON payload.
 - `response.py` classifies HTTP status codes, decodes JSON bodies, and

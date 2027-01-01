@@ -32,6 +32,7 @@ Repository = "https://github.com/leynos/episodic"
 
 [project.scripts]
 episodic = "episodic.cli:main"
+episodic-run-recovery = "episodic.maintenance.run_recovery:main"
 
 [dependency-groups]
 dev = [
@@ -543,6 +544,33 @@ reason = "The ValueMetricsPort callbacks call _observe; the ASGI scrape adapter 
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
+full_name = ["episodic.alerting.fanout._validate_fanout"]
+reason = "FanoutAlertAdapter.__post_init__ and FanoutHeartbeatAdapter.__post_init__ call this validator on every construction; Skylos does not follow the dataclass __post_init__ hook."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = [
+    "episodic.alerting.ports._validate_occurrence_state",
+    "episodic.alerting.ports._validate_occurrence_active",
+    "episodic.alerting.ports._validate_count",
+    "episodic.alerting.ports._validate_attributes",
+    "episodic.alerting.ports._is_scalar_attribute",
+    "episodic.generation.run_recovery._validate_positive_limits",
+    "episodic.generation.run_recovery_alert_delivery.validate_alert_delivery",
+]
+reason = "OperationalFinding.__post_init__, RunRecoveryService.__post_init__, RecoveryAlerting.__post_init__, and RecoverySweepCoordinator.__post_init__ call these validators on every construction; Skylos does not follow the dataclass __post_init__ hook."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic.generation.launcher.InProcessGenerationRunLauncher._notify_committed_failure",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.stop_background_work",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._should_retry",
+]
+reason = "The launcher passes _notify_committed_failure as _LauncherRunSession.on_committed_failure through the failure-write paths; RetainedDraftUsage passes _should_retry as RetainedDraftScheduler.is_active, where the scheduler polls it every wait step; tests/canonical_storage/_spool_handoff_race_support.py and tests/canonical_storage/test_generation_run_usage_spool_recovery_race.py call stop_background_work to model process exit after a stalled preservation. Skylos does not follow callables passed to dataclass fields."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
 full_name = ["episodic.orchestration.prometheus_asgi.create_scrape_app"]
 reason = "Host composition roots and the ASGI scrape tests call create_scrape_app to build the /metrics application."
 
@@ -552,29 +580,172 @@ full_name = ["episodic.orchestration.prometheus_asgi.PrometheusScrapeResource"]
 reason = "Constructed by create_scrape_app for the /metrics route; Falcon dispatches its on_get handler dynamically."
 
 [[tool.skylos.dead_code.entrypoints]]
-type = "method"
-full_name = [
-    "episodic.generation.launcher.InProcessGenerationRunLauncher._execute_run",
-    "episodic.generation.launcher.InProcessGenerationRunLauncher._read_quality_mode",
-    "episodic.generation.launcher.InProcessGenerationRunLauncher._record_cancellation",
-    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._append_failure_events",
-    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._failure_authority",
-    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._write_failure",
-    "episodic.generation.launcher_failure.GenerationRunFailurePersistence.record_failure",
-]
-reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run on the same class."
+type = "function"
+full_name = ["episodic.generation.launcher._load_source_document"]
+reason = "Referenced through _LauncherSourceLoadRuntime.load_document, which preserves the module patch point; Skylos does not follow property-returned callables."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"
 full_name = [
-    "episodic.generation.launcher_failure.CommittedFailure",
+    "episodic.generation.launcher._LauncherClaimerRuntime",
+    "episodic.generation.launcher._LauncherPersistenceRuntime",
+    "episodic.generation.launcher._LauncherSchedulerRuntime",
+    "episodic.generation.launcher._LauncherSourceLoadRuntime",
+    "episodic.generation.launcher_hold_hooks._LauncherHoldHooks",
+]
+reason = "Live runtime views constructed by InProcessGenerationRunLauncher._components and __post_init__; Skylos does not follow construction inside a class entrypoint."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "episodic.generation.launcher.InProcessGenerationRunLauncher._attempt_run",
+    "episodic.generation.launcher.InProcessGenerationRunLauncher._components",
+    "episodic.generation.launcher.InProcessGenerationRunLauncher._drive_run",
+    "episodic.generation.launcher.InProcessGenerationRunLauncher._execute_run",
+    "episodic.generation.launcher.InProcessGenerationRunLauncher._record_cancellation",
+    "episodic.generation.launcher.InProcessGenerationRunLauncher._record_failure",
+    "episodic.generation.launcher_hold_hooks._LauncherHoldHooks.release_hold",
+    "episodic.generation.launcher_hold_hooks._LauncherHoldHooks.release_owned_hold",
+    "episodic.generation.launcher_hold_hooks._LauncherHoldHooks.keep_hold",
+    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._append_failure_events",
+    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._commit_failure",
+    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._draft_cost_source",
+    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._resolve_or_claim_failure_authority",
+    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._preserve_draft_usage",
+    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._hand_over_draft",
+    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._preserve_or_hand_over",
+    "episodic.generation.launcher_failure.GenerationRunFailurePersistence._write_failure",
+    "episodic.generation.launcher_failure.GenerationRunFailurePersistence.record_failure",
+    "episodic.generation.draft_usage_preservation.preserve_draft_usage",
+    "episodic.generation.draft_usage_preservation.is_durable_preservation",
+    "episodic.canonical.storage.usage_hold.SqlAlchemyUsageHolds.acquire",
+    "episodic.canonical.storage.usage_hold.SqlAlchemyUsageHolds.rearm",
+    "episodic.canonical.storage.usage_hold.SqlAlchemyUsageHolds._replace_lapsed",
+    "episodic.canonical.storage.usage_hold.SqlAlchemyUsageHolds.release_nowait",
+    "episodic.canonical.storage.usage_hold.SqlAlchemyUsageHolds.release_owned",
+    "episodic.canonical.storage.usage_hold.SqlAlchemyUsageHolds.drain",
+    "episodic.canonical.storage.usage_hold.SqlAlchemyUsageHolds.release",
+    "episodic.canonical.storage.usage_hold.SqlAlchemyUsageHolds._open_row_hold",
+    "episodic.canonical.storage.usage_hold.SqlAlchemyUsageHolds._sessions_are_concurrent",
+    "episodic.canonical.storage.usage_hold.SqlAlchemyUsageHolds.rows",
+    "episodic.generation.launcher_shutdown.shutdown_launcher",
+    "episodic.generation.launcher_session_holds._SessionHoldsMixin._rearm_hold_at_claim",
+    "episodic.generation.launcher_session_holds._SessionHoldsMixin._write_draft_event",
+    "episodic.generation.launcher_session_holds._SessionHoldsMixin._draft_event_guard",
+    "episodic.canonical.storage.usage_hold_row_lock._RowLockHold.open",
+    "episodic.canonical.storage.usage_hold_row_lock._RowLockHold.set_timeout",
+    "episodic.canonical.storage.usage_hold_row_lock._RowLockHold.release",
+    "episodic.canonical.storage.usage_hold_row_lock._RowLockHold.discard",
+    "episodic.canonical.storage.usage_hold_row_lock._guard_statement",
+    "episodic.canonical.storage.usage_hold_row_lock._apply_limits",
+    "episodic.canonical.storage.usage_hold_row_lock._abort",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.register",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.get",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.replace",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.has_row",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.owners_of",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.is_held",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.runs",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.forget",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.schedule_release",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows._release_after_idle",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.wait_idle",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.enter_rearm_lock",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.leave_rearm_lock",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows._wait_rearm",
+    "episodic.canonical.storage.usage_hold_registry.HeldRows.drain",
+    "episodic.canonical.storage.usage_hold_registry._release_tracked",
+    "episodic.canonical.storage.usage_hold_registry._discard_tracked",
+    "episodic.canonical.storage.usage_hold_registry._log_hold_failure",
+    "episodic.canonical.storage.usage_hold_registry._owner_key",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.schedule_retry",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.retain",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.guard_hold",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.refresh_guarded",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.update_guarded",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.complete_guarded_write",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.close",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._try_preserve",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._preserve_all",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.resume",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._start_keepalive",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._keep_for_keepalive",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._spool_unrearmed",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._retained_drafts",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._spawn_spool_offer",
+    "episodic.generation.retained_draft_retry.RetainedDraftScheduler.ensure",
+    "episodic.generation.retained_draft_retry.RetainedDraftScheduler.ensure_all",
+    "episodic.generation.retained_draft_retry.RetainedDraftScheduler.is_running",
+    "episodic.generation.retained_draft_retry.RetainedDraftScheduler.is_active",
+    "episodic.generation.retained_draft_retry.RetainedDraftScheduler._run",
+    "episodic.generation.retained_draft_retry.RetainedDraftScheduler._wait",
+    "episodic.generation.retained_draft_retry.RetainedDraftScheduler._forget",
+    "episodic.generation.retained_draft_retry.RetainedDraftScheduler.drain",
+    "episodic.generation.retained_draft_retry.RetainedDraftScheduler.task",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._hold_lifetime",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._toggle_rearm",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._offer_spool",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._resolve_spool",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._close_unbounded",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._close_drafts",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage._release",
+    "episodic.generation.retained_draft_usage.RetainedDraftUsage.retained_count",
+    "episodic.generation.retained_hold_guards.GuardedDrafts",
+    "episodic.generation.retained_hold_guards.GuardedDrafts.guarded_draft",
+    "episodic.generation.retained_hold_guards.GuardedDrafts.exposed",
+    "episodic.generation.retained_hold_guards.GuardedDrafts.context",
+    "episodic.generation.retained_hold_guards.GuardedDrafts.expose",
+    "episodic.generation.retained_hold_guards.GuardedDrafts.hide",
+    "episodic.generation.retained_hold_guards.GuardedDrafts.toggle",
+    "episodic.generation.retained_hold_guards.GuardedDrafts.update_draft",
+    "episodic.generation.retained_hold_keepalive.GuardExposure",
+    "episodic.generation.retained_hold_keepalive.GuardHooks",
+    "episodic.generation.retained_hold_keepalive.GuardExposure.expose",
+    "episodic.generation.retained_hold_keepalive.GuardExposure.exposed",
+    "episodic.generation.retained_hold_keepalive.GuardExposure.hide",
+    "episodic.generation.retained_hold_keepalive.keepalive_refusal",
+    "episodic.generation.retained_hold_keepalive.HoldKeepalive.start",
+    "episodic.generation.retained_hold_keepalive.HoldKeepalive.stop",
+    "episodic.generation.retained_hold_keepalive.HoldKeepalive._supervise",
+    "episodic.generation.retained_hold_keepalive.HoldKeepalive._ensure_workers",
+    "episodic.generation.retained_hold_keepalive.HoldKeepalive._ensure_worker",
+    "episodic.generation.retained_hold_keepalive.HoldKeepalive._forget_worker",
+    "episodic.generation.retained_hold_keepalive.HoldKeepalive._draft_loop",
+    "episodic.generation.retained_hold_keepalive.HoldKeepalive._rearm_isolated",
+    "episodic.generation.retained_hold_keepalive.HoldKeepalive._rearm",
+    "episodic.generation.retained_hold_keepalive.HoldKeepalive._done",
+    "episodic.generation.retained_hold_keepalive.HoldGuard.__aenter__",
+    "episodic.generation.retained_hold_keepalive.HoldGuard.__aexit__",
+    "episodic.generation.retained_hold_keepalive.hold_guard",
+    "episodic.generation.retained_hold_keepalive.guarded_hold",
+    "episodic.generation.retained_hold_keepalive._ExposingGuard.__aenter__",
+    "episodic.generation.retained_hold_keepalive._ExposingGuard.__aexit__",
+    "episodic.generation.retained_hold_keepalive._ExposingGuard._release",
+    "episodic.generation.retained_draft_spool.spool_retained_draft",
+    "episodic.generation.retained_draft_spool.spool_offer",
+    "episodic.generation.retained_draft_spool.spool_call",
+    "episodic.generation.retained_draft_spool.spool_resolve",
+    "episodic.generation.retained_draft_spool.spool_row_covers",
+    "episodic.generation.retained_draft_spool.spool_handoff",
+    "episodic.generation.retained_draft_spool.SpoolOffers.has",
+    "episodic.generation.retained_draft_spool.SpoolOffers.spawn",
+    "episodic.generation.retained_draft_spool.SpoolOffers.drain",
+    "episodic.generation.retained_draft_spool.SpoolOffers._consume",
+]
+reason = "GenerationRunFailurePersistence.record_failure is called by InProcessGenerationRunLauncher._execute_run and _record_cancellation, and it delegates to _write_failure. _write_failure hands an interrupted first preservation to retention through _preserve_or_hand_over and _hand_over_draft, and delegates to _commit_failure and, when an in-memory draft is held, to _preserve_draft_usage, which delegates to draft_usage_preservation.preserve_draft_usage and is_durable_preservation. _commit_failure delegates to _draft_cost_source. _LauncherRunSession.generate_draft takes a usage hold through the injected UsageHoldPort and releases it after the draft event commits; shutdown_launcher calls release_owned. SqlAlchemyUsageHolds.acquire opens a per-owner row hold through _open_row_hold, and HeldRows tracks each (run, owner) row through private helpers Skylos does not follow from the class entrypoints. SqlAlchemyUsageHolds.rearm is called by _SessionHoldsMixin._rearm_hold_at_claim right after the claim commits; it calls _RowLockHold.set_timeout on the invocation's own hold and _replace_lapsed when the hold already lapsed, and _replace_lapsed rolls back and closes the replaced session through _discard_tracked. _RowLockHold.open builds its row guard through _guard_statement. release_nowait and release_owned schedule commits through HeldRows, and failed holds log through _log_hold_failure. Skylos does not follow calls made from a class entrypoint. The launcher methods are called from _execute_run, _drive_run or _attempt_run on the same class, with _execution_deadline deriving the deadline it passes down. _LauncherHoldHooks is composed in __post_init__: its release_hold and keep_hold are passed as the RetainedDraftUsage release and keep hooks, and release_owned_hold is passed as the failure writer's on_hold_release hook; RetainedDraftUsage.retain is called by _write_failure while its background task calls the other private methods. keep_hold is called by HoldKeepalive._rearm, started from HoldKeepalive.start through _supervise, which starts one _draft_loop worker per held draft; each worker calls _rearm_isolated, whose done callback _done logs failures and calls on_refused. RetainedDraftUsage.schedule_retry and resume start per-draft workers through RetainedDraftScheduler.ensure_all, and _start_keepalive starts the HoldKeepalive whose _retained_drafts view withholds drafts currently owned by a guard while keeping the other drafts re-armed. RetainedDraftUsage.guard_hold runs a guarded HoldGuard through guarded_hold around the failure writer's first preservation attempt and, called by _LauncherRunSession._write_draft_event through _draft_event_guard, around the session's draft.generated event write and its cancellation cleanup; refresh_guarded (called from the event write's snapshot and hand-off callbacks) replaces the exposed guard's draft through GuardedDrafts.update_draft so a refused re-arm spools the selected pricing snapshot, while update_guarded and complete_guarded_write are called by _LauncherRunSession.generate_draft after the event write commits or fails; HoldGuard.__aenter__ and __aexit__ start and stop the guard's keepalive through hold_guard, while _ExposingGuard and GuardedDrafts.exposed, guarded_draft, expose, hide and _spool_unrearmed keep the guarded draft out of the persistent keepalive and offer it to the spool when a re-arm is refused. _offer_spool, _resolve_spool, _close_unbounded and _close_drafts manage the spool, and _hold_lifetime supplies the keepalive interval; HoldKeepalive.start is also called from RetainedDraftUsage._start_keepalive. SqlAlchemyUsageHolds.rearm enters and leaves HeldRows re-arm tracking through enter_rearm and leave_rearm_lock, and release, release_nowait and release_owned wait for in-flight re-arms through wait_idle and HeldRows._release_after_idle; owner_key resolves invocation owners. The spool helpers moved to retained_draft_spool and are called from RetainedDraftUsage; notify_committed_failure moved to launcher_failure_notify. RetainedDraftUsage.guard_hold builds the guard through GuardedDrafts.context, and a guard registers itself through GuardedDrafts.toggle (expose or hide) so the persistent keepalive withholds its draft while the guard re-arms it and every other draft keeps being re-armed; GuardedDrafts.expose, hide and toggle are called through guarded_hold callbacks and GuardedDrafts.context. HeldRows.enter_rearm_lock claims an exclusive per-hold flag (released by leave_rearm_lock after leaving re-arm tracking) so concurrent re-arms of one hold are serialized, and is awaited by SqlAlchemyUsageHolds.rearm. keepalive_refusal is called from RetainedDraftUsage; spool_handoff is called from RetainedDraftUsage.refresh_guarded to commit a dedicated hand-off row before the writer appends its event. SpoolOffers tracks detached spool-offer tasks per run: RetainedDraftUsage._spawn_spool_offer and refresh_guarded spawn offers through SpoolOffers.spawn, complete_guarded_write checks SpoolOffers.has and awaits SpoolOffers.drain, _try_preserve drains outstanding offers before resolving, and the spawned task's done callback SpoolOffers._consume forgets the task and logs failures."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "class"
+full_name = [
+    "episodic.generation.launcher_failure_notify.CommittedFailure",
 ]
 reason = "CommittedFailure is constructed by GenerationRunFailurePersistence.record_failure and handed to notify_committed_failure; Skylos does not follow calls made from a class entrypoint."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
 full_name = [
-    "episodic.generation.launcher_failure.notify_committed_failure",
+    "episodic.generation.launcher_failure_notify.notify_committed_failure",
 ]
 reason = "notify_committed_failure is called by GenerationRunFailurePersistence.record_failure; Skylos does not follow calls made from a class entrypoint."
 
@@ -667,13 +838,6 @@ full_name = [
 reason = "Alembic invokes these downgrade helpers and their rendering helpers when an operator rolls migration revisions back."
 
 [[tool.skylos.dead_code.entrypoints]]
-type = "function"
-full_name = [
-    "episodic.canonical.storage.generation_run_lease_reclamation.expired_lease_candidates",
-]
-reason = "GenerationRunLeaseReclamationMixin.fail_expired_leases runs this query, and the port adapter calls that method through a protocol-typed attribute; Skylos does not follow the call."
-
-[[tool.skylos.dead_code.entrypoints]]
 type = "parameter"
 full_name = [
     "episodic.canonical.adapters.generation_run_lease_reclamation.InMemoryGenerationRunLeaseReclamationMixin.fail_expired_leases.now",
@@ -682,8 +846,25 @@ reason = "The mixin's no-op must match GenerationRunLeaseReclamationPort.fail_ex
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
+full_name = [
+    "episodic.canonical.storage.generation_run_lease_reclamation.expired_lease_candidates",
+]
+reason = "GenerationRunLeaseReclamationMixin.fail_expired_leases calls this query builder, and RunRecoveryService._reclaim_batch reaches that method through the GenerationRunLeaseReclamationPort seam on SqlAlchemyGenerationRunStore; Skylos does not follow calls from the mixin method."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
 full_name = ["episodic.cost.pricing_snapshot._require_schema_version"]
 reason = "PricingSnapshot.__post_init__ validates the version through this helper, which has a single call site; with --no-grep-verify Skylos resolves single-call private helpers as unused."
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = [
+    "episodic.maintenance.run_recovery.main",
+    "episodic.maintenance.run_recovery.build_app.sweep_command",
+    "episodic.maintenance.run_recovery.build_app.fail_pending_command",
+    "episodic.maintenance.run_recovery.build_app.alert_test_command",
+]
+reason = "The generated `episodic-run-recovery` console script calls `main`, and cyclopts invokes the decorator-registered commands."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
@@ -810,9 +991,12 @@ full_name = [
     "episodic.api.runtime._build_llm_port",
     "episodic.api.runtime._build_generation_launcher",
     "episodic.api.runtime._build_generation_launcher._cost_recorder",
+    "episodic.api.runtime._build_configured_launcher",
+    "episodic.api.runtime._with_launcher_shutdown",
+    "episodic.api.runtime._with_launcher_shutdown.shutdown_generation",
     "episodic.api.runtime.create_app_from_env.shutdown_generation",
 ]
-reason = "The Granian application factory calls this runtime composition and shutdown helper chain."
+reason = "The Granian application factory calls this runtime composition and shutdown helper chain; the extracted launcher-configuration and shutdown-wiring helpers are reached only through create_app_from_env, which Skylos does not follow."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
@@ -955,6 +1139,10 @@ members = ["episodic/api/resources/episode_generation_runs.py", "episodic/api/re
 reason = "Two-line span outcome and failure-category pairs at the HTTP boundary; each helper names its own stable labels, and a shared setter would still take the same two literals."
 
 
+[[tool.duplication_gate.allow]]
+members = ["episodic/api/generation_serializers.py::_isoformat_or_none", "episodic/generation/run_recovery_report.py::_isoinstant"]
+reason = "Each renders an optional datetime as ISO-8601 for its own wire schema: the HTTP generation-run serializer and the recovery report JSON. Sharing would couple the report schema to the HTTP serializer for one conditional expression."
+
 # Detector settings for the blocking duplication gate, the installed
 # `df12-duplication` command from df12-python-lints. `version` is the only
 # nose pin: the command downloads that release and verifies it against the
@@ -981,7 +1169,6 @@ top = 0
 # `make duplication-allow FIRST=... [SECOND='...'] REASON=...` and remove them
 # when the gate reports them as stale.
 [tool.duplication_gate]
-
 
 [[tool.duplication_gate.allow]]
 unit = "episodic/api/resources/*.py::__init__"
@@ -1020,6 +1207,10 @@ unit = "episodic/llm/openai_validation.py"
 reason = "Usage normalizers for two independently versioned OpenAI payload schemas build the same ProviderCallUsage result; a shared field map would couple the schemas."
 
 [[tool.duplication_gate.allow]]
+members = ["episodic/canonical/storage/generation_run_liveness.py::__init__", "episodic/canonical/storage/usage_spool.py::__init__"]
+reason = "Both adapters store the session factory they open transactions on; the constructors are one assignment each, and sharing a base class would couple two unrelated stores."
+
+[[tool.duplication_gate.allow]]
 members = ["episodic/api/resources/source_intake.py", "episodic/api/resources/reference_documents.py"]
 reason = "Falcon resource modules import the same request-parsing helpers before their own serializers."
 
@@ -1052,23 +1243,23 @@ members = ["episodic/generation/guest_bios_tei.py", "episodic/generation/show_no
 reason = "Per-tool TEI enrichment modules: an identical import surface over the shared tei_payload helpers, each binding its own domain models and div_type at the point of use; merging them would couple two independent enrichment features."
 
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/storage/qa_artefact_storage_runtime.py", "episodic/cli/client.py", "episodic/llm/openai_api/adapter.py"]
-reason = "The observability port and default-adapter import block is a port surface, not logic: the QA storage runtime, the CLI client, and the OpenAI adapter each bind the no-op and production adapters their own runtime composes. Re-exporting the same names through an indirection module would add a hop every reader must follow without removing behaviour."
+members = ["episodic/canonical/storage/qa_artefact_storage_runtime.py", "episodic/cli/client.py", "episodic/llm/openai_api/adapter.py", "episodic/generation/launcher.py", "episodic/maintenance/run_recovery_execution.py"]
+reason = "The observability port and default-adapter import block is a port surface, not logic: the QA storage runtime, the CLI client, the OpenAI adapter, the launcher, and the recovery command each bind the no-op and production adapters their own runtime composes. Re-exporting the same names through an indirection module would add a hop every reader must follow without removing behaviour."
 
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/dependencies.py", "episodic/api/handlers.py", "episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_checkpoint_ports.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/ingestion_service.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_ownership.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/source_intake_upload_observation.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_event_log.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/storage/metering.py", "episodic/generation/checkpoint_submission.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py", "episodic/generation/run_offers.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_metrics.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py", "episodic/request_correlation.py"]
-reason = "Annotation-only TYPE_CHECKING import blocks: each module imports the domain, port and observability names its own signatures use. An import list cannot be factored into a helper, and a re-export facade would add a hop every reader must follow."
+members = ["episodic/api/dependencies.py", "episodic/api/handlers.py", "episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_checkpoint_ports.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/ingestion_service.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_ownership.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/source_intake_upload_observation.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_event_log.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/recorder.py", "episodic/cost/storage/metering.py", "episodic/generation/checkpoint_submission.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_hold_hooks.py", "episodic/generation/launcher_runtime_views.py", "episodic/generation/run_offers.py", "episodic/generation/launcher_session_holds.py", "episodic/generation/retained_draft_spool.py", "episodic/generation/retained_draft_usage.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_persistence.py", "episodic/generation/run_recovery.py", "episodic/generation/draft_cost_reconciliation.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_persistence_runtime.py", "episodic/generation/launcher_support.py", "episodic/generation/launcher_support_events.py", "episodic/generation/run_creation.py", "episodic/generation/draft_usage_preservation.py", "episodic/canonical/storage/usage_hold_row_lock.py", "episodic/generation/launcher_shutdown.py", "episodic/generation/launcher_failure_records.py", "episodic/generation/launcher_protocol.py", "episodic/generation/retained_draft_retry.py", "episodic/maintenance/run_recovery_context.py", "episodic/canonical/generation_usage_hold_ports.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_metrics.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py", "episodic/request_correlation.py", "episodic/generation/draft_cost_recording.py", "episodic/api/resources/generation_run_checkpoints.py", "episodic/canonical/storage/source_intake_repositories.py", "episodic/canonical/storage/usage_hold.py", "episodic/canonical/storage/usage_hold_registry.py", "episodic/generation/launcher_scheduling.py", "episodic/orchestration/_planning_orchestrator.py", "episodic/canonical/storage/repositories.py", "episodic/generation/launcher_session.py", "episodic/generation/launcher_session_steps.py", "episodic/orchestration/_graph_builder.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/generation_runs.py", "episodic/api/resources/qa_artefacts.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/retained_hold_guards.py", "episodic/api/source_intake_support.py", "episodic/canonical/generation_persistence.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/storage/history_repositories.py", "episodic/api/source_idempotency.py"]
+reason = "Annotation-only TYPE_CHECKING import blocks (members include relocated launcher and usage-hold modules): each module imports the domain, port and observability names its own signatures use. An import list cannot be factored into a helper, and a re-export facade would add a hop every reader must follow."
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_runs_events.py", "episodic/api/resources/qa_artefacts.py"]
 reason = "Three Falcon resources share a constructor storing the unit-of-work factory and tracer, and a span envelope around parse-path-id, open-unit-of-work and error mapping. Each endpoint parses different parameters and maps different domain errors to the HTTP envelope, so a shared template would hide the per-endpoint error contract."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/entity_protocols.py::EpisodeRepository", "episodic/canonical/entity_protocols.py::EpisodeTemplateRepository", "episodic/canonical/entity_protocols.py::IngestionJobRepository", "episodic/canonical/entity_protocols.py::SeriesProfileRepository", "episodic/canonical/generation_checkpoint_ports.py::GenerationCheckpointPort", "episodic/canonical/generation_run_ports.py::GenerationRunRepository", "episodic/canonical/history_protocols.py::EpisodeTemplateHistoryRepository", "episodic/canonical/history_protocols.py::SeriesProfileHistoryRepository", "episodic/canonical/reference_protocols.py::ReferenceBindingRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRevisionRepository", "episodic/canonical/upload_protocols.py::IdempotencyStore", "episodic/canonical/upload_protocols.py::IngestionJobSourceRepository", "episodic/canonical/upload_protocols.py::UploadRepository", "episodic/cost/ports.py::CostLedgerPort"]
+members = ["episodic/canonical/entity_protocols.py::EpisodeRepository", "episodic/canonical/entity_protocols.py::EpisodeTemplateRepository", "episodic/canonical/entity_protocols.py::IngestionJobRepository", "episodic/canonical/entity_protocols.py::SeriesProfileRepository", "episodic/canonical/generation_checkpoint_ports.py::GenerationCheckpointPort", "episodic/canonical/generation_usage_spool_ports.py::GenerationUsageSpoolPort", "episodic/canonical/generation_run_ports.py::GenerationEventLog", "episodic/canonical/object_store.py::ObjectStorePort", "episodic/cost/recorder_types.py::CostRecorderPort", "episodic/canonical/generation_run_ports.py::GenerationRunRepository", "episodic/canonical/history_protocols.py::EpisodeTemplateHistoryRepository", "episodic/canonical/history_protocols.py::SeriesProfileHistoryRepository", "episodic/canonical/reference_protocols.py::ReferenceBindingRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRepository", "episodic/canonical/reference_protocols.py::ReferenceDocumentRevisionRepository", "episodic/canonical/upload_protocols.py::IdempotencyStore", "episodic/canonical/upload_protocols.py::IngestionJobSourceRepository", "episodic/canonical/upload_protocols.py::UploadRepository", "episodic/cost/ports.py::CostLedgerPort"]
 reason = "Protocol classes for different aggregates share only the async abstract-method and docstring layout. The operations, arguments and results are each port's own contract; merging them would couple unrelated ports."
 [[tool.duplication_gate.allow]]
 members = ["episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/adapters/generation_runs.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/review_checkpoints.py"]
 reason = "The in-memory adapters and the SQLAlchemy stores implement the same generation-run port twice. The matching signatures and validation preludes are the port contract, enforced by the shared contract scenarios; one side filters a list and the other builds a query."
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/resources/qa_artefacts.py", "episodic/api/source_idempotency.py", "episodic/api/source_intake_support.py", "episodic/canonical/generation_persistence.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_session.py", "episodic/generation/run_creation.py", "episodic/orchestration/_graph_builder.py", "episodic/orchestration/_planning_orchestrator.py"]
+members = ["episodic/api/resources/generation_run_checkpoints.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/source_idempotency.py", "episodic/api/source_intake_support.py", "episodic/canonical/generation_persistence.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/repositories.py", "episodic/canonical/storage/source_intake_repositories.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/generation/draft_cost_recording.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_session.py", "episodic/generation/launcher_support.py", "episodic/generation/launcher_support_events.py", "episodic/generation/run_creation.py", "episodic/generation/run_recovery.py", "episodic/orchestration/_graph_builder.py", "episodic/orchestration/_planning_orchestrator.py"]
 reason = "Annotation-only import blocks, each naming its own types; import lists cannot be shared."
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/resources/generation_runs_events.py", "episodic/api/resources/qa_artefacts.py"]
@@ -1089,9 +1280,6 @@ reason = "Each helper validates a JSON object for a different layer and raises t
 members = ["episodic/canonical/domain_validation.py::_validate_non_empty_text", "episodic/generation/draft_script_types.py::_require_non_empty_text", "episodic/qa/pedante/types.py::_require_non_empty_string_field"]
 reason = "The three validators raise different messages ('must be a non-empty string.' against 'must be non-empty.') that their own tests assert, in three layers. Unifying them would change observable messages."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/generation_run_ports.py::GenerationEventLog", "episodic/canonical/object_store.py::ObjectStorePort", "episodic/cost/recorder.py::CostRecorderPort"]
-reason = "Three unrelated ports share documentation layout and abstract-method shape, not logic."
-[[tool.duplication_gate.allow]]
 members = ["episodic/canonical/storage/generation_run_port_adapter.py::list_checkpoints", "episodic/canonical/storage/generation_run_port_adapter.py::list_events", "episodic/canonical/storage/generation_run_port_adapter.py::list_runs"]
 reason = "Three adapter methods forward to three different stores with different filters, defaults and return types; the shared part is limit and offset forwarding."
 [[tool.duplication_gate.allow]]
@@ -1110,7 +1298,7 @@ reason = "Instance-of guards narrowed to a different expected type: the snapshot
 members = ["episodic/cost/storage/adapters.py::record_call", "episodic/cost/storage/adapters.py::record_task_rollup"]
 reason = "Both defer to the same _insert_ledger_row helper; what remains is the values builder each ledger row kind supplies."
 [[tool.duplication_gate.allow]]
-members = ["episodic/cost/pricing_snapshot.py::subject", "episodic/cost/recorder.py::subject"]
+members = ["episodic/cost/pricing_snapshot.py::subject", "episodic/cost/recorder_types.py::subject"]
 reason = "Each type exposes the property its own port requires; both delegate to pricing_subject_of."
 [[tool.duplication_gate.allow]]
 unit = "episodic/canonical/reference_documents/_binding_queries.py"
@@ -1351,13 +1539,16 @@ reason = "Each branch must own its generate node so the topology states branch o
 members = ["episodic/canonical/generation_quality.py", "episodic/canonical/generation_routing.py"]
 reason = "A one-line docstring terminator coincidence in two pure policy modules; their contents are unrelated."
 [[tool.duplication_gate.allow]]
-members = ["episodic/api/dependencies.py", "episodic/api/handlers.py", "episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_checkpoint_ports.py", "episodic/canonical/generation_persistence.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/ingestion_service.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_ownership.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_event_log.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/storage/metering.py", "episodic/generation/checkpoint_submission.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py", "episodic/generation/launcher_session.py", "episodic/generation/run_creation.py", "episodic/generation/run_offers.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_builder.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_metrics.py", "episodic/orchestration/_planning_orchestrator.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py", "episodic/request_correlation.py"]
-reason = "Annotation-only TYPE_CHECKING import blocks: each module imports the domain, port and observability names its own signatures use. An import list cannot be factored into a helper, and a re-export facade would add a hop every reader must follow."
+members = ["episodic/api/dependencies.py", "episodic/api/handlers.py", "episodic/api/resources/episode_tei.py", "episodic/api/resources/generation_runs_scheduling.py", "episodic/api/resources/qa_artefacts.py", "episodic/api/serializers.py", "episodic/canonical/adapters/generation_checkpoints.py", "episodic/canonical/domain_episodes.py", "episodic/canonical/entity_protocols.py", "episodic/canonical/generation_checkpoint_ports.py", "episodic/canonical/generation_persistence.py", "episodic/canonical/generation_persistence_projection.py", "episodic/canonical/generation_persistence_types.py", "episodic/canonical/generation_run_ports.py", "episodic/canonical/ingestion_ports.py", "episodic/canonical/ingestion_service.py", "episodic/canonical/profile_templates/_brief_loaders.py", "episodic/canonical/profile_templates/_brief_ownership.py", "episodic/canonical/profile_templates/_brief_reference_documents.py", "episodic/canonical/profile_templates/_brief_serializers.py", "episodic/canonical/profile_templates/helpers.py", "episodic/canonical/profile_templates/types.py", "episodic/canonical/qa_artefact_ports.py", "episodic/canonical/qa_artefact_service.py", "episodic/canonical/reference_documents/resolution.py", "episodic/canonical/reference_documents/revisions.py", "episodic/canonical/reference_protocols.py", "episodic/canonical/source_intake_types.py", "episodic/canonical/storage/episode_repository.py", "episodic/canonical/storage/generation_run_event_log.py", "episodic/canonical/storage/generation_run_port_adapter.py", "episodic/canonical/storage/generation_runs.py", "episodic/canonical/storage/history_repositories.py", "episodic/canonical/storage/ingestion_job_repositories.py", "episodic/canonical/storage/qa_artefact_outcomes.py", "episodic/canonical/storage/qa_artefacts.py", "episodic/canonical/storage/review_checkpoints.py", "episodic/canonical/storage/uow.py", "episodic/canonical/unit_of_work_protocols.py", "episodic/canonical/upload_protocols.py", "episodic/cost/storage/metering.py", "episodic/generation/checkpoint_submission.py", "episodic/generation/launcher_cancellation_writes.py", "episodic/generation/launcher_claim.py", "episodic/generation/launcher_failure.py", "episodic/generation/launcher_hold_hooks.py", "episodic/generation/launcher_persistence.py", "episodic/generation/launcher_quality.py", "episodic/generation/launcher_runtime_views.py", "episodic/generation/launcher_session.py", "episodic/generation/run_creation.py", "episodic/generation/run_offers.py", "episodic/operation_observation.py", "episodic/orchestration/_graph_builder.py", "episodic/orchestration/_graph_protocols.py", "episodic/orchestration/_metrics.py", "episodic/orchestration/_planning_orchestrator.py", "episodic/orchestration/_protocols.py", "episodic/orchestration/langgraph_costs.py", "episodic/request_correlation.py", "episodic/generation/draft_cost_recording.py", "episodic/generation/run_recovery.py", "episodic/canonical/storage/usage_hold.py", "episodic/canonical/storage/usage_hold_row_lock.py", "episodic/canonical/storage/usage_hold_registry.py", "episodic/generation/launcher_scheduling.py"]
+reason = "Annotation-only TYPE_CHECKING import blocks (members include relocated launcher and usage-hold modules): each module imports the domain, port and observability names its own signatures use. An import list cannot be factored into a helper, and a re-export facade would add a hop every reader must follow."
 [[tool.duplication_gate.allow]]
-members = ["episodic/generation/launcher_claim.py::ClaimerRuntime", "episodic/generation/launcher_runtime_views.py::_ClaimerHost", "episodic/llm/openai_api/utils_config.py::_OpenAIConfigForValidation"]
+members = ["episodic/generation/launcher_claim_context.py::ClaimerRuntime", "episodic/generation/launcher_runtime_views.py::_ClaimerHost", "episodic/llm/openai_api/utils_config.py::_OpenAIConfigForValidation", "episodic/generation/launcher_persistence_runtime.py::PersistenceRuntime"]
 reason = "Protocol declarations listing the fields and collaborators their own consumer reads: the claimer runtime names the collaborators the claim component consumes, the claim view host names the subset its rendering step forwards, and the OpenAI validation protocol names the config fields the validator inspects. Each property set is its own port layout, and all are structural declarations with no behaviour to share."
 [[tool.duplication_gate.allow]]
-members = ["episodic/canonical/profile_templates/types.py::_EpisodeTemplateRepository", "episodic/canonical/profile_templates/types.py::_SeriesProfileRepository", "episodic/generation/launcher_session.py::SessionPersistenceSteps"]
+members = ["episodic/generation/draft_cost_recording.py", "episodic/generation/launcher_support_events.py"]
+reason = "Both modules import the cost port and recorder names their own signatures need; the shared span is an import list, not logic."
+[[tool.duplication_gate.allow]]
+members = ["episodic/canonical/profile_templates/types.py::_EpisodeTemplateRepository", "episodic/canonical/profile_templates/types.py::_SeriesProfileRepository", "episodic/generation/launcher_session_steps.py::SessionPersistenceSteps"]
 reason = "Protocol declarations whose shared span is the async-method, docstring and ellipsis layout: the session persistence steps record run events and a successful persistence, while the two repository protocols page different canonical entities. Merging them would couple unrelated ports."
 [[tool.duplication_gate.allow]]
 members = ["episodic/api/runtime_config.py", "episodic/generation/run_offers.py"]
@@ -1375,8 +1566,20 @@ reason = "The graph node and checkpoint files import shared orchestration types.
 members = ["episodic/orchestration/prometheus.py::__init__", "episodic/orchestration/prometheus.py::_observe", "episodic/orchestration/prometheus.py::_render_lines"]
 reason = "Registration, measurement and exposition each traverse the bounded metric family and sample maps for a distinct operation."
 [[tool.duplication_gate.allow]]
-members = ["episodic/cost/ports.py", "episodic/cost/recorder.py"]
+members = ["episodic/cost/ports.py", "episodic/cost/recorder_types.py"]
 reason = "The pricing request and persisted ledger entry have separate lifecycles. Both carry call identity and usage, and share the timestamp validator."
+[[tool.duplication_gate.allow]]
+members = ["episodic/alerting/fanout.py", "episodic/alerting/structured_log.py", "episodic/generation/run_recovery_alert_delivery.py"]
+reason = "Alerting adapter import preambles: the fan-out, structured-log, and bounded-delivery modules each import the port surface they implement or wrap. Import statements cannot be factored into a shared helper, and a re-export facade would add a hop every reader must follow."
+[[tool.duplication_gate.allow]]
+members = ["episodic/cli/base_url.py::_parse_base_url", "episodic/alerting/sentry_protocol.py::_split_dsn"]
+reason = "Each wraps urllib.parse.urlsplit in a two-line guard that translates ValueError into its own configuration error; sharing the guard would couple the alerting DSN parser to the CLI error type."
+[[tool.duplication_gate.allow]]
+members = ["episodic/generation/launcher.py", "episodic/api/resources/generation_runs.py"]
+reason = "Annotation-only TYPE_CHECKING import blocks in the launcher and the HTTP resource: each module names the domain, port, and observability types its own signatures use, and an import list cannot be factored into a shared helper."
+[[tool.duplication_gate.allow]]
+members = ["episodic/canonical/storage/usage_spool.py::save", "episodic/canonical/storage/usage_spool.py::save_handoff"]
+reason = "Both public port methods delegate to the shared _save helper; save keeps its long contract docstring while save_handoff is a one-line alias for the distinct hand-off row type, so the only remaining overlap is the single delegating call."
 
 [tool.hecate]
 root_packages = ["episodic"]
@@ -1462,7 +1665,7 @@ allowed = ["external_libraries"]
 
 [[tool.hecate.groups]]
 name = "composition_root"
-prefixes = ["episodic.api.runtime", "episodic.worker.runtime", "episodic.worker.config"]
+prefixes = ["episodic.api.runtime", "episodic.maintenance", "episodic.worker.config", "episodic.worker.runtime"]
 allowed = [
     "application",
     "composition_root",
@@ -1495,13 +1698,19 @@ prefixes = [
     "episodic.canonical.ingestion_ports",
     "episodic.canonical.entity_protocols",
     "episodic.canonical.episode_errors",
+    "episodic.canonical.execution_deadline",
     "episodic.canonical.generation_checkpoint_ports",
     "episodic.canonical.generation_graph_ports",
     "episodic.canonical.generation_quality",
     "episodic.canonical.generation_run_errors",
     "episodic.canonical.generation_run_lease_ports",
+    "episodic.canonical.generation_run_liveness",
+    "episodic.canonical.generation_run_liveness_ports",
     "episodic.canonical.generation_run_ports",
+    "episodic.canonical.generation_run_usage_replay_ports",
     "episodic.canonical.generation_routing",
+    "episodic.canonical.generation_usage_hold_ports",
+    "episodic.canonical.generation_usage_spool_ports",
     "episodic.canonical.history_protocols",
     "episodic.canonical.health",
     "episodic.canonical.hashing",
@@ -1517,10 +1726,14 @@ prefixes = [
     "episodic.canonical.unit_of_work_protocols",
     "episodic.canonical.upload_protocols",
     "episodic.canonical.uploads",
+    "episodic.alerting.fanout",
+    "episodic.alerting.ports",
+    "episodic.alerting.structured_log",
     "episodic.cost.ports",
     "episodic.cost.pricing_snapshot",
     "episodic.cost.pricing_snapshot_hash",
     "episodic.cost.pricing_snapshot_ports",
+    "episodic.cost.pricing_snapshot_payload",
     "episodic.cost.pricing_snapshot_values",
     "episodic.cost.engine",
     "episodic.cost.primitives",
@@ -1600,6 +1813,7 @@ prefixes = [
     "episodic.canonical.qa_artefact_service",
     "episodic.canonical.reference_documents",
     "episodic.cost.recorder",
+    "episodic.cost.recorder_types",
     "episodic.generation",
     "episodic.qa.chrono",
     "episodic.qa.chrono_langgraph",
@@ -1640,6 +1854,8 @@ allowed = [
 [[tool.hecate.groups]]
 name = "outbound_adapter"
 prefixes = [
+    "episodic.alerting.sentry",
+    "episodic.alerting.sentry_protocol",
     "episodic.canonical.adapters",
     "episodic.canonical.storage",
     "episodic.canonical.storage.qa_artefact_mappers",

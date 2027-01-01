@@ -116,7 +116,12 @@ podDisruptionBudget:
   minAvailable: 1
   # maxUnavailable: 1  # Use this OR minAvailable, not both.
 
-# Extra pod volumes and container volume mounts, passed through verbatim.
+# Extra pod volumes and container volume mounts. The Deployment applies them
+# verbatim; the recovery CronJob copies only the mounts covering a normalized,
+# absolute config.PRICING_SNAPSHOT_DIRECTORY without '..' segments, plus any
+# mount paths listed in runRecovery.allowedVolumeMounts (for example the
+# PostgreSQL certificate mount at /app/.postgresql), and the volumes they
+# reference, rendering selected mount paths in canonical form.
 # The container runs with readOnlyRootFilesystem, so any writable path
 # (for example, the source-intake object store root) needs a volume here.
 volumes: []
@@ -125,3 +130,19 @@ volumeMounts: []
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+runRecovery:
+  enabled: false
+  observeOnly: true
+  schedule: "*/5 * * * *"
+  operationalOwner: ""
+  alertRouteVerifiedOn: ""
+  maxReclaim: 20
+  # Mount paths copied into the recovery CronJob in addition to the pricing
+  # directory, for example "/app/.postgresql" for PostgreSQL certificate
+  # verification. Paths must be absolute and must not contain '..'.
+  allowedVolumeMounts: []
+  alerting:
+    provider: log
+    environment: ""
+  resources: {}

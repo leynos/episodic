@@ -22,26 +22,39 @@ from episodic.canonical.generation_run_ports import (
     UNCHANGED,
     GenerationRunStatusUpdate,
 )
-from episodic.cost.ports import BillingPeriodKey
-from episodic.cost.pricing_snapshot import PricedService
-from episodic.cost.recorder import CostProviderOperation
+from episodic.cost.recorder_types import (
+    PricingSnapshotResolver,
+    ResolvedProviderPricing,
+)
+from episodic.generation.draft_cost_reconciliation import (
+    DraftCostSource,
+    record_run_draft_costs,
+)
+from episodic.generation.draft_cost_recording import (
+    DraftCostRecord,
+    draft_cost_record_for_result,
+    draft_provider_operation,
+    pin_draft_pricing,
+)
+from episodic.generation.launcher_persistence_runtime import (
+    PersistenceContext,
+    PersistenceRuntime,
+    replay_transaction_usage,
+)
 from episodic.generation.launcher_quality import QaOutcome, qa_result_payload
 from episodic.generation.launcher_support import (
-    Clock,
-    CostRecorderFactory,
     PersistedTei,
-    ProviderCallRecordRequest,
     draft_generated_payload,
-    provider_call_record,
 )
 from episodic.logging import get_logger, log_info
-from episodic.observability import NoopValueMetrics, ValueMetricsPort
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import datetime as dt
     import uuid
 
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.generation.draft_script import DraftScriptResult
     from episodic.generation.launcher_support import ClaimedRun
 
@@ -57,67 +70,6 @@ class _SuccessOutcome:
     result: DraftScriptResult
     persisted_tei: PersistedTei
     qa: QaOutcome
-
-
-class PersistenceRuntime(typ.Protocol):
-    """Live persistence-stage collaborators consulted at their use sites.
-
-    Properties rather than values keep the component's reads aligned with the
-    pre-split launcher, which read each field when it reached that write.
-    """
-
-    @property
-    def uow_factory(self) -> cabc.Callable[[], CanonicalUnitOfWork]:
-        """Factory for the detached units of work used by each write."""
-
-    @property
-    def clock(self) -> Clock:
-        """Clock for event timestamps and terminal transitions."""
-
-    @property
-    def cost_recorder_factory(self) -> CostRecorderFactory | None:
-        """Factory that binds a cost recorder to a unit of work."""
-
-    @property
-    def provider_name(self) -> str:
-        """Provider name recorded in pinned pricing and provider-call costs."""
-
-    @property
-    def provider_operation(self) -> str:
-        """Provider operation recorded in pinned pricing and provider-call costs."""
-
-    @property
-    def metrics(self) -> ValueMetricsPort:
-        """Sink for terminal-state and draft-error metrics."""
-
-
-@dc.dataclass(frozen=True, slots=True)
-class PersistenceContext:
-    """Value-backed persistence runtime for direct construction and tests.
-
-    Attributes
-    ----------
-    uow_factory : cabc.Callable[[], CanonicalUnitOfWork]
-        Factory for the detached units of work used by each write.
-    clock : Clock
-        Clock for event timestamps and terminal transitions.
-    cost_recorder_factory : CostRecorderFactory | None
-        Factory that binds a cost recorder to a unit of work, or ``None`` to
-        disable cost recording.
-    provider_name : str
-        Provider name recorded in pinned pricing and provider-call costs.
-    provider_operation : str
-        Provider operation recorded in pinned pricing and provider-call costs.
-    metrics : ValueMetricsPort
-        Sink for terminal-state and draft-error metrics.
-    """
-
-    uow_factory: cabc.Callable[[], CanonicalUnitOfWork]
-    clock: Clock
-    cost_recorder_factory: CostRecorderFactory | None = None
-    provider_name: str = "openai"
-    provider_operation: str = "chat_completions"
-    metrics: ValueMetricsPort = dc.field(default_factory=NoopValueMetrics)
 
 
 @dc.dataclass(slots=True)
@@ -136,30 +88,109 @@ class GenerationRunPersistence:
         self,
         run_id: uuid.UUID,
         result: DraftScriptResult,
-    ) -> None:
+        *,
+        on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None]
+        | None = None,
+        on_pricing_snapshot: cabc.Callable[
+            [PricingSnapshot, dt.datetime], cabc.Awaitable[None]
+        ]
+        | None = None,
+    ) -> dt.datetime:
         """Record that draft generation returned a provider response.
 
-        The method opens its own unit of work through ``uow_factory``, appends
-        the ``draft.generated`` event with the injected clock's timestamp, and
-        commits it. Unit-of-work, repository, or commit failures propagate to
-        the caller.
+        The ``draft.generated`` event commits at the clock instant, then
+        ``on_committed`` runs synchronously before cleanup awaits, so
+        cancellation during cleanup keeps the billable draft. With a cost
+        recorder, the selected pricing snapshot is embedded in the event and
+        pinned separately, so a crash between commits leaves it in the event.
+        ``on_pricing_snapshot`` is awaited with the selected snapshot and event
+        instant before the event is appended, so its durable hand-off commits
+        first; failures propagate to the caller.
 
-        Parameters
-        ----------
-        run_id : uuid.UUID
-            Identifier of the run that produced the draft.
-        result : DraftScriptResult
-            Generated draft whose provider metadata and usage form the event
-            payload.
+        Returns
+        -------
+        dt.datetime
+            Captured event instant written to ``draft.generated``.
         """
+        occurred_at = self.runtime.clock()
+        record = draft_cost_record_for_result(
+            run_id,
+            result,
+            provider=(self.runtime.provider_name, self.runtime.provider_operation),
+            fallback=occurred_at,
+        )
         async with self.runtime.uow_factory() as uow:
+            record = await self._select_draft_snapshot(uow, record)
+            if on_pricing_snapshot is not None and record.pricing_snapshot is not None:
+                await on_pricing_snapshot(record.pricing_snapshot, occurred_at)
             await uow.generation_runs.append_event(
                 run_id,
                 kind="draft.generated",
-                payload=draft_generated_payload(result),
-                occurred_at=self.runtime.clock(),
+                payload=draft_generated_payload(
+                    result,
+                    provider_name=self.runtime.provider_name,
+                    provider_operation=self.runtime.provider_operation,
+                    pricing_snapshot=record.pricing_snapshot,
+                ),
+                occurred_at=occurred_at,
             )
             await uow.commit()
+            if on_committed is not None:
+                on_committed(result, occurred_at)
+        if self.runtime.cost_recorder_factory is not None:
+            async with self.runtime.uow_factory() as pin_uow:
+                recorder = self.runtime.cost_recorder_factory(pin_uow)
+                if recorder is not None:
+                    await pin_draft_pricing(recorder, record)
+                    await pin_uow.commit()
+        return occurred_at
+
+    async def _select_draft_snapshot(
+        self,
+        uow: CanonicalUnitOfWork,
+        record: DraftCostRecord,
+    ) -> DraftCostRecord:
+        """Resolve the snapshot and retain it on the record."""
+        resolved = await self._resolve_draft_snapshot(uow, record)
+        if resolved is None:
+            return record
+        return dc.replace(record, pricing_snapshot=resolved.snapshot)
+
+    async def _resolve_draft_snapshot(
+        self,
+        uow: CanonicalUnitOfWork,
+        record: DraftCostRecord,
+    ) -> ResolvedProviderPricing | None:
+        """Select the snapshot in the active transaction, or return no match.
+
+        A recorder without resolution capability, or a failed resolution,
+        leaves the snapshot unset rather than blocking the event.
+
+        Returns
+        -------
+        ResolvedProviderPricing | None
+            The operation paired with the selected snapshot, or ``None``.
+        """
+        factory = self.runtime.cost_recorder_factory
+        if factory is None:
+            return None
+        try:
+            recorder = factory(uow)
+            if recorder is None or not isinstance(recorder, PricingSnapshotResolver):
+                return None
+            return await recorder.resolve_pricing_snapshot(
+                draft_provider_operation(record),
+                at=record.recorded_at,
+            )
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # A resolution failure must not lose the committed draft event.
+            log_info(
+                logger,
+                "generation_run_launcher.pricing_snapshot_resolution_failed "
+                "run_id=%s error_type=%s",
+                record.run_id,
+                type(error).__name__,
+            )
+            return None
 
     async def record_evaluation_started(
         self,
@@ -209,15 +240,18 @@ class GenerationRunPersistence:
         result: DraftScriptResult,
         *,
         qa: QaOutcome | None = None,
+        captured_at: dt.datetime | None = None,
     ) -> None:
         """Persist generated TEI, cost records, and terminal success.
 
-        The method opens its own unit of work. After the revision-guarded TEI
-        update succeeds, it appends the success-side events, records costs,
-        applies the terminal status, and commits. Episode revision conflicts,
-        missing episodes, invalid draft TEI, cost-recording failures, and
-        commit failures propagate to the caller. The terminal-success metric
-        and success log are emitted only after the commit returns.
+        The method opens its own unit of work and replays suspended spooled
+        usage inside it, so a transient spool resolution failure cannot block
+        success. After the revision-guarded TEI update succeeds, it appends the
+        success-side events, records costs, applies the terminal status, and
+        commits. Episode revision conflicts, missing episodes, invalid draft
+        TEI, cost-recording failures, and commit failures propagate to the
+        caller. The terminal-success metric and success log are emitted only
+        after the commit returns.
 
         Parameters
         ----------
@@ -228,9 +262,13 @@ class GenerationRunPersistence:
         qa : QaOutcome | None
             QA status and evaluations to record; ``None`` records a skipped
             no-QA draft.
+        captured_at : dt.datetime | None
+            Captured draft instant used for pricing and billing when the
+            provider usage carries no call start.
         """
         outcome = qa or QaOutcome(QaStatus.SKIPPED, ())
         async with self.runtime.uow_factory() as uow:
+            await replay_transaction_usage(uow, claimed.run.id)
             updated_episode = await persist_draft_script(
                 uow,
                 DraftScriptPersistenceRequest(
@@ -253,20 +291,19 @@ class GenerationRunPersistence:
                     ),
                     qa=outcome,
                 ),
+                captured_at=captured_at,
             )
             await uow.commit()
         self._record_terminal_metric(GenerationRunStatus.SUCCEEDED, "none")
-        log_info(
-            logger,
-            "generation_run_launcher.succeeded run_id=%s",
-            claimed.run.id,
-        )
+        log_info(logger, "generation_run_launcher.succeeded run_id=%s", claimed.run.id)
 
     async def _record_success_transition(
         self,
         uow: CanonicalUnitOfWork,
         claimed: ClaimedRun,
         outcome: _SuccessOutcome,
+        *,
+        captured_at: dt.datetime | None = None,
     ) -> None:
         """Record success-side events, costs, and terminal status."""
         result = outcome.result
@@ -289,7 +326,16 @@ class GenerationRunPersistence:
             },
             occurred_at=self.runtime.clock(),
         )
-        await self.record_costs(uow, claimed.run.id, result)
+        await self.record_costs(
+            uow,
+            claimed.run.id,
+            DraftCostSource(
+                result=result,
+                provider_name=self.runtime.provider_name,
+                provider_operation=self.runtime.provider_operation,
+                captured_at=captured_at or self.runtime.clock(),
+            ),
+        )
         await uow.generation_runs.append_event(
             claimed.run.id,
             kind="run.succeeded",
@@ -307,44 +353,36 @@ class GenerationRunPersistence:
             ),
         )
 
+    async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the run's durable claim proof, if it holds one.
+
+        Returns
+        -------
+        uuid.UUID | None
+            The stored claim proof, or ``None`` for an unclaimed run.
+        """
+        async with self.runtime.uow_factory() as uow:
+            return await uow.generation_runs.claim_token_for(run_id)
+
     async def record_costs(
         self,
         uow: CanonicalUnitOfWork,
         run_id: uuid.UUID,
-        result: DraftScriptResult,
+        source: DraftCostSource | None,
     ) -> None:
-        """Record provider-call and roll-up cost entries when configured."""
-        if self.runtime.cost_recorder_factory is None:
-            return
-        recorder = self.runtime.cost_recorder_factory(uow)
+        """Record provider-call and roll-up cost entries when configured.
+
+        Records a supplied in-memory draft source only when no committed
+        ``draft.generated`` event already carries its provider response, and
+        decodes every committed draft event strictly, raising
+        :class:`DraftCostDecodeError` for a payload that cannot be priced so
+        the terminal transaction rolls back instead of omitting the cost.
+        """
+        factory = self.runtime.cost_recorder_factory
+        recorder = None if factory is None else factory(uow)
         if recorder is None:
             return
-        billing_period_key = BillingPeriodKey(self.runtime.clock().strftime("%Y-%m"))
-        await recorder.pin_run_pricing(
-            str(run_id),
-            (
-                CostProviderOperation(
-                    service_kind=PricedService.LLM,
-                    provider_name=self.runtime.provider_name,
-                    model=result.model,
-                    operation=self.runtime.provider_operation,
-                ),
-            ),
-            billing_period_key,
-        )
-        await recorder.record_provider_call(
-            provider_call_record(
-                ProviderCallRecordRequest(
-                    run_id=run_id,
-                    provider_name=self.runtime.provider_name,
-                    provider_operation=self.runtime.provider_operation,
-                    billing_period_key=billing_period_key,
-                    result=result,
-                    recorded_at=self.runtime.clock(),
-                )
-            )
-        )
-        await recorder.finalize_run(str(run_id), "draft")
+        await record_run_draft_costs(uow, recorder, run_id, source)
 
     def _record_terminal_metric(
         self,

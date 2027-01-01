@@ -22,12 +22,17 @@ mapping lives in :mod:`episodic.generation.launcher_support_events`. This
 module re-exports their public names to preserve the original import path.
 """
 
+import asyncio
 import collections.abc as cabc
 import dataclasses as dc
 import typing as typ
 import uuid
 
 from episodic.canonical.episode_errors import EpisodeNotFoundError
+from episodic.canonical.generation_routing import (
+    GenerationTerminal,
+    terminal_outcome,
+)
 from episodic.generation.draft_script import (
     DraftPresenterProfile,
     DraftScriptRequest,
@@ -35,6 +40,8 @@ from episodic.generation.draft_script import (
     DraftScriptSource,
 )
 from episodic.generation.launcher_support_events import (
+    NO_DRAFT,
+    DraftFailure,
     Failure,
     ProviderCallRecordRequest,
     classify_failure,
@@ -54,22 +61,32 @@ from episodic.generation.launcher_support_sources import (
     SourceLoadRuntime,
     source_from_document,
 )
+from episodic.logging import get_logger, log_info
 from episodic.runtime_providers import Clock
 
 if typ.TYPE_CHECKING:
+    import datetime as dt
+
     from episodic.canonical.domain import CanonicalEpisode, GenerationRun
+    from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
+    from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.cost.recorder import CostRecorderPort
 
 type DraftIdFactoryFactory = cabc.Callable[[], cabc.Callable[[str], str]]
 
+_launcher_logger = get_logger(__name__)
+
 __all__ = [
+    "NO_DRAFT",
+    "BillableDraft",
     "BoundedSourceLoader",
     "ClaimToken",
     "ClaimedRun",
     "ClaimedRunResult",
     "Clock",
     "CostRecorderFactory",
+    "DraftFailure",
     "DraftIdFactoryFactory",
     "Failure",
     "FailureWrite",
@@ -88,6 +105,7 @@ __all__ = [
     "classify_failure",
     "draft_generated_payload",
     "draft_request",
+    "log_launcher_failure",
     "project_presenter_profiles",
     "provider_call_record",
     "require_episode",
@@ -170,6 +188,17 @@ class RunClaim:
     token: ClaimToken | None = None
     proof: uuid.UUID | None = None
     proof_factory: ProofFactory = uuid.uuid4
+    #: Set once this invocation's cancellation write has run, so the
+    #: scheduler does not repeat it without the invocation's draft.
+    cancellation_recorded: bool = False
+    #: Set when a failure write retained this invocation's draft and left
+    #: the run for retention, so later writes must not terminalize it.
+    usage_retained: bool = False
+
+    @property
+    def has_recorded_outcome(self) -> bool:
+        """Whether a cancellation or retained draft already settled this claim."""
+        return self.cancellation_recorded or self.usage_retained
 
     def __post_init__(self) -> None:
         """Generate the proof from the factory when none was supplied."""
@@ -199,10 +228,50 @@ class FailureWrite:
 
 @dc.dataclass(frozen=True, slots=True)
 class FailureWriteResult:
-    """Outcome of a failure write attempt."""
+    """Outcome of a failure write attempt.
+
+    Attributes
+    ----------
+    written : bool
+        Whether the terminal failure transaction committed.
+    token : ClaimToken | None
+        Authority token the committed write used, when written.
+    usage_retained : bool
+        Whether the invocation's draft is still retained for retry, so a later
+        write must not terminalize the run without that usage.
+    """
 
     written: bool
     token: ClaimToken | None = None
+    usage_retained: bool = False
+
+
+@dc.dataclass(frozen=True, slots=True)
+class BillableDraft:
+    """A draft whose provider call must be costed on any terminal path.
+
+    A session records the draft the moment the provider returns, before its
+    ``draft.generated`` event write can be interrupted. When that write
+    commits, ``captured_at`` is replaced by the event instant; otherwise it
+    holds the provisional session clock reading used to price the draft. A
+    snapshot selected before the write was interrupted travels with it so
+    preserved usage keeps the same immutable price.
+
+    Attributes
+    ----------
+    result : DraftScriptResult
+        Draft returned by the provider.
+    captured_at : datetime.datetime | None
+        Committed event instant, or a provisional clock reading when the
+        event never committed.
+    pricing_snapshot : PricingSnapshot | None
+        Pricing snapshot selected before the event write was interrupted,
+        when resolution succeeded.
+    """
+
+    result: DraftScriptResult
+    captured_at: dt.datetime | None = None
+    pricing_snapshot: PricingSnapshot | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -224,11 +293,37 @@ async def require_episode(
     return episode
 
 
+def log_launcher_failure(
+    message: str,
+    run_id: uuid.UUID,
+    error: Exception,
+) -> None:
+    """Log one launcher failure event with its run and error type.
+
+    Parameters
+    ----------
+    message : str
+        Event name template naming the failed launcher operation.
+    run_id : uuid.UUID
+        Run whose operation failed.
+    error : Exception
+        Failure whose type is logged; the message is not echoed.
+    """
+    log_info(
+        _launcher_logger,
+        "%s run_id=%s error_type=%s",
+        message,
+        run_id,
+        type(error).__name__,
+    )
+
+
 def draft_request(
     *,
     claimed: ClaimedRun,
     clock: Clock,
     id_factory_factory: DraftIdFactoryFactory,
+    deadline: ExecutionDeadline | None = None,
 ) -> DraftScriptRequest:
     """Build a draft-generation request from claimed run data."""
     return DraftScriptRequest(
@@ -239,4 +334,36 @@ def draft_request(
         presenter_profiles=claimed.presenter_profiles,
         clock=clock,
         id_factory=id_factory_factory(),
+        deadline=deadline,
     )
+
+
+async def drain_tasks(tasks: cabc.Iterable[asyncio.Task[None]]) -> None:
+    """Await every scheduled background task, ignoring its outcome.
+
+    Parameters
+    ----------
+    tasks : collections.abc.Iterable[asyncio.Task[None]]
+        Background tasks to await; each task's exception is suppressed.
+    """
+    pending = tuple(tasks)
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+def terminal_outcome_name(terminal: GenerationTerminal) -> str:
+    """Name the span outcome a terminal records.
+
+    Parameters
+    ----------
+    terminal : GenerationTerminal
+        Terminal value the content-generation graph returned.
+
+    Returns
+    -------
+    str
+        ``escalated`` when the terminal records an error category, otherwise
+        ``completed``.
+    """
+    outcome = terminal_outcome(terminal)
+    return "escalated" if outcome.error_category is not None else "completed"

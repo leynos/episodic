@@ -17,6 +17,7 @@ import typing as typ
 
 from episodic.cost.ports import BillingPeriodKey, IdempotencyKey, PricingModel
 from episodic.cost.pricing_snapshot import PricedService
+from episodic.cost.primitives import billing_period_key_for
 from episodic.cost.recorder import CostProviderOperation, ProviderCallRecord
 from episodic.llm.ports import LLMError
 from episodic.logging import log_event as _log_event
@@ -331,7 +332,7 @@ class StructuredPlanningOrchestrator:
 
 def _current_billing_period_key() -> BillingPeriodKey:
     """Return the current UTC billing period key."""
-    return BillingPeriodKey(dt.datetime.now(dt.UTC).strftime("%Y-%m"))
+    return billing_period_key_for(dt.datetime.now(dt.UTC))
 
 
 def _cost_provider_operations(

@@ -16,17 +16,19 @@ generation-run API, and for consumers of episode TEI.
 
 ## Impact at a glance
 
-| Priority           | Area               | What to do                                                                                                                                                                                                           |
-| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Required           | Database           | Apply the 0.2.0 migrations through `20261123_000019`.                                                                                                                                                                |
-| Required if called | Generation-run API | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                                                                             |
-| Required if set    | Celery workers     | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.                                                                                                    |
-| Review if called   | Source-intake API  | Retries after failure or cancellation may duplicate resources. Source-attachment keys are now bound to a job.                                                                                                        |
-| Review if enabled  | Observability      | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
-| Optional           | Generation metrics | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
-| Optional           | Clients            | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
-| Optional           | Logging / ingress  | Configure the new `API_CORRELATION_*` variables and an edge middleware when trusted ingress identifiers are required; log lines may gain a trailing `request_correlation_id=` field.                                 |
-| Optional           | Celery workers     | An `rpc://` result backend now fails startup unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`.                                                                                                           |
+| Priority            | Area                        | What to do                                                                                                                                                                                                           |
+| ------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Required            | Database                    | Apply the 0.2.0 migrations through `20261123_000019`.                                                                                                                                                                |
+| Required if called  | Generation-run API          | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                                                                             |
+| Required if set     | Celery workers              | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.                                                                                                    |
+| Review if called    | Source-intake API           | Retries after failure or cancellation may duplicate resources. Source-attachment keys are now bound to a job.                                                                                                        |
+| Review if enabled   | Observability               | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
+| Optional            | Generation metrics          | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
+| Optional            | Clients                     | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
+| Optional            | Logging / ingress           | Configure the new `API_CORRELATION_*` variables and an edge middleware when trusted ingress identifiers are required; log lines may gain a trailing `request_correlation_id=` field.                                 |
+| Optional            | Celery workers              | An `rpc://` result backend now fails startup unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`.                                                                                                           |
+| Required            | Generation-run HTTP runtime | Handle the new terminal error categories, and keep `OPENAI_TIMEOUT_SECONDS` plus start headroom within the execution window; startup rejects a timeout that exceeds it even when recovery is disabled.               |
+| Required if enabled | Generation-run recovery     | Configure the CronJob owner and alert route before enabling reclamation.                                                                                                                                             |
 
 *Table 1: Obligations when moving to 0.2.0.*
 
@@ -287,8 +289,9 @@ two existing routes are unchanged:
   before parsing.
 - Existing and unchanged: `GET /v1/generation-runs/{run_id}` polls one run, and
   `GET /v1/generation-runs/{run_id}/events` reads its event log with the
-  `after_seq` cursor. Run and event wire shapes and the cursor contract are the
-  same in 0.2.0.
+  `after_seq` cursor. The wire shapes and cursor contract are the same in
+  0.2.0; event payloads omit the server-private `pricing_snapshot` key embedded
+  in a stored `draft.generated` event for recovery.
 
 All six require the bearer token the service already accepts. Apply the
 existing 0.2.0 database migration, and deploy the API with no overlap between
@@ -308,6 +311,171 @@ durable. The checkpoint endpoint records a decision only; it does not resume a
 workflow or change the episode TEI. See
 [Generation runs and review checkpoints](users-guide.md#generation-runs-and-review-checkpoints)
 for the full behaviour.
+
+## Generation-run leases, deadlines, and recovery
+
+The 0.2.0 release bounds every claimed generation run with an execution
+deadline inside its lease and adds a maintenance command and optional CronJob
+to recover abandoned runs.
+
+The HTTP runtime derives each run's execution deadline from
+`GENERATION_RUN_LEASE_SECONDS` (default `900`) and
+`GENERATION_RUN_LEASE_MARGIN_SECONDS` (default `60`). The margin must be
+positive and smaller than the lease. Startup refuses when
+`OPENAI_TIMEOUT_SECONDS` plus the one-second provider start headroom exceeds
+the execution window (`lease - margin`), so a provider timeout cannot outlive
+the lease. `OPENAI_TIMEOUT_SECONDS` bounds the total elapsed time of each
+provider attempt as well as HTTPX's per-operation timeouts, so a slowly
+progressing stream cannot exceed its attempt budget. Drafts persisted to the
+event log keep the provider call's detailed `provider_call_usage`, allowing the
+recovery sweep to price reclaimed drafts with the same cached and audio metrics
+as in-process paths; pricing and billing use the captured call start or event
+instant rather than the later sweep instant, while the terminal run and failure
+event use the sweep instant. A draft's `draft.generated` event embeds its
+selected immutable pricing snapshot and commits before its pricing pin is
+written in a separate transaction, so a pin failure or process stop between the
+commits leaves the returned usage and selected price durable for a terminal or
+recovery retry. That preservation prevents repricing only when the selected
+snapshot is included: if snapshot resolution failed, the draft can be written
+without one, and later recovery resolves the catalogue again at the draft's
+captured instant, so a card change in between can still change its price.
+Legacy events without an embedded snapshot still resolve the catalogue at their
+captured instant, events without detailed usage fall back to aggregate usage,
+and malformed usage or an invalid embedded snapshot is reported as unledgered.
+In-process terminal writes cost an in-memory draft whose `draft.generated`
+event never committed and refuse the write when a committed draft event cannot
+be decoded, leaving the run non-terminal for recovery. Before a terminal
+failure write is attempted while the session holds an in-memory draft, a
+`draft.generated` event preserves its provider response, usage, and any pricing
+snapshot selected before an interrupted event write, so an expired-lease sweep
+cannot overtake preservation and, when a snapshot was selected, later card
+changes cannot reprice it; a later recovery sweep costs or counts the preserved
+draft, and a snapshot-less preserved draft resolves the catalogue at its
+captured instant as above. While returned usage is only in memory, the worker
+also holds its run row `FOR KEY SHARE` from before the claim commits so the
+sweep's `FOR UPDATE SKIP LOCKED` query skips it, preservation compares the
+claim proof with the stored claim under the row lock, a failed preservation is
+retried a bounded number of times with the hold open, and a draft that still
+cannot be preserved is retained and retried in the background while the hold
+stays open, with an exhausted retry keeping the draft for a later attempt. Each
+retained draft is also stored in a durable usage spool in the existing
+`workflow_checkpoints` table (no schema change), so usage from a fault that
+outlasts the hold or is lost at shutdown is replayed into the reclaiming
+transaction and costed by the sweep; a save locks the run row and refuses a
+terminal run, and a run with a suspended spool row refuses a terminal
+transition until recovery replays it. A cancelled task keeps its retained draft
+and spool row rather than getting a draft-free cancellation write, a draft
+retained by a cancellation write that finishes after shutdown is still kept,
+spooled and retried by its own loop, shutdown bounds its final draft cleanup to
+the cancellation write timeout, and shutdown keeps a draft whose spool save
+fails as well as the hold of a run whose cancellation write is still in flight.
+If every database write path fails past the hold timeout, the draft is lost
+when the process exits, and the sweep fails the run without costing it; it can
+do the same while the process still lives if re-arms and spool saves both keep
+failing until the hold expires. While re-arms continue to succeed, a hold
+keepalive in its own task keeps the hold re-armed so a stalled retry, spool
+save, draft event write or its cleanup, or shutdown cannot let a sweep overtake
+the retry; `LeaseSettings.usage_hold_seconds` is that server-side hold
+lifetime, not a deadline for a live worker. A hold belongs to the invocation
+that took it, so a duplicate invocation, even on the same launcher, cannot
+release the owner's hold; a launcher's shutdown releases only its own holds
+while their drafts are unretained, bounding its hold-release wait to the
+cancellation write timeout and leaving a stalled commit logged and protected;
+each invocation's hold is its own row-lock transaction tracked per
+`(run, owner)`, so a later claimant's hold outlives an earlier holder's lapse
+and no join touches another owner's session; an invocation re-arms its own hold
+to the full lease plus margin right after its claim returns (the claim also
+hydrates the run before it returns, so the lifetime starts at that re-arm, not
+exactly at the claim instant; replacing a lapsed hold on its own claimed row
+while the lease is unexpired and closing the replaced session), and a delayed
+step cannot leave the hold expiring before the lease; a retained draft's hold
+keepalive gives each draft its own worker that re-arms the hold every third of
+its lifetime, awaiting each detached re-arm under a shield so neither a stalled
+retry, another draft's stalled re-arm, nor shutdown's cancel aborts it, the
+supervisor that starts those workers stays alive until stopped so a later draft
+is still re-armed, each retained draft has its own retry worker so a stalled
+retry of one draft does not delay another's and it exits once its own draft
+leaves retention, the `draft.generated` event write (including a cleanup
+stalled after rollback) and the first preservation attempt are guarded the same
+way (each guarded draft is refreshed with the pricing snapshot the write
+selects, exposed to the refused-re-arm spool offer, and withheld from the
+persistent keepalive while the guard re-arms it, other drafts still re-armed),
+re-arms of one hold are serialized through `HeldRows.enter_rearm_lock`, a
+release waits for in-flight re-arms and closes a replacement for a released
+owner, a re-arm that fails or is refused re-offers the spool, a refreshed
+guarded draft is handed off with its selected snapshot and event instant to a
+dedicated spool hand-off row before the writer may append its event (a hand-off
+that cannot commit aborts the event and keeps the draft and hold; the usage-row
+upgrade that follows is best effort), so the selected snapshot and event
+instant are durable from that commit, while a process exit before it leaves
+only earlier committed rows, which recovery replays at their captured instant
+against the catalogue in force at recovery; recovery costs the preferred row of
+either hand-off row type once and resumes every grouped row, a successful event
+drains outstanding spool offers and resolves the rows the refused re-arm left
+before the writer returns, the terminal success transaction also replays any
+still-suspended row inside that transaction before applying the success status
+through the typed `GenerationRunUsageReplayPort` capability that
+`GenerationRunPort` declares (the in-memory adapter reports zero because it
+stores no durable spool), a failed save counts only when the committed row is
+resolved or its payload covers the offered facts, and an existing suspended
+spool row is merged so a snapshot-bearing payload wins over one without a
+snapshot and an older offer cannot downgrade it, so a storage fault outlasting
+the hold's server timeout does not leave the run reclaimable ahead of a retry
+(a cancellation during the failure writer's first preservation hands the draft
+and its hold to retention, and finished keepalive workers leave the registry);
+one absolute execution deadline covers hold acquisition, the quality-mode read,
+and the graph; and an invocation that ends with no returned usage releases its
+own hold at once. Whether a session factory can serve concurrent sessions is
+probed at doubling deadlines, and when three probes all time out the run stays
+pending and is not claimed rather than being claimed without a hold.
+
+Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
+`operator.abandoned` as terminal failure categories on a failed run. A failed
+run is final and keeps its idempotency key; start a new attempt with a new
+`Idempotency-Key`. `launcher.execution_timeout` records a run that reached its
+deadline or whose provider or evaluator attempt could not finish before it.
+`launcher.lease_expired` records a run failed by the recovery sweep after its
+worker disappeared and its lease expired. `operator.abandoned` records a
+pending run failed by an operator through `fail-pending`.
+
+The new `episodic-run-recovery` command has three subcommands:
+
+- `episodic-run-recovery sweep` with optional `--observe-only`,
+  `--batch-size 20`, and `--max-reclaim 20` observes every non-terminal run,
+  reclaims expired leases unless observe-only, and prints one JSON report line.
+- `episodic-run-recovery fail-pending RUN_ID [--minimum-age-seconds 14400]`
+  claims and fails one abandoned pending run that is at least the minimum age.
+- `episodic-run-recovery alert-test` sends one test finding and complete
+  heartbeat without using the database.
+
+A sweep exits `0` when it completes or refuses, `1` when it does not complete,
+`2` for invalid arguments or settings, and `3` when alert or heartbeat delivery
+fails. See
+[Recover abandoned generation runs](users-guide.md#recover-abandoned-generation-runs)
+for the command, report, and exit-code contract.
+
+The Helm chart renders the recovery `CronJob` only when
+`runRecovery.enabled=true`; it is disabled by default and, when enabled,
+observe-only until `runRecovery.observeOnly=false` is set. Any enabled CronJob
+requires a non-empty `runRecovery.operationalOwner`, which the chart renders as
+the `episodic.dev/operational-owner` annotation and passes as
+`GENERATION_RUN_RECOVERY_OWNER`. Turning off observe-only mode also requires an
+ISO `runRecovery.alertRouteVerifiedOn` date recording the owner's
+acknowledgement of a test alert; the chart renders it as the
+`episodic.dev/alert-route-verified-on` annotation. The CronJob copies only the
+chart `volumeMounts` covering `config.PRICING_SNAPSHOT_DIRECTORY` (including
+child and `subPath` mounts) and any absolute mount path listed in
+`runRecovery.allowedVolumeMounts`, together with the `volumes` they reference,
+so a volume-supplied pricing catalogue is readable by the sweep without
+mounting unrelated volumes. While the CronJob is enabled, both the configured
+pricing directory and every `mountPath` are normalized, must be absolute, and
+must not contain `..` segments; the selected mount path is rendered in
+canonical form. Rendering rejects a `secretEnvFromKeys` entry for
+`PRICING_SNAPSHOT_DIRECTORY` and any copied mount using `subPathExpr`. The
+CronJob's Pod template receives the chart's `nodeSelector`, `affinity`, and
+`tolerations`. Configure the alert route, run
+`episodic-run-recovery alert-test`, and record the acknowledgement date
+following the rollout order in `charts/episodic/README.md`.
 
 ## Authorization logging and adapter failures
 
@@ -506,20 +674,29 @@ recorded in [ADR 035](adrs/adr-0035-request-correlation-propagation.md).
 
 ## Configuration summary
 
-| Setting                                          | Purpose                        | Default                 |
-| ------------------------------------------------ | ------------------------------ | ----------------------- |
-| `EPISODIC_API_URL`                               | Base URL the CLI calls         | `http://127.0.0.1:8000` |
-| `EPISODIC_API_TOKEN`                             | Bearer token for the API       | none                    |
-| `API_CORRELATION_HEADER_NAME`                    | Request-correlation header     | `X-Correlation-ID`      |
-| `API_CORRELATION_TRUSTED_SOURCES`                | Trusted ingress IPs/CIDRs      | empty                   |
-| `API_CORRELATION_VALIDATE_INCOMING`              | Require UUID from trusted peer | `true`                  |
-| `API_CORRELATION_ECHO_RESPONSE_HEADER`           | Echo identifier on responses   | `true`                  |
-| `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND` | Accept `rpc://` backend        | unset (false)           |
+| Setting                                          | Purpose                                                                | Default                 |
+| ------------------------------------------------ | ---------------------------------------------------------------------- | ----------------------- |
+| `EPISODIC_API_URL`                               | Base URL the CLI calls                                                 | `http://127.0.0.1:8000` |
+| `EPISODIC_API_TOKEN`                             | Bearer token for the API                                               | none                    |
+| `API_CORRELATION_HEADER_NAME`                    | Request-correlation header                                             | `X-Correlation-ID`      |
+| `API_CORRELATION_TRUSTED_SOURCES`                | Trusted ingress IPs/CIDRs                                              | empty                   |
+| `API_CORRELATION_VALIDATE_INCOMING`              | Require UUID from trusted peer                                         | `true`                  |
+| `API_CORRELATION_ECHO_RESPONSE_HEADER`           | Echo identifier on responses                                           | `true`                  |
+| `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND` | Accept `rpc://` backend                                                | unset (false)           |
+| `GENERATION_RUN_LEASE_SECONDS`                   | Execution lease length for claimed generation runs                     | `900`                   |
+| `GENERATION_RUN_LEASE_MARGIN_SECONDS`            | Margin between the execution deadline and lease expiry                 | `60`                    |
+| `GENERATION_RUN_RECOVERY_OWNER`                  | Operational owner in recovery reports; required for an enabled CronJob | none                    |
+| `GENERATION_RUN_RECOVERY_SCHEDULE`               | Recovery CronJob and heartbeat schedule                                | `*/5 * * * *`           |
+| `EPISODIC_ALERT_PROVIDER`                        | Recovery alert provider (`log` or `sentry`)                            | `log`                   |
+| `EPISODIC_ALERT_ENVIRONMENT`                     | Recovery alert and heartbeat scope                                     | `production`            |
+| `SENTRY_DSN`                                     | Sentry DSN, required when the provider is `sentry`                     | none                    |
 
-*Table 3: CLI, request-correlation, and worker configuration.*
+*Table 3: CLI, request-correlation, worker, server, and recovery configuration.*
 
 The API continues to read its existing database and authentication
-configuration. This release adds no new required server setting.
+configuration. The lease settings have defaults, so this release adds no new
+required server setting; enabling automatic reclamation requires the CronJob
+owner and alert-route acknowledgement described above.
 
 ## References
 

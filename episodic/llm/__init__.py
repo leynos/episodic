@@ -1,6 +1,7 @@
 """LLM domain port contracts."""
 
 from .ports import (
+    LLMDeadlineExceededError,
     LLMError,
     LLMPort,
     LLMProviderOperation,
@@ -15,6 +16,7 @@ from .ports import (
 )
 
 __all__: list[str] = [
+    "LLMDeadlineExceededError",
     "LLMError",
     "LLMPort",
     "LLMProviderOperation",

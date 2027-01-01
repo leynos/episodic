@@ -12,6 +12,7 @@ retries, normalizes the provider payload into `LLMResponse`, and enforces the
 configured token budget before returning to application code.
 """
 
+import asyncio
 import dataclasses as dc
 import typing as typ
 
@@ -24,6 +25,10 @@ from tenacity import (
     wait_random_exponential,
 )
 
+from episodic.llm.openai_api.attempt import (
+    ProviderAttempt,
+    _require_attempt_fits,
+)
 from episodic.llm.openai_api.request import (
     OpenAIPayloadOptions,
     _build_payload,
@@ -42,17 +47,12 @@ from episodic.llm.openai_api.telemetry import (
 )
 from episodic.llm.openai_api.utils import (
     _require_concrete_usage_counts,
-    _validate_llm_config,
     _validate_preflight_budget,
     _validate_usage_budget,
 )
-from episodic.llm.openai_api.utils_config import (
-    _DEFAULT_CHARS_PER_TOKEN,
-    _BudgetEnforcement,
-)
+from episodic.llm.openai_api.utils_config import _BudgetEnforcement
 from episodic.llm.ports import (
     LLMPort,
-    LLMProviderOperation,
     LLMRequest,
     LLMResponse,
     LLMTransientProviderError,
@@ -65,7 +65,6 @@ from episodic.observability import (
     PerfCounterClock,
     TracerPort,
 )
-from episodic.request_correlation import DEFAULT_CORRELATION_HEADER_NAME
 from episodic.request_correlation_http import (
     CorrelatedClientConfig,
     build_correlated_async_client,
@@ -74,64 +73,8 @@ from episodic.request_correlation_http import (
 if typ.TYPE_CHECKING:
     from types import TracebackType
 
-
-@dc.dataclass(frozen=True, slots=True)
-class OpenAICompatibleLLMConfig:
-    """Configuration for the OpenAI-compatible HTTP adapter.
-
-    Parameters
-    ----------
-    base_url
-        Base provider URL, without an operation path. The adapter strips a
-        trailing slash before appending OpenAI-compatible endpoint paths.
-    api_key
-        Bearer token used for provider HTTP requests.
-    provider_operation
-        Default operation shape to use when a request does not set
-        ``provider_operation``. Accepts ``LLMProviderOperation`` values or their
-        string values.
-    max_attempts
-        Maximum number of attempts for transient HTTP and transport failures.
-    retry_delay_seconds
-        Exponential backoff multiplier, in seconds, used between retry
-        attempts.
-    timeout_seconds
-        Per-request HTTP timeout, in seconds.
-    chars_per_token
-        Positive finite character-per-token divisor used for preflight prompt
-        budget estimation. For example, ``4.0`` estimates one token per four
-        prompt characters.
-    correlation_header_name
-        Outbound header used to propagate the active request correlation
-        identifier. Defaults to ``X-Correlation-ID``.
-    transport
-        Optional ``httpx.AsyncBaseTransport`` used by the adapter-owned client,
-        such as ``httpx.MockTransport`` in tests. Ignored for injected clients.
-
-    Raises
-    ------
-    ValueError
-        Raised by ``_validate_llm_config`` when any configuration value is
-        missing, has the wrong type, or violates the supported numeric bounds.
-    """
-
-    base_url: str
-    api_key: str
-    provider_operation: LLMProviderOperation | str = (
-        LLMProviderOperation.CHAT_COMPLETIONS
-    )
-    max_attempts: int = 3
-    retry_delay_seconds: float = 0.5
-    timeout_seconds: float = 30.0
-    chars_per_token: float = _DEFAULT_CHARS_PER_TOKEN
-    # Optional provider-specific request options; see OpenAIPayloadOptions.
-    reasoning_effort: str | None = None
-    service_tier: str | None = None
-    token_limit_param: str = "max_tokens"  # ruff: ignore[hardcoded-password-string] - parameter name, not a secret.
-    correlation_header_name: str = DEFAULT_CORRELATION_HEADER_NAME
-    transport: httpx.AsyncBaseTransport | None = None
-
-    __post_init__ = _validate_llm_config
+    from episodic.canonical.execution_deadline import ExecutionDeadline
+    from episodic.llm.openai_api.config import OpenAICompatibleLLMConfig
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -277,6 +220,7 @@ class OpenAICompatibleLLMAdapter(LLMPort):
             path=_path_for_operation(operation),
             payload=_build_payload(request, operation, options=self._payload_options),
             operation_value=operation.value,
+            deadline=request.deadline,
         )
         with _observe_response_validation(self._tracer, self._metrics, operation.value):
             if token_budget is not None:
@@ -295,8 +239,10 @@ class OpenAICompatibleLLMAdapter(LLMPort):
         path: str,
         payload: dict[str, object],
         operation_value: str,
+        deadline: ExecutionDeadline | None = None,
     ) -> dict[str, object]:
         """Send a provider request with retry handling for transient failures."""
+        last_error: BaseException | None = None
         try:
             with _observe_provider_retries(
                 self._tracer,
@@ -317,11 +263,22 @@ class OpenAICompatibleLLMAdapter(LLMPort):
                     reraise=False,
                 ):
                     with attempt:
-                        return await self._send_once(
+                        provider_attempt = ProviderAttempt(
                             path=path,
                             payload=payload,
                             operation_value=operation_value,
+                            deadline=deadline,
+                            last_error=last_error,
                         )
+                        _require_attempt_fits(
+                            provider_attempt,
+                            timeout_seconds=self._timeout_seconds,
+                        )
+                        try:
+                            return await self._send_once(provider_attempt)
+                        except (httpx.TransportError, LLMTransientProviderError) as exc:
+                            last_error = exc
+                            raise
         except RetryError as exc:
             msg = "Transient provider failure after exhausting retries."
             raise LLMTransientProviderError(msg) from exc
@@ -331,23 +288,36 @@ class OpenAICompatibleLLMAdapter(LLMPort):
 
     async def _send_once(
         self,
-        *,
-        path: str,
-        payload: dict[str, object],
-        operation_value: str,
+        attempt: ProviderAttempt,
     ) -> dict[str, object]:
         """Send one instrumented provider request and decode its payload."""
         with _observe_provider_attempt(
-            self._tracer, self._metrics, self._clock, operation_value
+            self._tracer, self._metrics, self._clock, attempt.operation_value
         ):
-            response = await self._client.post(
-                f"{self._base_url}{path}",
-                json=payload,
-                headers={
-                    "authorization": f"Bearer {self._api_key}",
-                    "content-type": "application/json",
-                },
-                timeout=self._timeout_seconds,
-            )
+            response = await self._post_with_total_timeout(attempt)
             _check_http_status(response)
             return _decode_json_response(response)
+
+    async def _post_with_total_timeout(
+        self,
+        attempt: ProviderAttempt,
+    ) -> httpx.Response:
+        """Recheck admission, then POST one attempt under a total timeout."""
+        _require_attempt_fits(attempt, timeout_seconds=self._timeout_seconds)
+        timeout_scope = asyncio.timeout(self._timeout_seconds)
+        try:
+            async with timeout_scope:
+                return await self._client.post(
+                    f"{self._base_url}{attempt.path}",
+                    json=attempt.payload,
+                    headers={
+                        "authorization": f"Bearer {self._api_key}",
+                        "content-type": "application/json",
+                    },
+                    timeout=self._timeout_seconds,
+                )
+        except TimeoutError as error:
+            if not timeout_scope.expired():
+                raise
+            msg = "Provider request exceeded its total attempt timeout."
+            raise httpx.ReadTimeout(msg) from error

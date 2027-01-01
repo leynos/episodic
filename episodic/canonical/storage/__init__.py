@@ -62,6 +62,7 @@ from .source_intake_repositories import (
     SqlAlchemyUploadRepository,
 )
 from .uow import SqlAlchemyUnitOfWork, UnitOfWorkRuntime
+from .usage_spool import SqlAlchemyGenerationUsageSpool
 from .workflow_checkpoints import SqlAlchemyWorkflowCheckpointStore
 
 __all__ = (
@@ -91,6 +92,7 @@ __all__ = (
     "SqlAlchemyEpisodeTemplateHistoryRepository",
     "SqlAlchemyEpisodeTemplateRepository",
     "SqlAlchemyGenerationRunStore",
+    "SqlAlchemyGenerationUsageSpool",
     "SqlAlchemyIdempotencyStore",
     "SqlAlchemyIngestionJobRepository",
     "SqlAlchemyIngestionJobSourceRepository",

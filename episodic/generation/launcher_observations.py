@@ -15,7 +15,9 @@ from episodic.canonical.generation_graph_ports import (  # ruff: ignore[typing-o
 from episodic.canonical.generation_quality import (  # ruff: ignore[typing-only-first-party-import]  # Dataclass annotations are evaluated at runtime.
     QualityMode,
 )
+from episodic.generation.launcher_deadline import GenerationExecutionTimeoutError
 from episodic.generation.launcher_quality import record_qa_metrics
+from episodic.llm.ports import LLMDeadlineExceededError
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -24,6 +26,7 @@ if typ.TYPE_CHECKING:
     from episodic.observability import ValueMetricsPort
 
 _METRIC_QA_BYPASS = "generation_run_qa_bypass_total"
+_METRIC_EXECUTION_TIMEOUTS = "generation_run_execution_timeouts_total"
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -68,9 +71,28 @@ def record_run_observations(
                 record_qa_metrics(metrics, verdict, evaluations)
 
 
+def record_timeout_cause(
+    metrics: ValueMetricsPort,
+    exc: BaseException,
+) -> None:
+    """Record the execution-timeout metric when *exc* names a timeout cause."""
+    match exc:
+        case GenerationExecutionTimeoutError():
+            metrics.increment_counter(
+                _METRIC_EXECUTION_TIMEOUTS,
+                labels={"cause": "deadline"},
+            )
+        case LLMDeadlineExceededError():
+            metrics.increment_counter(
+                _METRIC_EXECUTION_TIMEOUTS,
+                labels={"cause": "provider_start_refused"},
+            )
+
+
 __all__ = [
     "QaBypassed",
     "QaConcluded",
     "RunObservation",
     "record_run_observations",
+    "record_timeout_cause",
 ]

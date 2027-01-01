@@ -1,61 +1,57 @@
 """Schedule and execute bounded generation runs in the API process.
 
-The public :class:`GenerationRunLauncher` port and
-:class:`InProcessGenerationRunLauncher` service connect the generation-run API
-resource to canonical run persistence. Every run executes through the injected
-:class:`~episodic.canonical.generation_graph_ports.ContentGenerationGraphPort`
-(``content_graph``): the graph's nodes drive draft generation, evaluation and
-the terminal branch, and they reach their side effects through the per-run
-session in :mod:`episodic.generation.launcher_session`, which owns TEI
-persistence (``persist_draft_script``) and the ordered lifecycle events.
-Terminal failures are written by
-:class:`~episodic.generation.launcher_failure.GenerationRunFailurePersistence`;
-successes by
-:class:`~episodic.generation.launcher_persistence.GenerationRunPersistence`.
-
-Admission is bounded before an asyncio task is allocated, and strong task
-references support draining or cancellation. The launcher exposes metrics and
-tracing ports, records cancellation as a terminal failure, and treats leases
-as inspection and manual-recovery hooks rather than restart recovery. The
-runtime shuts the launcher down before closing the provider and disposing the
-database engine; request-scoped units of work must never be passed to a
-background task.
-
-The launcher is the orchestration boundary. Task admission and lifecycle live
-in :class:`~episodic.generation.launcher_scheduling.GenerationRunScheduler`,
-claim-and-hydrate logic lives in
-:class:`~episodic.generation.launcher_claim.GenerationRunClaimer`, success
-persistence in
-:class:`~episodic.generation.launcher_persistence.GenerationRunPersistence`,
-and terminal failure writes in
-:class:`~episodic.generation.launcher_failure.GenerationRunFailurePersistence`.
-Each component takes its collaborators as constructor arguments; the launcher
-composes them once in ``__post_init__`` and translates a classified failure
-into the persisted terminal record.
+:class:`InProcessGenerationRunLauncher` drives the injected content-generation
+graph for each run; its nodes reach persistence through the per-run session in
+:mod:`episodic.generation.launcher_session`. Admission is bounded before a task
+is allocated, leases are inspection and manual-recovery hooks rather than
+restart recovery, and the runtime shuts the launcher down before closing the
+provider and disposing the database engine. Scheduling, claiming, persistence,
+and failures live in sibling :mod:`episodic.generation.launcher_*` modules.
 """
 
 import asyncio
 import dataclasses as dc
 import datetime as dt
 import typing as typ
+import weakref
 
 from episodic.canonical.generation_graph_ports import (
     ContentGenerationGraphPort,
     ContentGenerationRequest,
 )
-from episodic.canonical.generation_routing import (
-    GenerationTerminal,
-    route_quality_mode,
-    terminal_outcome,
+from episodic.canonical.generation_routing import route_quality_mode
+from episodic.canonical.generation_usage_hold_ports import (
+    InertUsageHolds,
+    UsageHoldPort,
 )
 from episodic.generation.launcher_claim import (
-    DEFAULT_LEASE_SECONDS,
     DEFAULT_RECONCILE_TIMEOUT_SECONDS,
     GenerationRunClaimer,
 )
+from episodic.generation.launcher_deadline import (
+    LeaseSettings,
+    execution_deadline,
+    run_within_lease,
+)
 from episodic.generation.launcher_failure import GenerationRunFailurePersistence
-from episodic.generation.launcher_observations import record_run_observations
+from episodic.generation.launcher_failure_records import (
+    OwnedFailure,
+    record_owned_failure,
+    send_committed_notification,
+)
+from episodic.generation.launcher_hold_hooks import (
+    LauncherHoldOwner,
+    _LauncherHoldHooks,
+)
+from episodic.generation.launcher_observations import (
+    record_run_observations,
+    record_timeout_cause,
+)
 from episodic.generation.launcher_persistence import GenerationRunPersistence
+from episodic.generation.launcher_persistence_runtime import read_quality_mode
+from episodic.generation.launcher_protocol import (
+    GenerationRunLauncher as GenerationRunLauncher,
+)
 from episodic.generation.launcher_runtime_views import (
     _LauncherClaimerRuntime,
     _LauncherPersistenceRuntime,
@@ -75,19 +71,25 @@ from episodic.generation.launcher_session import (
     RunNotClaimedError,
     _LauncherRunSession,
 )
+from episodic.generation.launcher_shutdown import LauncherShutdown, shutdown_launcher
 from episodic.generation.launcher_support import (
+    NO_DRAFT,
     ClaimToken,
     Clock,
     CostRecorderFactory,
+    DraftFailure,
     DraftIdFactoryFactory,
     Failure,
+    FailureWriteResult,
     GenerationSourceLimits,
     RunClaim,
     SequentialDraftIds,
     SourceDocumentLoader,
     classify_failure,
     source_from_document,
+    terminal_outcome_name,
 )
+from episodic.generation.retained_draft_usage import RetainedDraftUsage
 from episodic.observability import (
     MonotonicClockPort,
     NoopTracer,
@@ -102,7 +104,8 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.canonical.domain import SourceDocument
-    from episodic.canonical.generation_quality import QualityMode
+    from episodic.canonical.execution_deadline import ExecutionDeadline
+    from episodic.canonical.generation_usage_spool_ports import GenerationUsageSpoolPort
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.draft_script import (
@@ -116,13 +119,6 @@ __all__ = [
 ]
 
 
-class GenerationRunLauncher(typ.Protocol):
-    """Port for scheduling asynchronous generation-run execution."""
-
-    async def launch(self, run_id: uuid.UUID) -> None:
-        """Schedule generation for one run."""
-
-
 async def _load_source_document(
     document: SourceDocument,
     object_store: ObjectStorePort | None,
@@ -130,17 +126,7 @@ async def _load_source_document(
     *,
     remaining_aggregate_bytes: int | None = None,
 ) -> DraftScriptSource:
-    """Load one source document through this module's patchable binding.
-
-    Resolving ``source_from_document`` here, rather than capturing it when the
-    launcher is constructed, preserves the pre-split patch point at hydration
-    time.
-
-    Returns
-    -------
-    DraftScriptSource
-        Bounded generator source input for the canonical document.
-    """
+    """Load one source document through this module's patchable binding."""
     return await source_from_document(
         document,
         object_store,
@@ -158,50 +144,18 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     uow_factory : cabc.Callable[[], CanonicalUnitOfWork]
         Factory for the detached units of work used by claim and persistence.
     draft_generator : DraftScriptGenerator
-        Generator invoked with each claimed run's hydrated draft request.
-    object_store : ObjectStorePort | None
-        Store used to read uploaded source content.
+        Generator for claimed runs' hydrated draft requests.
+    content_graph : ContentGenerationGraphPort
+        The content-generation graph the launcher drives per run.
     cost_recorder_factory : CostRecorderFactory | None
-        Factory that binds a cost recorder to a persistence unit of work.
-    clock : Clock
-        Clock for lifecycle timestamps and draft requests.
-    draft_id_factory_factory : DraftIdFactoryFactory
-        Factory for the per-request TEI identifier generator.
-    provider_name : str
-        Provider name recorded in pinned pricing and provider-call costs.
-    provider_operation : str
-        Provider operation recorded in cost records.
-    max_concurrency : int
-        Maximum runs allowed to execute concurrently.
-    max_pending_runs : int
-        Maximum runs allowed to wait beyond the execution capacity.
-    cancellation_write_timeout_seconds : float
-        Maximum time shutdown waits for one cancellation write. A missed wait
-        is abandoned and counted: a run whose earlier execution claim
-        committed falls back to lease reclamation, while an uncommitted
-        failure-only claim leaves the run pending until its transaction is
-        released.
-    reconcile_timeout_seconds : float
-        Maximum time a cancelled claim waits for its shielded reconciliation.
-        A missed wait leaves the claim unverified and therefore unadopted.
-    lease_seconds : int
-        Claim lease duration recorded with each started run.
-    source_limits : GenerationSourceLimits
-        Count and byte bounds applied to each run's source bundle.
-    metrics : ValueMetricsPort
-        Sink for admission, pending-depth, terminal, and latency metrics.
-    tracer : TracerPort
-        Sink for the per-run execution span.
-    monotonic_clock : MonotonicClockPort
-        Clock used to measure draft-generation latency.
-    source_document_loader : SourceDocumentLoader
-        Loader the claim stage uses for each canonical document. It defaults
-        to this module's ``_load_source_document``, whose own body calls
-        ``source_from_document`` at request time, so the pre-split patch point
-        survives while the dependency itself is injected.
-    on_run_task_done : cabc.Callable[[uuid.UUID], None] | None
-        Notification invoked as each scheduled task ends, so the composition
-        root can release an offer that must not outlive the task.
+        Factory binding a cost recorder to a persistence unit of work.
+    lease : LeaseSettings
+        Lease length and margin for each started run's claim and deadline.
+    usage_holds : UsageHoldPort
+        Port taking holds that stop reclamation of in-memory usage; inert when
+        the deployment has no durable hold storage.
+    usage_spool : GenerationUsageSpoolPort | None
+        Durable spool replaying returned usage before reclamation costs it.
     """
 
     uow_factory: cabc.Callable[[], CanonicalUnitOfWork]
@@ -219,7 +173,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         DEFAULT_CANCELLATION_WRITE_TIMEOUT_SECONDS
     )
     reconcile_timeout_seconds: float = DEFAULT_RECONCILE_TIMEOUT_SECONDS
-    lease_seconds: int = DEFAULT_LEASE_SECONDS
+    lease: LeaseSettings = dc.field(default_factory=LeaseSettings)
     source_limits: GenerationSourceLimits = dc.field(
         default_factory=GenerationSourceLimits
     )
@@ -228,19 +182,33 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     monotonic_clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
     source_document_loader: SourceDocumentLoader = _load_source_document
     on_run_task_done: cabc.Callable[[uuid.UUID], None] | None = None
-    #: Claim, success and failure components, composed once in __post_init__.
+    usage_holds: UsageHoldPort = dc.field(default_factory=InertUsageHolds)
+    usage_spool: GenerationUsageSpoolPort | None = None
     _components: tuple[
         GenerationRunClaimer,
         GenerationRunPersistence,
         GenerationRunFailurePersistence,
     ] = dc.field(init=False)
+    _retained_usage: RetainedDraftUsage = dc.field(init=False)
+    _hold_hooks: _LauncherHoldHooks = dc.field(init=False)
     _scheduler: GenerationRunScheduler = dc.field(init=False)
+
+    _hold_owners: weakref.WeakSet[LauncherHoldOwner] = dc.field(
+        default_factory=weakref.WeakSet, init=False
+    )
 
     def __post_init__(self) -> None:
         """Compose the long-lived components over the launcher's ports."""
+        self._hold_hooks = _LauncherHoldHooks(self)
         claimer = GenerationRunClaimer(runtime=_LauncherClaimerRuntime(self))
         persistence = GenerationRunPersistence(
             runtime=_LauncherPersistenceRuntime(self)
+        )
+        self._retained_usage = RetainedDraftUsage(
+            release_hold=self._hold_hooks.release_hold,
+            spool=self.usage_spool,
+            keep_hold=self._hold_hooks.keep_hold,
+            hold_lifetime_seconds=self.lease.usage_hold_seconds,
         )
         self._components = (
             claimer,
@@ -249,6 +217,8 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
                 runtime=_LauncherPersistenceRuntime(self),
                 claim_for_failure=claimer.claim_for_failure,
                 record_costs=persistence.record_costs,
+                on_hold_release=self._hold_hooks.release_owned_hold,
+                retained_usage=self._retained_usage,
             ),
         )
         self._scheduler = GenerationRunScheduler(
@@ -273,7 +243,15 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
 
     async def shutdown(self) -> None:
         """Cancel and drain all scheduled generation tasks."""
-        await self._scheduler.shutdown()
+        await shutdown_launcher(
+            LauncherShutdown(
+                scheduler=self._scheduler,
+                retained_usage=self._retained_usage,
+                usage_holds=self.usage_holds,
+                hold_owners=self._hold_owners,
+                timeout_seconds=self.cancellation_write_timeout_seconds,
+            )
+        )
 
     async def _execute_run(
         self,
@@ -282,6 +260,9 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     ) -> ExecutionOutcome:
         """Execute one generation run through the content-generation graph."""
         claimer, persistence, failures = self._components
+        deadline = execution_deadline(self.lease, self.monotonic_clock)
+        hold_owner = LauncherHoldOwner(run_id)
+        self._hold_owners.add(hold_owner)
         session = _LauncherRunSession(
             claimer=claimer,
             persistence=persistence,
@@ -290,74 +271,129 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             clock=self.clock,
             run_id=run_id,
             claim=claim,
+            deadline=deadline,
+            usage_holds=self.usage_holds,
+            usage_hold_ttl_seconds=self.lease.usage_hold_seconds,
+            usage_hold_owner=hold_owner,
+            retained_usage=self._retained_usage,
+            persistence_runtime=persistence.runtime,
+            on_committed_failure=self._notify_committed_failure,
         )
         try:
-            quality_mode = await self._read_quality_mode(run_id)
-            if quality_mode is None:
-                return ExecutionOutcome(outcome="not_claimed")
-            terminal = await self.content_graph.run(
-                ContentGenerationRequest(run_id=run_id, quality_mode=quality_mode),
-                steps=session,
+            return await self._drive_run(run_id, claim, session, deadline)
+        finally:
+            # Release the hold still owned and record write observations.
+            await session.release_usage_hold(nowait=True)
+            self._retained_usage.schedule_retry()
+            record_run_observations(self.metrics, session.observations)
+
+    async def _drive_run(
+        self,
+        run_id: uuid.UUID,
+        claim: RunClaim,
+        session: _LauncherRunSession,
+        deadline: ExecutionDeadline,
+    ) -> ExecutionOutcome:
+        """Run the graph for *session* and record its terminal outcome."""
+        try:
+            return await run_within_lease(
+                self._attempt_run(run_id, session, deadline),
+                self.lease,
+                deadline=deadline,
             )
         except RunNotClaimedError:
             return ExecutionOutcome(outcome="not_claimed")
         except asyncio.CancelledError:
-            # The scheduling task owns the claim, and this runs inside it: if
-            # the session won authority before the cancellation landed, adopt
-            # it here so the cancellation write is recognised as a holder's
-            # write rather than a tokenless duplicate.
+            # The scheduling task owns the claim: adopt a token won before
+            # cancellation so the write is a holder's, not a duplicate.
             if session.token is not None:
                 claim.adopt(session.token)
-            await self._scheduler.record_cancellation_owned(run_id, claim)
+            claim.cancellation_recorded = True
+            await self._scheduler.record_cancellation_owned(
+                run_id,
+                claim,
+                draft=DraftFailure(session.billable, session.take_usage_hold()),
+            )
             raise
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]  # Task boundary must persist unexpected failures.
+            record_timeout_cause(self.metrics, exc)
             failure = classify_failure(exc)
-            result = await failures.record_failure(run_id, failure, claim=claim)
+            result = await self._record_failure(
+                run_id, failure, claim=claim, session=session
+            )
             if not result.written:
                 return ExecutionOutcome(outcome="not_claimed")
-            return ExecutionOutcome(
-                outcome="failed",
-                failure_category=failure.category,
-            )
-        else:
-            branch = route_quality_mode(quality_mode)
-            return ExecutionOutcome(
-                outcome=_terminal_outcome_name(terminal),
-                quality_branch=branch.value,
-                terminal=terminal.value,
-            )
-        finally:
-            # Every observation the session appended follows a committed
-            # write, whether the run then finished, failed or was cancelled.
-            # Recording here, not in the session, keeps metric names and the
-            # sink out of the step port.
-            record_run_observations(self.metrics, session.observations)
+            return ExecutionOutcome(outcome="failed", failure_category=failure.category)
 
-    async def _read_quality_mode(self, run_id: uuid.UUID) -> QualityMode | None:
-        """Read a run's requested quality mode before the graph forks on it."""
-        async with self.uow_factory() as uow:
-            run = await uow.generation_runs.get_run(run_id)
-        return None if run is None else run.quality_mode
+    async def _attempt_run(
+        self,
+        run_id: uuid.UUID,
+        session: _LauncherRunSession,
+        deadline: ExecutionDeadline,
+    ) -> ExecutionOutcome:
+        """Hold, read the quality mode and drive the graph for one run."""
+        await session.acquire_usage_hold()
+        quality_mode = await read_quality_mode(self.uow_factory, run_id)
+        if quality_mode is None:
+            return ExecutionOutcome(outcome="not_claimed")
+        request = ContentGenerationRequest(
+            run_id=run_id, quality_mode=quality_mode, deadline=deadline
+        )
+        terminal = await self.content_graph.run(request, steps=session)
+        return ExecutionOutcome(
+            outcome=terminal_outcome_name(terminal),
+            quality_branch=route_quality_mode(quality_mode).value,
+            terminal=terminal.value,
+        )
+
+    async def _record_failure(
+        self,
+        run_id: uuid.UUID,
+        failure: Failure,
+        *,
+        claim: RunClaim,
+        session: _LauncherRunSession,
+    ) -> FailureWriteResult:
+        """Write *failure*, handing the session's hold to the failure writer."""
+        result = await record_owned_failure(
+            self._components[2],
+            self._retained_usage,
+            OwnedFailure(
+                run_id=run_id,
+                failure=failure,
+                claim=claim,
+                draft=DraftFailure(session.billable, session.take_usage_hold()),
+            ),
+        )
+        if result.written and result.token is not None:
+            self._notify_committed_failure(run_id, failure, result.token)
+        return result
+
+    def _notify_committed_failure(
+        self,
+        run_id: uuid.UUID,
+        failure: Failure,
+        token: ClaimToken,
+    ) -> None:
+        """Record the metric and log line for one committed failure write."""
+        send_committed_notification(self.metrics, run_id, failure, token)
 
     async def _record_cancellation(
         self,
         run_id: uuid.UUID,
         claim: RunClaim,
+        draft: DraftFailure = NO_DRAFT,
     ) -> ClaimToken | None:
         """Record cancellation and report the authority the write used."""
-        _claimer, _persistence, failures = self._components
-        result = await failures.record_failure(
-            run_id,
-            Failure(
-                message="Generation task cancelled during shutdown.",
-                category="launcher.shutdown",
-            ),
-            claim=claim,
+        failure = Failure(
+            message="Generation task cancelled during shutdown.",
+            category="launcher.shutdown",
         )
+        result = await record_owned_failure(
+            self._components[2],
+            self._retained_usage,
+            OwnedFailure(run_id=run_id, failure=failure, claim=claim, draft=draft),
+        )
+        if result.written and result.token is not None:
+            self._notify_committed_failure(run_id, failure, result.token)
         return result.token if result.written else None
-
-
-def _terminal_outcome_name(terminal: GenerationTerminal) -> str:
-    """Name the span outcome a terminal records."""
-    outcome = terminal_outcome(terminal)
-    return "escalated" if outcome.error_category is not None else "completed"

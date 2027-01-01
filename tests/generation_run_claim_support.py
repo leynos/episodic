@@ -160,6 +160,24 @@ class RecordingGenerationRuns:
         _ = run_id
         return None
 
+    @staticmethod
+    async def lock_mutable_run(run_id: uuid.UUID) -> object:
+        """Report that no run is stored to lock.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Identifier of the run whose preservation lock was requested.
+
+        Raises
+        ------
+        RunNotFound
+            Always, because the fake stores no runs to lock.
+        """
+        from episodic.canonical.generation_run_errors import RunNotFound
+
+        raise RunNotFound(run_id)
+
     async def append_event(
         self,
         run_id: uuid.UUID,
@@ -301,15 +319,20 @@ class RecordingMetrics:
         """Capture one latency observation."""
         self.latencies.append((name, value, dict(labels)))
 
-    def observe_value(  # ruff: ignore[unused-self]  # The metrics protocol fixes this instance method.
+    def observe_value(
         self,
         name: str,
         value: float,
         *,
         labels: cabc.Mapping[str, str],
     ) -> None:
-        """Accept scalar observations outside this component's scope."""
-        _ = (name, value, labels)
+        """Capture one scalar observation."""
+        self.latencies.append((name, value, dict(labels)))
+
+    @property
+    def values(self) -> list[tuple[str, float, dict[str, str]]]:
+        """Observed scalar and latency values recorded by this fake."""
+        return self.latencies
 
 
 class SteppingMonotonicClock:

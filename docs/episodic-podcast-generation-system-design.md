@@ -772,6 +772,12 @@ an accepted design change.
 - Defines SLIs for ingestion latency, generation success, audio throughput, and
   approval turnaround.
 - Tracks LLM token usage, per-task spend, and budget breach events with alerts.
+- Publishes operational findings and scheduled-sweep heartbeats through a
+  provider-neutral alerting port, distinct from metrics, logs, and traces; the
+  default logs findings and the provisional Sentry adapter delivers check-ins
+  and active findings. Deployment requires a named operational owner and a
+  recorded alert-route acknowledgement before reclamation is enabled. See
+  [ADR-0036](adrs/adr-0036-operational-alerting-port-and-provisional-sentry-adapter.md).
 - Automates rollbacks, blue/green deployments, and incident response runbooks.
 
 ### Security and Compliance Controls
@@ -931,8 +937,8 @@ it maps the flag to `response_format={"type": "json_object"}` for chat
 completions and `text.format={"type": "json_object"}` for the Responses API.
 `episodic.api.runtime_config` reads the `OPENAI_*` settings and
 `episodic.api.runtime` builds the adapter configuration; the adapter applies
-reasoning effort, service tier, token-limit parameter, and HTTP timeout to
-provider requests.
+reasoning effort, service tier, token-limit parameter, and the total attempt
+timeout to provider requests.
 
 In the current worker scaffold, representative Celery tasks use injected
 callable seams instead of importing concrete adapters directly. Future task
@@ -1160,12 +1166,14 @@ ADR 017 records the implemented second task. A process-local launcher claims a
 pending run, resolves series-level host and guest profiles, invokes the
 single-pass draft generator, and writes validated TEI through an optimistic
 episode revision update. Run status and append-only events are durable even
-though scheduling is currently in-process. Lease timestamps, conditional
-claims, and stuck-run metrics support manual recovery until Celery assumes the
-launcher port. Launch offers are deduplicated by a process-local
-`RunOfferRegistry`; the supported topology is one API process at a time, and
-the chart uses a `Recreate` rollout so a deploy never overlaps two scheduling
-processes. See [ADR-033](adrs/adr-0033-generation-run-rest-completion.md).
+though scheduling is currently in-process. Each run executes under a
+lease-derived deadline, and a scheduled recovery sweep reclaims expired leases
+once while reporting other stuck states without changing them; see
+[ADR-0040](adrs/adr-0040-generation-run-execution-deadline-and-recovery-sweep.md).
+Launch offers are deduplicated by a process-local `RunOfferRegistry`; the
+supported topology is one API process at a time, and the chart uses a
+`Recreate` rollout so a deploy never overlaps two scheduling processes. See
+[ADR-033](adrs/adr-0033-generation-run-rest-completion.md).
 
 TEI retrieval remains attached to the episode resource rather than to export
 jobs. `GET /v1/episodes/{episode_id}/tei` returns a JSON envelope by default,
@@ -1641,7 +1649,34 @@ snapshot pinning strategy, and deterministic pricing rules for this design.
   stored row, so historical pricing stays reproducible after a card is edited
   or deleted. `CostRecorder` persists a snapshot before creating its run pin or
   recording an unpinned provider call, so those foreign keys reference an
-  existing row; a call with an existing pin relies on the pin's foreign key.
+  existing row; a call with an existing pin relies on the pin's foreign key. A
+  draft's pricing and billing timestamps use the captured provider call start or
+  `draft.generated` event instant, not a later terminal or sweep instant, so
+  delayed reclamation does not reprice it with a newer card or billing period;
+  the billing period is that instant's UTC calendar month. Its selected
+  immutable snapshot is embedded in the `draft.generated` payload and pinned in
+  a separate transaction immediately after that event commits, so a process
+  stop between the commits and later card edits or removal do not change the
+  cost and a pin failure cannot roll back the committed draft usage; the
+  selected snapshot is authoritative for that draft's own provider call even
+  when the run already holds a pin for the same operation and month. The
+  selected snapshot and event instant become durable only when the pricing
+  hand-off commits: before that, recovery may replay a provisional
+  snapshot-less row against the catalogue available at recovery, so a later
+  card edit can still change the price. The public event response omits the
+  embedded snapshot; in-process terminal writes cost an uncommitted draft from
+  the session's in-memory copy and refuse the write when a committed draft
+  event cannot be decoded. Before a terminal failure write is attempted while
+  the session holds that in-memory draft, a `draft.generated` event preserves
+  its provider response, usage, and any pricing snapshot selected before an
+  interrupted event write, so an expired-lease sweep cannot reclaim the run
+  without it and, when a snapshot was selected, later card changes cannot
+  reprice it; a later recovery sweep costs or counts the preserved draft, and a
+  snapshot-less preserved draft resolves the catalogue at its captured instant
+  as above. While that usage is only in memory, the worker holds its run row
+  `FOR KEY SHARE` so the sweep's `FOR UPDATE SKIP LOCKED` skips it, and
+  preservation compares the claim proof with the stored claim under the row
+  lock.
 - `PricingEngine` computes the cost of an individual call deterministically
   from the pricing snapshot's provider, model, operation, and exact rates, plus
   the call's usage metrics and operation. The billing period is not an input:

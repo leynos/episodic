@@ -11,15 +11,18 @@ import os
 import typing as typ
 
 import psycopg
-from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
+from episodic.canonical.generation_usage_hold_ports import InertUsageHolds
 from episodic.canonical.storage import (
     FilesystemObjectStore,
+    SqlAlchemyGenerationUsageSpool,
     SqlAlchemyUnitOfWork,
     UnitOfWorkRuntime,
 )
+from episodic.canonical.storage.database_url import normalize_database_urls
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.cost.engine import PricingEngine
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.cost.recorder import CostRecorder
@@ -61,6 +64,7 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from falcon import asgi
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from episodic.canonical.generation_graph_ports import (
         ContentGenerationGraphPort,
@@ -85,9 +89,6 @@ class _GenerationLauncherRuntime:
     on_run_task_done: cabc.Callable[[uuid.UUID], None] | None = None
 
 
-_SUPPORTED_POSTGRES_DRIVERS = frozenset({"postgres", "postgresql"})
-_SUPPORTED_ASYNC_POSTGRES_DRIVERS = frozenset({"asyncpg", "psycopg"})
-_DEFAULT_ASYNC_POSTGRES_DRIVER = "psycopg"
 GRANIAN_FACTORY_TARGET = "episodic.api.runtime:create_app_from_env"
 GRANIAN_INTERFACE = "asgi"
 HTTP_BIND_PORT = 8080
@@ -124,17 +125,6 @@ def _warn_on_risky_trusted_sources(settings: CorrelationSettings) -> None:
         )
 
 
-class PsycopgConnectKwargs(typ.TypedDict, total=False):
-    """Connection kwargs accepted by the database readiness probe."""
-
-    host: str
-    port: int
-    dbname: str
-    user: str
-    password: str
-    sslmode: str
-
-
 def _build_llm_port(
     config: RuntimeConfig,
     *,
@@ -169,7 +159,7 @@ def _build_database_probe(
     tracer: TracerPort | None = None,
 ) -> tuple[ReadinessProbe, UowFactory, ShutdownHook]:
     """Build the database readiness probe and unit-of-work factory."""
-    async_database_url, probe_connection_kwargs = _normalize_database_urls(database_url)
+    async_database_url, probe_connection_kwargs = normalize_database_urls(database_url)
     engine = create_async_engine(async_database_url, pool_pre_ping=True)
     session_factory = async_sessionmaker(
         engine,
@@ -181,7 +171,12 @@ def _build_database_probe(
         try:
             async with (
                 await psycopg.AsyncConnection.connect(
-                    **probe_connection_kwargs
+                    host=probe_connection_kwargs.get("host"),
+                    port=probe_connection_kwargs.get("port"),
+                    dbname=probe_connection_kwargs.get("dbname"),
+                    user=probe_connection_kwargs.get("user"),
+                    password=probe_connection_kwargs.get("password"),
+                    sslmode=probe_connection_kwargs.get("sslmode"),
                 ) as connection,
                 connection.cursor() as cursor,
             ):
@@ -197,6 +192,10 @@ def _build_database_probe(
             session_factory,
             runtime=UnitOfWorkRuntime(metrics=metrics, tracer=tracer),
         )
+
+    # The launcher opens usage holds on its own sessions; attaching the
+    # factory keeps the three-value probe contract that tests stub.
+    typ.cast("typ.Any", uow_factory).session_factory = session_factory
 
     return (
         ReadinessProbe(name="database", check=check_database),
@@ -226,6 +225,15 @@ def _build_generation_launcher(
             pricing_engine=PricingEngine(),
         )
 
+    session_factory = typ.cast(
+        "async_sessionmaker[AsyncSession] | None",
+        getattr(uow_factory, "session_factory", None),
+    )
+    usage_holds = (
+        InertUsageHolds()
+        if session_factory is None
+        else SqlAlchemyUsageHolds(session_factory)
+    )
     return InProcessGenerationRunLauncher(
         uow_factory=uow_factory,
         content_graph=runtime.content_graph,
@@ -250,76 +258,56 @@ def _build_generation_launcher(
         provider_operation=LLMProviderOperation.CHAT_COMPLETIONS.value,
         metrics=runtime.metrics,
         tracer=runtime.tracer,
+        lease=config.generation_run_lease,
         source_limits=config.generation_source_limits,
         on_run_task_done=runtime.on_run_task_done,
+        usage_holds=usage_holds,
+        usage_spool=(
+            None
+            if session_factory is None
+            else SqlAlchemyGenerationUsageSpool(session_factory)
+        ),
     )
 
 
-def _normalize_database_urls(database_url: str) -> tuple[URL, PsycopgConnectKwargs]:
-    """Build async-engine and sync-probe URLs from one operator-facing setting."""
-    url = make_url(database_url)
-    base_driver, separator, driver = url.drivername.partition("+")
-    if base_driver not in _SUPPORTED_POSTGRES_DRIVERS:
-        msg = (
-            "DATABASE_URL must use PostgreSQL, for example "
-            "postgresql://..., postgresql+asyncpg://..., or "
-            "postgresql+psycopg://...."
+def _build_configured_launcher(
+    uow_factory: UowFactory,
+    llm_port: OpenAICompatibleLLMAdapter | None,
+    launcher_runtime: _GenerationLauncherRuntime,
+    config: RuntimeConfig,
+) -> InProcessGenerationRunLauncher | None:
+    """Build the launcher only when an LLM port is configured."""
+    return (
+        None
+        if llm_port is None
+        else _build_generation_launcher(
+            uow_factory,
+            llm_port,
+            launcher_runtime,
+            config=config,
         )
-        raise RuntimeError(msg)
-
-    if not separator:
-        async_driver = _DEFAULT_ASYNC_POSTGRES_DRIVER
-    elif driver in _SUPPORTED_ASYNC_POSTGRES_DRIVERS:
-        async_driver = driver
-    else:
-        msg = (
-            "DATABASE_URL async drivers must be one of asyncpg or psycopg "
-            f"(got {url.drivername!r})."
-        )
-        raise RuntimeError(msg)
-
-    normalized_driver = "postgresql"
-    async_database_url = url.set(drivername=f"{normalized_driver}+{async_driver}")
-    probe_database_url = url.set(drivername=normalized_driver)
-    return async_database_url, _psycopg_connection_kwargs(probe_database_url)
-
-
-def _query_param_scalar(value: str | tuple[str, ...]) -> str:
-    """Return a query-parameter value as a plain comma-joined string."""
-    return ",".join(value) if isinstance(value, tuple) else value
-
-
-def _apply_query_connect_overrides(
-    probe_kwargs: PsycopgConnectKwargs, url: URL
-) -> None:
-    """Apply psycopg connection kwargs that SQLAlchemy stores in the query."""
-    if host := url.query.get("host"):
-        probe_kwargs["host"] = _query_param_scalar(host)
-    if port := url.query.get("port"):
-        probe_kwargs["port"] = int(_query_param_scalar(port))
-    if sslmode := url.query.get("sslmode"):
-        probe_kwargs["sslmode"] = _query_param_scalar(sslmode)
-
-
-def _psycopg_connection_kwargs(url: URL) -> PsycopgConnectKwargs:
-    """Return Psycopg connection kwargs without rendering secrets into a URL."""
-    connection_kwargs = url.translate_connect_args(
-        username="user",
-        database="dbname",
     )
-    probe_kwargs = PsycopgConnectKwargs()
-    if value := connection_kwargs.get("host"):
-        probe_kwargs["host"] = value
-    if value := connection_kwargs.get("dbname"):
-        probe_kwargs["dbname"] = value
-    if value := connection_kwargs.get("user"):
-        probe_kwargs["user"] = value
-    if value := connection_kwargs.get("password"):
-        probe_kwargs["password"] = value
-    if port := connection_kwargs.get("port"):
-        probe_kwargs["port"] = int(port)
-    _apply_query_connect_overrides(probe_kwargs, url)
-    return probe_kwargs
+
+
+def _with_launcher_shutdown(
+    launcher: InProcessGenerationRunLauncher | None,
+    llm_port: OpenAICompatibleLLMAdapter | None,
+    shutdown_hook: ShutdownHook,
+) -> tuple[InProcessGenerationRunLauncher | None, tuple[ShutdownHook, ...]]:
+    """Return the launcher and its shutdown hooks."""
+
+    async def shutdown_generation() -> None:
+        """Stop generation work before closing its provider client."""
+        if launcher is None or llm_port is None:  # pragma: no cover - paired.
+            return
+        try:
+            await launcher.shutdown()
+        finally:
+            await llm_port.aclose()
+
+    if launcher is None:
+        return None, (shutdown_hook,)
+    return launcher, (shutdown_generation, shutdown_hook)
 
 
 def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Composition root wiring.
@@ -344,31 +332,17 @@ def create_app_from_env() -> asgi.App:  # ruff: ignore[too-many-locals]  # Compo
         monotonic_clock=monotonic_clock,
     )
     offers = RunOfferRegistry()
-    if llm_port is None:
-        launcher = None
-        shutdown_hooks = (shutdown_hook,)
-    else:
-        launcher = _build_generation_launcher(
-            uow_factory,
-            llm_port,
-            _GenerationLauncherRuntime(
-                metrics=metrics,
-                tracer=tracer,
-                content_graph=content_graph,
-                object_store=object_store,
-                on_run_task_done=offers.release,
-            ),
-            config=config,
-        )
-
-        async def shutdown_generation() -> None:
-            """Stop generation work before closing its provider client."""
-            try:
-                await launcher.shutdown()
-            finally:
-                await llm_port.aclose()
-
-        shutdown_hooks = (shutdown_generation, shutdown_hook)
+    runtime_inputs = _GenerationLauncherRuntime(
+        metrics=metrics,
+        tracer=tracer,
+        content_graph=content_graph,
+        object_store=object_store,
+        on_run_task_done=offers.release,
+    )
+    launcher = _build_configured_launcher(uow_factory, llm_port, runtime_inputs, config)
+    launcher, shutdown_hooks = _with_launcher_shutdown(
+        launcher, llm_port, shutdown_hook
+    )
     return create_app(
         ApiDependencies(
             uow_factory=uow_factory,
