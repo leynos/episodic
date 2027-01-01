@@ -167,14 +167,21 @@ class HoldKeepalive:
         self._task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
-        """Start the supervisor once; later calls are no-ops."""
-        if self._task is not None and not self._task.done():
+        """Start the supervisor, replacing one that is already stopping."""
+        if self._is_live():
             return
         self._task = asyncio.create_task(self._supervise())
 
+    def _is_live(self) -> bool:
+        """Report whether the supervisor is alive and not already stopping."""
+        task = self._task
+        if task is None or task.done():
+            return False
+        return not task.cancelling()
+
     @property
     def is_running(self) -> bool:
-        """Report whether the supervisor task is alive."""
+        """Report whether the supervisor task is alive (including one stopping)."""
         return self._task is not None and not self._task.done()
 
     @property

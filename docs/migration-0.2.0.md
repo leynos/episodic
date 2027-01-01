@@ -348,36 +348,40 @@ be decoded, leaving the run non-terminal for recovery. Before a terminal
 failure write is attempted while the session holds an in-memory draft, a
 `draft.generated` event preserves its provider response, usage, and any pricing
 snapshot selected before an interrupted event write, so an expired-lease sweep
-cannot overtake preservation and later card changes cannot reprice it; a later
-recovery sweep costs or counts the preserved draft. While returned usage is
-only in memory, the worker also holds its run row `FOR KEY SHARE` from before
-the claim commits so the sweep's `FOR UPDATE SKIP LOCKED` query skips it,
-preservation compares the claim proof with the stored claim under the row lock,
-a failed preservation is retried a bounded number of times with the hold open,
-and a draft that still cannot be preserved is retained and retried in the
-background while the hold stays open, with an exhausted retry keeping the draft
-for a later attempt. Each retained draft is also stored in a durable usage
-spool in the existing `workflow_checkpoints` table (no schema change), so usage
-from a fault that outlasts the hold or is lost at shutdown is replayed into the
-reclaiming transaction and costed by the sweep; a save locks the run row and
-refuses a terminal run, and a run with a suspended spool row refuses a terminal
+cannot overtake preservation and, when a snapshot was selected, later card
+changes cannot reprice it; a later recovery sweep costs or counts the preserved
+draft, and a snapshot-less preserved draft resolves the catalogue at its
+captured instant as above. While returned usage is only in memory, the worker
+also holds its run row `FOR KEY SHARE` from before the claim commits so the
+sweep's `FOR UPDATE SKIP LOCKED` query skips it, preservation compares the
+claim proof with the stored claim under the row lock, a failed preservation is
+retried a bounded number of times with the hold open, and a draft that still
+cannot be preserved is retained and retried in the background while the hold
+stays open, with an exhausted retry keeping the draft for a later attempt. Each
+retained draft is also stored in a durable usage spool in the existing
+`workflow_checkpoints` table (no schema change), so usage from a fault that
+outlasts the hold or is lost at shutdown is replayed into the reclaiming
+transaction and costed by the sweep; a save locks the run row and refuses a
+terminal run, and a run with a suspended spool row refuses a terminal
 transition until recovery replays it. A cancelled task keeps its retained draft
 and spool row rather than getting a draft-free cancellation write, a draft
 retained by a cancellation write that finishes after shutdown is still kept,
 spooled and retried by its own loop, shutdown bounds its final draft cleanup to
 the cancellation write timeout, and shutdown keeps a draft whose spool save
 fails as well as the hold of a run whose cancellation write is still in flight.
-If every database write path fails past the hold timeout and the process exits,
-the draft is lost and the sweep fails the run without costing it; while the
-process lives, a hold keepalive in its own task keeps the hold re-armed so a
-stalled retry, spool save, draft event write or its cleanup, or shutdown cannot
-let a sweep overtake the retry; `LeaseSettings.usage_hold_seconds` is that
-server-side hold lifetime, not a deadline for a live worker. A hold belongs to
-the invocation that took it, so a duplicate invocation, even on the same
-launcher, cannot release the owner's hold; a launcher's shutdown releases only
-its own holds while their drafts are unretained, bounding its hold-release wait
-to the cancellation write timeout and leaving a stalled commit logged and
-protected; each invocation's hold is its own row-lock transaction tracked per
+If every database write path fails past the hold timeout, the draft is lost
+when the process exits, and the sweep fails the run without costing it; it can
+do the same while the process still lives if re-arms and spool saves both keep
+failing until the hold expires. While re-arms continue to succeed, a hold
+keepalive in its own task keeps the hold re-armed so a stalled retry, spool
+save, draft event write or its cleanup, or shutdown cannot let a sweep overtake
+the retry; `LeaseSettings.usage_hold_seconds` is that server-side hold
+lifetime, not a deadline for a live worker. A hold belongs to the invocation
+that took it, so a duplicate invocation, even on the same launcher, cannot
+release the owner's hold; a launcher's shutdown releases only its own holds
+while their drafts are unretained, bounding its hold-release wait to the
+cancellation write timeout and leaving a stalled commit logged and protected;
+each invocation's hold is its own row-lock transaction tracked per
 `(run, owner)`, so a later claimant's hold outlives an earlier holder's lapse
 and no join touches another owner's session; an invocation re-arms its own hold
 to the full lease plus margin right after its claim returns (the claim also

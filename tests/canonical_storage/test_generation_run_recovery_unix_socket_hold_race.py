@@ -87,6 +87,21 @@ def _connect_kwargs(url: URL) -> dict[str, object]:
     return kwargs
 
 
+def _server_identity(dsn: str) -> tuple[int, int]:
+    """Return the configured server's system identifier and start epoch."""
+    import psycopg
+
+    kwargs = _connect_kwargs(make_url(dsn))
+    with psycopg.connect(**typ.cast("typ.Any", kwargs)) as connection:
+        row = connection.execute(
+            "SELECT system_identifier, "
+            "EXTRACT(EPOCH FROM pg_postmaster_start_time())::bigint "
+            "FROM pg_control_system()"
+        ).fetchone()
+    assert row is not None, "the server must report its identity"
+    return int(str(row[0])), int(str(row[1]))
+
+
 def _socket_dirs(dsn: str) -> list[str]:
     """Return the server's configured Unix socket directories."""
     import psycopg
@@ -117,28 +132,36 @@ def _candidate_dsns(dsn: str) -> list[str]:
     return candidates
 
 
-async def _connects_as_unix(dsn: str) -> bool:
-    """Return whether *dsn* reaches PostgreSQL over a Unix-domain socket."""
+async def _reaches_same_server(dsn: str, expected: tuple[int, int]) -> bool:
+    """Return whether *dsn* reaches the configured server over a Unix socket."""
     probe = create_async_engine(dsn)
     try:
         async with probe.connect() as connection:
-            is_unix = await connection.scalar(
-                sa.text("SELECT inet_server_addr() IS NULL")
-            )
+            row = (
+                await connection.execute(
+                    sa.text(
+                        "SELECT inet_server_addr() IS NULL, system_identifier, "
+                        "EXTRACT(EPOCH FROM pg_postmaster_start_time())::bigint "
+                        "FROM pg_control_system()"
+                    )
+                )
+            ).one()
     except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # A socket that refuses the connection is not this server's.
         return False
     finally:
         await probe.dispose()
-    return bool(is_unix)
+    return bool(row[0]) and (int(row[1]), int(row[2])) == expected
 
 
 async def _socket_dsn(dsn: str) -> str:
     """Return a DSN for the same server over its host-visible Unix socket.
 
     The server reports its ``unix_socket_directories``; the first directory
-    that holds a ``.s.PGSQL.<port>`` socket on this host and accepts the
-    connection identifies the DSN. ``EPISODIC_TEST_POSTGRES_SOCKET_DIR`` is
-    consulted first, so a container whose socket is bind-mounted at a
+    that holds a ``.s.PGSQL.<port>`` socket on this host and whose connection
+    reports the configured server's system identifier and start epoch
+    identifies the DSN, so another PostgreSQL server sharing the port in a
+    different socket directory is never selected. ``EPISODIC_TEST_POSTGRES_SOCKET_DIR``
+    is consulted first, so a container whose socket is bind-mounted at a
     different host path can still be reached.
 
     Returns
@@ -146,9 +169,10 @@ async def _socket_dsn(dsn: str) -> str:
     str
         A DSN that reaches the same server through a Unix-domain socket.
     """
+    expected = await asyncio.to_thread(_server_identity, dsn)
     candidates = await asyncio.to_thread(_candidate_dsns, dsn)
     for candidate in candidates:
-        if await _connects_as_unix(candidate):
+        if await _reaches_same_server(candidate, expected):
             return candidate
     pytest.skip(
         f"set {_SOCKET_DIR_VARIABLE} to a host-visible Unix socket directory "

@@ -1076,6 +1076,20 @@ deploying the deadline-bearing release before enabling the CronJob.
   exceptions became inconclusive). Conformance check: every finding is repaired
   with no new milestone, dependency, or schema change; additive interfaces are
   recorded under `Interfaces and dependencies`.
+- [x] (2027-01-01) Reconciliation repair on `307a8459`: the three findings left
+  open by the review-body reconciliation and assessment reply on `307a8459`
+  were repaired within the approved scope. `HoldKeepalive.start` now replaces a
+  supervisor that is already cancelling, and
+  `RetainedDraftKeepalive.stop_if_idle` re-checks protection after the awaited
+  stop and restarts the supervisor if a draft arrived meanwhile, covered by
+  `tests/test_generation_run_keepalive_stop_race.py`; ADR-0032, the migration
+  note and the system-design passage now qualify the live-process lapse and
+  snapshot-less repricing statements consistently; and the Unix-socket race
+  verifies the candidate reaches the configured server by system identifier and
+  start epoch, with unit checks in
+  `tests/canonical_storage/test_generation_run_recovery_socket_identity.py`.
+  Conformance check: repaired with no new milestone, dependency, or schema
+  change.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -3718,6 +3732,50 @@ loose date pattern, `test_alert_route_date_is_schema_checked_and_annotated`
 fails on `2027-02-29`. The targeted real-PostgreSQL race suite passed (24
 passed, one Unix-socket skip). No schema migration was added.
 
+### `EP-M1` reconciliation repair on `307a8459` (2027-01-01)
+
+The review-body reconciliation (reply 8286146843) and the assessment reply
+8286174556 on `307a8459` accepted both earlier assessment findings and left
+three further items, all repaired in one commit on top of `307a8459`.
+
+1. **Keepalive stop/restart race.** `RetainedDraftKeepalive.stop_if_idle`
+   awaited `HoldKeepalive.stop()`, which cancels the supervisor and awaits it.
+   A draft retained after that cancellation but before the supervisor task
+   finished left `HoldKeepalive.start()` seeing a not-done task and doing
+   nothing, so the old supervisor exited with the new draft unprotected.
+   `HoldKeepalive.start()` now starts a replacement supervisor while the
+   previous one is still cancelling
+   (`not task.done() and not task.cancelling()`), `is_running` reports a
+   supervisor as alive until its task is done, and `stop_if_idle` re-checks the
+   protected predicate after the awaited stop and starts the supervisor again
+   when a draft arrived. Covered by
+   `tests/test_generation_run_keepalive_stop_race.py`
+   (`test_stop_if_idle_restarts_when_a_draft_is_retained_during_the_stop`,
+   `test_start_replaces_a_supervisor_that_is_still_cancelling`). Negative
+   controls: restoring the old `stop_if_idle` fails the first test, and
+   restoring the old `start` check fails the second.
+
+2. **Conflicting recovery and pricing documentation.** ADR-0032's passage no
+   longer says a stalled operation never lets a hold lapse without the
+   re-arms-continue qualification, and now states that the live-process lapse
+   belongs to the same accepted outage gap as process exit; the migration note
+   and system design qualify the preserved-draft repricing claim to a draft
+   carrying a selected snapshot (a snapshot-less preserved draft resolves the
+   catalogue at its captured instant) and the migration note qualifies the
+   live-process hold keepalive the same way.
+
+3. **Unix-socket candidate identity.** `_socket_dsn` now reads the configured
+   server's system identifier and postmaster start epoch, and
+   `_reaches_same_server` accepts a candidate only when it connects over a Unix
+   socket _and_ reports the same pair, so another PostgreSQL server sharing the
+   port in a different socket directory is rejected. Unit checks in
+   `tests/canonical_storage/test_generation_run_recovery_socket_identity.py`
+   cover a TCP candidate, a different server first on the same port, and only a
+   different server answering (which skips). Negative control: removing the
+   identity comparison fails all three.
+
+No schema migration was added.
+
 ### `EP-M1` keepalive decoupling and stale-claim sweep repair (2026-12-31)
 
 The assessment on `4ca2ccc3` (request `EP480-4ca2ccc3-20261231T073400Z`, reply
@@ -6212,3 +6270,12 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `_CountingRearmSession` implementing the async session context manager, and
   the developer guide, users' guide, design document, migration note, ADR-0032
   and ADR-0040 were aligned.
+- 2027-01-01 (reconciliation repair on `307a8459`): `HoldKeepalive.start`
+  replaces a supervisor already cancelling and
+  `RetainedDraftKeepalive.stop_if_idle` restarts the supervisor when a draft is
+  retained during the stop
+  (`tests/test_generation_run_keepalive_stop_race.py`); ADR-0032, the migration
+  note and the system design qualify the live-process lapse and snapshot-less
+  repricing statements consistently; the Unix-socket race verifies the
+  configured server's system identifier and start epoch
+  (`tests/canonical_storage/test_generation_run_recovery_socket_identity.py`).

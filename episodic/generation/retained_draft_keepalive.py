@@ -60,9 +60,19 @@ class RetainedDraftKeepalive:
             self._keepalive.start()
 
     async def stop_if_idle(self) -> None:
-        """Stop the supervisor once no protected draft remains."""
-        if self._keepalive is not None and not self._has_protected():
-            await self._keepalive.stop()
+        """Stop the supervisor once no protected draft remains.
+
+        A draft retained while the supervisor is stopping may have seen a
+        start request that the stop then cancelled, so protection is
+        re-checked after the stop and the supervisor restarted when needed.
+        """
+        keepalive = self._keepalive
+        if keepalive is None:
+            return
+        if not self._has_protected():
+            await keepalive.stop()
+        if self._has_protected():
+            keepalive.start()
 
     def suspend(self) -> None:
         """Cancel the supervisor without awaiting it, modelling process exit."""
