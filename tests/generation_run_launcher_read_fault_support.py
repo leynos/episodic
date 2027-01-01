@@ -290,7 +290,7 @@ class CommitFaultUnitOfWork(SqlAlchemyUnitOfWork):
 
 @dc.dataclass(slots=True)
 class DraftExitFault:
-    """Fault the unit of work's exit once, after a draft event committed."""
+    """Fault the unit of work's exit once, after a draft append returned."""
 
     mode: str = "error"
     appended: bool = False
@@ -353,20 +353,24 @@ class DraftExitFaultStore:
 
 
 class DraftExitFaultUnitOfWork(_ExitFaultUnitOfWork):
-    """Unit of work that faults while closing a session after a draft commit.
+    """Unit of work that faults while closing a session that wrote a draft.
 
     It uses the inherited :meth:`_ExitFaultUnitOfWork.__aexit__`, which takes
     the ``exc_type, exc, traceback`` details and passes them to the real unit
-    of work before running the draft-specific fault once, and only after a
-    ``draft.generated`` append committed:
+    of work before running the draft-specific fault once. The fault fires
+    after the append itself returned a ``draft.generated`` event -- not only
+    after a commit: the store proxy marks :attr:`DraftExitFault.appended`
+    when ``append_event`` returns, and a later commit may still fail or never
+    run, in which case the close fault follows a rollback. Both modes run
+    once, on the first exit after that append:
 
     ``error`` mode
         The close raises ``RuntimeError("session close fault after draft
-        commit")``, modelling a close failure after a committed draft.
+        commit")``, modelling a close failure after a draft write.
     ``cancel`` mode
         The close sets :attr:`DraftExitFault.closing` and awaits
         :attr:`DraftExitFault.release`, modelling cancellation while the
-        committed draft's transaction cleans up.
+        draft's transaction cleans up.
     """
 
     def __init__(
@@ -379,11 +383,11 @@ class DraftExitFaultUnitOfWork(_ExitFaultUnitOfWork):
         self._fault = fault
 
     def _wrap_store(self, store: GenerationRunPort) -> object:
-        """Wrap the store to observe a committed draft append."""
+        """Wrap the store to observe a draft append."""
         return DraftExitFaultStore(store, self._fault)
 
     async def _fail_once(self) -> None:
-        """Block or raise once after the draft was committed."""
+        """Block or raise once after a draft event append returned."""
         if not self._fault.appended or self._fault.failed:
             return
         self._fault.failed = True

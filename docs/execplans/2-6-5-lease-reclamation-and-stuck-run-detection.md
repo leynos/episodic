@@ -1112,6 +1112,18 @@ deploying the deadline-bearing release before enabling the CronJob.
   `resolve_error` it raises. Everything is documentation or test-harness
   correctness within the approved scope, with no new milestone, dependency, or
   schema change.
+- [x] (2027-01-01) Follow-up on `707a744a`: CodeRabbit's reply on the
+  `DraftExitFaultUnitOfWork` thread accepted the inherited parameters and both
+  close modes but noted the docstring over-claimed that the fault runs only
+  after a commit — the store proxy marks `appended` when `append_event`
+  returns, before any commit, so a rolled-back draft write also triggers it. The
+  `DraftExitFaultUnitOfWork` and `DraftExitFault` docstrings now state the
+  fault fires after the append returned, including after a rollback; a focused
+  rollback test, `test_draft_exit_fault_fires_after_a_rolled_back_draft_append`
+  in `tests/test_generation_run_launcher_quality_ownership.py` (error and
+  cancel modes), aborts the transaction after the append and asserts the fault
+  fires once while the run stays `pending` with no events. Within the approved
+  scope, with no new milestone, dependency, or schema change.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -3841,7 +3853,17 @@ source at `624799e5`; all six were still valid.
    clean.
 5. **Draft-exit fault documentation.** `DraftExitFaultUnitOfWork` in
    `tests/generation_run_launcher_read_fault_support.py` documents its inherited
-   `__aexit__` parameters and the error and cancel close modes.
+   `__aexit__` parameters and the error and cancel close modes. CodeRabbit's
+   reply on the thread accepted the interface and modes but objected that the
+   docstring claimed the fault runs only after a commit, while
+   `DraftExitFaultStore` marks `appended` when `append_event` returns — before
+   any commit — so a rolled-back draft write also triggers the fault. The
+   docstrings now say the fault fires after the append returned, including
+   after a rollback, and
+   `test_draft_exit_fault_fires_after_a_rolled_back_draft_append` in
+   `tests/test_generation_run_launcher_quality_ownership.py` aborts the
+   transaction after the append and asserts the fault fires once in both modes
+   while the run stays `pending` with no recorded events.
 6. **Fake recorder exception contract.**
    `RecordingCostRecorder.resolve_pricing_snapshot` in
    `tests/generation_run_persistence_support.py` documents in its `Raises`
@@ -6380,3 +6402,11 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   documents its inherited `__aexit__` parameters and close modes; and
   `RecordingCostRecorder.resolve_pricing_snapshot` documents the configured
   `resolve_error` it raises.
+- 2027-01-01 (draft-exit rollback follow-up on `707a744a`): CodeRabbit's reply
+  accepted the inherited exit parameters and both close modes but noted the
+  `DraftExitFaultUnitOfWork` docstring overstated that the fault runs only
+  after a commit; the proxy marks `appended` when `append_event` returns, so a
+  rolled-back draft write also triggers it. The docstrings now say the fault
+  fires after the append returned, including after a rollback, and
+  `test_draft_exit_fault_fires_after_a_rolled_back_draft_append` covers both
+  modes.

@@ -307,3 +307,51 @@ async def test_draft_exit_fault_still_costs_the_committed_draft(
     assert cost_recorder.finalized_runs == [(str(run_id), "draft")], (
         cost_recorder.finalized_runs
     )
+
+
+class _AbandonedDraftWriteError(Exception):
+    """Raised by the rollback test to abort its transaction without committing."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["error", "cancel"])
+async def test_draft_exit_fault_fires_after_a_rolled_back_draft_append(
+    session_factory: async_sessionmaker[AsyncSession],
+    mode: str,
+) -> None:
+    """The close fault fires after an uncommitted draft append is rolled back.
+
+    The store proxy records the append as soon as ``append_event`` returns,
+    so the fault is not limited to committed drafts: exiting the unit of work
+    with an exception rolls the draft back and then runs the fault.
+    """
+    run_id, _ = await prepare_pending_qa_gated_run(session_factory)
+    fault = DraftExitFault(mode=mode)
+
+    async def _append_then_abort() -> None:
+        """Append a draft event, then abort before committing."""
+        async with DraftExitFaultUnitOfWork(session_factory, fault) as uow:
+            await uow.generation_runs.append_event(
+                run_id,
+                kind="draft.generated",
+                payload={"finish_reason": "stop"},
+            )
+            raise _AbandonedDraftWriteError
+
+    write = asyncio.create_task(_append_then_abort())
+    if mode == "cancel":
+        await asyncio.wait_for(fault.closing.wait(), timeout=5)
+        assert not write.done(), "the fault must block the unit of work until released"
+        fault.release.set()
+        with pytest.raises(_AbandonedDraftWriteError):
+            await write
+    else:
+        with pytest.raises(
+            RuntimeError, match="session close fault after draft commit"
+        ):
+            await write
+
+    assert fault.failed, "the close fault must fire after the rollback"
+    run, kinds = await _load(session_factory, run_id)
+    assert kinds == [], kinds
+    assert run.status is GenerationRunStatus.PENDING, run.status
