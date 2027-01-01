@@ -725,8 +725,9 @@ deploying the deadline-bearing release before enabling the CronJob.
   process stays alive once re-arms stop refreshing it, which costs nothing
   while a spool save succeeds: a successful spool save makes the usage durable
   without keeping the hold's row lock alive, and the suspended spool row is
-  replayed and costed by the next sweep or terminal transaction. New
-  real-PostgreSQL tests on 17:
+  replayed and costed when a reclaiming sweep or an authorized terminal
+  transaction next processes the run (an observe-only sweep does not, and a
+  reclaiming sweep skips a locked run). New real-PostgreSQL tests on 17:
   `test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft` and
   `test_shutdown_bounds_a_stalled_final_preservation` in
   `tests/canonical_storage/test_generation_run_cancellation_preservation_race.py`;
@@ -1143,28 +1144,29 @@ deploying the deadline-bearing release before enabling the CronJob.
   accepted B's baseline repair but asked the docstring to distinguish a hold
   lapse from loss of returned usage, so the final wording says a successful
   spool save makes the usage durable without keeping the hold's row lock alive,
-  the suspended spool row is replayed and costed by the next sweep or terminal
-  transaction, and retains the ADR-0040 accepted limit that a run can become
-  reclaimable while its process is still alive once re-arms stop refreshing the
-  hold. The reply's note on the full-suite failure
-  (`tests/test_api_request_correlation_properties.py`, Hypothesis example
-  `supplied='0\x85'`) is dispositioned as pre-existing on `main`: the test file
-  and the `episodic/_request_correlation_*.py` modules are byte-identical to
-  `origin/main` `caedc1af` (introduced by `4b8bbd55` on main), the test model
-  computes `supplied.strip()` in Python while the probe sends UTF-8 header
-  bytes the ASGI server decodes as latin-1, and the same file passes with a
-  fresh Hypothesis database (`2 passed in 1.39s`); the required hosted
-  `lint-test` gate passed on `624799e5` and `707a744a`. Within the approved
-  scope, with no new milestone, dependency, or schema change.
+  the suspended spool row is replayed and costed when a reclaiming sweep or an
+  authorized terminal transaction next processes the run, and retains the
+  ADR-0040 accepted limit that a run can become reclaimable while its process
+  is still alive once re-arms stop refreshing the hold. The reply's note on the
+  full-suite failure (`tests/test_api_request_correlation_properties.py`,
+  Hypothesis example `supplied='0\x85'`) is dispositioned as pre-existing on
+  `main`: the test file and the `episodic/_request_correlation_*.py` modules
+  are byte-identical to `origin/main` `caedc1af` (introduced by `4b8bbd55` on
+  main), the test model computes `supplied.strip()` in Python while the probe
+  sends UTF-8 header bytes the ASGI server decodes as latin-1, and the same
+  file passes with a fresh Hypothesis database (`2 passed in 1.39s`); the
+  required hosted `lint-test` gate passed on `624799e5` and `707a744a`. Within
+  the approved scope, with no new milestone, dependency, or schema change.
 - [x] (2027-01-01) Outage docstring follow-up on `e9bf5205`: CodeRabbit's
   reply 8290458975 accepted the run B baseline repair and asked the
   `LeaseSettings.usage_hold_seconds` docstring to separate a hold lapse from
   loss of returned usage. The docstring now says a successful spool save makes
   the usage durable without keeping the hold's row lock alive, that the
-  suspended spool row is replayed and costed by the next sweep or terminal
-  transaction, and retains the ADR-0040 accepted limit that a run can become
-  reclaimable while its process is still alive once re-arms stop refreshing the
-  hold. Documentation only, with no new milestone, dependency, or schema change.
+  suspended spool row is replayed and costed when a reclaiming sweep or an
+  authorized terminal transaction next processes the run, and retains the
+  ADR-0040 accepted limit that a run can become reclaimable while its process
+  is still alive once re-arms stop refreshing the hold. Documentation only,
+  with no new milestone, dependency, or schema change.
 - [x] (2027-01-01) Outage-limit documentation follow-up on `ca87e4f2`: the
   whole-plan assessment reply 8291414069 found one documentation inconsistency
   and no new implementation defect: the ExecPlan goal statement qualified cost
@@ -1175,6 +1177,19 @@ deploying the deadline-bearing release before enabling the CronJob.
   process-exit wording (the `cd93da8c` progress bullet, the live-process
   outage-limit repair paragraph, and the `EP-M1` late-retained section) are
   qualified with the widened accepted limit and the spool-save distinction.
+  Documentation only, with no new milestone, dependency, or schema change.
+- [x] (2027-01-01) Replay-timing and protection follow-up on `b8a3d6f0`: the
+  whole-plan assessment reply 8291524063 accepted the goal statement repair and
+  found two related documentation inaccuracies. The
+  `LeaseSettings.usage_hold_seconds` docstring and the plan passages that
+  repeat it now state that the suspended spool row is replayed and costed when
+  a reclaiming sweep or an authorized terminal transaction next processes the
+  run (an observe-only sweep does not reclaim, and a reclaiming sweep skips a
+  locked run). The `EP-M1` late-retained section now qualifies the
+  retained-draft protection: the hold's row lock keeps the run skipped only
+  while the hold remains effective, so if re-arms fail and the hold lapses
+  before a spool save commits, a reclaiming sweep can fail the run while the
+  draft exists only in memory, with no cost fabricated either way.
   Documentation only, with no new milestone, dependency, or schema change.
 - [x] (2027-01-01) Rebase onto `main` at `3074657e`: `main` advanced ten
   commits since `c34cf2dd` (`66133bc6`, `40f4bbf6`, `c9ac0053`, `168348a4`,
@@ -3975,9 +3990,9 @@ findings, both repaired on top of it:
    point but drew the distinction the first wording still missed: a hold lapse
    and loss of returned usage are different, because a successful spool save
    makes the usage durable without keeping the hold's row lock alive; the
-   suspended spool row is replayed and costed by the next sweep or terminal
-   transaction. The docstring now states that distinction and retains the
-   accepted ADR-0040 limit.
+   suspended spool row is replayed and costed when a reclaiming sweep or an
+   authorized terminal transaction next processes the run. The docstring now
+   states that distinction and retains the accepted ADR-0040 limit.
 
 The same reply asked for the full-suite failure
 `tests/test_api_request_correlation_properties.py::test_http_request_identifier_obeys_contract`
@@ -4480,8 +4495,11 @@ there is no durable hand-off, and the sweep reclaims the run without it. (The
 accepted limit later widened to cover a live process too: a successful spool
 save makes the usage durable without keeping the hold's row lock alive, so a
 lapse there costs nothing.) This is recorded as a deliberate limit: the spool
-row is only durable once a save can commit, and until then the hold's timeout
-and the retained draft keep the run skipped, never a fabricated cost.
+row is only durable once a save can commit, and until then the hold's row lock
+keeps the run skipped only while the hold remains effective: if re-arms fail
+and the hold lapses before a spool save commits, a reclaiming sweep can fail
+the run while the draft still exists only in memory. No cost is fabricated
+either way.
 
 New tests, all on real PostgreSQL 17:
 `test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft` in
@@ -6549,9 +6567,9 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `LeaseSettings.usage_hold_seconds` docstring to distinguish a hold lapse from
   loss of returned usage: a successful spool save makes the usage durable
   without keeping the hold's row lock alive, and the suspended spool row is
-  replayed and costed by the next sweep or terminal transaction. The docstring
-  now states that distinction and retains the ADR-0040 accepted live-process
-  limit.
+  replayed and costed when a reclaiming sweep or an authorized terminal
+  transaction next processes the run. The docstring now states that distinction
+  and retains the ADR-0040 accepted live-process limit.
 - 2027-01-01 (rebase onto `3074657e`): `main` advanced ten commits from
   `c34cf2dd` to `3074657e` (`66133bc6` typos-config-builder v0.1.5, `40f4bbf6`
   retired-action contract, `c9ac0053`/`7289debd`/`24acd154` shared-action bumps,
@@ -6596,3 +6614,14 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   process-exit wording are qualified the same way, noting that a successful
   spool save keeps returned usage durable without keeping the hold's row lock
   alive.
+- 2027-01-01 (replay-timing and protection follow-up on `b8a3d6f0`): the
+  whole-plan assessment reply 8291524063 accepted the goal statement repair and
+  found two related documentation inaccuracies: the plan and the
+  `LeaseSettings.usage_hold_seconds` docstring said the suspended spool row is
+  replayed by the _next_ sweep, though an observe-only sweep does not reclaim
+  and a reclaiming sweep skips a locked run; and the `EP-M1` late-retained
+  section said the hold and retained draft keep the run skipped until a spool
+  save commits, though a hold that lapses first leaves the run reclaimable
+  while the draft exists only in memory. Both statements now name the
+  applicable replay condition and qualify the protection to a hold that remains
+  effective.

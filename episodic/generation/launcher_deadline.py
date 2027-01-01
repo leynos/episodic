@@ -93,11 +93,14 @@ class LeaseSettings:
         lapse when re-arms fail for a whole lifetime even while a spool save
         succeeds, because a spool save makes the draft's usage durable rather
         than keeping the hold's row lock alive. Losing the usage row lock does
-        not lose the usage; the suspended spool row is replayed and costed by
-        the next sweep or terminal transaction. The accepted limit in
-        ADR-0040 is that a run can become reclaimable while its process is
-        still alive once re-arms stop refreshing the hold, and before the
-        spool row is durable the draft exists only in memory. The hold is not
+        not lose the usage; the suspended spool row is replayed and costed
+        when a reclaiming sweep or an authorized terminal transaction next
+        processes the run (an observe-only sweep does not reclaim, and a
+        reclaiming sweep skips a locked run). The accepted limit in ADR-0040
+        is that a run can become reclaimable while its process is still alive
+        once re-arms stop refreshing the hold, and before the spool row is
+        durable the draft exists only in memory and the hold's row lock keeps
+        the run skipped only while the hold remains effective. The hold is not
         a deadline after which a live worker's usage is abandoned; it bounds
         how long a lapsed hold's row lock can keep a sweep from reclaiming its
         run.
