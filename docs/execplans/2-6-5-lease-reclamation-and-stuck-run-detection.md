@@ -3750,11 +3750,20 @@ three further items, all repaired in one commit on top of `307a8459`.
    supervisor as alive until its task is done, and `stop_if_idle` re-checks the
    protected predicate after the awaited stop and starts the supervisor again
    when a draft arrived. Covered by
-   `tests/test_generation_run_keepalive_stop_race.py`
-   (`test_stop_if_idle_restarts_when_a_draft_is_retained_during_the_stop`,
-   `test_start_replaces_a_supervisor_that_is_still_cancelling`). Negative
-   controls: restoring the old `stop_if_idle` fails the first test, and
-   restoring the old `start` check fails the second.
+   `tests/test_generation_run_keepalive_stop_race.py`, whose tests were later
+   strengthened and renamed:
+   `test_draft_retained_during_the_awaited_stop_is_re_armed` and
+   `test_start_replaces_a_cancelling_supervisor_and_re_arms` (plus
+   `test_stop_if_idle_restarts_when_protection_arrives_during_the_stop`). The
+   earlier controls ran on the first versions,
+   `test_stop_if_idle_restarts_when_a_draft_is_retained_during_the_stop` and
+   `test_start_replaces_a_supervisor_that_is_still_cancelling`: restoring the
+   old `stop_if_idle` failed the first and restoring the old `start` check
+   failed the second. On the strengthened tests, restoring the old
+   `stop_if_idle` fails
+   `test_stop_if_idle_restarts_when_protection_arrives_during_the_stop` and
+   restoring the old `start` check fails
+   `test_start_replaces_a_cancelling_supervisor_and_re_arms`.
 
 2. **Conflicting recovery and pricing documentation.** ADR-0032's passage no
    longer says a stalled operation never lets a hold lapse without the
@@ -6280,3 +6289,9 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   repricing statements consistently; the Unix-socket race verifies the
   configured server's system identifier and start epoch
   (`tests/canonical_storage/test_generation_run_recovery_socket_identity.py`).
+- 2027-01-01 (assessment follow-up on `3b4ad5e7`): the
+  `RecoveryFindingDefinition.summary_template` docstring now names
+  `lease_word`, and the reconciliation section links the earlier keepalive test
+  names to the strengthened tests in
+  `tests/test_generation_run_keepalive_stop_race.py` while preserving the
+  historical control record.

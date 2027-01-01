@@ -27,7 +27,7 @@ class RecoveryFindingDefinition:
         Default severity; observe-only mode overrides backlog to warning.
     summary_template : str
         Summary catalogue text, optionally formatted with ``count`` and
-        ``lease`` (the singular or plural word for the count).
+        ``lease_word`` (``lease`` for a count of one, ``leases`` otherwise).
     runbook : str
         Anchor in the developers' guide with diagnosis and remedy.
     allowed_attributes : tuple[str, ...]
