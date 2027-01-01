@@ -18,6 +18,7 @@ import typing as typ
 from .generation_checkpoint_ports import GenerationCheckpointPort
 from .generation_quality import UNCHANGED, Unchanged
 from .generation_run_lease_ports import GenerationRunLeaseReclamationPort
+from .generation_run_usage_replay_ports import GenerationRunUsageReplayPort
 
 if typ.TYPE_CHECKING:
     import datetime as dt
@@ -345,12 +346,14 @@ class GenerationRunPort(
     GenerationEventLog,
     GenerationCheckpointPort,
     GenerationRunLeaseReclamationPort,
+    GenerationRunUsageReplayPort,
     typ.Protocol,
 ):
     """Composite port matching the design-document class diagram.
 
-    The lease-reclamation primitive is declared in
-    `episodic.canonical.generation_run_lease_ports` and mixed in here, because
-    it is the union of repository and event-log behaviour rather than either
-    one alone.
+    The lease-reclamation and spooled-usage replay primitives are declared in
+    `episodic.canonical.generation_run_lease_ports` and
+    `episodic.canonical.generation_run_usage_replay_ports` and mixed in here,
+    because each is the union of repository and event-log behaviour rather
+    than either one alone.
     """

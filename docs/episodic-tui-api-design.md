@@ -1041,7 +1041,7 @@ projections, export jobs, voice previews) require corresponding port
 definitions owned by the domain layer:
 
 - `GenerationRunPort` — persistence and lifecycle for generation runs,
-  events, checkpoints, and lease reclamation.
+  events, checkpoints, lease reclamation, and suspended-usage replay.
 - `AudioRunPort` — persistence and lifecycle for audio synthesis runs,
   previews, and feedback.
 - `ScriptProjectionPort` — read and patch structured script
@@ -1546,6 +1546,11 @@ classDiagram
         +fail_expired_leases(datetime now, int limit)
     }
 
+    class GenerationRunUsageReplayPort {
+        <<interface>>
+        +replay_suspended_usage(UUID run_id)
+    }
+
     class GenerationRunLivenessPort {
         <<interface>>
         +observe_non_terminal_runs(int page_size)
@@ -1619,6 +1624,7 @@ classDiagram
     GenerationRunPort ..|> GenerationEventLog
     GenerationRunPort ..|> GenerationCheckpointPort
     GenerationRunPort ..|> GenerationRunLeaseReclamationPort
+    GenerationRunPort ..|> GenerationRunUsageReplayPort
     GenerationRunLivenessPort ..> GenerationRun : observes
     GenerationRunLivenessPort ..> Checkpoint : checks open
 

@@ -111,16 +111,17 @@ async def replay_transaction_usage(
 ) -> int:
     """Replay suspended spooled usage inside *uow*'s open transaction.
 
-    The locked transition in the same transaction admits no later spool save,
-    while a store without the replay capability contributes nothing.
+    The composite run port declares the replay capability, so the call goes
+    through the typed protocol. The locked terminal transition in the same
+    transaction admits no later spool save; an adapter without a durable spool
+    implements the capability explicitly and reports zero rows.
 
     Returns
     -------
     int
         The number of suspended spool rows replayed or retired.
     """
-    replay = getattr(uow.generation_runs, "replay_suspended_usage", None)
-    return 0 if replay is None else await replay(run_id)
+    return await uow.generation_runs.replay_suspended_usage(run_id)
 
 
 __all__ = [

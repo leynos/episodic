@@ -2921,8 +2921,12 @@ checkpoint ids, or idempotency keys.
 
 User-facing generation runs live in the canonical domain, separate from the
 LangGraph workflow checkpoint mechanism. The core entities are `GenerationRun`,
-`GenerationEvent`, and `Checkpoint` in `episodic.canonical.domain`; the ports
-live in `episodic.canonical.generation_run_ports`.
+`GenerationEvent`, and `Checkpoint` in `episodic.canonical.domain`. The
+composite `GenerationRunPort` and its run-repository and event-log sub-ports
+live in `episodic.canonical.generation_run_ports`, while the checkpoint,
+lease-reclamation, and usage-replay sub-ports live in their own modules
+(`generation_checkpoint_ports`, `generation_run_lease_ports`, and
+`generation_run_usage_replay_ports`), mixed into the composite.
 
 The port surface is intentionally split:
 
@@ -2984,6 +2988,18 @@ The port surface is intentionally split:
   the identifiers it observed as reclaimable so the guard, report, and terminal
   writes share one candidate set. See
   [Generation-run execution deadline and recovery sweep](#generation-run-execution-deadline-and-recovery-sweep).
+- `GenerationRunUsageReplayPort` declares `replay_suspended_usage(run_id)`,
+  which replays and retires a run's suspended spooled usage inside the caller's
+  open transaction. It is declared on the composite `GenerationRunPort` because
+  the replay appends `draft.generated` under the run's row lock, so it is
+  neither the narrow repository nor the event log alone. Both terminal writers
+  call it through `replay_transaction_usage` inside their terminal transaction
+  (the failure writer after `_failure_authority` returns a token); the SQL
+  adapter forwards to the store, and the in-memory reference adapter implements
+  the explicit no-spool behaviour by requiring a mutable run and returning
+  zero. A store lacking the method raises rather than being read as a zero-row
+  replay. See
+  [Generation-run execution deadline and recovery sweep](#generation-run-execution-deadline-and-recovery-sweep).
 - Generation-run write resources read bodies through
   `episodic.api.request_body.read_bounded_json`, which caps buffering at the 16
   KiB request ceiling before JSON parsing. Episode ownership is one application
@@ -3001,7 +3017,7 @@ The port surface is intentionally split:
   field; `present_field` returns `None` for an absent key and raises the
   field's validation error when a present value has the wrong type. A present
   `null` is not treated as absent. Parsers declare only the rules they need.
-- `GenerationRunPort` composes the four sub-ports for callers that need the
+- `GenerationRunPort` composes the five sub-ports for callers that need the
   complete surface. `CanonicalUnitOfWork.generation_runs` exposes this port, and
   `SqlAlchemyUnitOfWork` binds a `SqlAlchemyGenerationRunPortAdapter` to its
   session, so callers use the same unit of work and own its commit or rollback.
@@ -3846,14 +3862,16 @@ the run and resolve its rows before the writer returns (a failed write clears
 the request), so a late offer cannot leave a suspended row that blocks the
 success transition. A transient resolution failure is harmless as well:
 `persist_success` replays any row still suspended inside its terminal
-transaction through `replay_transaction_usage` (backed by the port adapter's
-`replay_suspended_usage` forwarding to the store), and the failure writer does
-the same inside its terminal transaction after `_failure_authority` returns a
-token, so the run still succeeds with the usage counted and resumed and an
-unauthorized fallback cancellation write cannot replay a retained draft.
-`resolve`, `is_spooled` and `count_suspended_spool_rows` cover both workflow
-types, and a failed spool save is treated as a hand-off only when a committed
-row of either type is resolved or its payload covers the offered facts
+transaction through `replay_transaction_usage`, which calls the typed
+`GenerationRunUsageReplayPort.replay_suspended_usage` the composite run port
+declares (the SQL adapter forwards to the store; the in-memory adapter reports
+zero because it stores no durable spool), and the failure writer does the same
+inside its terminal transaction after `_failure_authority` returns a token, so
+the run still succeeds with the usage counted and resumed and an unauthorized
+fallback cancellation write cannot replay a retained draft. `resolve`,
+`is_spooled` and `count_suspended_spool_rows` cover both workflow types, and a
+failed spool save is treated as a hand-off only when a committed row of either
+type is resolved or its payload covers the offered facts
 (`is_spooled(…, expected=…)`, `payload_covers`, `spool_row_covers`). Shutdown
 keeps a draft whose spool save fails and keeps a draft and its hold whose only
 committed row is provisional, and releases an owner's hold only when the run

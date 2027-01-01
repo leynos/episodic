@@ -1698,6 +1698,7 @@ prefixes = [
     "episodic.canonical.generation_run_liveness",
     "episodic.canonical.generation_run_liveness_ports",
     "episodic.canonical.generation_run_ports",
+    "episodic.canonical.generation_run_usage_replay_ports",
     "episodic.canonical.generation_routing",
     "episodic.canonical.generation_usage_spool_ports",
     "episodic.canonical.history_protocols",

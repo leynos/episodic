@@ -984,6 +984,31 @@ deploying the deadline-bearing release before enabling the CronJob.
   Conformance check: both findings are addressed within the approved scope with
   no new milestone, dependency, or schema change; additive interfaces are
   recorded under `Interfaces and dependencies`.
+- [x] (2027-01-01) Pre-merge repair for the Unit Architecture visibility
+  finding on `d0544b6` (pre-merge reply 8275686820). Terminal-transaction usage
+  replay is now an explicit typed capability: the new
+  `GenerationRunUsageReplayPort` protocol
+  (`episodic/canonical/generation_run_usage_replay_ports.py`) declares
+  `replay_suspended_usage(run_id)` and is mixed into `GenerationRunPort`;
+  `replay_transaction_usage` calls the declared method directly, so a store
+  lacking it raises `AttributeError` rather than silently returning zero, and
+  no durable-spool configuration is silently treated as a successful replay.
+  The in-memory reference adapter implements the explicit no-spool behaviour
+  (requires a mutable run, then returns zero) and `NoopGenerationRunPort` raises
+  `RunNotFound`. New unit tests in
+  `tests/test_generation_run_replay_capability.py` pin both terminal paths'
+  replay-before-event ordering, the absence of replay for an unauthorized
+  failure, rollback of the replay with a lost run, and the loud failure for a
+  store without the capability; new contract tests in
+  `tests/test_generation_run_usage_replay_port_contract.py` and the shared
+  scenario assert both adapters satisfy the sub-port. New real-PostgreSQL tests
+  in `tests/canonical_storage/test_generation_run_terminal_replay_race.py`
+  cover both terminal paths with a suspended spool row (replayed, costed, and
+  resumed once), an unauthorized failure leaving the row suspended, and a
+  refused terminal status rolling the replay back. Conformance check: the
+  finding is addressed within the approved scope with no new milestone,
+  dependency, or schema change; additive interfaces are recorded under
+  `Interfaces and dependencies`.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -1752,20 +1777,21 @@ alert. Each phase can fail without undoing an earlier one.
   writer returns, and the terminal success transaction replays any row still
   suspended in that same transaction before it applies the terminal status, and
   the failure writer's authorized terminal transaction replays through the same
-  adapter forwarding before its terminal write, so a transient resolution
-  failure cannot turn a successful run into a failed one; recovery costs the
-  preferred row of either spool workflow type once and resumes every grouped
-  row, and a save merges an existing suspended row by preferring a
-  snapshot-bearing payload and then the later captured instant, so an older
-  offer cannot downgrade the row. A failed spool save counts as a hand-off only
-  when a committed row of either workflow type is resolved or its payload is
-  identical to or dominates the offered record (`is_spooled(…, expected=…)` and
-  `payload_covers`), so a provisional row cannot let shutdown drop the retained
-  draft and its hold. The entries' pricing card selection, billing period, and
-  `recorded_at` values use the captured call start instant when the provider
-  recorded one and the event's `occurred_at` otherwise; the billing period is
-  that instant's UTC calendar month. A delayed reclamation therefore does not
-  reprice an old draft with a later card or billing month.
+  typed `GenerationRunUsageReplayPort` capability before its terminal write, so
+  a transient resolution failure cannot turn a successful run into a failed
+  one; recovery costs the preferred row of either spool workflow type once and
+  resumes every grouped row, and a save merges an existing suspended row by
+  preferring a snapshot-bearing payload and then the later captured instant, so
+  an older offer cannot downgrade the row. A failed spool save counts as a
+  hand-off only when a committed row of either workflow type is resolved or its
+  payload is identical to or dominates the offered record
+  (`is_spooled(…, expected=…)` and `payload_covers`), so a provisional row
+  cannot let shutdown drop the retained draft and its hold. The entries'
+  pricing card selection, billing period, and `recorded_at` values use the
+  captured call start instant when the provider recorded one and the event's
+  `occurred_at` otherwise; the billing period is that instant's UTC calendar
+  month. A delayed reclamation therefore does not reprice an old draft with a
+  later card or billing month.
 - `INV-REVIEW`: a run with an open checkpoint is never reclaimed.
 - `INV-SKIP` (`GAP-blocked-sweep`): a candidate whose row another transaction
   has locked does not delay or prevent reclamation of the other candidates.
@@ -3369,19 +3395,20 @@ update rejected it and the launcher recorded a generation failure for a
 successful run. `persist_success` now calls the new
 `replay_transaction_usage(uow, run_id)` helper in
 `episodic.generation.launcher_persistence_runtime` at the start of its own unit
-of work; the helper asks `uow.generation_runs.replay_suspended_usage(run_id)`
-when the store offers it and contributes zero otherwise, and
-`SqlAlchemyGenerationRunPortAdapter` now forwards `replay_suspended_usage` to
-the store. The failure writer's old pre-terminal replay
-(`PersistenceRuntime.replay_spooled_usage`) ran in a separate transaction
-before its authority was checked; it was a silent no-op in production only
-because the adapter forwarding was missing, and restoring the forwarding
-exposed that a fresh fallback cancellation write (no draft, no claim) could
-replay a still-held, still-retained draft's spool row and that a pre-terminal
-replay transaction took the run's row lock before the failure claim; the
-protocol method, its implementations, and the `replay_suspended_usage` module
-helper are removed, and the failure writer now calls
-`replay_transaction_usage(uow, run_id)` inside `_commit_failure` after
+of work; the helper calls the declared
+`uow.generation_runs.replay_suspended_usage(run_id)` on the composite port
+(declared by `GenerationRunUsageReplayPort` and mixed into `GenerationRunPort`
+by the later pre-merge repair below), and `SqlAlchemyGenerationRunPortAdapter`
+now forwards `replay_suspended_usage` to the store. The failure writer's old
+pre-terminal replay (`PersistenceRuntime.replay_spooled_usage`) ran in a
+separate transaction before its authority was checked; it was a silent no-op in
+production only because the adapter forwarding was missing, and restoring the
+forwarding exposed that a fresh fallback cancellation write (no draft, no
+claim) could replay a still-held, still-retained draft's spool row and that a
+pre-terminal replay transaction took the run's row lock before the failure
+claim; the protocol method, its implementations, and the
+`replay_suspended_usage` module helper are removed, and the failure writer now
+calls `replay_transaction_usage(uow, run_id)` inside `_commit_failure` after
 `_failure_authority` returns a token. The replay locks the run row and replays
 or retires the suspended rows inside the terminal transaction, deduplicating
 against the committed `draft.generated` event, so both terminal writers commit
@@ -4726,12 +4753,20 @@ at the start of its terminal unit of work and by the failure writer's
 `PersistenceContext` and `_LauncherPersistenceRuntime` implementations, and the
 `replay_suspended_usage` module helper, because the separate pre-authority
 replay was both wrong for an unauthorized cancellation writer and a row-lock
-race before the failure claim; `replay_transaction_usage` contributes zero for
-a store without the capability. It also narrows the documented hand-off
-guarantee in `INV-COST`: the selected snapshot and event instant are durable
-from the hand-off row's commit, which the writer awaits before appending its
-event, and recovery replays earlier committed rows at their captured instant
-against the catalogue in force at recovery.
+race before the failure claim. The pre-merge repair declares the capability as
+`GenerationRunUsageReplayPort`
+(`episodic.canonical.generation_run_usage_replay_ports`), mixed into
+`GenerationRunPort`, so `replay_transaction_usage` calls
+`uow.generation_runs.replay_suspended_usage(run_id)` through the typed protocol
+and a store without the method raises instead of being read as a zero-row
+replay; the in-memory reference adapter implements the port as its explicit
+no-spool behaviour (validates the run is mutable, then returns zero) and
+`NoopGenerationRunPort` implements it by raising `RunNotFound`. The `080c83ed`
+repair also narrows the documented hand-off guarantee in `INV-COST`: the
+selected snapshot and event instant are durable from the hand-off row's commit,
+which the writer awaits before appending its event, and recovery replays
+earlier committed rows at their captured instant against the catalogue in force
+at recovery.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -5763,3 +5798,21 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   with negative controls recorded under `EP-M1`; the EP-M1 repair section,
   progress bullet, interfaces, ADR-0032, ADR-0040, the developer guide, and the
   migration note were updated.
+- 2027-01-01 (pre-merge repair for the Unit Architecture visibility finding on
+  `d0544b6`, pre-merge reply 8275686820): terminal-transaction usage replay is
+  now an explicit typed capability. `GenerationRunUsageReplayPort`
+  (`episodic/canonical/generation_run_usage_replay_ports.py`) declares
+  `replay_suspended_usage(run_id)` and is mixed into `GenerationRunPort`;
+  `replay_transaction_usage` calls the declared method directly rather than
+  `getattr` with a zero fallback, so a store without the method raises
+  `AttributeError` instead of silently reporting a zero-row replay. The
+  in-memory adapter implements the explicit no-spool behaviour (requires a
+  mutable run, then returns zero) and `NoopGenerationRunPort` raises
+  `RunNotFound`. Covered by unit tests in
+  `tests/test_generation_run_replay_capability.py`, contract tests in
+  `tests/test_generation_run_usage_replay_port_contract.py`, and
+  real-PostgreSQL tests in
+  `tests/canonical_storage/test_generation_run_terminal_replay_race.py`, with
+  the negative control recorded under `EP-M1`; the EP-M1 repair section,
+  progress bullet, interfaces, ADR-0032, the developer guide, the design
+  document, and the migration note were updated.

@@ -133,7 +133,13 @@ class RecordingGenerationRuns:
     status_updates: list[tuple[uuid.UUID, GenerationRunStatusUpdate]] = dc.field(
         default_factory=list
     )
+    replayed: list[uuid.UUID] = dc.field(default_factory=list)
     status_error: Exception | None = None
+
+    async def replay_suspended_usage(self, run_id: uuid.UUID) -> int:
+        """Record one replay request and report that nothing was replayed."""
+        self.replayed.append(run_id)
+        return 0
 
     async def append_event(
         self,

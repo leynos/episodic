@@ -140,6 +140,10 @@ class NoopGenerationRunPort:  # pylint: disable=too-many-arguments
         """Reject every lock because this implementation stores no runs."""
         raise RunNotFound(run_id)
 
+    async def replay_suspended_usage(self, run_id: uuid.UUID) -> int:
+        """Reject replay because this stub stores no runs or spool rows."""
+        raise RunNotFound(run_id)
+
     async def fail_expired_leases(
         self,
         *,

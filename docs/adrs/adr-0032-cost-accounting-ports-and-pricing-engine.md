@@ -364,47 +364,50 @@ or terminal run, so a run cannot turn terminal while a save is uncommitted or
 after a row was stranded; the store refuses a terminal transition while a
 suspended spool row exists, and both terminal writers replay suspended rows
 inside their terminal transactions before the terminal write through
-`replay_transaction_usage` and the adapter's `replay_suspended_usage`
-forwarding. An existing suspended row is merged rather than reused unchanged: a
-snapshot-bearing payload replaces one without a snapshot and otherwise the
-later captured instant wins, so a refused-re-arm offer taken before pricing
-selection cannot downgrade the refreshed row. A cancelled task's draft is
-retained and spooled before the scheduler would write a fallback cancellation,
-the hold stays open while a draft is retained or a cancellation write is still
-pending, and launcher shutdown releases a hold only when its run has no
-retained draft and is not still active or awaiting a cancellation write; each
-invocation opens its own row-lock transaction under its own owner and lifetime,
-tracked per `(run, owner)` so a later claimant's hold outlives an earlier
-holder's lapse without touching another owner's session; an invocation re-arms
-its own hold to the full lease plus margin right after its claim returns (the
-claim also hydrates the run before it returns, so the lifetime starts at that
-re-arm rather than exactly at the claim instant), and a delayed step cannot
-leave it expiring before the lease, replacing a hold that already lapsed on its
-own claimed row while the lease is unexpired and rolling back and closing the
-replaced session; a hold keepalive gives each retained draft its own worker
-that re-arms that draft's hold every third of the hold lifetime, with each
-re-arm a detached task that a cancellation of the keepalive (a shutdown
-deadline, a repeated cancel) awaits under a shield rather than cancels, and the
-session's `draft.generated` event write (with a cleanup stalled after rollback)
-and the failure writer's first preservation attempt both run under the same
-guard, so a stalled retry, spool save, draft event write, first preservation,
-or shutdown never lets a hold lapse, the guarded draft is refreshed with the
-pricing snapshot the event write selects, and a release waits for any in-flight
-re-arm before committing and closes a replacement whose owner was released; a
-re-arm that fails or is refused re-offers the draft to the spool (including a
-draft still under the initial-preservation guard), the keepalive supervisor
-stays alive until stopped so a later draft is still re-armed, and each retained
-draft has its own retry worker so a stalled retry of one draft does not delay
-another's and it exits once its own draft leaves retention, re-arms of one hold
-are serialized through `HeldRows.enter_rearm_lock`, and a draft under the
-initial-preservation guard is withheld from the persistent keepalive while the
-guard re-arms it (other drafts keep being re-armed), so no two workers re-arm
-one session, so a storage fault outlasting the hold's server timeout does not
-leave the run reclaimable ahead of a retry, a cancellation that interrupts the
-failure writer's first preservation hands the draft and its hold to retention
-so a fallback cancellation write cannot terminalize the run without it, and
-finished keepalive workers leave the registry; and shutdown bounds its
-hold-release wait with `deadline_seconds`, logging
+`replay_transaction_usage` and the typed `GenerationRunUsageReplayPort`
+capability that `GenerationRunPort` composes (the SQL adapter forwards
+`replay_suspended_usage` to its store; the in-memory adapter reports zero
+because it stores no durable spool). An existing suspended row is merged rather
+than reused unchanged: a snapshot-bearing payload replaces one without a
+snapshot and otherwise the later captured instant wins, so a refused-re-arm
+offer taken before pricing selection cannot downgrade the refreshed row. A
+cancelled task's draft is retained and spooled before the scheduler would write
+a fallback cancellation, the hold stays open while a draft is retained or a
+cancellation write is still pending, and launcher shutdown releases a hold only
+when its run has no retained draft and is not still active or awaiting a
+cancellation write; each invocation opens its own row-lock transaction under
+its own owner and lifetime, tracked per `(run, owner)` so a later claimant's
+hold outlives an earlier holder's lapse without touching another owner's
+session; an invocation re-arms its own hold to the full lease plus margin right
+after its claim returns (the claim also hydrates the run before it returns, so
+the lifetime starts at that re-arm rather than exactly at the claim instant),
+and a delayed step cannot leave it expiring before the lease, replacing a hold
+that already lapsed on its own claimed row while the lease is unexpired and
+rolling back and closing the replaced session; a hold keepalive gives each
+retained draft its own worker that re-arms that draft's hold every third of the
+hold lifetime, with each re-arm a detached task that a cancellation of the
+keepalive (a shutdown deadline, a repeated cancel) awaits under a shield rather
+than cancels, and the session's `draft.generated` event write (with a cleanup
+stalled after rollback) and the failure writer's first preservation attempt
+both run under the same guard, so a stalled retry, spool save, draft event
+write, first preservation, or shutdown never lets a hold lapse, the guarded
+draft is refreshed with the pricing snapshot the event write selects, and a
+release waits for any in-flight re-arm before committing and closes a
+replacement whose owner was released; a re-arm that fails or is refused
+re-offers the draft to the spool (including a draft still under the
+initial-preservation guard), the keepalive supervisor stays alive until stopped
+so a later draft is still re-armed, and each retained draft has its own retry
+worker so a stalled retry of one draft does not delay another's and it exits
+once its own draft leaves retention, re-arms of one hold are serialized through
+`HeldRows.enter_rearm_lock`, and a draft under the initial-preservation guard
+is withheld from the persistent keepalive while the guard re-arms it (other
+drafts keep being re-armed), so no two workers re-arm one session, so a storage
+fault outlasting the hold's server timeout does not leave the run reclaimable
+ahead of a retry, a cancellation that interrupts the failure writer's first
+preservation hands the draft and its hold to retention so a fallback
+cancellation write cannot terminalize the run without it, and finished
+keepalive workers leave the registry; and shutdown bounds its hold-release wait
+with `deadline_seconds`, logging
 `generation_run_launcher.usage_hold_release_timeout` without cancelling a
 stalled commit. One absolute execution deadline bounds hold acquisition, the
 quality-mode read, and the graph. A draft retained after shutdown's final pass

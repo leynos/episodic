@@ -405,19 +405,21 @@ against the catalogue in force at recovery; recovery costs the preferred row of
 either hand-off row type once and resumes every grouped row, a successful event
 drains outstanding spool offers and resolves the rows the refused re-arm left
 before the writer returns, the terminal success transaction also replays any
-still-suspended row inside that transaction before applying the success status,
-a failed save counts only when the committed row is resolved or its payload
-covers the offered facts, and an existing suspended spool row is merged so a
-snapshot-bearing payload wins over one without a snapshot and an older offer
-cannot downgrade it, so a storage fault outlasting the hold's server timeout
-does not leave the run reclaimable ahead of a retry (a cancellation during the
-failure writer's first preservation hands the draft and its hold to retention,
-and finished keepalive workers leave the registry); one absolute execution
-deadline covers hold acquisition, the quality-mode read, and the graph; and an
-invocation that ends with no returned usage releases its own hold at once.
-Whether a session factory can serve concurrent sessions is probed at doubling
-deadlines, and when three probes all time out the run stays pending and is not
-claimed rather than being claimed without a hold.
+still-suspended row inside that transaction before applying the success status
+through the typed `GenerationRunUsageReplayPort` capability that
+`GenerationRunPort` declares (the in-memory adapter reports zero because it
+stores no durable spool), a failed save counts only when the committed row is
+resolved or its payload covers the offered facts, and an existing suspended
+spool row is merged so a snapshot-bearing payload wins over one without a
+snapshot and an older offer cannot downgrade it, so a storage fault outlasting
+the hold's server timeout does not leave the run reclaimable ahead of a retry
+(a cancellation during the failure writer's first preservation hands the draft
+and its hold to retention, and finished keepalive workers leave the registry);
+one absolute execution deadline covers hold acquisition, the quality-mode read,
+and the graph; and an invocation that ends with no returned usage releases its
+own hold at once. Whether a session factory can serve concurrent sessions is
+probed at doubling deadlines, and when three probes all time out the run stays
+pending and is not claimed rather than being claimed without a hold.
 
 Pollers must treat `launcher.execution_timeout`, `launcher.lease_expired`, and
 `operator.abandoned` as terminal failure categories on a failed run. A failed
