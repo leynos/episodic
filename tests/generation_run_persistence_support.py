@@ -310,7 +310,10 @@ class RecordingCostRecorder:
         ------
         AssertionError
             If no snapshot was configured on the fake.
-        """
+        Exception
+            The configured :attr:`resolve_error`, raised unchanged before
+            selection to model a pricing-lookup failure.
+        """  # ruff: ignore[extraneous-docstring-exception]  # resolve_error is a configured exception raised unchanged.
         if self.resolve_error is not None:
             raise self.resolve_error
         if self.snapshot is None:

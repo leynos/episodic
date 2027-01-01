@@ -251,6 +251,7 @@ async def _case_lifetime(
         yield case
     finally:
         case.round_gate.release.set()
+        case.gate.release.set()
         case.fault.active = False
         case.spool.fail_saves = False
         await asyncio.wait_for(

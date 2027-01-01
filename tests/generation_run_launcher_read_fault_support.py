@@ -353,7 +353,21 @@ class DraftExitFaultStore:
 
 
 class DraftExitFaultUnitOfWork(_ExitFaultUnitOfWork):
-    """Unit of work that faults while closing a session after a draft commit."""
+    """Unit of work that faults while closing a session after a draft commit.
+
+    It uses the inherited :meth:`_ExitFaultUnitOfWork.__aexit__`, which takes
+    the ``exc_type, exc, traceback`` details and passes them to the real unit
+    of work before running the draft-specific fault once, and only after a
+    ``draft.generated`` append committed:
+
+    ``error`` mode
+        The close raises ``RuntimeError("session close fault after draft
+        commit")``, modelling a close failure after a committed draft.
+    ``cancel`` mode
+        The close sets :attr:`DraftExitFault.closing` and awaits
+        :attr:`DraftExitFault.release`, modelling cancellation while the
+        committed draft's transaction cleans up.
+    """
 
     def __init__(
         self,

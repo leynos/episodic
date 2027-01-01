@@ -184,31 +184,34 @@ def _wrap_preservation_lock(
     return uow
 
 
-class DraftWriteGateUnitOfWork(SqlAlchemyUnitOfWork):
-    """Unit of work whose draft event append can be blocked."""
+class _WrappedUnitOfWork(SqlAlchemyUnitOfWork):
+    """Unit of work that wraps its run store and pauses after a rollback.
+
+    Subclasses supply the wrapping by implementing :meth:`_wrap_open_unit`.
+    """
 
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
-        gate: DraftWriteGate,
+        gate: DraftWriteGate | None,
     ) -> None:
-        """Open the real unit of work with the supplied draft write gate."""
+        """Open the real unit of work with an optional draft write gate."""
         super().__init__(session_factory)
         self._gate = gate
 
+    def _wrap_open_unit(self, uow: SqlAlchemyUnitOfWork) -> SqlAlchemyUnitOfWork:
+        """Wrap the opened unit of work's run store."""
+        raise NotImplementedError
+
     async def __aenter__(self) -> SqlAlchemyUnitOfWork:
-        """Open the real unit of work and wrap only the draft append.
+        """Open the real unit of work and wrap its run store.
 
         Returns
         -------
         SqlAlchemyUnitOfWork
-            The opened unit of work with the gated run store.
+            The opened unit of work with the wrapped run store.
         """
-        return _wrap_preservation_lock(
-            await super().__aenter__(),
-            _NO_FAULT,
-            self._gate,
-        )
+        return self._wrap_open_unit(await super().__aenter__())
 
     async def __aexit__(
         self,
@@ -227,7 +230,15 @@ class DraftWriteGateUnitOfWork(SqlAlchemyUnitOfWork):
         await _pause_after_rollback(self._gate, exc_type)
 
 
-class FaultingUnitOfWork(SqlAlchemyUnitOfWork):
+class DraftWriteGateUnitOfWork(_WrappedUnitOfWork):
+    """Unit of work whose draft event append can be blocked."""
+
+    def _wrap_open_unit(self, uow: SqlAlchemyUnitOfWork) -> SqlAlchemyUnitOfWork:
+        """Wrap only the draft event append, leaving preservation locks alone."""
+        return _wrap_preservation_lock(uow, _NO_FAULT, self._gate)
+
+
+class FaultingUnitOfWork(_WrappedUnitOfWork):
     """Unit of work whose every preservation lock can be faulted.
 
     Each instance shares the caller's *fault* object, so every unit of work
@@ -242,27 +253,12 @@ class FaultingUnitOfWork(SqlAlchemyUnitOfWork):
         gate: DraftWriteGate | None = None,
     ) -> None:
         """Open real units of work that fail the preservation lock."""
-        super().__init__(session_factory)
+        super().__init__(session_factory, gate)
         self._fault = fault
-        self._gate = gate
 
-    async def __aenter__(self) -> SqlAlchemyUnitOfWork:
-        """Open the real unit of work and wrap its preservation lock."""
-        return _wrap_preservation_lock(
-            await super().__aenter__(),
-            self._fault,
-            self._gate,
-        )
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        """Roll back, then pause once when the gate asks for it."""
-        await super().__aexit__(exc_type, exc, traceback)
-        await _pause_after_rollback(self._gate, exc_type)
+    def _wrap_open_unit(self, uow: SqlAlchemyUnitOfWork) -> SqlAlchemyUnitOfWork:
+        """Wrap the run store's preservation lock with the shared fault."""
+        return _wrap_preservation_lock(uow, self._fault, self._gate)
 
 
 async def _pause_after_rollback(

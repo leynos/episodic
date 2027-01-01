@@ -137,8 +137,11 @@ class SessionPersistenceSteps(typ.Protocol):
             Callback invoked with the committed draft and event instant before
             the transaction's cleanup, so a later cancellation cannot lose it.
         on_pricing_snapshot : Callable[..., Awaitable[None]] | None
-            Callback that selects the pricing snapshot at the event instant and
-            may await a refreshed hand-off before the event is written.
+            Callback awaited with the selected pricing snapshot and the event
+            instant when a snapshot was selected. The writer selects the
+            snapshot first -- at the provider call start when recorded, else
+            at the event instant -- and awaits the callback before the event
+            is appended, so a refreshed hand-off can commit first.
 
         Returns
         -------

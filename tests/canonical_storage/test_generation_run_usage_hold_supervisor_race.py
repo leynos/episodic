@@ -71,7 +71,6 @@ class _SupervisorCase:
     append_fault: _AppendFault
     spool: _DraftSpool
     rearm_factory: _CountingRearmFactory
-    a_rearms_at_retention: int
     run_launcher: typ.Any
 
 
@@ -103,7 +102,6 @@ async def _supervisor_case(
         append_fault,
         spool,
         rearm_factory,
-        rearm_factory.counts.get(run_a, 0),
         run_launcher,
     )
 
@@ -117,14 +115,15 @@ async def _a_empties_the_set(case: _SupervisorCase) -> None:
         functools.partial(_retained, usage, case.run_a),
         description="run A was retained after its failed write",
     )
-    # The persistent keepalive has re-armed A's hold after retention, not
-    # merely during its claim-time re-arm.
+    # Capture the count after retention so the wait below can only be met by
+    # a later persistent-worker re-arm, never by the claim-time re-arm.
+    baseline = case.rearm_factory.counts.get(case.run_a, 0)
     await failed_race._wait_for(
         functools.partial(
             _rearmed_by,
             case.rearm_factory,
             case.run_a,
-            case.a_rearms_at_retention,
+            baseline,
         ),
         description="the persistent keepalive re-armed A's hold",
     )

@@ -1090,6 +1090,28 @@ deploying the deadline-bearing release before enabling the CronJob.
   `tests/canonical_storage/test_generation_run_recovery_socket_identity.py`.
   Conformance check: repaired with no new milestone, dependency, or schema
   change.
+- [x] (2027-01-01) Six-thread repair on `624799e5`: six inline threads from the
+  `20bb857d` formal review whose follow-up replies said the `4f05a370` repairs
+  were incomplete were re-checked against source and all six were valid at
+  `624799e5`. The `on_pricing_snapshot` docstring in
+  `episodic/generation/launcher_session_steps.py` now states that the writer
+  selects the snapshot first (at the provider call start when recorded, else at
+  the event instant) and passes the selected snapshot with the event instant to
+  the callback; the `_case_lifetime` teardown in
+  `tests/canonical_storage/test_generation_run_usage_hold_retry_race.py` also
+  sets `case.gate.release.set()`; the supervisor-race test captures A's re-arm
+  baseline after the retention wait instead of before launching A, so only a
+  later re-arm satisfies the wait; `_WrappedUnitOfWork` in
+  `tests/generation_run_launcher_draft_gate_support.py` now owns the shared
+  `__aenter__`/`__aexit__` docstrings (Returns and Parameters sections) and
+  wrapping hook, with `DraftWriteGateUnitOfWork` and `FaultingUnitOfWork`
+  supplying only their run-store wrapping, so the module stays at CodeScene
+  health 10.00; `DraftExitFaultUnitOfWork` documents its inherited `__aexit__`
+  parameters and the error and cancel close modes; and
+  `RecordingCostRecorder.resolve_pricing_snapshot` documents the configured
+  `resolve_error` it raises. Everything is documentation or test-harness
+  correctness within the approved scope, with no new milestone, dependency, or
+  schema change.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -3786,6 +3808,48 @@ three further items, all repaired in one commit on top of `307a8459`.
 
 No schema migration was added.
 
+### `EP-M1` six-thread review repair on `624799e5` (2027-01-01)
+
+Six inline threads from the `20bb857d` formal review still carried CodeRabbit
+follow-up replies saying the earlier `4f05a370` repairs were incomplete, and
+the ledger had not recorded those replies. Each was re-checked against the
+source at `624799e5`; all six were still valid.
+
+1. **Pricing-snapshot callback contract.** The `record_draft_generated`
+   docstring described `on_pricing_snapshot` as selecting the snapshot. The
+   writer selects it first, at the provider call start when one was recorded
+   and otherwise at the event instant, then awaits the callback with the
+   selected snapshot and the event instant before the event is appended. The
+   docstring now states that order.
+2. **Retry-race teardown.** `_case_lifetime` in
+   `tests/canonical_storage/test_generation_run_usage_hold_retry_race.py`
+   released `round_gate` on teardown but not `gate`, so a launcher waiting on
+   the gate could hang shutdown. The finalizer now sets both.
+3. **Supervisor-race re-arm baseline.** `_a_empties_the_set` in
+   `tests/canonical_storage/test_generation_run_usage_hold_supervisor_race.py`
+   captured A's re-arm count before launching A, so the claim-time re-arm could
+   satisfy the wait. The baseline is now captured after the retention wait and
+   the wait requires a later count, removing the `a_rearms_at_retention` field.
+4. **Faulting unit-of-work docstrings.**
+   `tests/generation_run_launcher_draft_gate_support.py` documents the
+   `__aenter__` return value and the `__aexit__` parameters. Giving both
+   classes prose now raised a CodeScene Code Duplication finding on the module,
+   so the shared `__aenter__`/`__aexit__` moved to a private
+   `_WrappedUnitOfWork` base whose `__aexit__` documents its parameters;
+   `DraftWriteGateUnitOfWork` and `FaultingUnitOfWork` supply only their
+   run-store wrapping, and the module scores 10.00 with `cs delta 314d6d2e`
+   clean.
+5. **Draft-exit fault documentation.** `DraftExitFaultUnitOfWork` in
+   `tests/generation_run_launcher_read_fault_support.py` documents its inherited
+   `__aexit__` parameters and the error and cancel close modes.
+6. **Fake recorder exception contract.**
+   `RecordingCostRecorder.resolve_pricing_snapshot` in
+   `tests/generation_run_persistence_support.py` documents in its `Raises`
+   section that the configured `resolve_error` is raised unchanged before
+   snapshot selection.
+
+No schema migration was added.
+
 ### `EP-M1` keepalive decoupling and stale-claim sweep repair (2026-12-31)
 
 The assessment on `4ca2ccc3` (request `EP480-4ca2ccc3-20261231T073400Z`, reply
@@ -6303,3 +6367,16 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   refusing factory reach the real session; the earlier 13 full-suite failures
   under the spool and keepalive tests all shared that proxy and pass after the
   fix.
+- 2027-01-01 (six-thread review repair on `624799e5`): six inline threads from
+  the `20bb857d` formal review whose CodeRabbit follow-up replies said the
+  `4f05a370` repairs were incomplete were re-checked against source and all
+  were valid at `624799e5`. The `on_pricing_snapshot` docstring now states that
+  the writer selects the snapshot first and then awaits the callback with the
+  selected snapshot and the event instant; the retry-race teardown releases
+  `gate` as well as `round_gate`; the supervisor-race test captures A's re-arm
+  baseline after the retention wait; the faulting unit-of-work support module
+  shares a documented `_WrappedUnitOfWork` base for `__aenter__`/`__aexit__` so
+  the docstrings add no CodeScene duplication, and `DraftExitFaultUnitOfWork`
+  documents its inherited `__aexit__` parameters and close modes; and
+  `RecordingCostRecorder.resolve_pricing_snapshot` documents the configured
+  `resolve_error` it raises.
