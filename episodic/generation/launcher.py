@@ -35,6 +35,7 @@ from episodic.generation.launcher_deadline import (
 )
 from episodic.generation.launcher_failure import GenerationRunFailurePersistence
 from episodic.generation.launcher_failure_records import (
+    OwnedFailure,
     record_owned_failure,
     send_committed_notification,
 )
@@ -70,7 +71,7 @@ from episodic.generation.launcher_session import (
     RunNotClaimedError,
     _LauncherRunSession,
 )
-from episodic.generation.launcher_shutdown import shutdown_launcher
+from episodic.generation.launcher_shutdown import LauncherShutdown, shutdown_launcher
 from episodic.generation.launcher_support import (
     NO_DRAFT,
     ClaimToken,
@@ -243,11 +244,13 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     async def shutdown(self) -> None:
         """Cancel and drain all scheduled generation tasks."""
         await shutdown_launcher(
-            self._scheduler,
-            self._retained_usage,
-            self.usage_holds,
-            self._hold_owners,
-            timeout_seconds=self.cancellation_write_timeout_seconds,
+            LauncherShutdown(
+                scheduler=self._scheduler,
+                retained_usage=self._retained_usage,
+                usage_holds=self.usage_holds,
+                hold_owners=self._hold_owners,
+                timeout_seconds=self.cancellation_write_timeout_seconds,
+            )
         )
 
     async def _execute_run(
@@ -355,10 +358,12 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         result = await record_owned_failure(
             self._components[2],
             self._retained_usage,
-            run_id,
-            failure,
-            claim=claim,
-            draft=DraftFailure(session.billable, session.take_usage_hold()),
+            OwnedFailure(
+                run_id=run_id,
+                failure=failure,
+                claim=claim,
+                draft=DraftFailure(session.billable, session.take_usage_hold()),
+            ),
         )
         if result.written and result.token is not None:
             self._notify_committed_failure(run_id, failure, result.token)
@@ -387,10 +392,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         result = await record_owned_failure(
             self._components[2],
             self._retained_usage,
-            run_id,
-            failure,
-            claim=claim,
-            draft=draft,
+            OwnedFailure(run_id=run_id, failure=failure, claim=claim, draft=draft),
         )
         if result.written and result.token is not None:
             self._notify_committed_failure(run_id, failure, result.token)

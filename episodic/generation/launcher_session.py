@@ -19,7 +19,10 @@ from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.canonical.generation_routing import QualityVerdict
 from episodic.canonical.generation_usage_hold_ports import InertUsageHolds
 from episodic.canonical.tei import parse_tei_header
-from episodic.generation.launcher_failure_records import record_owned_failure
+from episodic.generation.launcher_failure_records import (
+    OwnedFailure,
+    record_owned_failure,
+)
 from episodic.generation.launcher_observations import QaBypassed, QaConcluded
 from episodic.generation.launcher_quality import QaOutcome
 from episodic.generation.launcher_session_holds import (
@@ -248,10 +251,12 @@ class _LauncherRunSession(_SessionHoldsMixin):
         result = await record_owned_failure(
             self.failures,
             self.retained_usage,
-            self.run_id,
-            failure,
-            claim=self.claim,
-            draft=DraftFailure(self.billable, self.take_usage_hold()),
+            OwnedFailure(
+                run_id=self.run_id,
+                failure=failure,
+                claim=self.claim,
+                draft=DraftFailure(self.billable, self.take_usage_hold()),
+            ),
         )
         if not result.written:
             msg = f"generation run {self.run_id} refused the escalation write"

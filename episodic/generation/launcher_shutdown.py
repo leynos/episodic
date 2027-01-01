@@ -8,6 +8,7 @@ dataclass as the public composition surface.
 
 import asyncio
 import contextlib
+import dataclasses as dc
 import typing as typ
 
 if typ.TYPE_CHECKING:
@@ -18,19 +19,14 @@ if typ.TYPE_CHECKING:
     from episodic.generation.launcher_scheduling import GenerationRunScheduler
     from episodic.generation.retained_draft_usage import RetainedDraftUsage
 
+__all__ = ["LauncherShutdown", "shutdown_launcher"]
 
-# pylint: disable-next=too-many-arguments  # Each argument is a distinct launcher collaborator shutdown coordinates.
-async def shutdown_launcher(  # ruff: ignore[too-many-parameters]
-    scheduler: GenerationRunScheduler,
-    retained_usage: RetainedDraftUsage,
-    usage_holds: UsageHoldPort,
-    hold_owners: cabc.Iterable[LauncherHoldOwner],
-    *,
-    timeout_seconds: float,
-) -> None:
-    """Cancel and drain scheduled runs, then release this launcher's holds.
 
-    Parameters
+@dc.dataclass(frozen=True, slots=True)
+class LauncherShutdown:
+    """Collaborators and budget one launcher shutdown coordinates.
+
+    Attributes
     ----------
     scheduler : GenerationRunScheduler
         Scheduler whose tasks are cancelled and drained.
@@ -43,19 +39,34 @@ async def shutdown_launcher(  # ruff: ignore[too-many-parameters]
     timeout_seconds : float
         Budget shared by the draft close pass and hold releases.
     """
+
+    scheduler: GenerationRunScheduler
+    retained_usage: RetainedDraftUsage
+    usage_holds: UsageHoldPort
+    hold_owners: cabc.Iterable[LauncherHoldOwner]
+    timeout_seconds: float
+
+
+async def shutdown_launcher(shutdown: LauncherShutdown) -> None:
+    """Cancel and drain scheduled runs, then release this launcher's holds.
+
+    Parameters
+    ----------
+    shutdown : LauncherShutdown
+        Launcher collaborators and the shared shutdown budget.
+    """
+    scheduler = shutdown.scheduler
+    retained_usage = shutdown.retained_usage
     await scheduler.shutdown()
     loop = asyncio.get_running_loop()
-    deadline_at = loop.time() + timeout_seconds
+    deadline_at = loop.time() + shutdown.timeout_seconds
     with contextlib.suppress(TimeoutError):  # Close logged the timeout.
         await retained_usage.close(deadline_seconds=max(0.0, deadline_at - loop.time()))
     retained_usage.resume()
     busy = scheduler.active_run_ids
-    for owner in tuple(hold_owners):
+    for owner in tuple(shutdown.hold_owners):
         run_id = owner.run_id
         if run_id in busy or retained_usage.has_draft(run_id):
             continue
         remaining = max(0.0, deadline_at - loop.time())
-        await usage_holds.release_owned(owner, deadline_seconds=remaining)
-
-
-__all__ = ["shutdown_launcher"]
+        await shutdown.usage_holds.release_owned(owner, deadline_seconds=remaining)

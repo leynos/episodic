@@ -1037,6 +1037,18 @@ deploying the deadline-bearing release before enabling the CronJob.
   every finding is repaired within the approved scope with no new milestone,
   dependency, or schema change; additive interfaces are recorded under
   `Interfaces and dependencies`.
+- [x] (2027-01-01) CodeScene repair round for the three findings on `4f05a370`
+  (`CodeScene Code Health Review (main)` failure 53148341234, delta check): the
+  four `InertUsageHolds` no-op methods no longer share one shape
+  (`release_nowait` awaits `release`, and `is_held` derives its answer from
+  `owners_of`), so module duplication is gone; `record_owned_failure` now takes
+  one `OwnedFailure` dataclass (`run_id`, `failure`, `claim`, `draft`) instead
+  of six arguments, and `shutdown_launcher` takes one `LauncherShutdown`
+  dataclass (scheduler, retained usage, hold port, hold owners and timeout)
+  instead of five. Both modules score 10.00 and `cs delta 314d6d2e` reports no
+  issues. Conformance check: repaired within the approved scope with no new
+  milestone, dependency, or schema change; the two additive dataclasses are
+  recorded under `Interfaces and dependencies`.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -3533,6 +3545,27 @@ row is addressed by new direct unit tests for `episodic/alerting/fanout.py`
 and this plan, including removing retired interfaces from the current
 inventory. No schema migration was added.
 
+### `EP-M1` CodeScene repair for the three findings on `4f05a370` (2027-01-01)
+
+The hosted `CodeScene Code Health Review (main)` check on `4f05a370` failed its
+new-code health gate with three findings. In
+`episodic/canonical/generation_usage_hold_ports.py`, the four `InertUsageHolds`
+no-op methods shared one `_ = parameter` shape and tripped Code Duplication
+(9.39); `release_nowait` now awaits `release`, and `is_held` derives its answer
+from `owners_of` instead of returning a literal, which removes the shared shape
+while keeping the inert semantics. In
+`episodic/generation/launcher_failure_records.py`, `record_owned_failure` took
+six arguments (max four, 9.69); it now takes one `OwnedFailure` dataclass
+holding `run_id`, `failure`, `claim` and `draft`, with the `FailureSteps`,
+`RetainedDraftUsage` and caller-owned claim/retention behaviour unchanged. In
+`episodic/generation/launcher_shutdown.py`, `shutdown_launcher` took five
+arguments (max four, 9.69); it now takes one `LauncherShutdown` dataclass
+holding the scheduler, retained usage, hold port, hold owners and timeout.
+`InProcessGenerationRunLauncher.shutdown`, `_record_failure` and
+`_record_cancellation`, and `_LauncherRunSession.record_escalation` pass the
+dataclasses. All three modules score 10.00 and `cs delta 314d6d2e` reports no
+issues. No schema migration was added.
+
 ### `EP-M1` keepalive decoupling and stale-claim sweep repair (2026-12-31)
 
 The assessment on `4ca2ccc3` (request `EP480-4ca2ccc3-20261231T073400Z`, reply
@@ -5995,3 +6028,9 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   change; the usage hold registry moved behind the canonical `UsageHoldPort`
   and its `SqlAlchemyUsageHolds` adapter, and direct unit tests were added for
   `episodic/alerting/fanout.py` and the spool save policy.
+- 2027-01-01 (CodeScene repair for the three findings on `4f05a370`): the
+  `InertUsageHolds` no-op methods were differentiated (`release_nowait` awaits
+  `release`; `is_held` derives its answer from `owners_of`) to clear module
+  duplication, and the argument-heavy `record_owned_failure` and
+  `shutdown_launcher` now take the `OwnedFailure` and `LauncherShutdown`
+  dataclasses respectively.

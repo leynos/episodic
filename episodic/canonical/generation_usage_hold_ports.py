@@ -294,18 +294,18 @@ class InertUsageHolds:
         """
         _ = hold
 
-    async def release_nowait(  # ruff: ignore[unused-self] - must match the usage-hold port's instance methods.
+    async def release_nowait(
         self,
         hold: UsageHoldToken,
     ) -> None:
-        """Ignore an inert hold release.
+        """Ignore an inert hold release without waiting.
 
         Parameters
         ----------
         hold : UsageHoldToken
             Inert ownership token.
         """
-        _ = hold
+        await self.release(hold)
 
     async def drain(  # ruff: ignore[unused-self] - must match the usage-hold port's instance methods.
         self,
@@ -338,24 +338,20 @@ class InertUsageHolds:
         """
         _ = (owner, deadline_seconds)
 
-    def is_held(  # ruff: ignore[unused-self] - must match the usage-hold port's instance methods.
-        self,
-        run_id: uuid.UUID,
-    ) -> bool:
+    def is_held(self, run_id: uuid.UUID) -> bool:
         """Report that inert holds never mark a run as held.
 
         Parameters
         ----------
         run_id : uuid.UUID
-            Ignored by inert holds.
+            Run whose owners decide whether it is held.
 
         Returns
         -------
         bool
-            Always ``False``.
+            Always ``False`` because inert holds have no owners.
         """
-        _ = run_id
-        return False
+        return bool(self.owners_of(run_id))
 
     def owners_of(  # ruff: ignore[unused-self] - must match the usage-hold port's instance methods.
         self,

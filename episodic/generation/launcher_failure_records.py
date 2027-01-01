@@ -7,6 +7,7 @@ writer's retention outcome to that claim (and leaving it untouched when the
 write raises) lives here instead of inside the writer.
 """
 
+import dataclasses as dc
 import typing as typ
 
 from episodic.generation.launcher_failure_notify import (
@@ -28,18 +29,40 @@ if typ.TYPE_CHECKING:
     from episodic.generation.retained_draft_usage import RetainedDraftUsage
     from episodic.observability import ValueMetricsPort
 
-__all__ = ["record_owned_failure", "send_committed_notification"]
+__all__ = [
+    "OwnedFailure",
+    "record_owned_failure",
+    "send_committed_notification",
+]
 
 
-# pylint: disable-next=too-many-arguments  # Parameters mirror the failure-writer call plus the caller-owned claim.
-async def record_owned_failure(  # ruff: ignore[too-many-parameters]
+@dc.dataclass(frozen=True, slots=True)
+class OwnedFailure:
+    """Caller-owned failure write inputs.
+
+    Attributes
+    ----------
+    run_id : uuid.UUID
+        Run to fail.
+    failure : Failure
+        Classified failure to persist.
+    claim : RunClaim
+        Invoking attempt's claim record; its ``usage_retained`` field is set
+        to the writer's reported retention.
+    draft : DraftFailure
+        Billable draft and usage hold, if the provider call returned one.
+    """
+
+    run_id: uuid.UUID
+    failure: Failure
+    claim: RunClaim
+    draft: DraftFailure
+
+
+async def record_owned_failure(
     failures: FailureSteps,
     retained_usage: RetainedDraftUsage | None,
-    run_id: uuid.UUID,
-    failure: Failure,
-    *,
-    claim: RunClaim,
-    draft: DraftFailure,
+    owned: OwnedFailure,
 ) -> FailureWriteResult:
     """Record a terminal failure, reporting retention on the caller's claim.
 
@@ -50,15 +73,8 @@ async def record_owned_failure(  # ruff: ignore[too-many-parameters]
     retained_usage : RetainedDraftUsage | None
         Retention tracker consulted when the write raises, so the caller's
         claim still reflects a draft left behind for a later retry.
-    run_id : uuid.UUID
-        Run to fail.
-    failure : Failure
-        Classified failure to persist.
-    claim : RunClaim
-        Invoking attempt's claim record; its ``usage_retained`` field is set
-        to the writer's reported retention.
-    draft : DraftFailure
-        Billable draft and usage hold, if the provider call returned one.
+    owned : OwnedFailure
+        Run, failure, claim, and draft for the terminal write.
 
     Returns
     -------
@@ -67,17 +83,17 @@ async def record_owned_failure(  # ruff: ignore[too-many-parameters]
     """
     try:
         result = await failures.record_failure(
-            run_id,
-            failure,
-            claim=claim,
-            draft=draft,
+            owned.run_id,
+            owned.failure,
+            claim=owned.claim,
+            draft=owned.draft,
         )
     except BaseException:
-        claim.usage_retained = retained_usage is not None and retained_usage.has_draft(
-            run_id
+        owned.claim.usage_retained = retained_usage is not None and (
+            retained_usage.has_draft(owned.run_id)
         )
         raise
-    claim.usage_retained = result.usage_retained
+    owned.claim.usage_retained = result.usage_retained
     return result
 
 
