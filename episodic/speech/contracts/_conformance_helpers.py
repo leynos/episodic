@@ -11,11 +11,7 @@ tables and the policy dispatcher share them without a circular import.
 import dataclasses as dc
 import typing as typ
 
-from episodic.speech.contracts.results import (
-    SpeechOutcome,
-    SpeechPending,
-    SpeechResult,
-)
+from episodic.speech.contracts.results import SpeechOutcome, SpeechPending, SpeechResult
 
 if typ.TYPE_CHECKING:
     from episodic.speech.contracts.audio import AudioFormat

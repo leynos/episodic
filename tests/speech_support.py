@@ -64,6 +64,7 @@ REQUEST_TEXT = "Welcome back to the show."
 IDEMPOTENCY_KEY = IdempotencyKey("run:42:node:narration:turn:u-12")
 NOW = dt.datetime(2026, 6, 24, 8, 30, tzinfo=dt.UTC)
 AUDIO_CONTENT_HASH = "sha256:" + "cd" * 32
+TEXT_HASH = "sha256:81763b132cc752cc82e6cb5cef8eb8a5a8a5528f91e84ae2cb85e8be232ce4ff"
 
 
 def make_source() -> TeiTurnSource:
@@ -185,10 +186,7 @@ def _variant_language(language: LanguageHint | None) -> LanguageHint:
 
 def _changed_source(request: SpeechRequest) -> SpeechRequest:
     """Return *request* with a newer TEI revision."""
-    source = dc.replace(
-        request.source,
-        tei_revision=request.source.tei_revision + 1,
-    )
+    source = dc.replace(request.source, tei_revision=request.source.tei_revision + 1)
     return dc.replace(request, source=source)
 
 
@@ -203,8 +201,7 @@ def _changed_output(request: SpeechRequest) -> SpeechRequest:
     output = dc.replace(
         request.output,
         word_timings=typ.cast(
-            "TimingRequirement",
-            _cycle(TimingRequirement, request.output.word_timings),
+            "TimingRequirement", _cycle(TimingRequirement, request.output.word_timings)
         ),
     )
     return dc.replace(request, output=output)
@@ -213,8 +210,7 @@ def _changed_output(request: SpeechRequest) -> SpeechRequest:
 def _changed_mode(request: SpeechRequest) -> SpeechRequest:
     """Return *request* with a different execution mode."""
     mode = typ.cast(
-        "SpeechExecutionMode",
-        _cycle(SpeechExecutionMode, request.execution_mode),
+        "SpeechExecutionMode", _cycle(SpeechExecutionMode, request.execution_mode)
     )
     return dc.replace(request, execution_mode=mode)
 
@@ -231,8 +227,7 @@ def _changed_normalization(request: SpeechRequest) -> SpeechRequest:
 def _changed_verbatim(request: SpeechRequest) -> SpeechRequest:
     """Return *request* with a different verbatim requirement."""
     verbatim = typ.cast(
-        "VerbatimRequirement",
-        _cycle(VerbatimRequirement, request.verbatim),
+        "VerbatimRequirement", _cycle(VerbatimRequirement, request.verbatim)
     )
     return dc.replace(request, verbatim=verbatim)
 
@@ -280,10 +275,7 @@ def changed_request_variants(
 def make_route() -> SpeechRoute:
     """Return the canonical speech synthesis route."""
     return SpeechRoute(
-        adapter="probe",
-        provider="inworld",
-        model="inworld-tts-1",
-        operation="render",
+        adapter="probe", provider="inworld", model="inworld-tts-1", operation="render"
     )
 
 
@@ -314,8 +306,7 @@ def make_result(submission: SpeechSubmission | None = None) -> SpeechResult:
     transcript = None
     if submission.verbatim is VerbatimRequirement.VERBATIM_VERIFIED:
         transcript = Transcript(
-            text=REQUEST_TEXT,
-            verification=TranscriptVerification.MATCHED,
+            text=REQUEST_TEXT, verification=TranscriptVerification.MATCHED
         )
     timings = None
     if submission.output.word_timings is not TimingRequirement.NONE:

@@ -42,11 +42,7 @@ _MAX_AUDIO_BYTES = 1_048_576
 _AUDIO_BYTES = b"in-memory-speech-audio"
 _SUBMITTED_AT = dt.datetime(2026, 6, 24, 8, 30, tzinfo=dt.UTC)
 _DEFAULT_ROUTE = support.make_route()
-_ALTERNATE_ROUTE = dc.replace(
-    _DEFAULT_ROUTE,
-    provider="fal",
-    model="fal-model-1",
-)
+_ALTERNATE_ROUTE = dc.replace(_DEFAULT_ROUTE, provider="fal", model="fal-model-1")
 
 
 @dc.dataclass(frozen=True, slots=True, kw_only=True)
@@ -111,10 +107,7 @@ class InMemorySpeechAdapter:
     """Fake ``TTSPort`` writing real bytes through an object store."""
 
     def __init__(
-        self,
-        store: ObjectStorePort,
-        *,
-        behaviour: SpeechAdapterBehaviour | None = None,
+        self, store: ObjectStorePort, *, behaviour: SpeechAdapterBehaviour | None = None
     ) -> None:
         """Bind the fake to *store* and its behaviour switches."""
         self._store = store
@@ -149,9 +142,7 @@ class InMemorySpeechAdapter:
                 expires_at=_SUBMITTED_AT + dt.timedelta(hours=1),
             )
         inputs = builders.RenderInputs(
-            submission=submission,
-            text=request.text,
-            route=_DEFAULT_ROUTE,
+            submission=submission, text=request.text, route=_DEFAULT_ROUTE
         )
         return await self._render(inputs, resumed_from=None)
 
@@ -162,15 +153,11 @@ class InMemorySpeechAdapter:
             raise AssertionError(msg)
         if self._behaviour.job_expired:
             evidence = builders.ProviderEvidence(
-                request_id=None,
-                usage=None,
-                duration_ms=1_000,
+                request_id=None, usage=None, duration_ms=1_000
             )
             failure = builders.build_failure(
                 builders.RenderInputs(
-                    submission=pending.submission,
-                    text=None,
-                    route=pending.route,
+                    submission=pending.submission, text=None, route=pending.route
                 ),
                 evidence,
                 builders.FailureDetails(
@@ -187,16 +174,12 @@ class InMemorySpeechAdapter:
             else pending.route
         )
         inputs = builders.RenderInputs(
-            submission=pending.submission,
-            text=None,
-            route=route,
+            submission=pending.submission, text=None, route=route
         )
         return await self._render(inputs, resumed_from=pending)
 
     async def _render(
-        self,
-        inputs: builders.RenderInputs,
-        resumed_from: SpeechPending | None,
+        self, inputs: builders.RenderInputs, resumed_from: SpeechPending | None
     ) -> SpeechResult:
         """Store provider bytes and build a result or post-render failure."""
         evidence = builders.provider_evidence(inputs.submission, self._behaviour)
@@ -217,10 +200,7 @@ class InMemorySpeechAdapter:
             raise SpeechTransientError(msg, failure=failure) from exc
         try:
             return builders.build_result(
-                inputs,
-                evidence,
-                stored_audio,
-                self._behaviour,
+                inputs, evidence, stored_audio, self._behaviour
             )
         except Exception as exc:  # D22: wrap every post-provider failure.
             failure = builders.build_failure(
@@ -244,11 +224,7 @@ class InMemorySpeechAdapter:
             msg = "simulated object-store failure"
             raise OSError(msg)
         key = speech_artefact_object_key(submission)
-        stored = await self._store.put(
-            key,
-            _audio_chunks(),
-            max_bytes=_MAX_AUDIO_BYTES,
-        )
+        stored = await self._store.put(key, _audio_chunks(), max_bytes=_MAX_AUDIO_BYTES)
         return StoredAudio(
             object_key=stored.key,
             content_hash=f"sha256:{stored.sha256}",

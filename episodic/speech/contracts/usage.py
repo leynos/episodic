@@ -164,28 +164,15 @@ class SpeechProvenance:
 
     def __setstate__(self, state: object) -> None:
         """Restore timestamp folds from :meth:`__getstate__` state."""
-        (
-            route,
-            revision,
-            attempt,
-            request_id,
-            submitted,
-            completed,
-        ) = typ.cast("tuple[object, object, object, object, object, object]", state)
+        (route, revision, attempt, request_id, submitted, completed) = typ.cast(
+            "tuple[object, object, object, object, object, object]", state
+        )
         object.__setattr__(self, "route", route)
         object.__setattr__(self, "model_revision", revision)
         object.__setattr__(self, "attempt", attempt)
         object.__setattr__(self, "provider_request_id", request_id)
-        object.__setattr__(
-            self,
-            "submitted_at",
-            _reduction.decode_timestamp(submitted),
-        )
-        object.__setattr__(
-            self,
-            "completed_at",
-            _reduction.decode_timestamp(completed),
-        )
+        object.__setattr__(self, "submitted_at", _reduction.decode_timestamp(submitted))
+        object.__setattr__(self, "completed_at", _reduction.decode_timestamp(completed))
 
 
 def _require_optional_token(value: object, field: str) -> None:

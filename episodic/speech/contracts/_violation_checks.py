@@ -101,8 +101,7 @@ def _format_substitution_forbidden(case: _ViolationContext) -> bool:
     if result is None:
         return False
     return not _format_matches(
-        case.submission.output.audio_format,
-        result.artefact.audio_format,
+        case.submission.output.audio_format, result.artefact.audio_format
     )
 
 
@@ -211,14 +210,8 @@ VIOLATION_CHECKS: tuple[tuple[SpeechContractViolation, _ViolationCheck], ...] = 
         _text_normalization_not_honoured,
     ),
     (SpeechContractViolation.WORD_TIMINGS_MISSING, _word_timings_missing),
-    (
-        SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,
-        _word_timings_out_of_range,
-    ),
+    (SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE, _word_timings_out_of_range),
     (SpeechContractViolation.VERBATIM_NOT_ASSURED, _verbatim_not_assured),
-    (
-        SpeechContractViolation.VERIFIED_TRANSCRIPT_MISSING,
-        _verified_transcript_missing,
-    ),
+    (SpeechContractViolation.VERIFIED_TRANSCRIPT_MISSING, _verified_transcript_missing),
     (SpeechContractViolation.TRANSCRIPT_DRIFTED, _transcript_drifted),
 )

@@ -10,6 +10,8 @@ import pytest
 
 from episodic.speech.contracts import LanguageHint, canonical_language_tag
 
+_CHECK = "speech contract assertion failed"
+
 
 @pytest.mark.parametrize(
     ("tag", "expected"),
@@ -25,13 +27,10 @@ from episodic.speech.contracts import LanguageHint, canonical_language_tag
     ],
 )
 def test_canonical_language_tag_accepts_documented_forms(
-    tag: str,
-    expected: str,
+    tag: str, expected: str
 ) -> None:
     """Canonicalization accepts the supported tag forms and fixes case."""
-    assert canonical_language_tag(tag) == expected, (
-        "Canonicalization accepts the supported tag forms and fixes case."
-    )
+    assert canonical_language_tag(tag) == expected, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -58,17 +57,15 @@ def test_language_hint_canonicalizes_both_tags() -> None:
     """A language hint stores both tags in canonical case."""
     hint = LanguageHint(text_language="EN-gb", accent="en-gb")
 
-    assert hint.text_language == "en-GB", (
-        "A language hint stores both tags in canonical case."
-    )
-    assert hint.accent == "en-GB", "A language hint stores both tags in canonical case."
+    assert hint.text_language == "en-GB", _CHECK
+    assert hint.accent == "en-GB", _CHECK
 
 
 def test_language_hint_allows_no_accent() -> None:
     """The accent defaults to None."""
     hint = LanguageHint(text_language="en")
 
-    assert hint.accent is None, "The accent defaults to None."
+    assert hint.accent is None, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -80,10 +77,7 @@ def test_language_hint_allows_no_accent() -> None:
         ({"text_language": "en-GB", "accent": ""}, "accent"),
     ],
 )
-def test_language_hint_rejects_invalid_tags(
-    hint: dict[str, str],
-    field: str,
-) -> None:
+def test_language_hint_rejects_invalid_tags(hint: dict[str, str], field: str) -> None:
     """An invalid tag is refused with the field named in the message."""
     with pytest.raises(ValueError, match=field):
         LanguageHint(**hint)

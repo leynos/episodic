@@ -18,6 +18,7 @@ from episodic.speech.contracts import _validation
 from tests import speech_result_support as result_support
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
 _PLUS_ONE = dt.timezone(dt.timedelta(hours=1))
 _PLUS_TWO = dt.timezone(dt.timedelta(hours=2))
 _MINUS_ONE = dt.timezone(dt.timedelta(hours=-1))
@@ -125,24 +126,12 @@ def test_timestamp_fields_accept_fixed_offsets() -> None:
         expires_at=dt.datetime(2026, 1, 1, 10, 0, tzinfo=_PLUS_TWO),
     )
 
-    assert pending.expires_at is not None, (
-        "Fixed-offset timestamps, including folded readings, remain valid."
-    )
-    assert pending.expires_at.fold == 1, (
-        "Fixed-offset timestamps, including folded readings, remain valid."
-    )
-    assert provenance.completed_at.fold == 1, (
-        "Fixed-offset timestamps, including folded readings, remain valid."
-    )
-    assert fixed.expires_at == dt.datetime(2026, 1, 1, 10, 0, tzinfo=_PLUS_TWO), (
-        "Fixed-offset timestamps, including folded readings, remain valid."
-    )
-    assert copy.deepcopy(pending) == pending, (
-        "Fixed-offset timestamps keep value equality after deep copy."
-    )
-    assert copy.deepcopy(provenance) == provenance, (
-        "Fixed-offset timestamps keep value equality after deep copy."
-    )
+    assert pending.expires_at is not None, _CHECK
+    assert pending.expires_at.fold == 1, _CHECK
+    assert provenance.completed_at.fold == 1, _CHECK
+    assert fixed.expires_at == dt.datetime(2026, 1, 1, 10, 0, tzinfo=_PLUS_TWO), _CHECK
+    assert copy.deepcopy(pending) == pending, _CHECK
+    assert copy.deepcopy(provenance) == provenance, _CHECK
 
 
 def test_timestamp_equality_is_independent_of_zoneinfo_cache() -> None:
@@ -168,18 +157,10 @@ def test_timestamp_equality_is_independent_of_zoneinfo_cache() -> None:
 
     ZoneInfo.clear_cache()
 
-    assert copy.deepcopy(pending) == pending, (
-        "Pending timestamp equality is independent of the ZoneInfo cache."
-    )
-    assert copy.deepcopy(provenance) == provenance, (
-        "Provenance timestamp equality is independent of the ZoneInfo cache."
-    )
-    assert hash(copy.deepcopy(pending)) == hash(pending), (
-        "Pending timestamp hashing is independent of the ZoneInfo cache."
-    )
-    assert hash(copy.deepcopy(provenance)) == hash(provenance), (
-        "Provenance timestamp hashing is independent of the ZoneInfo cache."
-    )
+    assert copy.deepcopy(pending) == pending, _CHECK
+    assert copy.deepcopy(provenance) == provenance, _CHECK
+    assert hash(copy.deepcopy(pending)) == hash(pending), _CHECK
+    assert hash(copy.deepcopy(provenance)) == hash(provenance), _CHECK
 
 
 def test_instant_key_orders_year_one_and_year_9999_boundaries() -> None:
@@ -187,15 +168,9 @@ def test_instant_key_orders_year_one_and_year_9999_boundaries() -> None:
     earliest = _validation.utc_instant_microseconds(_MIN_EARLIEST)
     latest = _validation.utc_instant_microseconds(_MAX_LATEST)
 
-    assert earliest < latest, (
-        "The integer instant key does not overflow at the datetime range edges."
-    )
-    assert earliest == _validation.utc_instant_microseconds(_MIN_EQUAL), (
-        "The integer instant key does not overflow at the datetime range edges."
-    )
-    assert latest == _validation.utc_instant_microseconds(_MAX_EQUAL), (
-        "The integer instant key does not overflow at the datetime range edges."
-    )
+    assert earliest < latest, _CHECK
+    assert earliest == _validation.utc_instant_microseconds(_MIN_EQUAL), _CHECK
+    assert latest == _validation.utc_instant_microseconds(_MAX_EQUAL), _CHECK
 
 
 def test_instant_key_orders_fold_readings_by_offset() -> None:
@@ -207,9 +182,9 @@ def test_instant_key_orders_fold_readings_by_offset() -> None:
         2020, 11, 1, 1, 10, tzinfo=dt.timezone(dt.timedelta(hours=-8)), fold=1
     )
 
-    assert _validation.utc_instant_microseconds(first) < (
-        _validation.utc_instant_microseconds(second)
-    ), "The key uses each reading's offset instead of its wall-clock fields."
+    assert _validation.utc_instant_microseconds(
+        first
+    ) < _validation.utc_instant_microseconds(second), _CHECK
 
 
 def test_instant_key_rejects_naive_datetime() -> None:
@@ -228,8 +203,7 @@ def test_instant_key_rejects_naive_datetime() -> None:
     ],
 )
 def test_provenance_accepts_equal_instants_at_range_boundaries(
-    submitted_at: dt.datetime,
-    completed_at: dt.datetime,
+    submitted_at: dt.datetime, completed_at: dt.datetime
 ) -> None:
     """Equal instants in different offsets construct at both range edges."""
     provenance = dc.replace(
@@ -238,9 +212,7 @@ def test_provenance_accepts_equal_instants_at_range_boundaries(
         completed_at=completed_at,
     )
 
-    assert provenance.completed_at == completed_at, (
-        "Equal instants in different offsets construct at both range edges."
-    )
+    assert provenance.completed_at == completed_at, _CHECK
 
 
 def test_provenance_rejects_completion_before_submission_at_max_year() -> None:
@@ -259,9 +231,7 @@ def test_pending_rejects_equal_instants_at_year_one_boundary() -> None:
     """An expiry equal to submission is refused at year 1 without overflow."""
     with pytest.raises(ValueError, match="expires_at"):
         dc.replace(
-            support.make_pending(),
-            submitted_at=_MIN_EARLIEST,
-            expires_at=_MIN_EQUAL,
+            support.make_pending(), submitted_at=_MIN_EARLIEST, expires_at=_MIN_EQUAL
         )
 
 
@@ -270,14 +240,10 @@ def test_pending_accepts_later_expiry_at_year_9999_boundary() -> None:
     expires = dt.datetime(9999, 12, 31, 23, 59, 59, tzinfo=_MINUS_ONE)
 
     pending = dc.replace(
-        support.make_pending(),
-        submitted_at=_MAX_LATEST,
-        expires_at=expires,
+        support.make_pending(), submitted_at=_MAX_LATEST, expires_at=expires
     )
 
-    assert pending.expires_at == expires, (
-        "An expiry compared by instant constructs at year 9999 without overflow."
-    )
+    assert pending.expires_at == expires, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -288,18 +254,12 @@ def test_pending_accepts_later_expiry_at_year_9999_boundary() -> None:
         pytest.param(ZoneInfo("America/Los_Angeles"), id="cached-zoneinfo"),
         pytest.param(_ZoneInfoSubclass("America/Los_Angeles"), id="zoneinfo-subclass"),
         pytest.param(_file_backed_zone(), id="file-backed-zone"),
-        pytest.param(
-            dt.timezone(_LocalDelta(hours=1)),
-            id="hidden-offset-subclass",
-        ),
+        pytest.param(dt.timezone(_LocalDelta(hours=1)), id="hidden-offset-subclass"),
         pytest.param(
             dt.timezone(dt.timedelta(hours=1), _LocalName("X")),
             id="hidden-name-subclass",
         ),
-        pytest.param(
-            ZoneInfo.no_cache("America/Los_Angeles"),
-            id="uncached-zoneinfo",
-        ),
+        pytest.param(ZoneInfo.no_cache("America/Los_Angeles"), id="uncached-zoneinfo"),
         pytest.param(
             ZoneInfo.no_cache(_LocalName("America/Los_Angeles")),
             id="hidden-key-subclass",
@@ -332,20 +292,12 @@ def test_pending_accepts_expiry_with_earlier_wall_clock_and_later_offset() -> No
     )
 
     pending = dc.replace(
-        support.make_pending(),
-        submitted_at=submitted,
-        expires_at=expires,
+        support.make_pending(), submitted_at=submitted, expires_at=expires
     )
 
-    assert pending.expires_at == expires, (
-        "Pending expiry compares absolute instants rather than wall-clock readings."
-    )
+    assert pending.expires_at == expires, _CHECK
     with pytest.raises(ValueError, match="expires_at"):
-        dc.replace(
-            support.make_pending(),
-            submitted_at=expires,
-            expires_at=expires,
-        )
+        dc.replace(support.make_pending(), submitted_at=expires, expires_at=expires)
 
 
 def test_timestamp_fields_reject_datetime_subclasses() -> None:

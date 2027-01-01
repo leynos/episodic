@@ -202,8 +202,6 @@ def speech_artefact_object_key(submission: SpeechSubmission) -> str:
         bytes, ``<fingerprint>`` is the request fingerprint without its
         ``sha256:`` prefix, and ``<n>`` is the attempt in decimal.
     """
-    owner = hashlib.sha256(
-        submission.idempotency_key.encode("ascii"),
-    ).hexdigest()
+    owner = hashlib.sha256(submission.idempotency_key.encode("ascii")).hexdigest()
     fingerprint = speech_request_fingerprint(submission).removeprefix("sha256:")
     return f"speech/renders/{owner}/{fingerprint}/attempt-{submission.attempt}"

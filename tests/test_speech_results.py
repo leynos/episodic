@@ -27,6 +27,7 @@ from episodic.speech.contracts import (
 from tests import speech_result_support as result_support
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
 _NAIVE = dt.datetime(2026, 6, 24, 8, 30)  # ruff: ignore[call-datetime-without-tzinfo]  # Deliberately naive to test rejection.
 
 
@@ -43,8 +44,7 @@ _NAIVE = dt.datetime(2026, 6, 24, 8, 30)  # ruff: ignore[call-datetime-without-t
     ],
 )
 def test_stored_audio_rejects_invalid_fields(
-    changes: dict[str, object],
-    field: str,
+    changes: dict[str, object], field: str
 ) -> None:
     """Invalid stored-audio fields are refused with the field named."""
     with pytest.raises((TypeError, ValueError), match=field):
@@ -54,14 +54,10 @@ def test_stored_audio_rejects_invalid_fields(
 def test_stored_audio_accepts_single_byte() -> None:
     """A one-byte stored object is the smallest accepted size."""
     stored = StoredAudio(
-        object_key="clips/a",
-        content_hash=support.AUDIO_CONTENT_HASH,
-        size_bytes=1,
+        object_key="clips/a", content_hash=support.AUDIO_CONTENT_HASH, size_bytes=1
     )
 
-    assert stored.size_bytes == 1, (
-        "A one-byte stored object is the smallest accepted size."
-    )
+    assert stored.size_bytes == 1, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -75,8 +71,7 @@ def test_stored_audio_accepts_single_byte() -> None:
     ],
 )
 def test_audio_artefact_rejects_invalid_fields(
-    changes: dict[str, object],
-    field: str,
+    changes: dict[str, object], field: str
 ) -> None:
     """Invalid audio-artefact fields are refused with the field named."""
     with pytest.raises((TypeError, ValueError), match=field):
@@ -87,14 +82,11 @@ def test_transcript_accepts_empty_and_maximum_length() -> None:
     """Transcript text may be empty or 400,000 code points long."""
     empty = Transcript(text="", verification=TranscriptVerification.MATCHED)
     longest = Transcript(
-        text="a" * 400_000,
-        verification=TranscriptVerification.NOT_CHECKED,
+        text="a" * 400_000, verification=TranscriptVerification.NOT_CHECKED
     )
 
-    assert not empty.text, "Transcript text may be empty or 400,000 code points long."
-    assert len(longest.text) == 400_000, (
-        "Transcript text may be empty or 400,000 code points long."
-    )
+    assert not empty.text, _CHECK
+    assert len(longest.text) == 400000, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -108,8 +100,7 @@ def test_transcript_accepts_empty_and_maximum_length() -> None:
     ],
 )
 def test_transcript_rejects_invalid_fields(
-    changes: dict[str, object],
-    field: str,
+    changes: dict[str, object], field: str
 ) -> None:
     """Invalid transcript fields are refused with the field named."""
     with pytest.raises((TypeError, ValueError), match=field):
@@ -123,21 +114,17 @@ def test_transcript_error_omits_private_text() -> None:
     with pytest.raises((TypeError, ValueError), match="text") as excinfo:
         Transcript(text=f"{sentinel}\x00", verification=TranscriptVerification.MATCHED)
 
-    assert sentinel not in str(excinfo.value), (
-        "A transcript validation error never echoes the supplied text."
-    )
-    assert sentinel not in repr(result_support.make_transcript()), (
-        "A transcript validation error never echoes the supplied text."
-    )
+    assert sentinel not in str(excinfo.value), _CHECK
+    transcript = Transcript(text=sentinel, verification=TranscriptVerification.MATCHED)
+
+    assert sentinel not in repr(transcript), _CHECK
 
 
 def test_word_timing_checks_only_signs_and_length() -> None:
     """Construction accepts reversed offsets; the policy judges ordering."""
     reversed_word = WordTiming(text="Word", start_ms=20, end_ms=10)
 
-    assert reversed_word.end_ms == 10, (
-        "Construction accepts reversed offsets; the policy judges ordering."
-    )
+    assert reversed_word.end_ms == 10, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -153,8 +140,7 @@ def test_word_timing_checks_only_signs_and_length() -> None:
     ],
 )
 def test_word_timing_rejects_invalid_fields(
-    changes: dict[str, object],
-    field: str,
+    changes: dict[str, object], field: str
 ) -> None:
     """Invalid word-timing fields are refused with the field named."""
     with pytest.raises((TypeError, ValueError), match=field):
@@ -166,24 +152,17 @@ def test_word_timing_repr_omits_text() -> None:
     sentinel = "SECRET-WORD-SENTINEL"
     timing = WordTiming(text=sentinel, start_ms=0, end_ms=1)
 
-    assert sentinel not in repr(timing), (
-        "The word-timing repr does not expose the word text."
-    )
+    assert sentinel not in repr(timing), _CHECK
 
 
 def test_word_timings_accepts_entry_bounds() -> None:
     """Word timings accept one entry and 50,000 entries."""
     word = result_support.make_word_timing()
     one = WordTimings(basis=TimingBasis.REQUEST_TEXT, words=(word,))
-    many = WordTimings(
-        basis=TimingBasis.REQUEST_TEXT,
-        words=tuple([word] * 50_000),
-    )
+    many = WordTimings(basis=TimingBasis.REQUEST_TEXT, words=tuple([word] * 50_000))
 
-    assert len(one.words) == 1, "Word timings accept one entry and 50,000 entries."
-    assert len(many.words) == 50_000, (
-        "Word timings accept one entry and 50,000 entries."
-    )
+    assert len(one.words) == 1, _CHECK
+    assert len(many.words) == 50000, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -201,10 +180,7 @@ def test_word_timings_accepts_entry_bounds() -> None:
     ],
 )
 def test_word_timings_rejects_invalid_fields(
-    basis: object,
-    words: object,
-    field: str,
-    error: type[Exception],
+    basis: object, words: object, field: str, error: type[Exception]
 ) -> None:
     """Invalid word-timing collections are refused naming the field."""
     with pytest.raises(error, match=field):
@@ -219,20 +195,14 @@ def test_word_timings_rejects_too_many_words() -> None:
     word = result_support.make_word_timing()
 
     with pytest.raises(ValueError, match="words"):
-        WordTimings(
-            basis=TimingBasis.REQUEST_TEXT,
-            words=tuple([word] * 50_001),
-        )
+        WordTimings(basis=TimingBasis.REQUEST_TEXT, words=tuple([word] * 50_001))
 
 
 def test_warning_accepts_500_code_point_detail() -> None:
     """A warning detail may be 500 code points long."""
-    warning = SpeechWarning(
-        code=SpeechWarningCode.TIMINGS_ADJUSTED,
-        detail="a" * 500,
-    )
+    warning = SpeechWarning(code=SpeechWarningCode.TIMINGS_ADJUSTED, detail="a" * 500)
 
-    assert len(warning.detail) == 500, "A warning detail may be 500 code points long."
+    assert len(warning.detail) == 500, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -245,10 +215,7 @@ def test_warning_accepts_500_code_point_detail() -> None:
         ({"detail": "bad\x00"}, "detail"),
     ],
 )
-def test_warning_rejects_invalid_fields(
-    changes: dict[str, object],
-    field: str,
-) -> None:
+def test_warning_rejects_invalid_fields(changes: dict[str, object], field: str) -> None:
     """Invalid warning fields are refused with the field named."""
     with pytest.raises((TypeError, ValueError), match=field):
         dc.replace(result_support.make_warning(), **changes)
@@ -264,8 +231,7 @@ def test_warning_rejects_invalid_fields(
     ],
 )
 def test_fulfilment_rejects_invalid_fields(
-    changes: dict[str, object],
-    field: str,
+    changes: dict[str, object], field: str
 ) -> None:
     """Invalid fulfilment fields are refused with the field named."""
     with pytest.raises((TypeError, ValueError), match=field):
@@ -276,8 +242,8 @@ def test_result_accepts_absent_optional_values() -> None:
     """A result may omit its transcript and timings."""
     result = dc.replace(support.make_result(), transcript=None, timings=None)
 
-    assert result.transcript is None, "A result may omit its transcript and timings."
-    assert result.timings is None, "A result may omit its transcript and timings."
+    assert result.transcript is None, _CHECK
+    assert result.timings is None, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -295,10 +261,7 @@ def test_result_accepts_absent_optional_values() -> None:
         ({"provenance": object()}, "provenance"),
     ],
 )
-def test_result_rejects_invalid_fields(
-    changes: dict[str, object],
-    field: str,
-) -> None:
+def test_result_rejects_invalid_fields(changes: dict[str, object], field: str) -> None:
     """Invalid result fields are refused with the field named."""
     with pytest.raises((TypeError, ValueError), match=field):
         dc.replace(support.make_result(), **changes)
@@ -307,8 +270,7 @@ def test_result_rejects_invalid_fields(
 def test_result_rejects_disabled_normalization_with_normalized_timings() -> None:
     """Disabled normalization cannot claim timings over normalized text."""
     timings = WordTimings(
-        basis=TimingBasis.NORMALIZED_TEXT,
-        words=(result_support.make_word_timing(),),
+        basis=TimingBasis.NORMALIZED_TEXT, words=(result_support.make_word_timing(),)
     )
 
     with pytest.raises(ValueError, match=r"timings\.basis"):
@@ -318,8 +280,7 @@ def test_result_rejects_disabled_normalization_with_normalized_timings() -> None
 def test_result_accepts_enabled_normalization_with_normalized_timings() -> None:
     """Enabled normalization may report timings over normalized text."""
     timings = WordTimings(
-        basis=TimingBasis.NORMALIZED_TEXT,
-        words=(result_support.make_word_timing(),),
+        basis=TimingBasis.NORMALIZED_TEXT, words=(result_support.make_word_timing(),)
     )
     fulfilment = SpeechFulfilment(
         execution_mode=result_support.make_fulfilment().execution_mode,
@@ -329,16 +290,14 @@ def test_result_accepts_enabled_normalization_with_normalized_timings() -> None:
     )
     result = dc.replace(support.make_result(), fulfilment=fulfilment, timings=timings)
 
-    assert result.timings is timings, (
-        "Enabled normalization may report timings over normalized text."
-    )
+    assert result.timings is timings, _CHECK
 
 
 def test_pending_accepts_absent_expiry() -> None:
     """A pending handle may omit its expiry instant."""
     pending = dc.replace(support.make_pending(), expires_at=None)
 
-    assert pending.expires_at is None, "A pending handle may omit its expiry instant."
+    assert pending.expires_at is None, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -350,18 +309,10 @@ def test_pending_accepts_absent_expiry() -> None:
         ({"provider_job_id": "job 1"}, "provider_job_id"),
         ({"submitted_at": _NAIVE}, "submitted_at"),
         ({"expires_at": _NAIVE}, "expires_at"),
-        (
-            {
-                "expires_at": support.NOW,
-            },
-            "expires_at",
-        ),
+        ({"expires_at": support.NOW}, "expires_at"),
     ],
 )
-def test_pending_rejects_invalid_fields(
-    changes: dict[str, object],
-    field: str,
-) -> None:
+def test_pending_rejects_invalid_fields(changes: dict[str, object], field: str) -> None:
     """Invalid pending-handle fields are refused with the field named."""
     with pytest.raises((TypeError, ValueError), match=field):
         dc.replace(support.make_pending(), **changes)

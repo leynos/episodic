@@ -30,6 +30,7 @@ from tests import speech_conformance_formats as formats
 from tests import speech_conformance_mutations as mutations
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
@@ -47,7 +48,7 @@ def _assert_truth_table[T](
     """Assert each case reports only its code and every code is covered."""
     covered = set()
     for expected, actual in actuals:
-        assert actual == (expected,), f"Expected only {expected} but got {actual}."
+        assert actual == (expected,), _CHECK
         covered.add(expected)
     assert covered == expected_codes, message
 
@@ -60,11 +61,7 @@ def test_violation_truth_table_is_exact_and_complete() -> None:
     actuals = [
         (
             expected,
-            speech_outcome_violations(
-                submission,
-                outcome,
-                resumed_from=resumed_from,
-            ),
+            speech_outcome_violations(submission, outcome, resumed_from=resumed_from),
         )
         for expected, submission, outcome, resumed_from in cases.violation_cases()
     ]
@@ -85,25 +82,18 @@ def test_deviation_truth_table_is_exact_and_complete() -> None:
 
 @pytest.mark.parametrize(("factory", "expected_deviations"), _EXEMPTION_PARAMS)
 def test_exemption_cases_are_conformant(
-    factory: mutations.MutationFactory,
-    expected_deviations: tuple[SpeechDeviation, ...],
+    factory: mutations.MutationFactory, expected_deviations: tuple[SpeechDeviation, ...]
 ) -> None:
     """A request exemption suppresses its violation but keeps its deviation."""
     submission, outcome, resumed_from = factory(cases.clean_submission())
     violations = speech_outcome_violations(
-        submission,
-        outcome,
-        resumed_from=resumed_from,
+        submission, outcome, resumed_from=resumed_from
     )
 
-    assert not violations, "A request exemption suppresses its violation."
-    assert isinstance(outcome, SpeechResult), (
-        "A request exemption suppresses its violation."
-    )
+    assert not violations, _CHECK
+    assert isinstance(outcome, SpeechResult), _CHECK
     deviations = speech_result_deviations(submission, outcome)
-    assert deviations == expected_deviations, (
-        "A request exemption suppresses its violation but keeps its deviation."
-    )
+    assert deviations == expected_deviations, _CHECK
 
 
 def test_require_conformant_outcome_returns_same_object() -> None:
@@ -113,7 +103,7 @@ def test_require_conformant_outcome_returns_same_object() -> None:
 
     checked = require_conformant_outcome(submission, result)
 
-    assert checked is result, "A conformant outcome is returned unchanged by identity."
+    assert checked is result, _CHECK
 
 
 def test_require_conformant_outcome_keeps_rejected_result() -> None:
@@ -126,10 +116,8 @@ def test_require_conformant_outcome_keeps_rejected_result() -> None:
 
     assert excinfo.value.violations == (
         SpeechContractViolation.WORD_TIMINGS_MISSING,
-    ), "A violation error carries the same outcome object and its codes."
-    assert excinfo.value.outcome is rejected, (
-        "A violation error carries the same outcome object and its codes."
-    )
+    ), _CHECK
+    assert excinfo.value.outcome is rejected, _CHECK
 
 
 def test_resumed_pending_handle_conforms_from_itself() -> None:
@@ -139,15 +127,9 @@ def test_resumed_pending_handle_conforms_from_itself() -> None:
     )
     pending = support.make_pending(submission)
 
-    violations = speech_outcome_violations(
-        submission,
-        pending,
-        resumed_from=pending,
-    )
+    violations = speech_outcome_violations(submission, pending, resumed_from=pending)
 
-    assert not violations, (
-        "A queued handle resumed from itself conforms when its submission matches."
-    )
+    assert not violations, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -179,8 +161,7 @@ def test_resumed_pending_handle_conforms_from_itself() -> None:
     ],
 )
 def test_word_timing_rules_are_independent(
-    words: tuple[WordTiming, ...],
-    expected: tuple[SpeechContractViolation, ...],
+    words: tuple[WordTiming, ...], expected: tuple[SpeechContractViolation, ...]
 ) -> None:
     """Each timing rule is judged independently at its boundary."""
     message = "Each timing rule is judged independently at its boundary."
@@ -198,15 +179,11 @@ def test_each_format_mismatch_alone_is_substitution() -> None:
     message = "A single format-field mismatch is a forbidden substitution."
     for requested, actual in formats.FORMAT_MISMATCHES:
         submission = support.make_changed_submission(
-            output=dc.replace(
-                support.make_output(),
-                audio_format=requested,
-            ),
+            output=dc.replace(support.make_output(), audio_format=requested)
         )
         result = support.make_result(submission)
         changed = dc.replace(
-            result,
-            artefact=dc.replace(result.artefact, audio_format=actual),
+            result, artefact=dc.replace(result.artefact, audio_format=actual)
         )
         violations = speech_outcome_violations(submission, changed)
         assert violations == (SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,), (
@@ -219,18 +196,12 @@ def test_requested_absent_bit_rate_matches_any_actual_bit_rate() -> None:
     requested, actual = formats.REQUESTED_BIT_RATE_ANY
     submission = cases.clean_submission()
     submission = dc.replace(
-        submission,
-        output=dc.replace(submission.output, audio_format=requested),
+        submission, output=dc.replace(submission.output, audio_format=requested)
     )
     result = support.make_result(submission)
     changed = dc.replace(
-        result,
-        artefact=dc.replace(result.artefact, audio_format=actual),
+        result, artefact=dc.replace(result.artefact, audio_format=actual)
     )
 
-    assert not speech_outcome_violations(submission, changed), (
-        "A requested bit rate of None accepts any actual bit rate."
-    )
-    assert not speech_result_deviations(submission, changed), (
-        "A requested bit rate of None accepts any actual bit rate."
-    )
+    assert not speech_outcome_violations(submission, changed), _CHECK
+    assert not speech_result_deviations(submission, changed), _CHECK

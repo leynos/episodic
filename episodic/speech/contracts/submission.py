@@ -75,10 +75,7 @@ class SpeechSubmission:
         _validate_common_fields(self)
         _validation.require_digest(self.text_hash, "text_hash")
         _validation.require_bounded_int(
-            self.text_characters,
-            "text_characters",
-            minimum=1,
-            maximum=100_000,
+            self.text_characters, "text_characters", minimum=1, maximum=100_000
         )
 
 

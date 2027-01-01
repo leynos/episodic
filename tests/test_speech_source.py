@@ -13,6 +13,8 @@ import pytest
 from episodic.speech.contracts import TeiTurnSource
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
+
 
 class _LocalInt(int):
     """An integer subclass that must not be hidden inside an accepted UUID."""
@@ -25,23 +27,13 @@ class _LocalStr(str):  # ruff: ignore[subclass-builtin]  # Deliberately tests hi
 def test_source_accepts_optional_identifiers() -> None:
     """Every valid source field, including optional identifiers, is accepted."""
     source = support.replace_source(
-        segment_id="seg-1",
-        turn_id="u-12",
-        speaker_id="Ada Lovelace",
+        segment_id="seg-1", turn_id="u-12", speaker_id="Ada Lovelace"
     )
 
-    assert isinstance(source, TeiTurnSource), (
-        "Every valid source field, including optional identifiers, is accepted."
-    )
-    assert source.segment_id == "seg-1", (
-        "Every valid source field, including optional identifiers, is accepted."
-    )
-    assert source.turn_id == "u-12", (
-        "Every valid source field, including optional identifiers, is accepted."
-    )
-    assert source.speaker_id == "Ada Lovelace", (
-        "Every valid source field, including optional identifiers, is accepted."
-    )
+    assert isinstance(source, TeiTurnSource), _CHECK
+    assert source.segment_id == "seg-1", _CHECK
+    assert source.turn_id == "u-12", _CHECK
+    assert source.speaker_id == "Ada Lovelace", _CHECK
 
 
 @pytest.mark.parametrize(
@@ -77,14 +69,9 @@ def test_source_rejects_invalid_fields(changes: dict[str, object], field: str) -
 
 def test_source_accepts_label_and_token_boundaries() -> None:
     """Maximum-length labels and unicode labels are accepted."""
-    source = support.replace_source(
-        speaker_id="A" * 255,
-        segment_id="é-segment",
-    )
+    source = support.replace_source(speaker_id="A" * 255, segment_id="é-segment")
 
-    assert len(source.speaker_id or "") == 255, (
-        "Maximum-length labels and unicode labels are accepted."
-    )
+    assert len(source.speaker_id or "") == 255, _CHECK
 
 
 def test_source_error_omits_speaker_value() -> None:
@@ -94,9 +81,7 @@ def test_source_error_omits_speaker_value() -> None:
     with pytest.raises((TypeError, ValueError), match="speaker_id") as excinfo:
         support.replace_source(speaker_id=f"{sentinel} ")
 
-    assert sentinel not in str(excinfo.value), (
-        "An invalid speaker message does not echo the supplied text."
-    )
+    assert sentinel not in str(excinfo.value), _CHECK
 
 
 @pytest.mark.parametrize(

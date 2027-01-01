@@ -307,11 +307,13 @@ counts to 80 files, 13,253 code lines (3,049 production), 46 configuration
 lines, and 491 documentation lines, the seventeenth-assessment documentation
 repair kept the counts at 80 files, 13,253 code lines (3,049 production), 46
 configuration lines, and 491 documentation lines, and the eighteenth-assessment
-documentation repair took the final counts to 80 files, 13,253 code lines
-(3,049 production), 46 configuration lines, and 503 documentation lines, still
-within 13,254, 3,293, 56, and 528 respectively. The exception clears the
-tolerance criterion for this item; the unrevised limits above remain recorded
-so the original breach and its cause stay visible.
+documentation repair took the counts to 80 files, 13,253 code lines (3,049
+production), 46 configuration lines, and 503 documentation lines, and the
+formal-review repairs on 2027-01-01 took the final counts to 83 files, 13,177
+code lines (2,910 production), 46 configuration lines, and 506 documentation
+lines, still within 13,254, 3,293, 56, and 528 respectively. The exception
+clears the tolerance criterion for this item; the unrevised limits above remain
+recorded so the original breach and its cause stay visible.
 
 ## Risks
 
@@ -769,6 +771,26 @@ so the original breach and its cause stay visible.
   changed. The measured counts at this head are 80 files, 13,253 net code lines
   (3,049 production), 46 configuration lines, and 503 documentation lines, all
   within D25's ceilings.
+- [x] (2027-01-01) Formal-review repair after the resumed CodeRabbit review
+  (review 6580331538) raised eleven Minor findings on `f47248e5`: the
+  developer's guide now separates the shared blocking scenarios from
+  mode-dependent queued resumption; public helpers, assertions, support and
+  render operations, step functions, fixtures, and tests in the speech suite
+  carry full NumPy-style Parameters/Returns/Yields/Attributes sections; the
+  exact-type string cases now confirm a valid plain-string witness before
+  requiring subclass rejection and use `support.TEXT_HASH` and
+  `support.AUDIO_CONTENT_HASH`; and the transcript representation test builds a
+  `Transcript` containing the sentinel. The three oversized step-support
+  modules were split into `speech_port_contract_failure_assertions.py`,
+  `speech_port_contract_failure_then_steps.py`, and
+  `speech_port_contract_render.py` to stay under the 400-line ceiling, and
+  compact formatting plus a shared `_CHECK` assertion-message constant kept the
+  budget within D25. `make check-fmt`, `make typecheck`, `make lint`,
+  `make markdownlint`, and `make nixie` pass locally, focused speech suites
+  pass 491 tests, and `make test` passes (`4,002 passed, 16 skipped` in 666.91
+  seconds). The measured counts at this head are 83 files, 13,177 net code
+  lines (2,910 production), 46 configuration lines, and 506 documentation
+  lines, all within D25's ceilings.
 
 ## Surprises & discoveries
 
@@ -1436,13 +1458,13 @@ Measured against `Tolerances`, from the `origin/main` merge base `4b8bbd55`
 earlier rebase from `e35f94f7`), with generated Syrupy snapshots excluded from
 line counts but counted as files:
 
-- Files: 80 non-ExecPlan files changed against the original limit of 46 (a
-  breach of about 1.7 times, matching the planning precedents recorded under
+- Files: 83 non-ExecPlan files changed against the original limit of 46 (a
+  breach of about 1.8 times, matching the planning precedents recorded under
   `Tolerances`), within the maintainer-authorized ceiling of 90. The breach is
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
-  probe support, conformance cases and format table, BDD steps, assertions, and
-  wire payload are separate modules.
-- Code: 13,253 net lines including tests (11,045 when the exception was
+  probe support, conformance cases and format table, BDD steps, assertion and
+  render modules, and wire payload are separate modules.
+- Code: 13,177 net lines including tests (11,045 when the exception was
   authorized, plus 188 from the pre-merge test strengthening, 487 from the
   formal-review repairs, 49 from the serialization follow-up, 268 from the
   seventh-assessment repairs, 212 from the eighth-assessment repairs, 541 from
@@ -1451,17 +1473,19 @@ line counts but counted as files:
   expansions, 2 from the pre-merge reconciliation conformance docstring repair,
   24 from the fourteenth-assessment test-harness repair, 1 from the
   fifteenth-assessment test-harness repair, 1 from the sixteenth-assessment
-  test-harness repair, and 0 net from the seventeenth-assessment documentation
-  repair), against the original limit of 4,700; 3,049 net lines under
-  `episodic/`, against the original limit of 1,800 (a breach of about 1.7 times
-  in the production package and 2.8 times including tests), within the
-  authorized ceilings of 13,254 and 3,293.
+  test-harness repair, 0 net from the seventeenth-assessment documentation
+  repair, and -76 net from the 2027-01-01 formal-review repairs after the
+  three-way split, compact formatting, and shared assertion-message constant),
+  against the original limit of 4,700; 2,910 net lines under `episodic/`,
+  against the original limit of 1,800 (a breach of about 1.6 times in the
+  production package and 2.8 times including tests), within the authorized
+  ceilings of 13,254 and 3,293.
 - Configuration: 46 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
   `tests/speech_port_contract_scenarios.py` and
   `tests/speech_reduction_support.py` Ruff per-file `assert` ignores.
-- Documentation: 503 net non-ExecPlan lines against the original limit of 750,
+- Documentation: 506 net non-ExecPlan lines against the original limit of 750,
   within tolerance (authorized ceiling 528).
 - Interface: no existing public symbol outside `episodic.speech` changed, and
   `TTSPort` has exactly `synthesize` and `resume`.
@@ -1479,27 +1503,34 @@ every ceiling to 120% of the reported figures (D25): 90 files, 13,254 code
 lines, 3,293 production lines, 56 configuration lines, and 528 documentation
 lines. Every measured figure is inside those ceilings.
 
-How the budget was spent. Production code (3,049 net lines in 22 files under
+How the budget was spent. Production code (2,910 net lines in 22 files under
 `episodic/speech/contracts/`) follows the roadmap bullet's decomposition:
-`_validation.py` 353 lines holds the single string-rule set of D24, the
+`_validation.py` 339 lines holds the single string-rule set of D24, the
 overflow-free instant key, the D26/D30 fixed-offset timezone guard, the D27
-exact-type checks, and the D29 state checks; `results.py` 313, `failures.py`
-261, `_violation_checks.py` 224, `requests.py` 214, `digests.py` 209,
-`usage.py` 194, `__init__.py` 141, `conformance.py` 129, `timings.py` 115,
-`submission.py` 111, `voices.py` 105, `language.py` 95, `ports.py` 95,
-`audio.py` 88, `_deviation_checks.py` 90, `_conformance_helpers.py` 82,
-`provider_text.py` 68, `source.py` 72, `_reduction.py` 35,
-`_conformance_enums.py` 44, and `episodic/speech/__init__.py` contributes 11.
-Test and acceptance evidence (10,204 net lines in 46 files) is the larger half:
-the BDD feature and step modules plus the fake adapter and probe support
-(2,784), the shared scenarios, conformance cases, format table, mutations,
-strategies, reduction support, and support modules (2,168), request,
+exact-type checks, and the D29 state checks; `results.py` 286, `failures.py`
+248, `_violation_checks.py` 217, `digests.py` 207, `requests.py` 203,
+`usage.py` 181, `__init__.py` 134, `conformance.py` 120, `submission.py` 108,
+`timings.py` 106, `voices.py` 104, `ports.py` 95, `language.py` 92,
+`_deviation_checks.py` 87, `audio.py` 79, `_conformance_helpers.py` 78,
+`source.py` 68, `provider_text.py` 68, `_conformance_enums.py` 44,
+`_reduction.py` 35, and `episodic/speech/__init__.py` contributes 11. Test and
+acceptance evidence (10,267 net lines in 48 files) is the larger half: the BDD
+feature and step modules plus the fake adapter and probe support (3,579 after
+the 2027-01-01 split), the shared scenarios, conformance cases, format table,
+mutations, strategies, reduction support, and support modules (2,090), request,
 submission, validation, digest, artefact-key, audio, language, source, voice,
-and result tests (1,950), conformance, failure, usage, timestamp, value,
-exact-type, and rule-coverage tests (2,352), and the port-contract,
-probe-adapter, wire-snapshot, and enum-value tests (671). The three Syrupy
+and result tests (1,946), conformance, failure, usage, timestamp, value,
+exact-type, and rule-coverage tests (1,897), and the port-contract,
+probe-adapter, wire-snapshot, and enum-value tests (755). The three Syrupy
 snapshot files add 457 generated lines and count only as files. Configuration
-(46 lines) and documentation (503 lines) stay inside their original limits.
+(46 lines) and documentation (506 lines) stay inside their original limits. The
+2027-01-01 formal-review repair reduced code from 13,253 to 13,177 net lines by
+adopting compact `ruff format` output for the changed Python files, replacing
+repeated per-assertion literal messages with a shared module constant, and
+splitting `speech_port_contract_failure_assertions.py`,
+`speech_port_contract_failure_then_steps.py`, and
+`speech_port_contract_render.py` out of three oversized modules while adding
+full NumPy structured documentation to the public test and scenario interfaces.
 
 What was done to reduce duplication, NIH, and unnecessary code. The rules the
 plan stated once are implemented once: D24's string rules live only in
@@ -1585,9 +1616,11 @@ and acceptance evidence to 10,202 lines; the fifteenth-assessment test-harness
 repair added 1 test line, the sixteenth-assessment test-harness repair added 1
 test line, and the seventeenth-assessment documentation repair reworded the
 module docstring in `tests/test_speech_port_contract.py` with no net line
-change, bringing it to 10,204 lines. `docs/users-guide.md` needed no change
-because this item adds internal contracts only and changes no user-visible
-behaviour.
+change, bringing it to 10,204 lines; the 2027-01-01 formal-review repair added
+docstring and witness coverage while the splits and compact formatting brought
+test and acceptance evidence to 10,267 lines. `docs/users-guide.md` needed no
+change because this item adds internal contracts only and changes no
+user-visible behaviour.
 
 ## Context and orientation
 
@@ -3423,3 +3456,17 @@ modules. No dependency is added or changed.
   The measured counts at this head are 80 files, 13,253 code lines (3,049
   production), 46 configuration lines, and 503 documentation lines, all within
   the D25 ceilings.
+- 2027-01-01 (formal-review repair): CodeRabbit's resumed review on `f47248e5`
+  left eleven Minor documentation and test-strength findings. The developer's
+  guide, the scenario helpers, assertion modules, support and render modules,
+  step modules, port-contract and probe-adapter tests, and the exact-type and
+  results tests were repaired; the exact-type string cases now verify a valid
+  witness before rejecting its subclass, and the transcript repr test checks a
+  transcript carrying the sentinel. The three oversized test modules were split
+  so every changed file stays under 400 lines, compact formatting was applied
+  across the changed Python files, and assertion messages share one module
+  constant. `make check-fmt`, `make typecheck`, `make lint`,
+  `make markdownlint`, `make nixie`, focused speech suites (491 tests), and
+  `make test` (`4,002 passed, 16 skipped` in 666.91 seconds) pass locally. The
+  measured counts are 83 files, 13,177 code lines (2,910 production), 46
+  configuration lines, and 506 documentation lines, within the D25 ceilings.

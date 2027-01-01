@@ -1967,14 +1967,17 @@ across pickle protocols 0 to 5.
 ### Shared contract suite and the Vidai Mock fixture
 
 `tests/speech_port_contract_scenarios.py` holds the plain coroutine scenarios
-every adapter runs (blocking conformance, queued resumption from the handle,
+every adapter runs: the shared blocking scenarios (blocking conformance,
 attempt separation, independent-call separation, and post-render evidence
-retention). A new adapter joins by exposing an `AdapterFactory` over
-`AdapterOptions` and running those scenarios in its own test module, which also
-checks the runtime-checkable `TTSPort` shape. The fake `TTSPort` in
-`tests/speech_in_memory_adapter.py` and its behaviour switches cover the policy
-refusals; the behavioural feature `tests/features/speech_port_contract.feature`
-runs those against the fake and the live wire slice against Vidai Mock.
+retention) plus, for adapters that support resumption, the queued-resumption
+scenario from the handle. A new adapter joins by exposing an `AdapterFactory`
+over `AdapterOptions` and running the shared blocking scenarios in its own test
+module together with the queued-resumption scenario only when it implements
+resumption; the module also checks the runtime-checkable `TTSPort` shape. The
+fake `TTSPort` in `tests/speech_in_memory_adapter.py` and its behaviour
+switches cover the policy refusals; the behavioural feature
+`tests/features/speech_port_contract.feature` runs those against the fake and
+the live wire slice against Vidai Mock.
 
 `tests/steps/speech_vidaimock.py` writes an isolated provider on
 `POST /v1/speech/render` whose JSON body returns base64 audio, a request

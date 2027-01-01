@@ -30,6 +30,7 @@ from tests import speech_conformance_mutations as mutations
 from tests import speech_strategies as strategies
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
 _WARNINGS = st.lists(
     st.builds(
         SpeechWarning,
@@ -41,8 +42,7 @@ _WARNINGS = st.lists(
 
 
 def _assert_violations_ordered(
-    violations: tuple[SpeechContractViolation, ...],
-    message: str,
+    violations: tuple[SpeechContractViolation, ...], message: str
 ) -> None:
     """Assert violation codes are unique and in enum order."""
     assert violations == tuple(
@@ -51,9 +51,7 @@ def _assert_violations_ordered(
 
 
 def _expected_result_mismatches(
-    submission: SpeechSubmission,
-    result: SpeechResult,
-    handle: SpeechPending,
+    submission: SpeechSubmission, result: SpeechResult, handle: SpeechPending
 ) -> set[SpeechContractViolation]:
     """Return mismatch codes implied by unrelated result and handle inputs."""
     expected = set()
@@ -71,9 +69,7 @@ def _expected_result_mismatches(
 
 
 def _expected_pending_violations(
-    submission: SpeechSubmission,
-    pending: SpeechPending,
-    handle: SpeechPending,
+    submission: SpeechSubmission, pending: SpeechPending, handle: SpeechPending
 ) -> set[SpeechContractViolation]:
     """Return violation codes implied by unrelated pending and handle inputs."""
     expected = set()
@@ -93,7 +89,7 @@ def test_mutation_table_covers_every_violation() -> None:
     """Every speech contract violation has a mutation row."""
     assert {code for code, _factory in mutations.MUTATIONS} == set(
         SpeechContractViolation
-    ), "Every speech contract violation has a mutation row."
+    ), _CHECK
 
 
 @given(
@@ -112,27 +108,16 @@ def test_warnings_never_waive_a_violation(
     event(f"mutation={expected.value}")
     honest = support.make_result(base)
 
-    assert not speech_outcome_violations(base, honest), (
-        "Adding warnings never removes a violation."
-    )
+    assert not speech_outcome_violations(base, honest), _CHECK
     submission, outcome, resumed_from = factory(base)
     violations = speech_outcome_violations(
-        submission,
-        outcome,
-        resumed_from=resumed_from,
+        submission, outcome, resumed_from=resumed_from
     )
-    assert violations == (expected,), "Adding warnings never removes a violation."
+    assert violations == (expected,), _CHECK
     if isinstance(outcome, SpeechResult):
-        warned = dc.replace(
-            outcome,
-            warnings=outcome.warnings + extra_warnings,
-        )
-        after = speech_outcome_violations(
-            submission,
-            warned,
-            resumed_from=resumed_from,
-        )
-        assert after == violations, "Adding warnings never removes a violation."
+        warned = dc.replace(outcome, warnings=outcome.warnings + extra_warnings)
+        after = speech_outcome_violations(submission, warned, resumed_from=resumed_from)
+        assert after == violations, _CHECK
 
 
 @given(
@@ -141,25 +126,20 @@ def test_warnings_never_waive_a_violation(
 )
 @settings(max_examples=40)
 def test_exemption_mutations_never_produce_violations(
-    base: SpeechSubmission,
-    exemption: mutations.ExemptionMutation,
+    base: SpeechSubmission, exemption: mutations.ExemptionMutation
 ) -> None:
     """An exempted request change never triggers a contract violation."""
     name, factory, expected_deviations = exemption
     event(f"exemption={name}")
     submission, outcome, resumed_from = factory(base)
     violations = speech_outcome_violations(
-        submission,
-        outcome,
-        resumed_from=resumed_from,
+        submission, outcome, resumed_from=resumed_from
     )
 
-    assert not violations, f"Exemption {name} suppressed no expected violation."
+    assert not violations, _CHECK
     if isinstance(outcome, SpeechResult):
         deviations = speech_result_deviations(submission, outcome)
-        assert set(expected_deviations) <= set(deviations), (
-            f"Exemption {name} did not report its expected deviation."
-        )
+        assert set(expected_deviations) <= set(deviations), _CHECK
 
 
 @given(
@@ -177,22 +157,17 @@ def test_policy_is_total_on_independent_result_inputs(
     result = support.make_result(outcome_submission)
     handle = support.make_pending(handle_submission)
 
-    violations = speech_outcome_violations(
-        submission,
-        result,
-        resumed_from=handle,
-    )
+    violations = speech_outcome_violations(submission, result, resumed_from=handle)
     deviations = speech_result_deviations(submission, result)
 
     _assert_violations_ordered(
-        violations,
-        "Policy functions return ordered enum tuples for unrelated inputs.",
+        violations, "Policy functions return ordered enum tuples for unrelated inputs."
     )
     assert deviations == tuple(
         code for code in SpeechDeviation if code in deviations
-    ), "Policy functions return ordered enum tuples for unrelated inputs."
+    ), _CHECK
     assert _expected_result_mismatches(submission, result, handle) <= set(violations), (
-        "Unrelated result inputs report their identity mismatches."
+        _CHECK
     )
 
 
@@ -211,11 +186,7 @@ def test_policy_is_total_on_independent_pending_inputs(
     pending = support.make_pending(outcome_submission)
     handle = support.make_pending(handle_submission)
 
-    violations = speech_outcome_violations(
-        submission,
-        pending,
-        resumed_from=handle,
-    )
+    violations = speech_outcome_violations(submission, pending, resumed_from=handle)
 
     _assert_violations_ordered(
         violations,
@@ -223,4 +194,4 @@ def test_policy_is_total_on_independent_pending_inputs(
     )
     assert _expected_pending_violations(submission, pending, handle) <= set(
         violations
-    ), "Unrelated pending inputs report their shape mismatches."
+    ), _CHECK

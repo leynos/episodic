@@ -84,11 +84,7 @@ def texts_with_surrogates() -> st.SearchStrategy[str]:
 
 def _letters(min_size: int, max_size: int) -> st.SearchStrategy[str]:
     """Generate ASCII letters of a bounded length."""
-    return st.text(
-        alphabet=string.ascii_letters,
-        min_size=min_size,
-        max_size=max_size,
-    )
+    return st.text(alphabet=string.ascii_letters, min_size=min_size, max_size=max_size)
 
 
 def language_tags() -> st.SearchStrategy[str]:
@@ -140,22 +136,14 @@ def audio_formats() -> st.SearchStrategy[AudioFormat]:
     rates = st.tuples(_SAMPLE_RATES, _CHANNELS)
     wav = rates.map(lambda pair: _pcm_format(AudioContainer.WAV, pair))
     raw = rates.map(lambda pair: _pcm_format(AudioContainer.RAW, pair))
-    mp3_values = st.tuples(
-        _SAMPLE_RATES,
-        _CHANNELS,
-        st.one_of(st.none(), _BIT_RATES),
-    )
+    mp3_values = st.tuples(_SAMPLE_RATES, _CHANNELS, st.one_of(st.none(), _BIT_RATES))
     return st.one_of(wav, raw, mp3_values.map(_mp3_format))
 
 
 def voices() -> st.SearchStrategy[VoiceReference]:
     """Generate one of the three voice reference kinds."""
     return st.one_of(
-        st.builds(
-            ProviderVoiceRef,
-            catalogue=_IDENTIFIERS,
-            voice_id=_LABELS,
-        ),
+        st.builds(ProviderVoiceRef, catalogue=_IDENTIFIERS, voice_id=_LABELS),
         st.builds(
             ManagedVoiceProfileRef,
             profile_id=_TOKENS,

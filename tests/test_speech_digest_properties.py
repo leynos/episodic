@@ -43,32 +43,28 @@ from episodic.speech.contracts import (
 from tests import speech_strategies as strategies
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
+
 
 def _mapping(value: object) -> dict[str, object]:
     """Assert *value* is a mapping and return it typed."""
-    assert isinstance(value, dict), "Assert *value* is a mapping and return it typed."
+    assert isinstance(value, dict), _CHECK
     return typ.cast("dict[str, object]", value)
 
 
 def _optional_str(mapping: dict[str, object], key: str) -> str | None:
     """Return an optional string entry from *mapping*."""
     value = mapping.get(key)
-    assert value is None or isinstance(value, str), (
-        "Return an optional string entry from *mapping*."
-    )
+    assert value is None or isinstance(value, str), _CHECK
     return value
 
 
 def submission_from_payload(
-    payload: dict[str, object],
-    idempotency_key: IdempotencyKey,
-    attempt: int,
+    payload: dict[str, object], idempotency_key: IdempotencyKey, attempt: int
 ) -> SpeechSubmission:
     """Rebuild a submission from a payload without production projection code."""
     source_data = _mapping(payload["source"])
-    assert source_data["kind"] == "tei_turn", (
-        "Rebuild a submission from a payload without production projection code."
-    )
+    assert source_data["kind"] == "tei_turn", _CHECK
     source = TeiTurnSource(
         episode_id=uuid.UUID(typ.cast("str", source_data["episode_id"])),
         tei_revision=typ.cast("int", source_data["tei_revision"]),
@@ -104,11 +100,9 @@ def submission_from_payload(
         text_characters=typ.cast("int", text_data["characters"]),
         voice=_voice_from_payload(_mapping(payload["voice"])),
         output=output,
-        execution_mode=SpeechExecutionMode(
-            typ.cast("str", payload["execution_mode"]),
-        ),
+        execution_mode=SpeechExecutionMode(typ.cast("str", payload["execution_mode"])),
         text_normalization=TextNormalizationPolicy(
-            typ.cast("str", payload["text_normalization"]),
+            typ.cast("str", payload["text_normalization"])
         ),
         verbatim=VerbatimRequirement(typ.cast("str", payload["verbatim"])),
         idempotency_key=idempotency_key,
@@ -130,9 +124,7 @@ def _voice_from_payload(data: dict[str, object]) -> VoiceReference:
             profile_id=typ.cast("str", data["profile_id"]),
             profile_revision=typ.cast("int", data["profile_revision"]),
         )
-    assert kind == "reference_audio", (
-        "Rebuild one voice reference from its payload mapping."
-    )
+    assert kind == "reference_audio", _CHECK
     return ReferenceAudioVoiceRef(
         object_key=typ.cast("str", data["object_key"]),
         content_hash=typ.cast("str", data["content_hash"]),
@@ -146,13 +138,13 @@ def _assert_payload_safe(value: object) -> None:
         case dict():
             mapping = typ.cast("dict[object, object]", value)
             for key, item in mapping.items():
-                assert type(key) is str, "payload keys are strings"
+                assert type(key) is str, _CHECK
                 _assert_payload_safe(item)
         case list():
             for item in typ.cast("list[object]", value):
                 _assert_payload_safe(item)
         case _:
-            assert type(value) in {str, int}, "payload scalars are strings or integers"
+            assert type(value) in {str, int}, _CHECK
 
 
 @given(request=strategies.requests())
@@ -174,9 +166,7 @@ def test_payload_round_trips_and_is_safe(request: SpeechRequest) -> None:
     decoded = submission_from_payload(
         payload, submission.idempotency_key, submission.attempt
     )
-    assert decoded == submission, (
-        "The independent decoder rebuilds every submission from its payload."
-    )
+    assert decoded == submission, _CHECK
 
 
 @given(request=strategies.requests())
@@ -189,13 +179,11 @@ def test_payload_never_contains_the_text(request: SpeechRequest) -> None:
     payload = speech_request_payload(submission)
     encoded = canonical_json_bytes(payload).decode("utf-8")
 
-    assert marker not in encoded, (
-        "Canonical payload bytes never contain the request text."
-    )
+    assert marker not in encoded, _CHECK
     assert payload["text"] == {
         "sha256": sha256_text(marked.text),
         "characters": len(marked.text),
-    }, "Canonical payload bytes never contain the request text."
+    }, _CHECK
 
 
 @given(
@@ -205,23 +193,19 @@ def test_payload_never_contains_the_text(request: SpeechRequest) -> None:
 )
 @settings(max_examples=100)
 def test_digests_ignore_key_and_attempt(
-    request: SpeechRequest,
-    key: IdempotencyKey,
-    attempt: int,
+    request: SpeechRequest, key: IdempotencyKey, attempt: int
 ) -> None:
     """Neither digest depends on the idempotency key or the attempt."""
     original = speech_submission(request)
     changed = speech_submission(
-        dc.replace(request, idempotency_key=key, attempt=attempt),
+        dc.replace(request, idempotency_key=key, attempt=attempt)
     )
 
     event(f"changed={original.idempotency_key != key or original.attempt != attempt}")
     assert speech_request_fingerprint(changed) == speech_request_fingerprint(
         original
-    ), "Neither digest depends on the idempotency key or the attempt."
-    assert speech_render_key(changed) == speech_render_key(original), (
-        "Neither digest depends on the idempotency key or the attempt."
-    )
+    ), _CHECK
+    assert speech_render_key(changed) == speech_render_key(original), _CHECK
 
 
 @given(request=strategies.requests())
@@ -234,12 +218,10 @@ def test_digest_sensitivity_follows_the_field_table(request: SpeechRequest) -> N
         event(f"field={field}")
         assert (
             speech_request_fingerprint(mutated) != speech_request_fingerprint(original)
-        ) is (effect in {"both", "fp_only"}), (
-            "Every generated field change affects the digests as the table states."
-        )
+        ) is (effect in {"both", "fp_only"}), _CHECK
         assert (speech_render_key(mutated) != speech_render_key(original)) is (
             effect == "both"
-        ), "Every generated field change affects the digests as the table states."
+        ), _CHECK
 
 
 @given(text=strategies.texts_with_surrogates())
@@ -255,17 +237,17 @@ def test_every_voice_kind_and_mode_is_reachable() -> None:
     assert find(
         strategies.requests(),
         lambda request: isinstance(request.voice, ProviderVoiceRef),
-    ), "hypothesis.find confirms the generated domain reaches each variant."
+    ), _CHECK
     assert find(
         strategies.requests(),
         lambda request: isinstance(request.voice, ManagedVoiceProfileRef),
-    ), "hypothesis.find confirms the generated domain reaches each variant."
+    ), _CHECK
     assert find(
         strategies.requests(),
         lambda request: isinstance(request.voice, ReferenceAudioVoiceRef),
-    ), "hypothesis.find confirms the generated domain reaches each variant."
+    ), _CHECK
     for mode in SpeechExecutionMode:
         assert find(
             strategies.requests(),
             lambda request, mode=mode: request.execution_mode is mode,
-        ), "hypothesis.find confirms the generated domain reaches each variant."
+        ), _CHECK

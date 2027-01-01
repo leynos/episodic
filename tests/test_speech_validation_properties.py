@@ -45,6 +45,7 @@ from tests import speech_strategies as strategies
 from tests import speech_support as support
 from tests.test_speech_digest_properties import submission_from_payload
 
+_CHECK = "speech contract assertion failed"
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
@@ -61,8 +62,7 @@ def _string_fields(value: object) -> cabc.Iterator[str]:
                 yield from _string_fields(item)
         case _:
             fields = typ.cast(
-                "dict[str, object] | None",
-                getattr(value, "__dataclass_fields__", None),
+                "dict[str, object] | None", getattr(value, "__dataclass_fields__", None)
             )
             if fields is not None and not isinstance(value, type):
                 for name in fields:
@@ -92,23 +92,17 @@ def _assert_request_payload_round_trips(request: SpeechRequest) -> None:
         submission.idempotency_key,
         submission.attempt,
     )
-    assert decoded == submission, (
-        "The canonical submission payload round-trips every request-side value."
-    )
+    assert decoded == submission, _CHECK
 
 
 def _assert_survives(value: object) -> None:
     """Assert repr, supported round trips, hashing, and UTF-8 encoding."""
     rendered = repr(value)
-    assert isinstance(rendered, str), (
-        "A constructed value survives repr, round trips, hashing, and encoding."
-    )
+    assert isinstance(rendered, str), _CHECK
     request = _as_request(value)
     if request is not None:
         _assert_request_payload_round_trips(request)
-    assert copy.deepcopy(value) == value, (
-        "A constructed value survives repr, round trips, hashing, and encoding."
-    )
+    assert copy.deepcopy(value) == value, _CHECK
     hash(value)
     for text in _string_fields(value):
         text.encode("utf-8")
@@ -140,21 +134,12 @@ _FIELD_BUILDERS: tuple[tuple[str, Builder], ...] = (
     ),
     (
         "transcript.text",
-        lambda raw: Transcript(
-            text=raw,
-            verification=TranscriptVerification.MATCHED,
-        ),
+        lambda raw: Transcript(text=raw, verification=TranscriptVerification.MATCHED),
     ),
-    (
-        "word_timing.text",
-        lambda raw: WordTiming(text=raw, start_ms=0, end_ms=1),
-    ),
+    ("word_timing.text", lambda raw: WordTiming(text=raw, start_ms=0, end_ms=1)),
     (
         "warning.detail",
-        lambda raw: SpeechWarning(
-            code=SpeechWarningCode.TIMINGS_ADJUSTED,
-            detail=raw,
-        ),
+        lambda raw: SpeechWarning(code=SpeechWarningCode.TIMINGS_ADJUSTED, detail=raw),
     ),
     (
         "provenance.model_revision",
@@ -163,18 +148,14 @@ _FIELD_BUILDERS: tuple[tuple[str, Builder], ...] = (
     (
         "provenance.provider_request_id",
         lambda raw: dc.replace(
-            result_support.make_provenance(),
-            provider_request_id=raw,
+            result_support.make_provenance(), provider_request_id=raw
         ),
     ),
     (
         "pending.provider_job_id",
         lambda raw: dc.replace(support.make_pending(), provider_job_id=raw),
     ),
-    (
-        "route.model",
-        lambda raw: dc.replace(result_support.make_route(), model=raw),
-    ),
+    ("route.model", lambda raw: dc.replace(result_support.make_route(), model=raw)),
     (
         "failure.provider_request_id",
         lambda raw: dc.replace(support.make_failure(), provider_request_id=raw),
@@ -196,9 +177,7 @@ _BUILDER_IDS = tuple(name for name, _builder in _FIELD_BUILDERS)
 @given(raw=strategies.arbitrary_texts())
 @settings(max_examples=100)
 def test_constructed_values_survive_round_trips_and_encoding(
-    _name: str,
-    builder: Builder,
-    raw: str,
+    _name: str, builder: Builder, raw: str
 ) -> None:
     """Constructed values survive repr, round trips, hash, and UTF-8 encoding.
 
@@ -220,28 +199,19 @@ def test_repair_provider_text_makes_surrogates_utf8_safe(raw: str) -> None:
     repaired = repair_provider_text(raw)
 
     event("contained_surrogate=True")
-    assert _validation.is_utf8_encodable(repaired), (
-        "Repaired provider text always encodes as UTF-8 and constructs."
-    )
-    assert support.replace_request(text=repaired).text == repaired, (
-        "Repaired provider text always encodes as UTF-8 and constructs."
-    )
+    assert _validation.is_utf8_encodable(repaired), _CHECK
+    assert support.replace_request(text=repaired).text == repaired, _CHECK
 
 
 def test_both_accepting_and_rejecting_branches_are_reachable() -> None:
     """Hypothesis finds text that constructs a request and text that does not."""
     accepting = find(strategies.request_texts(), _constructs_request)
     rejecting = find(
-        strategies.texts_with_surrogates(),
-        lambda raw: not _constructs_request(raw),
+        strategies.texts_with_surrogates(), lambda raw: not _constructs_request(raw)
     )
 
-    assert accepting, (
-        "Hypothesis finds text that constructs a request and text that does not."
-    )
-    assert rejecting, (
-        "Hypothesis finds text that constructs a request and text that does not."
-    )
+    assert accepting, _CHECK
+    assert rejecting, _CHECK
 
 
 def _constructs_request(raw: str) -> bool:

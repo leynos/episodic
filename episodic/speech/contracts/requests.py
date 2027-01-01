@@ -79,14 +79,10 @@ class OutputPreferences:
         """Validate the format and preference enumerations."""
         _validation.require_instance(self.audio_format, AudioFormat, "audio_format")
         _validation.require_instance(
-            self.substitution,
-            FormatSubstitution,
-            "substitution",
+            self.substitution, FormatSubstitution, "substitution"
         )
         _validation.require_instance(
-            self.word_timings,
-            TimingRequirement,
-            "word_timings",
+            self.word_timings, TimingRequirement, "word_timings"
         )
 
 
@@ -145,14 +141,10 @@ def _validate_common_fields(value: _CommonSpeechFields) -> None:
     voices._require_voice_reference(value.voice, "voice")
     _validation.require_instance(value.output, OutputPreferences, "output")
     _validation.require_instance(
-        value.execution_mode,
-        SpeechExecutionMode,
-        "execution_mode",
+        value.execution_mode, SpeechExecutionMode, "execution_mode"
     )
     _validation.require_instance(
-        value.text_normalization,
-        TextNormalizationPolicy,
-        "text_normalization",
+        value.text_normalization, TextNormalizationPolicy, "text_normalization"
     )
     _validation.require_instance(value.verbatim, VerbatimRequirement, "verbatim")
     _validation.require_idempotency_key(value.idempotency_key, "idempotency_key")
@@ -204,10 +196,7 @@ class SpeechRequest:
         """Validate every request field at construction time."""
         _validate_common_fields(self)
         _validation.require_script_text(
-            self.text,
-            "text",
-            min_length=1,
-            max_length=100_000,
+            self.text, "text", min_length=1, max_length=100_000
         )
         if not any(not char.isspace() for char in self.text):
             msg = "text must contain a non-space code point."

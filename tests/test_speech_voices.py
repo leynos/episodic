@@ -14,26 +14,22 @@ from episodic.speech.contracts import (
 )
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
+
 
 def test_provider_voice_accepts_display_name() -> None:
     """A vendor voice identifier may contain capitals and spaces."""
     voice = ProviderVoiceRef(catalogue="inworld", voice_id="Ashley")
 
-    assert voice.voice_id == "Ashley", (
-        "A vendor voice identifier may contain capitals and spaces."
-    )
+    assert voice.voice_id == "Ashley", _CHECK
 
 
 def test_managed_voice_accepts_pinned_revision() -> None:
     """A managed voice profile carries a positive revision."""
     voice = support.make_managed_voice(revision=3)
 
-    assert isinstance(voice, ManagedVoiceProfileRef), (
-        "A managed voice profile carries a positive revision."
-    )
-    assert voice.profile_revision == 3, (
-        "A managed voice profile carries a positive revision."
-    )
+    assert isinstance(voice, ManagedVoiceProfileRef), _CHECK
+    assert voice.profile_revision == 3, _CHECK
 
 
 def test_reference_audio_accepts_consented_clip() -> None:
@@ -44,9 +40,7 @@ def test_reference_audio_accepts_consented_clip() -> None:
         consent_record_id="consent-42",
     )
 
-    assert voice.object_key == "clips/ada.wav", (
-        "A reference-audio clip names its key, hash, and consent record."
-    )
+    assert voice.object_key == "clips/ada.wav", _CHECK
 
 
 @pytest.mark.parametrize(
@@ -79,9 +73,7 @@ def test_reference_audio_accepts_consented_clip() -> None:
     ],
 )
 def test_voice_rejects_invalid_fields(
-    builder: type,
-    changes: dict[str, object],
-    field: str,
+    builder: type, changes: dict[str, object], field: str
 ) -> None:
     """Each invalid voice field is refused with the field named in the message."""
     valid: dict[str, object] = _valid_fields(builder)

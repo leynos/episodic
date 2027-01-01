@@ -20,6 +20,7 @@ from episodic.speech.contracts import (
 )
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
 EXPECTED_PAYLOAD = {
     "contract_version": 1,
     "execution_mode": "blocking",
@@ -48,11 +49,7 @@ EXPECTED_PAYLOAD = {
     },
     "text_normalization": "disabled",
     "verbatim": "verbatim",
-    "voice": {
-        "catalogue": "inworld",
-        "kind": "provider_voice",
-        "voice_id": "Ashley",
-    },
+    "voice": {"catalogue": "inworld", "kind": "provider_voice", "voice_id": "Ashley"},
 }
 EXPECTED_FINGERPRINT = (
     "sha256:4cb145a06058da79162ab65b52923ce07cbaa40cd6f3c7b6ffac54fa49d23b03"
@@ -72,18 +69,10 @@ def test_literal_digest_vector() -> None:
     """The planning vector reproduces the payload, digests, and object key."""
     submission = support.make_submission()
 
-    assert speech_request_payload(submission) == EXPECTED_PAYLOAD, (
-        "The planning vector reproduces the payload, digests, and object key."
-    )
-    assert speech_request_fingerprint(submission) == EXPECTED_FINGERPRINT, (
-        "The planning vector reproduces the payload, digests, and object key."
-    )
-    assert speech_render_key(submission) == EXPECTED_RENDER_KEY, (
-        "The planning vector reproduces the payload, digests, and object key."
-    )
-    assert speech_artefact_object_key(submission) == EXPECTED_KEY, (
-        "The planning vector reproduces the payload, digests, and object key."
-    )
+    assert speech_request_payload(submission) == EXPECTED_PAYLOAD, _CHECK
+    assert speech_request_fingerprint(submission) == EXPECTED_FINGERPRINT, _CHECK
+    assert speech_render_key(submission) == EXPECTED_RENDER_KEY, _CHECK
+    assert speech_artefact_object_key(submission) == EXPECTED_KEY, _CHECK
 
 
 def _vector(request: SpeechRequest) -> dict[str, object]:
@@ -119,6 +108,4 @@ def test_digest_vectors_for_voice_kinds_and_modes(snapshot: object) -> None:
         request = dc.replace(support.make_request(), execution_mode=mode)
         rows.append((f"mode:{mode.value}", _vector(request)))
 
-    assert rows == snapshot, (
-        "The wire format is pinned across every voice kind and execution mode."
-    )
+    assert rows == snapshot, _CHECK

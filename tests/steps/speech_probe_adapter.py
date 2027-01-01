@@ -105,14 +105,10 @@ class ProbeSpeechAdapter:
             raise completion_clock_error(call, evidence) from exc
         data = self._decoded_response(response, call)
         timestamps = ProbeTimestamps(
-            submitted_at=submitted_at,
-            completed_at=completed_at,
+            submitted_at=submitted_at, completed_at=completed_at
         )
         return await execute_probe_success(
-            self._store,
-            call,
-            data,
-            timestamps=timestamps,
+            self._store, call, data, timestamps=timestamps
         )
 
     async def _post_or_raise(
@@ -139,9 +135,7 @@ class ProbeSpeechAdapter:
         return provider_evidence(data)
 
     def _decoded_response(
-        self,
-        response: httpx.Response,
-        call: ProbeCall,
+        self, response: httpx.Response, call: ProbeCall
     ) -> dict[str, object]:
         """Decode a provider JSON object or raise a malformed-body error."""
         try:

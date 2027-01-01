@@ -11,13 +11,10 @@ import datetime as dt
 import pytest
 
 from episodic.cost.ports import UsageSource
-from episodic.speech.contracts import (
-    SpeechProvenance,
-    SpeechRoute,
-    SpeechUsage,
-)
+from episodic.speech.contracts import SpeechProvenance, SpeechRoute, SpeechUsage
 from tests import speech_result_support as result_support
 
+_CHECK = "speech contract assertion failed"
 _NAIVE = dt.datetime(2026, 6, 24, 8, 30)  # ruff: ignore[call-datetime-without-tzinfo]  # Deliberately naive to test rejection.
 
 
@@ -26,12 +23,8 @@ def test_usage_accepts_provider_and_estimated_sources() -> None:
     provider = result_support.make_usage()
     estimated = dc.replace(provider, source=UsageSource.ESTIMATED)
 
-    assert provider.billable == (("input_characters", 25),), (
-        "Usage accepts provider and estimated sources with sorted metrics."
-    )
-    assert estimated.source is UsageSource.ESTIMATED, (
-        "Usage accepts provider and estimated sources with sorted metrics."
-    )
+    assert provider.billable == (("input_characters", 25),), _CHECK
+    assert estimated.source is UsageSource.ESTIMATED, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -43,23 +36,10 @@ def test_usage_accepts_provider_and_estimated_sources() -> None:
         ({"billable": (("input_characters", -1),)}, "billable"),
         ({"billable": (("input_characters", True),)}, "billable"),
         (
-            {
-                "billable": (
-                    ("output_audio_milliseconds", 1),
-                    ("input_characters", 2),
-                )
-            },
+            {"billable": (("output_audio_milliseconds", 1), ("input_characters", 2))},
             "billable",
         ),
-        (
-            {
-                "billable": (
-                    ("input_characters", 1),
-                    ("input_characters", 2),
-                )
-            },
-            "billable",
-        ),
+        ({"billable": (("input_characters", 1), ("input_characters", 2))}, "billable"),
         ({"observed": [("output_audio_milliseconds", 1)]}, "observed"),
         ({"observed": (("output_audio_milliseconds", -1),)}, "observed"),
         ({"source": UsageSource.ROLLUP}, "source"),
@@ -99,9 +79,7 @@ def test_route_accepts_label_model() -> None:
         operation="speech_render",
     )
 
-    assert route.model == "ElevenLabs v3 (turbo)", (
-        "A model label may contain internal whitespace and punctuation."
-    )
+    assert route.model == "ElevenLabs v3 (turbo)", _CHECK
 
 
 def test_provenance_accepts_completion_with_earlier_wall_clock() -> None:
@@ -114,22 +92,14 @@ def test_provenance_accepts_completion_with_earlier_wall_clock() -> None:
     )
 
     provenance = dc.replace(
-        result_support.make_provenance(),
-        submitted_at=submitted,
-        completed_at=completed,
+        result_support.make_provenance(), submitted_at=submitted, completed_at=completed
     )
 
-    assert provenance.completed_at == completed, (
-        "Provenance compares absolute instants rather than wall-clock readings."
-    )
+    assert provenance.completed_at == completed, _CHECK
     equal = dc.replace(
-        result_support.make_provenance(),
-        submitted_at=completed,
-        completed_at=completed,
+        result_support.make_provenance(), submitted_at=completed, completed_at=completed
     )
-    assert equal.completed_at == completed, (
-        "Provenance compares absolute instants rather than wall-clock readings."
-    )
+    assert equal.completed_at == completed, _CHECK
 
 
 def test_provenance_accepts_optional_fields_and_different_zones() -> None:
@@ -144,12 +114,8 @@ def test_provenance_accepts_optional_fields_and_different_zones() -> None:
         completed_at=result_support.COMPLETED_AT,
     )
 
-    assert provenance.model_revision is None, (
-        "Provenance accepts absent optionals and aware instants in other zones."
-    )
-    assert provenance.completed_at == result_support.COMPLETED_AT, (
-        "Provenance accepts absent optionals and aware instants in other zones."
-    )
+    assert provenance.model_revision is None, _CHECK
+    assert provenance.completed_at == result_support.COMPLETED_AT, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -173,8 +139,7 @@ def test_provenance_accepts_optional_fields_and_different_zones() -> None:
     ],
 )
 def test_provenance_rejects_invalid_fields(
-    changes: dict[str, object],
-    field: str,
+    changes: dict[str, object], field: str
 ) -> None:
     """Invalid provenance fields are refused with the field named."""
     with pytest.raises((TypeError, ValueError), match=field):

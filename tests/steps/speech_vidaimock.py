@@ -12,10 +12,7 @@ import typing as typ
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
-__all__ = [
-    "write_speech_provider_config",
-    "write_speech_response_template",
-]
+__all__ = ["write_speech_provider_config", "write_speech_response_template"]
 
 _SPEECH_PROVIDER = """\
 name: "speech-probe"

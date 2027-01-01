@@ -16,11 +16,7 @@ from episodic.speech.contracts.requests import (
     TextNormalizationPolicy,
 )
 from episodic.speech.contracts.submission import SpeechSubmission
-from episodic.speech.contracts.timings import (
-    TimingBasis,
-    Transcript,
-    WordTimings,
-)
+from episodic.speech.contracts.timings import TimingBasis, Transcript, WordTimings
 from episodic.speech.contracts.usage import SpeechProvenance, SpeechRoute, SpeechUsage
 
 if typ.TYPE_CHECKING:
@@ -132,18 +128,13 @@ class SpeechFulfilment:
     def __post_init__(self) -> None:
         """Validate both enums and both boolean attestations."""
         _validation.require_instance(
-            self.execution_mode,
-            SpeechExecutionMode,
-            "execution_mode",
+            self.execution_mode, SpeechExecutionMode, "execution_mode"
         )
         _validation.require_instance(
-            self.text_normalization,
-            TextNormalizationPolicy,
-            "text_normalization",
+            self.text_normalization, TextNormalizationPolicy, "text_normalization"
         )
         _validation.require_bool(
-            self.is_language_hint_applied,
-            "is_language_hint_applied",
+            self.is_language_hint_applied, "is_language_hint_applied"
         )
         _validation.require_bool(self.is_verbatim_path, "is_verbatim_path")
 
@@ -190,16 +181,8 @@ class SpeechResult:
         _validation.require_digest(self.request_fingerprint, "request_fingerprint")
         _validation.require_instance(self.artefact, AudioArtefact, "artefact")
         _validation.require_instance(self.fulfilment, SpeechFulfilment, "fulfilment")
-        _validation.require_optional_instance(
-            self.transcript,
-            Transcript,
-            "transcript",
-        )
-        _validation.require_optional_instance(
-            self.timings,
-            WordTimings,
-            "timings",
-        )
+        _validation.require_optional_instance(self.transcript, Transcript, "transcript")
+        _validation.require_optional_instance(self.timings, WordTimings, "timings")
         _require_warnings(self.warnings)
         _validation.require_instance(self.usage, SpeechUsage, "usage")
         _validation.require_instance(self.provenance, SpeechProvenance, "provenance")
@@ -279,25 +262,15 @@ class SpeechPending:
 
     def __setstate__(self, state: object) -> None:
         """Restore timestamp folds from :meth:`__getstate__` state."""
-        (
-            submission,
-            route,
-            job_id,
-            submitted,
-            expires,
-        ) = typ.cast("tuple[object, object, object, object, object]", state)
+        (submission, route, job_id, submitted, expires) = typ.cast(
+            "tuple[object, object, object, object, object]", state
+        )
         object.__setattr__(self, "submission", submission)
         object.__setattr__(self, "route", route)
         object.__setattr__(self, "provider_job_id", job_id)
+        object.__setattr__(self, "submitted_at", _reduction.decode_timestamp(submitted))
         object.__setattr__(
-            self,
-            "submitted_at",
-            _reduction.decode_timestamp(submitted),
-        )
-        object.__setattr__(
-            self,
-            "expires_at",
-            _reduction.decode_optional_timestamp(expires),
+            self, "expires_at", _reduction.decode_optional_timestamp(expires)
         )
 
 

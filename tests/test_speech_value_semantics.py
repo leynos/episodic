@@ -61,6 +61,7 @@ from tests import speech_reduction_support as reduction_support
 from tests import speech_result_support as result_support
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
 _ENUMS = (
     AudioCodec,
     AudioContainer,
@@ -126,37 +127,24 @@ def test_value_registry_covers_every_exported_value_type() -> None:
         and (dc.is_dataclass(value) or issubclass(value, enum.Enum))
     }
 
-    assert set(VALUES) == set(exported), (
-        "The registry has one witness for every exported value class."
-    )
+    assert set(VALUES) == set(exported), _CHECK
     for name, instance in VALUES.items():
-        assert isinstance(instance, exported[name]), (
-            "The registry has one witness for every exported value class."
-        )
+        assert isinstance(instance, exported[name]), _CHECK
 
 
 def test_values_are_frozen_hashable_and_deepcopyable() -> None:
     """Every value is frozen, hashable, and equal to its deep-copy round trip."""
     for name, instance in VALUES.items():
         restored = copy.deepcopy(instance)
-        assert restored == instance, (
-            "Every value is frozen, hashable, and equal to its deep-copy round trip."
-        )
-        assert hash(restored) == hash(instance), (
-            "Every value is frozen, hashable, and equal to its deep-copy round trip."
-        )
+        assert restored == instance, _CHECK
+        assert hash(restored) == hash(instance), _CHECK
         if dc.is_dataclass(instance):
             field = dc.fields(instance)[0]
             with pytest.raises(dc.FrozenInstanceError):
                 setattr(instance, field.name, getattr(instance, field.name))
         else:
-            assert isinstance(instance, enum.Enum), (
-                "Every value is frozen, hashable, and equal to its deep-copy "
-                "round trip."
-            )
-        assert name, (
-            "Every value is frozen, hashable, and equal to its deep-copy round trip."
-        )
+            assert isinstance(instance, enum.Enum), _CHECK
+        assert name, _CHECK
 
 
 def test_values_round_trip_through_reduction_protocol() -> None:
@@ -170,27 +158,19 @@ def test_values_round_trip_through_reduction_protocol() -> None:
     through unchecked. A value is picklable only if its reconstructed copy
     keeps its type, equality, and hash at every protocol.
     """
-    for name, instance in VALUES.items():
+    for instance in VALUES.values():
         for protocol in reduction_support.REDUCTION_PROTOCOLS:
             restored = reduction_support.rebuild_reduction(instance, protocol)
-            assert type(restored) is type(instance), (
-                f"{name} keeps its type when reduced with protocol {protocol}."
-            )
-            assert restored == instance, (
-                f"{name} compares equal after protocol {protocol} reduction."
-            )
-            assert hash(restored) == hash(instance), (
-                f"{name} hashes the same after protocol {protocol} reduction."
-            )
+            assert type(restored) is type(instance), _CHECK
+            assert restored == instance, _CHECK
+            assert hash(restored) == hash(instance), _CHECK
 
 
 def _assert_instant(original: dt.datetime, restored: dt.datetime) -> None:
     """Assert *restored* keeps *original*'s wall time, fold, and offset."""
-    assert restored == original, "The restored instant equals the original."
-    assert restored.fold == original.fold, "The restored instant keeps its fold."
-    assert restored.utcoffset() == original.utcoffset(), (
-        "The restored instant keeps its UTC offset."
-    )
+    assert restored == original, _CHECK
+    assert restored.fold == original.fold, _CHECK
+    assert restored.utcoffset() == original.utcoffset(), _CHECK
 
 
 def test_fold_timestamp_witnesses_reconstruct_across_protocols() -> None:
@@ -202,40 +182,26 @@ def test_fold_timestamp_witnesses_reconstruct_across_protocols() -> None:
         2020, 11, 1, 1, 10, tzinfo=dt.timezone(dt.timedelta(hours=-8)), fold=1
     )
     pending = dc.replace(
-        support.make_pending(),
-        submitted_at=submitted,
-        expires_at=later,
+        support.make_pending(), submitted_at=submitted, expires_at=later
     )
     provenance = dc.replace(
-        result_support.make_provenance(),
-        submitted_at=submitted,
-        completed_at=later,
+        result_support.make_provenance(), submitted_at=submitted, completed_at=later
     )
 
-    for name, instance in (("pending", pending), ("provenance", provenance)):
+    for instance in (pending, provenance):
         for protocol in reduction_support.REDUCTION_PROTOCOLS:
             restored = reduction_support.rebuild_reduction(instance, protocol)
-            assert type(restored) is type(instance), (
-                f"{name} keeps its type for protocol {protocol}."
-            )
-            assert restored == instance, (
-                f"{name} compares equal for protocol {protocol}."
-            )
-            assert hash(restored) == hash(instance), (
-                f"{name} hashes the same for protocol {protocol}."
-            )
-            assert isinstance(restored, SpeechPending | SpeechProvenance), (
-                f"{name} restores to a timestamp-bearing value at {protocol}."
-            )
+            assert type(restored) is type(instance), _CHECK
+            assert restored == instance, _CHECK
+            assert hash(restored) == hash(instance), _CHECK
+            assert isinstance(restored, SpeechPending | SpeechProvenance), _CHECK
             _assert_instant(submitted, restored.submitted_at)
             end = (
                 restored.expires_at
                 if isinstance(restored, SpeechPending)
                 else restored.completed_at
             )
-            assert end is not None, (
-                f"{name} keeps its later timestamp at protocol {protocol}."
-            )
+            assert end is not None, _CHECK
             _assert_instant(later, end)
 
 
@@ -244,22 +210,15 @@ def test_repr_omits_private_text() -> None:
     sentinel = "SECRET-REPR-SENTINEL"
     request = support.replace_request(text=sentinel)
     submission = support.make_submission(request)
-    transcript = Transcript(
-        text=sentinel,
-        verification=TranscriptVerification.MATCHED,
-    )
+    transcript = Transcript(text=sentinel, verification=TranscriptVerification.MATCHED)
     word = WordTiming(text=sentinel, start_ms=0, end_ms=1)
     timings = WordTimings(basis=TimingBasis.REQUEST_TEXT, words=(word,))
     result = dc.replace(
-        support.make_result(submission),
-        transcript=transcript,
-        timings=timings,
+        support.make_result(submission), transcript=transcript, timings=timings
     )
 
     for value in (request, submission, transcript, word, timings, result):
-        assert sentinel not in repr(value), (
-            "No value repr exposes script or transcript text."
-        )
+        assert sentinel not in repr(value), _CHECK
 
 
 def test_validation_errors_omit_private_text() -> None:
@@ -274,9 +233,7 @@ def test_validation_errors_omit_private_text() -> None:
         WordTiming(text=f"{sentinel}\x00", start_ms=0, end_ms=1)
 
     for error in (request_error, transcript_error, word_error):
-        assert sentinel not in str(error.value), (
-            "Validation errors for private text fields never echo the text."
-        )
+        assert sentinel not in str(error.value), _CHECK
 
 
 def test_facade_exports_match_submodule_public_names() -> None:
@@ -299,25 +256,17 @@ def test_facade_exports_match_submodule_public_names() -> None:
             if is_contract_symbol or attr.isupper():
                 public_names.add(attr)
 
-    assert public_names == set(contracts.__all__), (
-        "The facade exports every public submodule name exactly once."
-    )
-    assert len(contracts.__all__) == len(set(contracts.__all__)), (
-        "The facade exports every public submodule name exactly once."
-    )
+    assert public_names == set(contracts.__all__), _CHECK
+    assert len(contracts.__all__) == len(set(contracts.__all__)), _CHECK
 
 
 def test_tts_port_has_exactly_two_coroutine_methods() -> None:
     """TTSPort exposes only the synthesize and resume coroutines."""
     methods = {name for name in dir(TTSPort) if not name.startswith("_")}
 
-    assert methods == {"synthesize", "resume"}, (
-        "TTSPort exposes only the synthesize and resume coroutines."
-    )
+    assert methods == {"synthesize", "resume"}, _CHECK
     for name in methods:
-        assert inspect.iscoroutinefunction(getattr(TTSPort, name)), (
-            "TTSPort exposes only the synthesize and resume coroutines."
-        )
+        assert inspect.iscoroutinefunction(getattr(TTSPort, name)), _CHECK
 
 
 def test_values_carry_no_bytes_or_urls() -> None:
@@ -325,9 +274,5 @@ def test_values_carry_no_bytes_or_urls() -> None:
     for value_type in _DATACLASS_VALUES:
         hints = {field.name: str(field.type) for field in dc.fields(value_type)}
         for name, hint in hints.items():
-            assert "bytes" not in hint, (
-                f"{value_type.__name__}.{name} must not hold raw bytes."
-            )
-            assert "url" not in name.casefold(), (
-                f"{value_type.__name__}.{name} must not name a URL."
-            )
+            assert "bytes" not in hint, _CHECK
+            assert "url" not in name.casefold(), _CHECK

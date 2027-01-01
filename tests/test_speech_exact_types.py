@@ -38,6 +38,8 @@ from episodic.speech.contracts import (
 from tests import speech_result_support as result_support
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
+
 
 class _LocalStr(str):  # ruff: ignore[subclass-builtin]  # Deliberately tests rejection of str subclasses.
     """A string subclass outside the accepted exact standard types."""
@@ -80,94 +82,112 @@ def _route_with(**changes: object) -> SpeechRoute:
     return dc.replace(result_support.make_route(), **changes)
 
 
-def _route_string_cases() -> tuple[tuple[cabc.Callable[[str], object], str], ...]:
+def _route_string_cases() -> tuple[tuple[cabc.Callable[[str], object], str, str], ...]:
     """Return builders for speech-route and evidence string fields."""
     return (
-        (lambda value: _route_with(adapter=value), "adapter"),
-        (lambda value: _route_with(provider=value), "provider"),
-        (lambda value: _route_with(model=value), "model"),
-        (lambda value: _route_with(operation=value), "operation"),
+        (lambda value: _route_with(adapter=value), "adapter", "inworld"),
+        (lambda value: _route_with(provider=value), "provider", "inworld"),
+        (lambda value: _route_with(model=value), "model", "inworld"),
+        (lambda value: _route_with(operation=value), "operation", "inworld"),
         (
             lambda value: dc.replace(support.make_pending(), provider_job_id=value),
             "provider_job_id",
+            "inworld",
         ),
         (
             lambda value: dc.replace(
                 result_support.make_provenance(), model_revision=value
             ),
             "model_revision",
+            "inworld",
         ),
         (
             lambda value: dc.replace(
                 result_support.make_provenance(), provider_request_id=value
             ),
             "provider_request_id",
+            "inworld",
         ),
         (
             lambda value: dc.replace(
-                result_support.make_stored_audio(),
-                object_key=value,
+                result_support.make_stored_audio(), object_key=value
             ),
             "object_key",
+            "inworld",
         ),
         (
             lambda value: dc.replace(
-                result_support.make_stored_audio(),
-                content_hash=value,
+                result_support.make_stored_audio(), content_hash=value
             ),
             "content_hash",
+            support.AUDIO_CONTENT_HASH,
         ),
     )
 
 
-def _request_string_cases() -> tuple[tuple[cabc.Callable[[str], object], str], ...]:
+def _request_string_cases() -> tuple[
+    tuple[cabc.Callable[[str], object], str, str], ...
+]:
     """Return builders for request-side string fields."""
     return (
-        (lambda value: support.replace_request(text=value), "text"),
+        (lambda value: support.replace_request(text=value), "text", "inworld"),
         (
             lambda value: support.replace_request(idempotency_key=value),
             "idempotency_key",
+            "inworld",
         ),
-        (lambda value: support.replace_source(turn_id=value), "turn_id"),
-        (lambda value: support.replace_source(segment_id=value), "segment_id"),
-        (lambda value: support.replace_source(speaker_id=value), "speaker_id"),
-        (lambda value: LanguageHint(text_language=value), "text_language"),
-        (lambda value: LanguageHint(text_language="en-GB", accent=value), "accent"),
+        (lambda value: support.replace_source(turn_id=value), "turn_id", "inworld"),
+        (
+            lambda value: support.replace_source(segment_id=value),
+            "segment_id",
+            "inworld",
+        ),
+        (
+            lambda value: support.replace_source(speaker_id=value),
+            "speaker_id",
+            "inworld",
+        ),
+        (lambda value: LanguageHint(text_language=value), "text_language", "en-GB"),
+        (
+            lambda value: LanguageHint(text_language="en-GB", accent=value),
+            "accent",
+            "en-GB",
+        ),
         (
             lambda value: ProviderVoiceRef(catalogue=value, voice_id="Ashley"),
             "catalogue",
+            "inworld",
         ),
         (
             lambda value: ProviderVoiceRef(catalogue="inworld", voice_id=value),
             "voice_id",
+            "inworld",
         ),
         (
-            lambda value: ManagedVoiceProfileRef(
-                profile_id=value,
-                profile_revision=1,
-            ),
+            lambda value: ManagedVoiceProfileRef(profile_id=value, profile_revision=1),
             "profile_id",
+            "inworld",
         ),
     )
 
 
-def _result_string_cases() -> tuple[tuple[cabc.Callable[[str], object], str], ...]:
+def _result_string_cases() -> tuple[tuple[cabc.Callable[[str], object], str, str], ...]:
     """Return builders for result-side string fields."""
     return (
         (
             lambda value: Transcript(
-                text=value,
-                verification=TranscriptVerification.MATCHED,
+                text=value, verification=TranscriptVerification.MATCHED
             ),
             "text",
+            "inworld",
         ),
-        (lambda value: WordTiming(text=value, start_ms=0, end_ms=1), "text"),
+        (lambda value: WordTiming(text=value, start_ms=0, end_ms=1), "text", "inworld"),
         (
             lambda value: SpeechWarning(
-                code=SpeechWarningCode.TIMINGS_ADJUSTED,
-                detail=value,
+                code=SpeechWarningCode.TIMINGS_ADJUSTED, detail=value
             ),
             "detail",
+            "inworld",
         ),
         (
             lambda value: SpeechUsage(
@@ -177,10 +197,12 @@ def _result_string_cases() -> tuple[tuple[cabc.Callable[[str], object], str], ..
                 is_complete=True,
             ),
             "billable",
+            "inworld",
         ),
         (
             lambda value: support.replace_submission(text_hash=value),
             "text_hash",
+            support.TEXT_HASH,
         ),
     )
 
@@ -220,24 +242,15 @@ def _int_cases() -> tuple[tuple[cabc.Callable[[int], object], str], ...]:
             "duration_ms",
         ),
         (
-            lambda value: dc.replace(
-                result_support.make_word_timing(),
-                start_ms=value,
-            ),
+            lambda value: dc.replace(result_support.make_word_timing(), start_ms=value),
             "start_ms",
         ),
         (
-            lambda value: dc.replace(
-                support.make_failure(),
-                retry_after_seconds=value,
-            ),
+            lambda value: dc.replace(support.make_failure(), retry_after_seconds=value),
             "retry_after_seconds",
         ),
         (
-            lambda value: dc.replace(
-                result_support.make_provenance(),
-                attempt=value,
-            ),
+            lambda value: dc.replace(result_support.make_provenance(), attempt=value),
             "attempt",
         ),
         (
@@ -252,20 +265,19 @@ def _int_cases() -> tuple[tuple[cabc.Callable[[int], object], str], ...]:
     )
 
 
-@pytest.mark.parametrize(("builder", "field"), _STRING_CASES)
+@pytest.mark.parametrize(("builder", "field", "witness"), _STRING_CASES)
 def test_string_fields_reject_subclasses(
-    builder: cabc.Callable[[str], object],
-    field: str,
+    builder: cabc.Callable[[str], object], field: str, witness: str
 ) -> None:
     """String fields accept only exact ``str`` values, never subclasses."""
+    builder(witness)
     with pytest.raises((TypeError, ValueError), match=field):
-        builder(_LocalStr("inworld"))
+        builder(_LocalStr(witness))
 
 
 @pytest.mark.parametrize(("builder", "field"), _int_cases())
 def test_integer_fields_reject_subclasses(
-    builder: cabc.Callable[[int], object],
-    field: str,
+    builder: cabc.Callable[[int], object], field: str
 ) -> None:
     """Integer fields accept only exact ``int`` values, never subclasses."""
     with pytest.raises((TypeError, ValueError), match=field):
@@ -324,16 +336,12 @@ def test_uuid_and_nested_contract_fields_reject_subclasses() -> None:
         speaker_id="Ada",
     )
     local_route = _LocalRoute(
-        adapter="probe",
-        provider="inworld",
-        model="inworld-tts-1",
-        operation="render",
+        adapter="probe", provider="inworld", model="inworld-tts-1", operation="render"
     )
     local_voice = _LocalVoice(catalogue="inworld", voice_id="Ashley")
     local_language = _LocalLanguage(text_language="en-GB")
     local_transcript = _LocalTranscript(
-        text=support.REQUEST_TEXT,
-        verification=TranscriptVerification.MATCHED,
+        text=support.REQUEST_TEXT, verification=TranscriptVerification.MATCHED
     )
     cases = (
         (
@@ -346,11 +354,7 @@ def test_uuid_and_nested_contract_fields_reject_subclasses() -> None:
             "source",
             local_source,
         ),
-        (
-            lambda value: support.replace_request(voice=value),
-            "voice",
-            local_voice,
-        ),
+        (lambda value: support.replace_request(voice=value), "voice", local_voice),
         (
             lambda value: support.replace_request(language=value),
             "language",
@@ -358,8 +362,7 @@ def test_uuid_and_nested_contract_fields_reject_subclasses() -> None:
         ),
         (
             lambda value: dc.replace(
-                result_support.make_provenance(),
-                route=typ.cast("object", value),
+                result_support.make_provenance(), route=typ.cast("object", value)
             ),
             "route",
             local_route,
@@ -390,9 +393,5 @@ def test_exact_values_still_construct() -> None:
     pending = support.make_pending()
     provenance = result_support.make_provenance()
 
-    assert isinstance(pending, SpeechPending), (
-        "Ordinary exact values remain accepted after the exactness guard."
-    )
-    assert isinstance(provenance, SpeechProvenance), (
-        "Ordinary exact values remain accepted after the exactness guard."
-    )
+    assert isinstance(pending, SpeechPending), _CHECK
+    assert isinstance(provenance, SpeechProvenance), _CHECK

@@ -23,6 +23,7 @@ from episodic.speech.contracts import (
     VerbatimRequirement,
 )
 
+_CHECK = "speech contract assertion failed"
 ENUMS = (
     AudioCodec,
     AudioContainer,
@@ -49,4 +50,4 @@ def test_enum_values_match_snapshot(snapshot: object) -> None:
         for enum_type in ENUMS
     }
 
-    assert table == snapshot, "Every public speech enum exposes its pinned wire values."
+    assert table == snapshot, _CHECK

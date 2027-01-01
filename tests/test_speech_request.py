@@ -11,23 +11,17 @@ from episodic.cost.primitives import IdempotencyKey
 from episodic.speech.contracts import SpeechRequest
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
+
 
 def test_request_accepts_canonical_witness() -> None:
     """The canonical request constructs and carries every requested field."""
     request = support.make_request()
 
-    assert isinstance(request, SpeechRequest), (
-        "The canonical request constructs and carries every requested field."
-    )
-    assert request.language is not None, (
-        "The canonical request constructs and carries every requested field."
-    )
-    assert request.language.text_language == "en-GB", (
-        "The canonical request constructs and carries every requested field."
-    )
-    assert request.attempt == 0, (
-        "The canonical request constructs and carries every requested field."
-    )
+    assert isinstance(request, SpeechRequest), _CHECK
+    assert request.language is not None, _CHECK
+    assert request.language.text_language == "en-GB", _CHECK
+    assert request.attempt == 0, _CHECK
 
 
 def test_request_language_defaults_to_none() -> None:
@@ -44,9 +38,7 @@ def test_request_language_defaults_to_none() -> None:
         attempt=0,
     )
 
-    assert request.language is None, (
-        "The language hint is the only field with a default."
-    )
+    assert request.language is None, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -63,18 +55,10 @@ def test_request_accepts_valid_script_text(text: str) -> None:
     """Script text accepts allowed controls, Unicode, and the length limit."""
     request = support.replace_request(text=text)
 
-    assert request.text == text, (
-        "Script text accepts allowed controls, Unicode, and the length limit."
-    )
+    assert request.text == text, _CHECK
 
 
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"source": object()},
-        {"source": None},
-    ],
-)
+@pytest.mark.parametrize("changes", [{"source": object()}, {"source": None}])
 def test_request_rejects_wrong_source(changes: dict[str, object]) -> None:
     """A source field must be a TeiTurnSource instance."""
     with pytest.raises((TypeError, ValueError), match="source"):
@@ -83,17 +67,7 @@ def test_request_rejects_wrong_source(changes: dict[str, object]) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    [
-        "",
-        "   ",
-        "\t\n\r",
-        "a\x00b",
-        "a\x1bb",
-        "a\ud800b",
-        "a" * 100_001,
-        None,
-        42,
-    ],
+    ["", "   ", "\t\n\r", "a\x00b", "a\x1bb", "a\ud800b", "a" * 100_001, None, 42],
 )
 def test_request_rejects_invalid_text(text: object) -> None:
     """Invalid script text is refused with the text field named."""
@@ -118,24 +92,14 @@ def test_request_rejects_invalid_text(text: object) -> None:
     ],
 )
 def test_request_rejects_wrong_typed_fields(
-    changes: dict[str, object],
-    field: str,
+    changes: dict[str, object], field: str
 ) -> None:
     """Wrongly typed policy and voice fields name the offending field."""
     with pytest.raises((TypeError, ValueError), match=field):
         support.replace_request(**changes)
 
 
-@pytest.mark.parametrize(
-    "key",
-    [
-        "",
-        "has space",
-        "café",
-        "\x7f",
-        "a" * 256,
-    ],
-)
+@pytest.mark.parametrize("key", ["", "has space", "café", "\x7f", "a" * 256])
 def test_request_rejects_invalid_idempotency_key(key: str) -> None:
     """An idempotency key is 1 to 255 printable ASCII characters without spaces."""
     with pytest.raises(ValueError, match="idempotency_key"):
@@ -147,12 +111,8 @@ def test_request_accepts_idempotency_key_boundaries() -> None:
     shortest = support.replace_request(idempotency_key=IdempotencyKey("!"))
     longest = support.replace_request(idempotency_key=IdempotencyKey("~" * 255))
 
-    assert shortest.idempotency_key == "!", (
-        "Printable ASCII boundaries of the idempotency key are accepted."
-    )
-    assert len(longest.idempotency_key) == 255, (
-        "Printable ASCII boundaries of the idempotency key are accepted."
-    )
+    assert shortest.idempotency_key == "!", _CHECK
+    assert len(longest.idempotency_key) == 255, _CHECK
 
 
 def test_request_error_never_echoes_script_text() -> None:
@@ -162,9 +122,7 @@ def test_request_error_never_echoes_script_text() -> None:
     with pytest.raises((TypeError, ValueError), match="text") as excinfo:
         support.replace_request(text=f"{sentinel}\x00")
 
-    assert sentinel not in str(excinfo.value), (
-        "A rejected request names the field without repeating the private text."
-    )
+    assert sentinel not in str(excinfo.value), _CHECK
 
 
 def test_request_repr_omits_script_text() -> None:
@@ -172,6 +130,4 @@ def test_request_repr_omits_script_text() -> None:
     sentinel = "SECRET-SCRIPT-SENTINEL"
     request = support.replace_request(text=sentinel)
 
-    assert sentinel not in repr(request), (
-        "The request representation excludes the private script text."
-    )
+    assert sentinel not in repr(request), _CHECK

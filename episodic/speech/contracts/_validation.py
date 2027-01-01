@@ -266,12 +266,7 @@ def require_content_address(object_key: object, content_hash: object) -> None:
     require_digest(content_hash, "content_hash")
 
 
-def require_provider_text(
-    value: object,
-    field: str,
-    *,
-    max_length: int,
-) -> None:
+def require_provider_text(value: object, field: str, *, max_length: int) -> None:
     """Require provider-supplied script text within *max_length* code points."""
     require_script_text(value, field, min_length=0, max_length=max_length)
 
@@ -307,26 +302,17 @@ def require_object_key(value: object, field: str) -> None:
 
 
 def require_script_text(
-    value: object,
-    field: str,
-    *,
-    min_length: int,
-    max_length: int,
+    value: object, field: str, *, min_length: int, max_length: int
 ) -> None:
     """Require *value* to be bounded script text, naming *field*."""
     if not is_script_text(value, min_length=min_length, max_length=max_length):
         _raise_invalid(
-            field,
-            f"UTF-8-safe text of {min_length} to {max_length} code points",
+            field, f"UTF-8-safe text of {min_length} to {max_length} code points"
         )
 
 
 def require_bounded_int(
-    value: object,
-    field: str,
-    *,
-    minimum: int,
-    maximum: int,
+    value: object, field: str, *, minimum: int, maximum: int
 ) -> None:
     """Require *value* to be an integer in range, naming *field*."""
     if not is_bounded_int(value, minimum=minimum, maximum=maximum):

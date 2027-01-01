@@ -16,9 +16,7 @@ from episodic.speech.contracts._conformance_helpers import (
     _DeviationContext,
     _format_matches,
 )
-from episodic.speech.contracts.requests import (
-    TimingRequirement,
-)
+from episodic.speech.contracts.requests import TimingRequirement
 from episodic.speech.contracts.timings import TimingBasis
 from episodic.speech.contracts.voices import ProviderVoiceRef
 
@@ -36,8 +34,7 @@ def _language_hint_not_applied(case: _DeviationContext) -> bool:
 def _output_format_substituted(case: _DeviationContext) -> bool:
     """Return whether the artefact format differs from the request."""
     return not _format_matches(
-        case.submission.output.audio_format,
-        case.result.artefact.audio_format,
+        case.submission.output.audio_format, case.result.artefact.audio_format
     )
 
 

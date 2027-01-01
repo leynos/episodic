@@ -65,24 +65,15 @@ class AudioFormat:
             msg = "codec must be a valid combination with container."
             raise ValueError(msg)
         _validation.require_bounded_int(
-            self.sample_rate_hz,
-            "sample_rate_hz",
-            minimum=8_000,
-            maximum=192_000,
+            self.sample_rate_hz, "sample_rate_hz", minimum=8_000, maximum=192_000
         )
         _validation.require_bounded_int(
-            self.channel_count,
-            "channel_count",
-            minimum=1,
-            maximum=2,
+            self.channel_count, "channel_count", minimum=1, maximum=2
         )
         if self.bit_rate_bps is not None:
             if self.container is not AudioContainer.MP3:
                 msg = "bit_rate_bps is only valid for mp3 output."
                 raise ValueError(msg)
             _validation.require_bounded_int(
-                self.bit_rate_bps,
-                "bit_rate_bps",
-                minimum=8_000,
-                maximum=512_000,
+                self.bit_rate_bps, "bit_rate_bps", minimum=8_000, maximum=512_000
             )

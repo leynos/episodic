@@ -52,15 +52,11 @@ class TeiTurnSource:
         _validation.require_revision(self.tei_revision, "tei_revision")
         _validation.require_digest(self.tei_content_hash, "tei_content_hash")
         _validation.require_optional(
-            self.segment_id,
-            _require_optional_token,
-            "segment_id",
+            self.segment_id, _require_optional_token, "segment_id"
         )
         _require_optional_token(self.turn_id, "turn_id")
         _validation.require_optional(
-            self.speaker_id,
-            _validation.require_label,
-            "speaker_id",
+            self.speaker_id, _validation.require_label, "speaker_id"
         )
 
 

@@ -94,8 +94,7 @@ def allowed_mismatch_factories() -> cabc.Iterator[tuple[str, MutationFactory]]:
 
 
 def _allowed_factory(
-    match: str,
-    mismatch: tuple[AudioFormat, AudioFormat],
+    match: str, mismatch: tuple[AudioFormat, AudioFormat]
 ) -> MutationFactory:
     """Return an allowed-substitution mutation factory for *mismatch*."""
 
@@ -118,24 +117,20 @@ _ALLOWED_FORMAT_MATCHES = (
 
 
 def forbidden_format_pair(
-    requested: AudioFormat,
-    actual: AudioFormat,
+    requested: AudioFormat, actual: AudioFormat
 ) -> tuple[SpeechSubmission, SpeechResult]:
     """Return a submission and forbidden-substitution result pair."""
     submission = support.make_changed_submission(
-        output=dc.replace(support.make_output(), audio_format=requested),
+        output=dc.replace(support.make_output(), audio_format=requested)
     )
     result = support.make_result(submission)
     return submission, dc.replace(
-        result,
-        artefact=dc.replace(result.artefact, audio_format=actual),
+        result, artefact=dc.replace(result.artefact, audio_format=actual)
     )
 
 
 def allowed_format_pair(
-    clean: SpeechSubmission,
-    requested: AudioFormat,
-    actual: AudioFormat,
+    clean: SpeechSubmission, requested: AudioFormat, actual: AudioFormat
 ) -> tuple[SpeechSubmission, SpeechResult]:
     """Return an allowed-substitution submission and result pair."""
     submission = dc.replace(
@@ -148,6 +143,5 @@ def allowed_format_pair(
     )
     result = support.make_result(submission)
     return submission, dc.replace(
-        result,
-        artefact=dc.replace(result.artefact, audio_format=actual),
+        result, artefact=dc.replace(result.artefact, audio_format=actual)
     )

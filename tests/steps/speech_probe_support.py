@@ -135,11 +135,7 @@ def provider_evidence(data: dict[str, object]) -> ProviderEvidence:
             source=UsageSource.PROVIDER,
             is_complete=True,
         )
-    return ProviderEvidence(
-        request_id=token,
-        usage=usage,
-        duration_ms=duration,
-    )
+    return ProviderEvidence(request_id=token, usage=usage, duration_ms=duration)
 
 
 def malformed_body_error(call: ProbeCall) -> SpeechPermanentError:
@@ -216,9 +212,7 @@ async def _audio_chunks(data: bytes) -> cabc.AsyncIterator[bytes]:
 
 
 async def store_probe_audio(
-    store: ObjectStorePort,
-    submission: SpeechSubmission,
-    audio_bytes: bytes,
+    store: ObjectStorePort, submission: SpeechSubmission, audio_bytes: bytes
 ) -> StoredAudio:
     """Store provider audio under the contract artefact key."""
     stored = await store.put(
@@ -248,10 +242,7 @@ def _post_render_error(
 
 
 def _probe_result(
-    call: ProbeCall,
-    evidence: ProviderEvidence,
-    *,
-    timestamps: ProbeTimestamps,
+    call: ProbeCall, evidence: ProviderEvidence, *, timestamps: ProbeTimestamps
 ) -> SpeechResult:
     """Build a result from provider evidence already captured and stored."""
     duration = evidence.duration_ms
@@ -305,34 +296,24 @@ async def execute_probe_success(
     audio_bytes = _probe_audio_bytes(call, evidence, data)
     stored = await _store_probe_audio_or_raise(store, call, evidence, audio_bytes)
     return _probe_result_or_raise(
-        call,
-        dc.replace(evidence, stored_audio=stored),
-        timestamps=timestamps,
+        call, dc.replace(evidence, stored_audio=stored), timestamps=timestamps
     )
 
 
 def _probe_audio_bytes(
-    call: ProbeCall,
-    evidence: ProviderEvidence,
-    data: dict[str, object],
+    call: ProbeCall, evidence: ProviderEvidence, data: dict[str, object]
 ) -> bytes:
     """Decode base64 audio or raise a malformed post-render failure."""
     raw_audio = data.get("audio_base64")
     if not isinstance(raw_audio, str):
         raise _post_render_error(
-            call,
-            evidence,
-            SpeechFailureReason.MALFORMED_RESPONSE,
-            is_permanent=True,
+            call, evidence, SpeechFailureReason.MALFORMED_RESPONSE, is_permanent=True
         )
     try:
         return base64.b64decode(raw_audio, validate=True)
     except Exception as exc:  # D22: wrap every post-provider failure.
         raise _post_render_error(
-            call,
-            evidence,
-            SpeechFailureReason.MALFORMED_RESPONSE,
-            is_permanent=True,
+            call, evidence, SpeechFailureReason.MALFORMED_RESPONSE, is_permanent=True
         ) from exc
 
 
@@ -347,26 +328,17 @@ async def _store_probe_audio_or_raise(
         return await store_probe_audio(store, call.submission, audio_bytes)
     except Exception as exc:  # D22: wrap every post-provider failure.
         raise _post_render_error(
-            call,
-            evidence,
-            SpeechFailureReason.UNAVAILABLE,
-            is_permanent=False,
+            call, evidence, SpeechFailureReason.UNAVAILABLE, is_permanent=False
         ) from exc
 
 
 def _probe_result_or_raise(
-    call: ProbeCall,
-    evidence: ProviderEvidence,
-    *,
-    timestamps: ProbeTimestamps,
+    call: ProbeCall, evidence: ProviderEvidence, *, timestamps: ProbeTimestamps
 ) -> SpeechResult:
     """Build a result or raise a malformed post-render failure."""
     try:
         return _probe_result(call, evidence, timestamps=timestamps)
     except Exception as exc:  # D22: wrap every post-provider failure.
         raise _post_render_error(
-            call,
-            evidence,
-            SpeechFailureReason.MALFORMED_RESPONSE,
-            is_permanent=True,
+            call, evidence, SpeechFailureReason.MALFORMED_RESPONSE, is_permanent=True
         ) from exc

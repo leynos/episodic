@@ -100,15 +100,12 @@ def make_stored_audio(object_key: str = DEFAULT_OBJECT_KEY) -> StoredAudio:
         size of 128 bytes.
     """
     return StoredAudio(
-        object_key=object_key,
-        content_hash=support.AUDIO_CONTENT_HASH,
-        size_bytes=128,
+        object_key=object_key, content_hash=support.AUDIO_CONTENT_HASH, size_bytes=128
     )
 
 
 def make_artefact(
-    audio_format: AudioFormat | None = None,
-    duration_ms: int = 1000,
+    audio_format: AudioFormat | None = None, duration_ms: int = 1000
 ) -> AudioArtefact:
     """Return an audio artefact with the canonical or supplied format.
 
@@ -128,9 +125,7 @@ def make_artefact(
     """
     selected = audio_format if audio_format is not None else support.make_audio_format()
     return AudioArtefact(
-        stored=make_stored_audio(),
-        audio_format=selected,
-        duration_ms=duration_ms,
+        stored=make_stored_audio(), audio_format=selected, duration_ms=duration_ms
     )
 
 
@@ -144,15 +139,12 @@ def make_transcript() -> Transcript:
         verification result.
     """
     return Transcript(
-        text=support.REQUEST_TEXT,
-        verification=TranscriptVerification.MATCHED,
+        text=support.REQUEST_TEXT, verification=TranscriptVerification.MATCHED
     )
 
 
 def make_word_timing(
-    text: str = "Welcome",
-    start_ms: int = 0,
-    end_ms: int = 500,
+    text: str = "Welcome", start_ms: int = 0, end_ms: int = 500
 ) -> WordTiming:
     """Return one word timing.
 
@@ -181,10 +173,7 @@ def make_word_timings() -> WordTimings:
     WordTimings
         Timings over request text containing the canonical single-word timing.
     """
-    return WordTimings(
-        basis=TimingBasis.REQUEST_TEXT,
-        words=(make_word_timing(),),
-    )
+    return WordTimings(basis=TimingBasis.REQUEST_TEXT, words=(make_word_timing(),))
 
 
 def make_warning() -> SpeechWarning:
@@ -196,8 +185,7 @@ def make_warning() -> SpeechWarning:
         Warning with the accent-not-applied code and a short detail label.
     """
     return SpeechWarning(
-        code=SpeechWarningCode.ACCENT_NOT_APPLIED,
-        detail="accent omitted",
+        code=SpeechWarningCode.ACCENT_NOT_APPLIED, detail="accent omitted"
     )
 
 

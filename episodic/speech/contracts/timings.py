@@ -39,15 +39,10 @@ class Transcript:
     def __post_init__(self) -> None:
         """Validate transcript length, safety, and verification state."""
         _validation.require_script_text(
-            self.text,
-            "text",
-            min_length=0,
-            max_length=400_000,
+            self.text, "text", min_length=0, max_length=400_000
         )
         _validation.require_instance(
-            self.verification,
-            TranscriptVerification,
-            "verification",
+            self.verification, TranscriptVerification, "verification"
         )
 
 
@@ -78,11 +73,7 @@ class WordTiming:
 
     def __post_init__(self) -> None:
         """Validate word text and non-negative offsets."""
-        _validation.require_provider_text(
-            self.text,
-            "text",
-            max_length=1_000,
-        )
+        _validation.require_provider_text(self.text, "text", max_length=1_000)
         _validation.require_non_negative_int(self.start_ms, "start_ms")
         _validation.require_non_negative_int(self.end_ms, "end_ms")
 

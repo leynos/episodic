@@ -7,12 +7,10 @@ field values. :mod:`speech_support` supplies the valid witnesses.
 
 import pytest
 
-from episodic.speech.contracts import (
-    AudioCodec,
-    AudioContainer,
-    AudioFormat,
-)
+from episodic.speech.contracts import AudioCodec, AudioContainer, AudioFormat
 from tests import speech_support as support
+
+_CHECK = "speech contract assertion failed"
 
 
 @pytest.mark.parametrize(
@@ -24,23 +22,15 @@ from tests import speech_support as support
     ],
 )
 def test_valid_container_codec_pairs(
-    container: AudioContainer,
-    codec: AudioCodec,
+    container: AudioContainer, codec: AudioCodec
 ) -> None:
     """Each supported container-codec pair constructs."""
     audio_format = AudioFormat(
-        container=container,
-        codec=codec,
-        sample_rate_hz=48_000,
-        channel_count=1,
+        container=container, codec=codec, sample_rate_hz=48_000, channel_count=1
     )
 
-    assert audio_format.container is container, (
-        "Each supported container-codec pair constructs."
-    )
-    assert audio_format.codec is codec, (
-        "Each supported container-codec pair constructs."
-    )
+    assert audio_format.container is container, _CHECK
+    assert audio_format.codec is codec, _CHECK
 
 
 def test_mp3_accepts_optional_bit_rate() -> None:
@@ -54,12 +44,8 @@ def test_mp3_accepts_optional_bit_rate() -> None:
     )
     without_rate = support.make_audio_format()
 
-    assert with_rate.bit_rate_bps == 128_000, (
-        "MP3 accepts an in-range bit rate and also no bit rate."
-    )
-    assert without_rate.bit_rate_bps is None, (
-        "MP3 accepts an in-range bit rate and also no bit rate."
-    )
+    assert with_rate.bit_rate_bps == 128000, _CHECK
+    assert without_rate.bit_rate_bps is None, _CHECK
 
 
 @pytest.mark.parametrize(
@@ -80,8 +66,7 @@ def test_mp3_accepts_optional_bit_rate() -> None:
     ],
 )
 def test_audio_format_rejects_invalid_fields(
-    changes: dict[str, object],
-    field: str,
+    changes: dict[str, object], field: str
 ) -> None:
     """Invalid format fields are refused with the field named in the message."""
     with pytest.raises((TypeError, ValueError), match=field):

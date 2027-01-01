@@ -42,8 +42,7 @@ def _voice_payload(voice: object) -> dict[str, object]:
 
 
 def probe_outbound_payload(
-    request: SpeechRequest,
-    route: SpeechRoute | None = None,
+    request: SpeechRequest, route: SpeechRoute | None = None
 ) -> dict[str, object]:
     """Return the provider-shaped request body the probe adapter sends."""
     selected = route if route is not None else support.make_route()

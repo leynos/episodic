@@ -53,17 +53,13 @@ _MP3_FORMAT = AudioFormat(
     channel_count=1,
 )
 _DRIFTED = Transcript(
-    text=support.REQUEST_TEXT,
-    verification=TranscriptVerification.DRIFTED,
+    text=support.REQUEST_TEXT, verification=TranscriptVerification.DRIFTED
 )
 
 
 def _with_output(submission: SpeechSubmission, **changes: object) -> SpeechSubmission:
     """Return *submission* with output preferences changed."""
-    return dc.replace(
-        submission,
-        output=dc.replace(submission.output, **changes),
-    )
+    return dc.replace(submission, output=dc.replace(submission.output, **changes))
 
 
 def _different_format(requested: AudioFormat) -> AudioFormat:
@@ -104,8 +100,7 @@ def _idempotency_key_mismatch(base: SpeechSubmission) -> MutationCase:
     """Return a result echoing a different idempotency key."""
     alternate = f"run:{base.idempotency_key}"
     result = dc.replace(
-        support.make_result(base),
-        idempotency_key=IdempotencyKey(alternate),
+        support.make_result(base), idempotency_key=IdempotencyKey(alternate)
     )
     return base, result, None
 
@@ -121,10 +116,7 @@ def _request_fingerprint_mismatch(base: SpeechSubmission) -> MutationCase:
 def _attempt_mismatch(base: SpeechSubmission) -> MutationCase:
     """Return a result naming a different attempt."""
     result = support.make_result(base)
-    provenance = dc.replace(
-        result.provenance,
-        attempt=(base.attempt + 1) % 10_000,
-    )
+    provenance = dc.replace(result.provenance, attempt=(base.attempt + 1) % 10_000)
     return base, dc.replace(result, provenance=provenance), None
 
 
@@ -132,8 +124,7 @@ def _artefact_key_mismatch(base: SpeechSubmission) -> MutationCase:
     """Return a result stored under a different object key."""
     result = support.make_result(base)
     stored = dc.replace(
-        result.artefact.stored,
-        object_key="speech/renders/mutant/attempt-0",
+        result.artefact.stored, object_key="speech/renders/mutant/attempt-0"
     )
     artefact = dc.replace(result.artefact, stored=stored)
     return base, dc.replace(result, artefact=artefact), None
@@ -144,8 +135,7 @@ def _format_substitution_forbidden(base: SpeechSubmission) -> MutationCase:
     submission = _with_output(base, substitution=FormatSubstitution.FORBIDDEN)
     result = support.make_result(submission)
     artefact = dc.replace(
-        result.artefact,
-        audio_format=_different_format(submission.output.audio_format),
+        result.artefact, audio_format=_different_format(submission.output.audio_format)
     )
     return submission, dc.replace(result, artefact=artefact), None
 
@@ -158,11 +148,7 @@ def _format_mismatch_case(
     substitution: FormatSubstitution = FormatSubstitution.FORBIDDEN,
 ) -> MutationCase:
     """Return a substitution result differing in one format field."""
-    submission = _with_output(
-        base,
-        audio_format=requested,
-        substitution=substitution,
-    )
+    submission = _with_output(base, audio_format=requested, substitution=substitution)
     result = support.make_result(submission)
     artefact = dc.replace(result.artefact, audio_format=actual)
     return submission, dc.replace(result, artefact=artefact), None
@@ -195,14 +181,10 @@ def _bit_rate_mismatch(base: SpeechSubmission) -> MutationCase:
 
 def _text_normalization_not_honoured(base: SpeechSubmission) -> MutationCase:
     """Return a result that enabled normalization when disabled was requested."""
-    submission = dc.replace(
-        base,
-        text_normalization=TextNormalizationPolicy.DISABLED,
-    )
+    submission = dc.replace(base, text_normalization=TextNormalizationPolicy.DISABLED)
     result = support.make_result(submission)
     fulfilment = dc.replace(
-        result.fulfilment,
-        text_normalization=TextNormalizationPolicy.ENABLED,
+        result.fulfilment, text_normalization=TextNormalizationPolicy.ENABLED
     )
     return submission, dc.replace(result, fulfilment=fulfilment), None
 
@@ -214,10 +196,7 @@ def _word_timings_missing(base: SpeechSubmission) -> MutationCase:
     return submission, result, None
 
 
-def _word_timings_mutation(
-    base: SpeechSubmission,
-    *words: WordTiming,
-) -> MutationCase:
+def _word_timings_mutation(base: SpeechSubmission, *words: WordTiming) -> MutationCase:
     """Return a required-timings result whose words are *words*."""
     submission = _with_output(base, word_timings=TimingRequirement.REQUIRED)
     result = support.make_result(submission)
@@ -256,10 +235,7 @@ def _verbatim_not_assured(base: SpeechSubmission) -> MutationCase:
 
 def _verified_transcript_missing(base: SpeechSubmission) -> MutationCase:
     """Return a verified-verbatim result with no transcript."""
-    submission = dc.replace(
-        base,
-        verbatim=VerbatimRequirement.VERBATIM_VERIFIED,
-    )
+    submission = dc.replace(base, verbatim=VerbatimRequirement.VERBATIM_VERIFIED)
     result = dc.replace(support.make_result(submission), transcript=None)
     return submission, result, None
 
@@ -296,11 +272,7 @@ def _best_effort_non_verbatim_path(base: SpeechSubmission) -> MutationCase:
     return submission, dc.replace(result, fulfilment=fulfilment, transcript=None), None
 
 
-type ExemptionMutation = tuple[
-    str,
-    MutationFactory,
-    tuple[SpeechDeviation, ...],
-]
+type ExemptionMutation = tuple[str, MutationFactory, tuple[SpeechDeviation, ...]]
 
 EXEMPTION_MUTATIONS: tuple[ExemptionMutation, ...] = (
     (
@@ -316,16 +288,8 @@ EXEMPTION_MUTATIONS: tuple[ExemptionMutation, ...] = (
         )
         for match, factory in formats.allowed_mismatch_factories()
     ),
-    (
-        "best-effort-drifted",
-        _best_effort_drifted_transcript,
-        (),
-    ),
-    (
-        "best-effort-non-verbatim",
-        _best_effort_non_verbatim_path,
-        (),
-    ),
+    ("best-effort-drifted", _best_effort_drifted_transcript, ()),
+    ("best-effort-non-verbatim", _best_effort_non_verbatim_path, ()),
 )
 
 
@@ -333,14 +297,8 @@ MUTATIONS: tuple[tuple[SpeechContractViolation, MutationFactory], ...] = (
     (SpeechContractViolation.RESUME_ROUTE_MISMATCH, _resume_route_mismatch),
     (SpeechContractViolation.SUBMISSION_MISMATCH, _submission_mismatch),
     (SpeechContractViolation.PENDING_NOT_PERMITTED, _pending_not_permitted),
-    (
-        SpeechContractViolation.PENDING_NOT_PERMITTED,
-        _pending_not_permitted_streaming,
-    ),
-    (
-        SpeechContractViolation.IDEMPOTENCY_KEY_MISMATCH,
-        _idempotency_key_mismatch,
-    ),
+    (SpeechContractViolation.PENDING_NOT_PERMITTED, _pending_not_permitted_streaming),
+    (SpeechContractViolation.IDEMPOTENCY_KEY_MISMATCH, _idempotency_key_mismatch),
     (
         SpeechContractViolation.REQUEST_FINGERPRINT_MISMATCH,
         _request_fingerprint_mismatch,
@@ -351,47 +309,23 @@ MUTATIONS: tuple[tuple[SpeechContractViolation, MutationFactory], ...] = (
         SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
         _format_substitution_forbidden,
     ),
-    (
-        SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
-        _container_mismatch,
-    ),
-    (
-        SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
-        _codec_mismatch,
-    ),
-    (
-        SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
-        _sample_rate_mismatch,
-    ),
-    (
-        SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
-        _channel_count_mismatch,
-    ),
-    (
-        SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN,
-        _bit_rate_mismatch,
-    ),
+    (SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN, _container_mismatch),
+    (SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN, _codec_mismatch),
+    (SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN, _sample_rate_mismatch),
+    (SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN, _channel_count_mismatch),
+    (SpeechContractViolation.FORMAT_SUBSTITUTION_FORBIDDEN, _bit_rate_mismatch),
     (
         SpeechContractViolation.TEXT_NORMALIZATION_NOT_HONOURED,
         _text_normalization_not_honoured,
     ),
     (SpeechContractViolation.WORD_TIMINGS_MISSING, _word_timings_missing),
-    (
-        SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,
-        _word_timings_out_of_range,
-    ),
-    (
-        SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,
-        _word_timings_reversed_offsets,
-    ),
+    (SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE, _word_timings_out_of_range),
+    (SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE, _word_timings_reversed_offsets),
     (
         SpeechContractViolation.WORD_TIMINGS_OUT_OF_RANGE,
         _word_timings_decreasing_starts,
     ),
     (SpeechContractViolation.VERBATIM_NOT_ASSURED, _verbatim_not_assured),
-    (
-        SpeechContractViolation.VERIFIED_TRANSCRIPT_MISSING,
-        _verified_transcript_missing,
-    ),
+    (SpeechContractViolation.VERIFIED_TRANSCRIPT_MISSING, _verified_transcript_missing),
     (SpeechContractViolation.TRANSCRIPT_DRIFTED, _transcript_drifted),
 )

@@ -12,6 +12,7 @@ import importlib
 import types
 import typing as typ
 
+_CHECK = "speech contract assertion failed"
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
@@ -43,22 +44,22 @@ def _resolve_reference(reference: object) -> object:
         case types.BuiltinMethodType() | types.MethodType():
             owner = reference.__self__
             name = reference.__name__
-            assert isinstance(owner, type), f"{reference!r} is bound to a type."
+            assert isinstance(owner, type), _CHECK
         case _:
             owner = reference
             name = None
     qualname = getattr(owner, "__qualname__", "")
-    assert LOCAL_PART not in qualname, f"{reference!r} is locally defined."
+    assert LOCAL_PART not in qualname, _CHECK
     module_name = getattr(owner, "__module__", None)
-    assert isinstance(module_name, str), f"{owner!r} is not importably named."
+    assert isinstance(module_name, str), _CHECK
     resolved: object = importlib.import_module(module_name)
     for part in qualname.split("."):
         resolved = getattr(resolved, part)
     if name is not None:
         resolved = getattr(resolved, name)
-        assert resolved == reference, f"{reference!r} resolves to itself."
+        assert resolved == reference, _CHECK
     else:
-        assert resolved is reference, f"{reference!r} resolves to itself."
+        assert resolved is reference, _CHECK
     return reference
 
 
@@ -80,25 +81,13 @@ def _rebuild_collection(value: object, protocol: int) -> object:
 def _rebuild_object(value: object, protocol: int) -> object:
     """Rebuild a non-collection object from its reduction tuple."""
     reduction = typ.cast("tuple[object, ...]", value.__reduce_ex__(protocol))
-    assert _MIN_REDUCTION_LENGTH <= len(reduction) <= _MAX_REDUCTION_LENGTH, (
-        f"{type(value).__name__} emits a standard reduction tuple."
-    )
-    function = typ.cast(
-        "cabc.Callable[..., object]",
-        _resolve_reference(reduction[0]),
-    )
+    assert _MIN_REDUCTION_LENGTH <= len(reduction) <= _MAX_REDUCTION_LENGTH, _CHECK
+    function = typ.cast("cabc.Callable[..., object]", _resolve_reference(reduction[0]))
     args = typ.cast("tuple[object, ...]", reduction[1])
-    restored = function(
-        *(rebuild_reduction(arg, protocol) for arg in args),
-    )
+    restored = function(*(rebuild_reduction(arg, protocol) for arg in args))
     if len(reduction) > _STATE_INDEX and reduction[_STATE_INDEX] is not None:
-        _apply_state(
-            restored,
-            rebuild_reduction(reduction[_STATE_INDEX], protocol),
-        )
-    assert all(item is None for item in reduction[_STREAM_INDEX:]), (
-        "No value reduction uses list or dict item streams."
-    )
+        _apply_state(restored, rebuild_reduction(reduction[_STATE_INDEX], protocol))
+    assert all(item is None for item in reduction[_STREAM_INDEX:]), _CHECK
     return restored
 
 
@@ -108,7 +97,5 @@ def _apply_state(restored: object, state: object) -> None:
     if setter is not None:
         setter(state)
         return
-    assert isinstance(state, dict), (
-        f"{type(restored).__name__} restores through a dict or __setstate__."
-    )
+    assert isinstance(state, dict), _CHECK
     vars(restored).update(typ.cast("dict[str, object]", state))

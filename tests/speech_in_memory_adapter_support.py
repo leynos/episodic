@@ -77,8 +77,7 @@ class FailureDetails:
 
 
 def provider_evidence(
-    submission: SpeechSubmission,
-    behaviour: SpeechAdapterBehaviour,
+    submission: SpeechSubmission, behaviour: SpeechAdapterBehaviour
 ) -> ProviderEvidence:
     """Return the provider evidence the fake would capture for *submission*."""
     duration_ms = 0 if behaviour.reports_zero_duration else _DURATION_MS
@@ -104,8 +103,7 @@ def billing_state(evidence: ProviderEvidence) -> SpeechBillingState:
 
 
 def audio_format(
-    submission: SpeechSubmission,
-    behaviour: SpeechAdapterBehaviour,
+    submission: SpeechSubmission, behaviour: SpeechAdapterBehaviour
 ) -> AudioFormat:
     """Return the output format the fake returns for *submission*."""
     if not behaviour.outputs_mp3:
@@ -121,8 +119,7 @@ def audio_format(
 
 
 def _normalization(
-    submission: SpeechSubmission,
-    behaviour: SpeechAdapterBehaviour,
+    submission: SpeechSubmission, behaviour: SpeechAdapterBehaviour
 ) -> TextNormalizationPolicy:
     """Return the normalization policy the fake attests."""
     if behaviour.dishonest_attestation:
@@ -135,8 +132,7 @@ def _normalization(
 
 
 def fulfilment(
-    submission: SpeechSubmission,
-    behaviour: SpeechAdapterBehaviour,
+    submission: SpeechSubmission, behaviour: SpeechAdapterBehaviour
 ) -> SpeechFulfilment:
     """Return the fake's fulfilment attestation for *submission*."""
     return SpeechFulfilment(
@@ -148,15 +144,13 @@ def fulfilment(
 
 
 def transcript(
-    inputs: RenderInputs,
-    behaviour: SpeechAdapterBehaviour,
+    inputs: RenderInputs, behaviour: SpeechAdapterBehaviour
 ) -> Transcript | None:
     """Return the provider transcript the fake attests."""
     text = inputs.text
     if behaviour.attests_unchecked_transcript:
         return Transcript(
-            text=text or "",
-            verification=TranscriptVerification.NOT_CHECKED,
+            text=text or "", verification=TranscriptVerification.NOT_CHECKED
         )
     if inputs.submission.verbatim is VerbatimRequirement.VERBATIM_VERIFIED:
         verification = (
@@ -169,9 +163,7 @@ def transcript(
 
 
 def timings(
-    inputs: RenderInputs,
-    duration_ms: int,
-    behaviour: SpeechAdapterBehaviour,
+    inputs: RenderInputs, duration_ms: int, behaviour: SpeechAdapterBehaviour
 ) -> WordTimings | None:
     """Return word timings when the request asks for them and the fake has them."""
     if behaviour.returns_no_timings:
@@ -186,9 +178,7 @@ def timings(
 
 
 def provenance(
-    inputs: RenderInputs,
-    request_id: str | None,
-    behaviour: SpeechAdapterBehaviour,
+    inputs: RenderInputs, request_id: str | None, behaviour: SpeechAdapterBehaviour
 ) -> SpeechProvenance:
     """Return result provenance for the fake render."""
     model_revision = None if behaviour.reports_no_model_revision else "model-rev-1"
@@ -203,9 +193,7 @@ def provenance(
 
 
 def build_failure(
-    inputs: RenderInputs,
-    evidence: ProviderEvidence,
-    details: FailureDetails,
+    inputs: RenderInputs, evidence: ProviderEvidence, details: FailureDetails
 ) -> SpeechFailure:
     """Return a failure carrying the echoed request and captured evidence."""
     submission = inputs.submission

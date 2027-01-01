@@ -27,6 +27,7 @@ from episodic.speech.contracts import (
 from tests import speech_result_support as result_support
 from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
 _EVIDENCE = {
     "usage": result_support.make_usage(),
     "stored_audio": result_support.make_stored_audio(),
@@ -38,21 +39,11 @@ def test_failure_accepts_fully_populated_post_render_witness() -> None:
     """A billed post-render failure may carry all captured evidence."""
     failure = dc.replace(support.make_failure(), **_EVIDENCE)
 
-    assert failure.category is SpeechFailureCategory.POST_RENDER, (
-        "A billed post-render failure may carry all captured evidence."
-    )
-    assert failure.billing_state is SpeechBillingState.BILLED, (
-        "A billed post-render failure may carry all captured evidence."
-    )
-    assert failure.usage == _EVIDENCE["usage"], (
-        "A billed post-render failure may carry all captured evidence."
-    )
-    assert failure.stored_audio == _EVIDENCE["stored_audio"], (
-        "A billed post-render failure may carry all captured evidence."
-    )
-    assert failure.pending == _EVIDENCE["pending"], (
-        "A billed post-render failure may carry all captured evidence."
-    )
+    assert failure.category is SpeechFailureCategory.POST_RENDER, _CHECK
+    assert failure.billing_state is SpeechBillingState.BILLED, _CHECK
+    assert failure.usage == _EVIDENCE["usage"], _CHECK
+    assert failure.stored_audio == _EVIDENCE["stored_audio"], _CHECK
+    assert failure.pending == _EVIDENCE["pending"], _CHECK
 
 
 @pytest.mark.parametrize(
@@ -98,16 +89,12 @@ def test_failure_accepts_fully_populated_post_render_witness() -> None:
     ],
 )
 def test_failure_coherence_truth_table(
-    changes: dict[str, object],
-    *,
-    accepted: bool,
+    changes: dict[str, object], *, accepted: bool
 ) -> None:
     """Only coherent category and billing combinations construct."""
     if accepted:
         failure = dc.replace(support.make_failure(), **changes)
-        assert isinstance(failure, SpeechFailure), (
-            "Only coherent category and billing combinations construct."
-        )
+        assert isinstance(failure, SpeechFailure), _CHECK
     else:
         with pytest.raises(ValueError, match="billing_state"):
             dc.replace(support.make_failure(), **changes)
@@ -122,8 +109,7 @@ def test_failure_coherence_truth_table(
     ],
 )
 def test_not_billed_failure_rejects_evidence(
-    evidence: dict[str, object],
-    field: str,
+    evidence: dict[str, object], field: str
 ) -> None:
     """An unbilled failure carries no usage, stored audio, or pending handle."""
     with pytest.raises(ValueError, match=field):
@@ -153,10 +139,7 @@ def test_not_billed_failure_rejects_evidence(
         ({"pending": object()}, "pending"),
     ],
 )
-def test_failure_rejects_invalid_fields(
-    changes: dict[str, object],
-    field: str,
-) -> None:
+def test_failure_rejects_invalid_fields(changes: dict[str, object], field: str) -> None:
     """Invalid failure fields are refused with the field named."""
     with pytest.raises((TypeError, ValueError), match=field):
         dc.replace(support.make_failure(), **changes)
@@ -166,15 +149,11 @@ def test_failure_accepts_zero_retry_after() -> None:
     """A zero retry delay is accepted."""
     failure = dc.replace(support.make_failure(), retry_after_seconds=0)
 
-    assert failure.retry_after_seconds == 0, "A zero retry delay is accepted."
+    assert failure.retry_after_seconds == 0, _CHECK
 
 
 @pytest.mark.parametrize(
-    "submission_changes",
-    [
-        {"attempt": 1},
-        {"idempotency_key": "run:other:call"},
-    ],
+    "submission_changes", [{"attempt": 1}, {"idempotency_key": "run:other:call"}]
 )
 def test_failure_rejects_pending_handle_for_another_attempt(
     submission_changes: dict[str, object],
@@ -195,29 +174,18 @@ def test_synthesis_error_hierarchy_and_failure_attribute() -> None:
     transient = SpeechTransientError("transient", failure=failure)
     permanent = SpeechPermanentError("permanent", failure=failure)
 
-    assert isinstance(transient, SpeechSynthesisError), (
-        "Synthesis errors carry their failure and split into transient/permanent."
-    )
-    assert isinstance(permanent, SpeechPermanentError), (
-        "Synthesis errors carry their failure and split into transient/permanent."
-    )
-    assert isinstance(permanent, SpeechError), (
-        "Synthesis errors carry their failure and split into transient/permanent."
-    )
-    assert transient.failure is failure, (
-        "Synthesis errors carry their failure and split into transient/permanent."
-    )
-    assert str(permanent) == "permanent", (
-        "Synthesis errors carry their failure and split into transient/permanent."
-    )
+    assert isinstance(transient, SpeechSynthesisError), _CHECK
+    assert isinstance(permanent, SpeechPermanentError), _CHECK
+    assert isinstance(permanent, SpeechError), _CHECK
+    assert transient.failure is failure, _CHECK
+    assert str(permanent) == "permanent", _CHECK
 
 
 def test_synthesis_error_rejects_non_failure() -> None:
     """A synthesis error requires a SpeechFailure instance."""
     with pytest.raises(TypeError, match="failure"):
         SpeechSynthesisError(
-            "broken",
-            failure=typ.cast("SpeechFailure", "not-a-failure"),
+            "broken", failure=typ.cast("SpeechFailure", "not-a-failure")
         )
 
 
@@ -226,26 +194,14 @@ def test_contract_violation_error_keeps_outcome_object() -> None:
     outcome = support.make_result()
     violations = (SpeechContractViolation.ATTEMPT_MISMATCH,)
     error = SpeechContractViolationError(
-        "violated",
-        violations=violations,
-        outcome=outcome,
+        "violated", violations=violations, outcome=outcome
     )
 
-    assert isinstance(error, SpeechError), (
-        "A violation error keeps the rejected outcome and its violations."
-    )
-    assert not isinstance(error, SpeechSynthesisError), (
-        "A violation error keeps the rejected outcome and its violations."
-    )
-    assert error.violations == violations, (
-        "A violation error keeps the rejected outcome and its violations."
-    )
-    assert error.outcome is outcome, (
-        "A violation error keeps the rejected outcome and its violations."
-    )
-    assert isinstance(error.outcome, SpeechResult), (
-        "A violation error keeps the rejected outcome and its violations."
-    )
+    assert isinstance(error, SpeechError), _CHECK
+    assert not isinstance(error, SpeechSynthesisError), _CHECK
+    assert error.violations == violations, _CHECK
+    assert error.outcome is outcome, _CHECK
+    assert isinstance(error.outcome, SpeechResult), _CHECK
 
 
 def test_contract_violation_error_rejects_invalid_arguments() -> None:
@@ -258,9 +214,7 @@ def test_contract_violation_error_rejects_invalid_arguments() -> None:
         )
     with pytest.raises(TypeError, match="outcome"):
         SpeechContractViolationError(
-            "violated",
-            violations=(),
-            outcome=typ.cast("SpeechResult", "outcome"),
+            "violated", violations=(), outcome=typ.cast("SpeechResult", "outcome")
         )
 
 
@@ -274,6 +228,4 @@ def test_failure_accepts_all_reasons_and_categories() -> None:
                 reason=reason,
                 billing_state=SpeechBillingState.UNKNOWN,
             )
-            assert failure.reason is reason, (
-                "Every failure reason and category is accepted in a coherent failure."
-            )
+            assert failure.reason is reason, _CHECK

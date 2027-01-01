@@ -57,16 +57,13 @@ def speech_outcome_violations(
         the outcome conforms.
     """
     context = _ViolationContext(
-        submission=submission,
-        outcome=outcome,
-        resumed_from=resumed_from,
+        submission=submission, outcome=outcome, resumed_from=resumed_from
     )
     return tuple(code for code, check in _VIOLATION_CHECKS if check(context))
 
 
 def speech_result_deviations(
-    submission: SpeechSubmission,
-    result: SpeechResult,
+    submission: SpeechSubmission, result: SpeechResult
 ) -> tuple[SpeechDeviation, ...]:
     """Return every deviation of *result* from *submission* in enum order.
 
@@ -115,15 +112,9 @@ def require_conformant_outcome(
         *outcome* object and the violation tuple.
     """
     violations = speech_outcome_violations(
-        submission,
-        outcome,
-        resumed_from=resumed_from,
+        submission, outcome, resumed_from=resumed_from
     )
     if violations:
         msg = "Speech outcome violates the speech contract."
-        raise SpeechContractViolationError(
-            msg,
-            violations=violations,
-            outcome=outcome,
-        )
+        raise SpeechContractViolationError(msg, violations=violations, outcome=outcome)
     return outcome

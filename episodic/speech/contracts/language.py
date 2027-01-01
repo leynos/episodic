@@ -9,8 +9,7 @@ import re
 
 _SCRIPT_SUBTAG_LENGTH = 4
 _LANGUAGE_TAG_PATTERN = re.compile(
-    r"[A-Za-z]{2,3}(-[A-Za-z]{4})?(-([A-Za-z]{2}|[0-9]{3}))?",
-    re.ASCII,
+    r"[A-Za-z]{2,3}(-[A-Za-z]{4})?(-([A-Za-z]{2}|[0-9]{3}))?", re.ASCII
 )
 
 
@@ -89,7 +88,5 @@ class LanguageHint:
         )
         if self.accent is not None:
             object.__setattr__(
-                self,
-                "accent",
-                canonical_language_tag(self.accent, field="accent"),
+                self, "accent", canonical_language_tag(self.accent, field="accent")
             )

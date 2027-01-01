@@ -5,11 +5,7 @@ contracts package is re-exported here. Modules outside the package import from
 ``episodic.speech.contracts``.
 """
 
-from episodic.speech.contracts.audio import (
-    AudioCodec,
-    AudioContainer,
-    AudioFormat,
-)
+from episodic.speech.contracts.audio import AudioCodec, AudioContainer, AudioFormat
 from episodic.speech.contracts.conformance import (
     SpeechContractViolation,
     SpeechDeviation,
@@ -35,10 +31,7 @@ from episodic.speech.contracts.failures import (
     SpeechSynthesisError,
     SpeechTransientError,
 )
-from episodic.speech.contracts.language import (
-    LanguageHint,
-    canonical_language_tag,
-)
+from episodic.speech.contracts.language import LanguageHint, canonical_language_tag
 from episodic.speech.contracts.ports import TTSPort
 from episodic.speech.contracts.provider_text import (
     repair_provider_text,

@@ -32,10 +32,7 @@ from tests import speech_result_support as result_support
 from tests import speech_support as support
 
 type ViolationCase = tuple[
-    SpeechContractViolation,
-    SpeechSubmission,
-    SpeechOutcome,
-    SpeechPending | None,
+    SpeechContractViolation, SpeechSubmission, SpeechOutcome, SpeechPending | None
 ]
 type DeviationCase = tuple[SpeechDeviation, SpeechSubmission, SpeechResult]
 
@@ -64,12 +61,7 @@ def _pending_violation_cases() -> list[ViolationCase]:
             _result(),
             wrong_route_handle,
         ),
-        (
-            SpeechContractViolation.SUBMISSION_MISMATCH,
-            queued,
-            pending_for_other,
-            None,
-        ),
+        (SpeechContractViolation.SUBMISSION_MISMATCH, queued, pending_for_other, None),
         (
             SpeechContractViolation.PENDING_NOT_PERMITTED,
             _submission(),
@@ -104,10 +96,7 @@ def _identity_violation_cases() -> list[ViolationCase]:
         (
             SpeechContractViolation.ATTEMPT_MISMATCH,
             _submission(),
-            dc.replace(
-                base,
-                provenance=dc.replace(base.provenance, attempt=1),
-            ),
+            dc.replace(base, provenance=dc.replace(base.provenance, attempt=1)),
             None,
         ),
     ]
@@ -117,17 +106,13 @@ def _artefact_violation_cases() -> list[ViolationCase]:
     """Return cases that mutate the stored artefact evidence."""
     base = _result()
     wrong_object = dc.replace(
-        base.artefact.stored,
-        object_key="speech/renders/other/attempt-0",
+        base.artefact.stored, object_key="speech/renders/other/attempt-0"
     )
     return [
         (
             SpeechContractViolation.ARTEFACT_KEY_MISMATCH,
             _submission(),
-            dc.replace(
-                base,
-                artefact=dc.replace(base.artefact, stored=wrong_object),
-            ),
+            dc.replace(base, artefact=dc.replace(base.artefact, stored=wrong_object)),
             None,
         ),
         (
@@ -160,8 +145,7 @@ def _fulfilment_violation_cases() -> list[ViolationCase]:
             dc.replace(
                 base,
                 fulfilment=dc.replace(
-                    base.fulfilment,
-                    text_normalization=TextNormalizationPolicy.ENABLED,
+                    base.fulfilment, text_normalization=TextNormalizationPolicy.ENABLED
                 ),
             ),
             None,
@@ -170,11 +154,7 @@ def _fulfilment_violation_cases() -> list[ViolationCase]:
             SpeechContractViolation.VERBATIM_NOT_ASSURED,
             _submission(),
             dc.replace(
-                base,
-                fulfilment=dc.replace(
-                    base.fulfilment,
-                    is_verbatim_path=False,
-                ),
+                base, fulfilment=dc.replace(base.fulfilment, is_verbatim_path=False)
             ),
             None,
         ),
@@ -233,8 +213,7 @@ def _transcript_violation_cases() -> list[ViolationCase]:
     verified = _submission(verbatim=VerbatimRequirement.VERBATIM_VERIFIED)
     verified_result = dc.replace(_result(verified), transcript=None)
     drifted = Transcript(
-        text=support.REQUEST_TEXT,
-        verification=TranscriptVerification.DRIFTED,
+        text=support.REQUEST_TEXT, verification=TranscriptVerification.DRIFTED
     )
     return [
         (
@@ -269,9 +248,7 @@ def clean_submission() -> SpeechSubmission:
     return _submission(voice=support.make_managed_voice())
 
 
-def _fulfilment_deviation_cases(
-    clean: SpeechSubmission,
-) -> list[DeviationCase]:
+def _fulfilment_deviation_cases(clean: SpeechSubmission) -> list[DeviationCase]:
     """Return deviation cases that mutate fulfilment attestations."""
     result = _result(clean)
     return [
@@ -281,8 +258,7 @@ def _fulfilment_deviation_cases(
             dc.replace(
                 result,
                 fulfilment=dc.replace(
-                    result.fulfilment,
-                    is_language_hint_applied=False,
+                    result.fulfilment, is_language_hint_applied=False
                 ),
             ),
         ),
@@ -292,8 +268,7 @@ def _fulfilment_deviation_cases(
             dc.replace(
                 result,
                 fulfilment=dc.replace(
-                    result.fulfilment,
-                    execution_mode=SpeechExecutionMode.STREAMING,
+                    result.fulfilment, execution_mode=SpeechExecutionMode.STREAMING
                 ),
             ),
         ),
@@ -304,16 +279,11 @@ def _output_deviation_cases(clean: SpeechSubmission) -> list[DeviationCase]:
     """Return deviation cases that mutate output evidence."""
     result = _result(clean)
     preferred = dc.replace(
-        clean,
-        output=dc.replace(clean.output, word_timings=TimingRequirement.PREFERRED),
+        clean, output=dc.replace(clean.output, word_timings=TimingRequirement.PREFERRED)
     )
-    normalized = dc.replace(
-        clean,
-        text_normalization=TextNormalizationPolicy.ENABLED,
-    )
+    normalized = dc.replace(clean, text_normalization=TextNormalizationPolicy.ENABLED)
     normalized_timings = WordTimings(
-        basis=TimingBasis.NORMALIZED_TEXT,
-        words=(result_support.make_word_timing(),),
+        basis=TimingBasis.NORMALIZED_TEXT, words=(result_support.make_word_timing(),)
     )
     return [
         (
@@ -352,16 +322,14 @@ def _usage_deviation_cases(clean: SpeechSubmission) -> list[DeviationCase]:
             SpeechDeviation.USAGE_ESTIMATED,
             clean,
             dc.replace(
-                result,
-                usage=dc.replace(result.usage, source=UsageSource.ESTIMATED),
+                result, usage=dc.replace(result.usage, source=UsageSource.ESTIMATED)
             ),
         ),
         (
             SpeechDeviation.RENDER_NOT_PINNED,
             clean,
             dc.replace(
-                result,
-                provenance=dc.replace(result.provenance, model_revision=None),
+                result, provenance=dc.replace(result.provenance, model_revision=None)
             ),
         ),
     ]
@@ -370,11 +338,7 @@ def _usage_deviation_cases(clean: SpeechSubmission) -> list[DeviationCase]:
 def _provider_voice_deviation_case(clean: SpeechSubmission) -> DeviationCase:
     """Return the unpinned deviation for a provider voice reference."""
     provider_voice = dc.replace(clean, voice=support.make_voice())
-    return (
-        SpeechDeviation.RENDER_NOT_PINNED,
-        provider_voice,
-        _result(provider_voice),
-    )
+    return (SpeechDeviation.RENDER_NOT_PINNED, provider_voice, _result(provider_voice))
 
 
 def deviation_cases() -> list[DeviationCase]:

@@ -107,16 +107,10 @@ class SpeechFailure:
 
 def _validate_fields(failure: SpeechFailure) -> None:
     """Validate every scalar, enum, and optional evidence field."""
-    _validation.require_instance(
-        failure.category,
-        SpeechFailureCategory,
-        "category",
-    )
+    _validation.require_instance(failure.category, SpeechFailureCategory, "category")
     _validation.require_instance(failure.reason, SpeechFailureReason, "reason")
     _validation.require_instance(
-        failure.billing_state,
-        SpeechBillingState,
-        "billing_state",
+        failure.billing_state, SpeechBillingState, "billing_state"
     )
     _validation.require_idempotency_key(failure.idempotency_key)
     _validation.require_digest(failure.request_fingerprint, "request_fingerprint")
@@ -126,20 +120,13 @@ def _validate_fields(failure: SpeechFailure) -> None:
         _validation.require_token(failure.provider_request_id, "provider_request_id")
     if failure.retry_after_seconds is not None:
         _validation.require_non_negative_int(
-            failure.retry_after_seconds,
-            "retry_after_seconds",
+            failure.retry_after_seconds, "retry_after_seconds"
         )
     _validation.require_optional_instance(failure.usage, SpeechUsage, "usage")
     _validation.require_optional_instance(
-        failure.stored_audio,
-        StoredAudio,
-        "stored_audio",
+        failure.stored_audio, StoredAudio, "stored_audio"
     )
-    _validation.require_optional_instance(
-        failure.pending,
-        SpeechPending,
-        "pending",
-    )
+    _validation.require_optional_instance(failure.pending, SpeechPending, "pending")
 
 
 def _validate_coherence(failure: SpeechFailure) -> None:

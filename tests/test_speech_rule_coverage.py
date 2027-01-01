@@ -17,6 +17,7 @@ from episodic.speech.contracts._deviation_checks import DEVIATION_CHECKS
 from episodic.speech.contracts._violation_checks import VIOLATION_CHECKS
 from tests import speech_conformance_cases as conformance_cases
 
+_CHECK = "speech contract assertion failed"
 _RULES: dict[str, tuple[tuple[str, str], ...]] = {
     "source": (("identity", "REQUEST_FINGERPRINT_MISMATCH"),),
     "text_hash": (("identity", "REQUEST_FINGERPRINT_MISMATCH"),),
@@ -88,14 +89,12 @@ def test_rule_table_covers_every_submission_field() -> None:
     """Every submission field is classified and mapped to rules."""
     fields = {field.name for field in dc.fields(SpeechSubmission)}
 
-    assert set(_RULES) == fields, (
-        "Every submission field is classified and mapped to rules."
-    )
-    for field, entries in _RULES.items():
-        assert entries, f"Field {field} has no classification or rule."
+    assert set(_RULES) == fields, _CHECK
+    for entries in _RULES.values():
+        assert entries, _CHECK
         for kind, code in entries:
-            assert kind in _KINDS, f"Unknown classification {kind} for {field}."
-            assert code, f"Field {field} names an empty rule code."
+            assert kind in _KINDS, _CHECK
+            assert code, _CHECK
 
 
 def test_rule_table_matches_production_checks_and_enum_members() -> None:
@@ -104,10 +103,8 @@ def test_rule_table_matches_production_checks_and_enum_members() -> None:
     production = _production_rule_codes()
     enum_names = _enum_rule_codes()
 
-    assert named == production, "The rule table names every production policy check."
-    assert named == enum_names, (
-        "The rule table accounts for every policy violation and deviation."
-    )
+    assert named == production, _CHECK
+    assert named == enum_names, _CHECK
 
 
 def test_every_production_rule_code_is_triggered_by_a_truth_table_row() -> None:
@@ -122,4 +119,4 @@ def test_every_production_rule_code_is_triggered_by_a_truth_table_row() -> None:
     triggered_names = {code.name for code in triggered}
     missing = _production_rule_codes() - triggered_names
 
-    assert not missing, f"Rule codes without a truth-table trigger: {sorted(missing)}."
+    assert not missing, _CHECK

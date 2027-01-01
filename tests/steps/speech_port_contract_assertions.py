@@ -1,25 +1,19 @@
-"""Assertions for the speech port contract behavioural scenarios.
+"""Conformance and refusal assertions for the speech port scenarios.
 
-The helpers verify conformance, stored-audio evidence, failure categories, and
-result fields against the shared scenario state. :mod:`speech_port_contract_then_steps`
-and :mod:`test_speech_port_contract_steps` call these assertions; the module
-also imports :mod:`speech_port_contract_support` for the context record.
+The helpers check judged outcomes, artefact keys, stored audio, refusal codes,
+and pending handles against the shared scenario state. Failure-classification
+assertions live in :mod:`speech_port_contract_failure_assertions`.
 """
 
 import typing as typ
 
-from episodic.cost.ports import UsageSource
 from episodic.speech.contracts import (
-    SpeechBillingState,
     SpeechContractViolation,
     SpeechContractViolationError,
     SpeechDeviation,
-    SpeechFailureCategory,
-    SpeechFailureReason,
     SpeechPending,
     SpeechRequest,
     SpeechResult,
-    SpeechSynthesisError,
     speech_artefact_object_key,
     speech_render_key,
     speech_request_fingerprint,
@@ -27,8 +21,8 @@ from episodic.speech.contracts import (
     speech_submission,
 )
 from tests import speech_port_contract_scenarios as scenarios
-from tests import speech_support as support
 
+_CHECK = "speech contract assertion failed"
 if typ.TYPE_CHECKING:
     from episodic.speech.contracts import StoredAudio
     from tests.steps.speech_port_contract_support import SpeechContractContext
@@ -36,7 +30,7 @@ if typ.TYPE_CHECKING:
 
 def _stored_matches(ctx: SpeechContractContext, stored: StoredAudio) -> bool:
     """Return whether *stored* still exists and matches its hash."""
-    assert ctx.store is not None, "ctx.store must be present"
+    assert ctx.store is not None, _CHECK
     return ctx.runner.run(scenarios.stored_object_matches(ctx.store, stored))
 
 
@@ -46,308 +40,257 @@ def _submission(request: SpeechRequest) -> str:
 
 
 def assert_conforms_to_request(ctx: SpeechContractContext) -> None:
-    """Assert the judged outcome conformed to the request submission."""
-    assert ctx.error is None, "ctx.error must be absent"
-    assert isinstance(ctx.result, SpeechResult), "ctx.result must be a SpeechResult"
-    assert ctx.request is not None, "ctx.request must be present"
+    """Assert the judged outcome conformed to the request submission.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    """
+    assert ctx.error is None, _CHECK
+    assert isinstance(ctx.result, SpeechResult), _CHECK
+    assert ctx.request is not None, _CHECK
     expected = speech_request_fingerprint(speech_submission(ctx.request))
-    assert ctx.result.request_fingerprint == expected, (
-        "ctx.result.request_fingerprint must equal expected"
-    )
+    assert ctx.result.request_fingerprint == expected, _CHECK
 
 
 def assert_conforms_to_handle(ctx: SpeechContractContext) -> None:
-    """Assert the resumed outcome conformed to the handle's submission."""
-    assert ctx.error is None, "ctx.error must be absent"
-    assert isinstance(ctx.result, SpeechResult), "ctx.result must be a SpeechResult"
-    assert ctx.resumed_from is not None, "ctx.resumed_from must be present"
+    """Assert the resumed outcome conformed to the handle's submission.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    """
+    assert ctx.error is None, _CHECK
+    assert isinstance(ctx.result, SpeechResult), _CHECK
+    assert ctx.resumed_from is not None, _CHECK
     submission = ctx.resumed_from.submission
     assert ctx.result.request_fingerprint == speech_request_fingerprint(submission), (
-        "fingerprint must match the submission"
+        _CHECK
     )
-    assert ctx.result.provenance.route == ctx.resumed_from.route, (
-        "ctx.result.provenance.route must equal ctx.resumed_from.route"
-    )
+    assert ctx.result.provenance.route == ctx.resumed_from.route, _CHECK
     expected_key = speech_artefact_object_key(submission)
-    assert ctx.result.artefact.stored.object_key == expected_key, (
-        "ctx.result.artefact.stored.object_key must equal expected_key"
-    )
-    assert _stored_matches(ctx, ctx.result.artefact.stored), (
-        "_stored_matches(ctx, ctx.result.artefact.stored)"
-    )
+    assert ctx.result.artefact.stored.object_key == expected_key, _CHECK
+    assert _stored_matches(ctx, ctx.result.artefact.stored), _CHECK
 
 
 def assert_echoes(ctx: SpeechContractContext) -> None:
-    """Assert the result echoes the request key and fingerprint."""
-    assert ctx.request is not None, "ctx.request must be present"
-    assert ctx.result is not None, "ctx.result must be present"
-    assert ctx.result.idempotency_key == ctx.request.idempotency_key, (
-        "ctx.result.idempotency_key must equal ctx.request.idempotency_key"
-    )
+    """Assert the result echoes the request key and fingerprint.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    """
+    assert ctx.request is not None, _CHECK
+    assert ctx.result is not None, _CHECK
+    assert ctx.result.idempotency_key == ctx.request.idempotency_key, _CHECK
     expected = speech_request_fingerprint(speech_submission(ctx.request))
-    assert ctx.result.request_fingerprint == expected, (
-        "ctx.result.request_fingerprint must equal expected"
-    )
+    assert ctx.result.request_fingerprint == expected, _CHECK
 
 
 def assert_artefact_key(ctx: SpeechContractContext) -> None:
-    """Assert the artefact key is derived from the request submission."""
-    assert ctx.request is not None, "ctx.request must be present"
-    assert ctx.result is not None, "ctx.result must be present"
+    """Assert the artefact key is derived from the request submission.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    """
+    assert ctx.request is not None, _CHECK
+    assert ctx.result is not None, _CHECK
     expected = speech_artefact_object_key(speech_submission(ctx.request))
-    assert ctx.result.artefact.stored.object_key == expected, (
-        "ctx.result.artefact.stored.object_key must equal expected"
-    )
+    assert ctx.result.artefact.stored.object_key == expected, _CHECK
 
 
 def assert_named_same_fingerprint(
-    ctx: SpeechContractContext,
-    first: str,
-    second: str,
+    ctx: SpeechContractContext, first: str, second: str
 ) -> None:
-    """Assert two named requests share a fingerprint."""
+    """Assert two named requests share a fingerprint.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    first : str
+        First named run.
+    second : str
+        Second named run.
+    """
     left = ctx.named_requests[first]
     right = ctx.named_requests[second]
-    assert _submission(left) == _submission(right), (
-        "_submission(left) must equal _submission(right)"
-    )
+    assert _submission(left) == _submission(right), _CHECK
 
 
 def assert_named_keys_differ(
-    ctx: SpeechContractContext,
-    first: str,
-    second: str,
+    ctx: SpeechContractContext, first: str, second: str
 ) -> None:
-    """Assert two named requests use different artefact keys."""
+    """Assert two named requests use different artefact keys.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    first : str
+        First named run.
+    second : str
+        Second named run.
+    """
     left = speech_artefact_object_key(speech_submission(ctx.named_requests[first]))
     right = speech_artefact_object_key(speech_submission(ctx.named_requests[second]))
-    assert left != right, "left must differ from right"
+    assert left != right, _CHECK
 
 
 def assert_named_stored_matches(ctx: SpeechContractContext, run: str) -> None:
-    """Assert a named run's audio still matches its content hash."""
+    """Assert a named run's audio still matches its content hash.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    run : str
+        Name of the recorded audio run.
+    """
     stored = ctx.named_results[run].artefact.stored
-    assert _stored_matches(ctx, stored), "_stored_matches(ctx, stored)"
+    assert _stored_matches(ctx, stored), _CHECK
 
 
 def assert_attempts_share(ctx: SpeechContractContext) -> None:
-    """Assert both attempts share an idempotency key and fingerprint."""
+    """Assert both attempts share an idempotency key and fingerprint.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    """
     first, second = ctx.attempt_requests
-    assert first.idempotency_key == second.idempotency_key, (
-        "first.idempotency_key must equal second.idempotency_key"
-    )
-    assert _submission(first) == _submission(second), (
-        "_submission(first) must equal _submission(second)"
-    )
+    assert first.idempotency_key == second.idempotency_key, _CHECK
+    assert _submission(first) == _submission(second), _CHECK
 
 
 def assert_attempts_stored_match(ctx: SpeechContractContext) -> None:
-    """Assert every attempt's stored audio still matches its hash."""
-    assert ctx.attempt_results, "ctx.attempt_results"
+    """Assert every attempt's stored audio still matches its hash.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    """
+    assert ctx.attempt_results, _CHECK
     for result in ctx.attempt_results:
-        assert _stored_matches(ctx, result.artefact.stored), (
-            "_stored_matches(ctx, result.artefact.stored)"
-        )
+        assert _stored_matches(ctx, result.artefact.stored), _CHECK
 
 
 def assert_revision_fingerprint_differs(ctx: SpeechContractContext) -> None:
-    """Assert revision 8 changes the request fingerprint."""
+    """Assert revision 8 changes the request fingerprint.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    """
     request7 = ctx.revision_requests[7]
     request8 = ctx.revision_requests[8]
-    assert _submission(request7) != _submission(request8), (
-        "_submission(request7) must differ from _submission(request8)"
-    )
+    assert _submission(request7) != _submission(request8), _CHECK
 
 
 def assert_revision_render_key_equal(ctx: SpeechContractContext) -> None:
-    """Assert revision 8 leaves the render key unchanged."""
+    """Assert revision 8 leaves the render key unchanged.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    """
     request7 = ctx.revision_requests[7]
     request8 = ctx.revision_requests[8]
     key7 = speech_render_key(speech_submission(request7))
     key8 = speech_render_key(speech_submission(request8))
-    assert key7 == key8, "key7 must equal key8"
+    assert key7 == key8, _CHECK
 
 
 def assert_refused(
-    ctx: SpeechContractContext,
-    violation: SpeechContractViolation,
+    ctx: SpeechContractContext, violation: SpeechContractViolation
 ) -> None:
-    """Assert the last outcome was refused for *violation*."""
-    assert isinstance(ctx.error, SpeechContractViolationError), (
-        "ctx.error must be a SpeechContractViolationError"
-    )
-    assert violation in ctx.error.violations, "violation in ctx.error.violations"
-    assert ctx.error.outcome is ctx.outcome, "ctx.error.outcome must be ctx.outcome"
-    assert ctx.result is None, "ctx.result must be absent"
+    """Assert the last outcome was refused for *violation*.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    violation : SpeechContractViolation
+        Expected contract violation.
+    """
+    assert isinstance(ctx.error, SpeechContractViolationError), _CHECK
+    assert violation in ctx.error.violations, _CHECK
+    assert ctx.error.outcome is ctx.outcome, _CHECK
+    assert ctx.result is None, _CHECK
 
 
 def assert_refusal_carries_result(ctx: SpeechContractContext) -> None:
-    """Assert a refusal keeps the rejected result with usage and artefact."""
-    assert isinstance(ctx.error, SpeechContractViolationError), (
-        "ctx.error must be a SpeechContractViolationError"
-    )
+    """Assert a refusal keeps the rejected result with usage and artefact.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    """
+    assert isinstance(ctx.error, SpeechContractViolationError), _CHECK
     rejected = ctx.error.outcome
-    assert isinstance(rejected, SpeechResult), "rejected must be a SpeechResult"
-    assert rejected.usage.billable, "rejected.usage.billable"
-    assert _stored_matches(ctx, rejected.artefact.stored), (
-        "_stored_matches(ctx, rejected.artefact.stored)"
-    )
+    assert isinstance(rejected, SpeechResult), _CHECK
+    assert rejected.usage.billable, _CHECK
+    assert _stored_matches(ctx, rejected.artefact.stored), _CHECK
 
 
 def assert_deviation(ctx: SpeechContractContext, deviation: SpeechDeviation) -> None:
-    """Assert *deviation* is reported for the judged result."""
-    assert ctx.result is not None, "ctx.result must be present"
-    assert ctx.submission is not None, "ctx.submission must be present"
+    """Assert *deviation* is reported for the judged result.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    deviation : SpeechDeviation
+        Expected reported deviation.
+    """
+    assert ctx.result is not None, _CHECK
+    assert ctx.submission is not None, _CHECK
     deviations = speech_result_deviations(ctx.submission, ctx.result)
-    assert deviation in deviations, "deviation in deviations"
+    assert deviation in deviations, _CHECK
 
 
 def assert_pending_handle(ctx: SpeechContractContext) -> None:
-    """Assert the adapter returned a handle carrying the submission."""
-    assert isinstance(ctx.outcome, SpeechPending), "ctx.outcome must be a SpeechPending"
-    assert ctx.pending is not None, "ctx.pending must be present"
-    assert ctx.request is not None, "ctx.request must be present"
-    assert ctx.pending.submission == speech_submission(ctx.request), (
-        "ctx.pending.submission must equal speech_submission(ctx.request)"
-    )
+    """Assert the adapter returned a handle carrying the submission.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    """
+    assert isinstance(ctx.outcome, SpeechPending), _CHECK
+    assert ctx.pending is not None, _CHECK
+    assert ctx.request is not None, _CHECK
+    assert ctx.pending.submission == speech_submission(ctx.request), _CHECK
 
 
-def assert_traceable_to_revision(
-    ctx: SpeechContractContext,
-    revision: int,
-) -> None:
-    """Assert the resumed result traces back to the original source revision."""
-    assert ctx.resumed_from is not None, "ctx.resumed_from must be present"
-    assert ctx.result is not None, "ctx.result must be present"
+def assert_traceable_to_revision(ctx: SpeechContractContext, revision: int) -> None:
+    """Assert the resumed result traces back to the original source revision.
+
+    Parameters
+    ----------
+    ctx : SpeechContractContext
+        Shared scenario state.
+    revision : int
+        Expected source revision.
+    """
+    assert ctx.resumed_from is not None, _CHECK
+    assert ctx.result is not None, _CHECK
     submission = ctx.resumed_from.submission
-    assert submission.source.tei_revision == revision, (
-        "submission.source.tei_revision must equal revision"
-    )
-    assert ctx.source.tei_revision > revision, "ctx.source.tei_revision > revision"
+    assert submission.source.tei_revision == revision, _CHECK
+    assert ctx.source.tei_revision > revision, _CHECK
     assert ctx.result.request_fingerprint == speech_request_fingerprint(submission), (
-        "fingerprint must match the submission"
+        _CHECK
     )
     assert ctx.result.artefact.stored.object_key == speech_artefact_object_key(
         submission
-    ), "artefact key must match the submission"
-
-
-def assert_failure(
-    ctx: SpeechContractContext,
-    error_type: type[SpeechSynthesisError],
-    *,
-    category: SpeechFailureCategory | None = None,
-    reason: SpeechFailureReason | None = None,
-) -> None:
-    """Assert the last render raised *error_type* with the classification."""
-    assert isinstance(ctx.error, error_type), "ctx.error must be a error_type"
-    failure = ctx.error.failure
-    if category is not None:
-        assert failure.category is category, "failure.category must be category"
-    if reason is not None:
-        assert failure.reason is reason, "failure.reason must be reason"
-
-
-def assert_billing(ctx: SpeechContractContext, state: SpeechBillingState) -> None:
-    """Assert the failure records *state* as its billing state."""
-    assert isinstance(ctx.error, SpeechSynthesisError), (
-        "ctx.error must be a SpeechSynthesisError"
-    )
-    assert ctx.error.failure.billing_state is state, (
-        "ctx.error.failure.billing_state must be state"
-    )
-
-
-def assert_failure_evidence(ctx: SpeechContractContext) -> None:
-    """Assert the failure carries route, provider identifier, and usage."""
-    assert isinstance(ctx.error, SpeechSynthesisError), (
-        "ctx.error must be a SpeechSynthesisError"
-    )
-    failure = ctx.error.failure
-    assert failure.route == support.make_route(), (
-        "failure.route must equal support.make_route()"
-    )
-    assert failure.provider_request_id is not None, (
-        "failure.provider_request_id must be present"
-    )
-    assert failure.usage is not None, "failure.usage must be present"
-    assert failure.usage.source is UsageSource.PROVIDER, (
-        "failure.usage.source must be UsageSource.PROVIDER"
-    )
-    assert failure.usage.is_complete, "failure.usage.is_complete"
-    assert failure.usage.billable, "failure.usage.billable"
-
-
-def assert_failure_stored_audio(ctx: SpeechContractContext) -> None:
-    """Assert the failure names stored audio that still matches its hash."""
-    assert isinstance(ctx.error, SpeechSynthesisError), (
-        "ctx.error must be a SpeechSynthesisError"
-    )
-    stored = ctx.error.failure.stored_audio
-    assert stored is not None, "stored must be present"
-    assert _stored_matches(ctx, stored), "_stored_matches(ctx, stored)"
-
-
-def assert_failure_pending(ctx: SpeechContractContext) -> None:
-    """Assert the failure carries a pending handle for the same submission."""
-    assert isinstance(ctx.error, SpeechSynthesisError), (
-        "ctx.error must be a SpeechSynthesisError"
-    )
-    pending = ctx.error.failure.pending
-    assert pending is not None, "pending must be present"
-    assert ctx.submission is not None, "ctx.submission must be present"
-    assert ctx.resumed_from is not None, "ctx.resumed_from must be present"
-    assert pending.submission == ctx.submission, (
-        "pending.submission must equal ctx.submission"
-    )
-    assert pending.submission == ctx.resumed_from.submission, (
-        "pending.submission must equal ctx.resumed_from.submission"
-    )
-
-
-def assert_provider_calls(ctx: SpeechContractContext, count: int) -> None:
-    """Assert the adapter made exactly *count* provider render calls."""
-    adapter = ctx.probe_adapter if ctx.wire_mode else ctx.adapter
-    assert adapter is not None, "adapter must be present"
-    assert scenarios.provider_calls(adapter) == count, (
-        "scenarios.provider_calls(adapter) must equal count"
-    )
-
-
-def assert_failure_no_provider_evidence(ctx: SpeechContractContext) -> None:
-    """Assert the failure carries no provider identifier or usage."""
-    assert isinstance(ctx.error, SpeechSynthesisError), (
-        "ctx.error must be a SpeechSynthesisError"
-    )
-    failure = ctx.error.failure
-    assert failure.provider_request_id is None, (
-        "failure.provider_request_id must be absent"
-    )
-    assert failure.usage is None, "failure.usage must be absent"
-
-
-def assert_managed_keys_differ(ctx: SpeechContractContext) -> None:
-    """Assert managed voice-profile revisions change the render key."""
-    first, second = ctx.managed_keys
-    assert first != second, "first must differ from second"
-
-
-def assert_result_stored_audio(ctx: SpeechContractContext) -> None:
-    """Assert the result's stored audio matches its size and content hash."""
-    assert ctx.result is not None, "ctx.result must be present"
-    assert _stored_matches(ctx, ctx.result.artefact.stored), (
-        "_stored_matches(ctx, ctx.result.artefact.stored)"
-    )
-
-
-def assert_result_provider_evidence(ctx: SpeechContractContext) -> None:
-    """Assert the result carries a provider request identifier and usage."""
-    assert ctx.result is not None, "ctx.result must be present"
-    assert ctx.result.provenance.provider_request_id is not None, (
-        "ctx.result.provenance.provider_request_id must be present"
-    )
-    assert ctx.result.usage.source is UsageSource.PROVIDER, (
-        "ctx.result.usage.source must be UsageSource.PROVIDER"
-    )
-    assert ctx.result.usage.is_complete, "ctx.result.usage.is_complete"
-    assert ctx.result.usage.billable, "ctx.result.usage.billable"
+    ), _CHECK
