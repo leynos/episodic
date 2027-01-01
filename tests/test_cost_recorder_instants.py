@@ -23,6 +23,7 @@ from episodic.cost.primitives import billing_period_key_for
 from episodic.cost.recorder import CostProviderOperation, CostRecorder
 from episodic.generation.draft_cost_recording import (
     DraftCostRecord,
+    finalize_run_rollup,
     record_draft_cost,
 )
 from episodic.llm import LLMUsage
@@ -183,8 +184,19 @@ async def test_finalize_run_uses_utc_month_for_offset_instant() -> None:
 
 
 @pytest.mark.asyncio
+async def test_finalize_run_rollup_refuses_no_recorded_drafts() -> None:
+    """A run with no recorded draft has no roll-up to finalize."""
+    recorder = RecordingCostRecorder()
+
+    with pytest.raises(ValueError, match="no recorded draft cost"):
+        await finalize_run_rollup(recorder, uuid.uuid4(), [])
+
+    assert not recorder.finalized, recorder.finalized
+
+
+@pytest.mark.asyncio
 async def test_record_draft_cost_uses_utc_month_for_offset_instant() -> None:
-    """Draft costs captured at an offset take the UTC billing month."""
+    """Draft costs and their roll-up use the captured instant's UTC month."""
     captured = dt.datetime(
         2026, 5, 31, 23, 30, tzinfo=dt.timezone(dt.timedelta(hours=-2))
     )
@@ -200,6 +212,9 @@ async def test_record_draft_cost_uses_utc_month_for_offset_instant() -> None:
     )
 
     await record_draft_cost(recorder, record)
+    assert not recorder.finalized, "recording one draft must not finalize the run"
+
+    await finalize_run_rollup(recorder, record.run_id, [record])
 
     assert len(recorder.pins) == 1, recorder.pins
     _, _, billing_period = recorder.pins[0]

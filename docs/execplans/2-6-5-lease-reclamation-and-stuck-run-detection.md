@@ -3424,6 +3424,40 @@ resumed, and the expected June ledger entries and pin. Negative controls
 letting the pre-hand-off test commit the hand-off row or skip pausing it fails
 its preconditions. No schema migration was added.
 
+### `EP-M1` multi-draft roll-up finalization repair (2027-01-01)
+
+Codex review 6582530476 on head `c4ce140e` (inline finding 5115877271 on
+`episodic/generation/draft_cost_recording.py`) found that `record_draft_cost`
+called `recorder.finalize_run` for every draft. Both `record_run_draft_costs`
+and recovery's `_record_run_costs` call that helper once per draft, so a run
+with more than one `draft.generated` response finalized its roll-up after the
+first draft and the ledger's `ON CONFLICT DO NOTHING` idempotency key
+(`run:{id}:rollup`) kept that smaller total. `record_draft_cost` now records
+only the pricing pin and provider call. The new
+`finalize_run_rollup(recorder, run_id, records)` in
+`episodic/generation/draft_cost_recording.py` finalizes a run once after every
+draft is recorded, using the latest draft's captured instant for the roll-up
+timestamp and billing month, and refuses an empty record list.
+`record_run_draft_costs` collects every committed event record and any
+uncommitted in-memory source, records them all, then finalizes the roll-up once
+only when at least one draft was costed. Recovery's `_record_run_costs` does
+the same after its event loop. A run with no costed draft still writes no
+roll-up. Covered by the real-PostgreSQL tests in
+`tests/canonical_storage/test_generation_run_draft_rollup.py` (reclamation of
+two drafts, terminal reconciliation of two drafts, reconciliation with an
+uncommitted source, and the success transaction with two committed drafts),
+unit tests for the recovery service
+(`test_reclaiming_sweep_rolls_up_every_draft_once` in
+`tests/test_generation_run_recovery_rollup.py` and
+`test_record_failure_rolls_up_two_committed_drafts_once` in
+`tests/test_generation_run_failure_reconciliation.py`), and the updated
+`tests/test_cost_recorder_instants.py` and
+`tests/canonical_storage/test_generation_run_recovery_costs.py` now finalizing
+explicitly. Negative control (2027-01-01): restoring the per-draft
+`finalize_run` inside `record_draft_cost` failed 8 of 19 focused tests (the
+stored roll-up total was 300 instead of 1000 for two drafts); removing the
+per-draft call restored all 33 focused tests. No schema migration was added.
+
 ### `EP-M1` keepalive decoupling and stale-claim sweep repair (2026-12-31)
 
 The assessment on `4ca2ccc3` (request `EP480-4ca2ccc3-20261231T073400Z`, reply
@@ -4545,7 +4579,7 @@ each, and one event payload gains two keys. Additional additive interfaces from
 the assessment repairs: `CostRecorderPort.pin_run_pricing` and
 `CostRecorderPort.finalize_run` gain optional keyword-only `at`/`recorded_at`
 instants so pricing card selection and billing use the captured draft instant,
-`draft_captured_instant`, `pin_draft_pricing`, and
+`draft_captured_instant`, `finalize_run_rollup`, `pin_draft_pricing`, and
 `draft_cost_record_for_result` are public helpers in
 `episodic/generation/draft_cost_recording.py`, the draft payload decoder lives
 in `episodic/generation/draft_cost_payload.py`, `billing_period_key_for` is a
@@ -5816,3 +5850,21 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   the negative control recorded under `EP-M1`; the EP-M1 repair section,
   progress bullet, interfaces, ADR-0032, the developer guide, the design
   document, and the migration note were updated.
+- [x] (2027-01-01) Review repair for the Codex P2 finding 5115877271 on
+  `c4ce140e`: a run with more than one draft finalized its roll-up after the
+  first draft. `record_draft_cost` now records only the pin and provider call;
+  the new `finalize_run_rollup` helper finalizes once after every draft in the
+  terminal transaction and in the recovery sweep, and the roll-up timestamp and
+  billing month come from the latest draft's captured instant. Covered by
+  `tests/canonical_storage/test_generation_run_draft_rollup.py`, the recovery
+  service and failure reconciliation unit tests, and the updated recorder
+  instant and recovery cost tests; negative control recorded under `EP-M1`.
+  Conformance check: repaired within the approved scope with no new milestone,
+  dependency, or schema change; the additive `finalize_run_rollup` helper is
+  recorded under `Interfaces and dependencies`.
+- 2027-01-01 (review repair for the Codex P2 finding 5115877271 on `c4ce140e`):
+  a run with more than one recorded draft now finalizes its roll-up once after
+  every draft is recorded, through `finalize_run_rollup` in
+  `episodic/generation/draft_cost_recording.py`, in the terminal transaction
+  and in the recovery sweep. `record_draft_cost` no longer finalizes the run
+  itself, and the roll-up uses the latest draft's captured instant.

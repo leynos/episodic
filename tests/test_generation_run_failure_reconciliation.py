@@ -81,6 +81,38 @@ async def test_record_failure_reconciles_committed_draft_event_cost() -> None:
 
 
 @pytest.mark.asyncio
+async def test_record_failure_rolls_up_two_committed_drafts_once() -> None:
+    """A failure with two committed drafts finalizes one roll-up after both."""
+    uow = unit_of_work()
+    recorder = RecordingCostRecorder()
+    first = dc.replace(result(), provider_call_usage=None)
+    first_payload = dict(
+        draft_generated_payload(
+            first,
+            provider_name="openai",
+            provider_operation="chat_completions",
+        )
+    )
+    second_payload = {**first_payload, "provider_response_id": "resp-draft-2"}
+    uow.generation_runs.events.extend((
+        (RUN_ID, "draft.generated", first_payload, _CAPTURED),
+        (RUN_ID, "draft.generated", second_payload, _CAPTURED),
+    ))
+    failures = _failure_persistence(uow, recorder)
+
+    written = await failures.record_failure(
+        RUN_ID,
+        Failure(message="cleanup failed", category="unexpected"),
+        claim=RunClaim(token=ClaimToken(RUN_ID)),
+    )
+
+    assert written.written is True, written
+    assert len(recorder.provider_calls) == 2, recorder.provider_calls
+    assert recorder.finalized == [(str(RUN_ID), "draft")], recorder.finalized
+    assert recorder.finalized_instants == [_CAPTURED], recorder.finalized_instants
+
+
+@pytest.mark.asyncio
 async def test_record_failure_without_committed_draft_writes_no_cost() -> None:
     """A failure with no committed draft event writes no cost entries."""
     uow = unit_of_work()

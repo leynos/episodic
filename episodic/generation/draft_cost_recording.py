@@ -178,7 +178,11 @@ async def record_draft_cost(
     recorder: CostRecorderPort,
     record: DraftCostRecord,
 ) -> None:
-    """Pin pricing and record the provider call and draft roll-up for a run.
+    """Pin pricing and record the provider call for one generated draft.
+
+    A run may end with more than one recorded draft. The caller records every
+    draft first and then finalizes the run's roll-up once, because the ledger
+    keeps the first roll-up written under a run's idempotency key.
 
     Parameters
     ----------
@@ -222,11 +226,40 @@ async def record_draft_cost(
             recorded_at=record.recorded_at,
         )
     )
-    await recorder.finalize_run(
-        str(record.run_id),
-        "draft",
-        recorded_at=record.recorded_at,
-    )
+
+
+async def finalize_run_rollup(
+    recorder: CostRecorderPort,
+    run_id: uuid.UUID,
+    records: cabc.Sequence[DraftCostRecord],
+) -> None:
+    """Finalize a run's roll-up once from all of its recorded drafts.
+
+    The ledger keeps the first roll-up written under a run's idempotency key,
+    so the caller finalizes only after every draft is recorded and never
+    finalizes a run with no drafted cost. The roll-up's capture instant and
+    billing month come from the latest draft's captured instant, so the total
+    covers every draft and matches the most recent billing period.
+
+    Parameters
+    ----------
+    recorder : CostRecorderPort
+        Cost recorder bound to the transaction that ends the run.
+    run_id : uuid.UUID
+        Generation run whose roll-up is finalized.
+    records : collections.abc.Sequence[DraftCostRecord]
+        Draft cost records already recorded for *run_id*.
+
+    Raises
+    ------
+    ValueError
+        If *records* is empty, because that run has no roll-up to write.
+    """
+    if not records:
+        msg = f"run {run_id} has no recorded draft cost to finalize."
+        raise ValueError(msg)
+    captured = max(record.recorded_at for record in records)
+    await recorder.finalize_run(str(run_id), "draft", recorded_at=captured)
 
 
 def draft_cost_from_event(
@@ -281,6 +314,7 @@ __all__ = [
     "draft_cost_from_event",
     "draft_cost_record_for_result",
     "draft_provider_operation",
+    "finalize_run_rollup",
     "pin_draft_pricing",
     "record_draft_cost",
 ]

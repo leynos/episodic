@@ -24,6 +24,7 @@ from episodic.cost.recorder import CostRecorder
 from episodic.cost.storage import CostLedgerEntryRecord, RunPricingPinRecord
 from episodic.generation.draft_cost_recording import (
     DraftCostRecord,
+    finalize_run_rollup,
     record_draft_cost,
 )
 from episodic.generation.draft_script_types import DraftScriptResult
@@ -369,19 +370,18 @@ async def test_reclamation_preserves_provider_usage_details_in_cost(
     await create_runs(session_factory, [in_process_run])
     async with SqlAlchemyUnitOfWork(session_factory) as uow:
         recorder = _cost_recorder_factory(FilePricingCatalogue(_PRICING_DIRECTORY))(uow)
-        await record_draft_cost(
-            recorder,
-            DraftCostRecord(
-                run_id=in_process_run.id,
-                model=result.model,
-                usage=result.usage,
-                provider_name="openai",
-                provider_operation="chat_completions",
-                provider_response_id=result.provider_response_id,
-                recorded_at=NOW,
-                provider_call_usage=result.provider_call_usage,
-            ),
+        in_process_record = DraftCostRecord(
+            run_id=in_process_run.id,
+            model=result.model,
+            usage=result.usage,
+            provider_name="openai",
+            provider_operation="chat_completions",
+            provider_response_id=result.provider_response_id,
+            recorded_at=NOW,
+            provider_call_usage=result.provider_call_usage,
         )
+        await record_draft_cost(recorder, in_process_record)
+        await finalize_run_rollup(recorder, in_process_run.id, [in_process_record])
         await uow.commit()
 
     report = await _service(session_factory).sweep()

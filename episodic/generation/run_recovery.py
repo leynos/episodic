@@ -21,7 +21,9 @@ from episodic.canonical.generation_run_liveness_ports import (  # ruff: ignore[t
     GenerationRunLivenessPort,
 )
 from episodic.generation.draft_cost_recording import (
+    DraftCostRecord,
     draft_cost_from_event,
+    finalize_run_rollup,
     record_draft_cost,
 )
 from episodic.generation.run_recovery_events import (
@@ -298,8 +300,18 @@ class RunRecoveryService:
         recorder: CostRecorderPort | None,
         run_id: uuid.UUID,
     ) -> int:
-        """Cost a reclaimed run's draft events and count unledgered ones."""
+        """Cost a reclaimed run's draft events and count unledgered ones.
+
+        Every costed draft is recorded before the run's roll-up is finalized
+        once, so a run with several drafts stores their total.
+
+        Returns
+        -------
+        int
+            Number of draft events that lacked cost facts or a recorder.
+        """
         unledgered = 0
+        recorded: list[DraftCostRecord] = []
         for event in await draft_generated_events(uow, run_id):
             record = draft_cost_from_event(
                 run_id,
@@ -310,6 +322,9 @@ class RunRecoveryService:
                 unledgered += 1
                 continue
             await record_draft_cost(recorder, record)
+            recorded.append(record)
+        if recorder is not None and recorded:
+            await finalize_run_rollup(recorder, run_id, recorded)
         return unledgered
 
 

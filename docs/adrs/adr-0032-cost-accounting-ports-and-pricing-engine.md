@@ -243,6 +243,15 @@ the reclaiming transaction. A missing or unpriceable event is counted as
 these entries, so this amendment extends the same invariant to the remaining
 terminal paths.
 
+Amendment (2027-01-01): `record_draft_cost` records one draft's pricing pin and
+provider call only. The terminal-transaction reconciliation
+(`record_run_draft_costs`) and the recovery sweep call `finalize_run_rollup`
+once after every draft of the run is recorded, because the ledger keeps the
+first roll-up written under the run's `run:{id}:rollup` idempotency key. A run
+with more than one recorded draft therefore stores a roll-up totalling all of
+their provider calls, stamped with the latest draft's captured instant and its
+UTC billing month; a run with no costed draft writes no roll-up.
+
 ### Cost timestamp boundary (2026-12-24)
 
 Cost recording requests and ledger entries carry timezone-aware datetimes.

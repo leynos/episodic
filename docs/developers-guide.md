@@ -3989,9 +3989,9 @@ draft. A preservation failure is logged as
 original failure. Captured call or event instants drive pricing and billing,
 while terminal run timestamps keep the terminal transaction instant.
 `episodic/generation/draft_cost_recording.py` holds the shared
-`DraftCostRecord`, `record_draft_cost`, `pin_draft_pricing`,
-`draft_cost_record_for_result`, `draft_captured_instant`, and
-`draft_cost_from_event` used by the launcher and the sweep, while
+`DraftCostRecord`, `record_draft_cost`, `finalize_run_rollup`,
+`pin_draft_pricing`, `draft_cost_record_for_result`, `draft_captured_instant`,
+and `draft_cost_from_event` used by the launcher and the sweep, while
 `episodic/generation/draft_cost_reconciliation.py` holds the
 terminal-transaction reconciliation (`DraftCostSource`, `DraftCostDecodeError`,
 `draft_cost_from_committed_event`, `draft_cost_record_for_source`, and
@@ -4006,9 +4006,14 @@ guessing a price; events written before the provider fields were added are the
 expected legacy case. Events without `provider_call_usage` but with the
 provider fields fall back to the aggregate `usage` tokens, while a malformed
 usage object is counted as unledgered. Each path records at most once because
-the terminal write is single-shot. The failure and cancellation writers keep
-the same terminal transaction semantics and `record_costs` authority; a failure
-raised after an escalation adds nothing.
+the terminal write is single-shot. `record_draft_cost` records only the draft's
+pricing pin and provider call; the reconciliation helper and the sweep then call
+`finalize_run_rollup` once after every draft is recorded, so a run with more
+than one recorded draft stores a roll-up totalling all of them under its single
+`run:{id}:rollup` idempotency key, stamped with the latest draft's captured
+instant, and a run with no costed draft writes no roll-up. The failure and
+cancellation writers keep the same terminal transaction semantics and
+`record_costs` authority; a failure raised after an escalation adds nothing.
 
 #### The recovery sweep and its phases
 

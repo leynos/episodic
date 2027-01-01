@@ -16,6 +16,7 @@ from episodic.generation.draft_cost_recording import (
     DraftCostRecord,
     draft_cost_from_event,
     draft_cost_record_for_result,
+    finalize_run_rollup,
     record_draft_cost,
 )
 from episodic.generation.run_recovery_events import draft_generated_events
@@ -158,19 +159,27 @@ async def record_run_draft_costs(
     source : DraftCostSource | None
         In-memory draft facts, when a session or caller holds a draft whose
         event may not have committed.
+
+    Notes
+    -----
+    The run's roll-up is finalized once, after every draft is recorded, so a
+    run with more than one costed draft stores the total of all their provider
+    calls. A run with no costed draft writes no roll-up.
     """
     records = [
         draft_cost_from_committed_event(run_id, event)
         for event in await draft_generated_events(uow, run_id)
     ]
     recorded_responses = {record.provider_response_id for record in records}
-    for record in records:
-        await record_draft_cost(recorder, record)
     if (
         source is not None
         and source.result.provider_response_id not in recorded_responses
     ):
-        await record_draft_cost(recorder, draft_cost_record_for_source(run_id, source))
+        records.append(draft_cost_record_for_source(run_id, source))
+    for record in records:
+        await record_draft_cost(recorder, record)
+    if records:
+        await finalize_run_rollup(recorder, run_id, records)
 
 
 __all__ = [
