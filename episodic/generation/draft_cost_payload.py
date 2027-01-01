@@ -325,9 +325,9 @@ def _usage_from_payload(value: object) -> LLMUsage | None:
         return None
     mapping = typ.cast("cabc.Mapping[str, object]", value)
     values = (
-        _integer(mapping.get("input_tokens")),
-        _integer(mapping.get("output_tokens")),
-        _integer(mapping.get("total_tokens")),
+        _non_negative_int(mapping.get("input_tokens")),
+        _non_negative_int(mapping.get("output_tokens")),
+        _non_negative_int(mapping.get("total_tokens")),
     )
     if None in values:
         return None

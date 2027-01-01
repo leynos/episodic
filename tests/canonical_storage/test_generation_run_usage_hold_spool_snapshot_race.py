@@ -27,10 +27,10 @@ from episodic.canonical.domain import (
     GenerationRunStatus,
     WorkflowCheckpointStatus,
 )
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.generation.launcher_deadline import LeaseSettings
-from episodic.generation.usage_hold import shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_cost_instants as cost_instants,
 )
@@ -47,6 +47,12 @@ from tests.canonical_storage import (
     test_generation_run_usage_hold_retention_race as retention_race,
 )
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
+from tests.canonical_storage._spool_snapshot_support import (
+    _has_row,
+    _has_snapshot_row,
+    _snapshot_of_payload,
+    _spool_row,
+)
 from tests.generation_run_launcher_draft_gate_support import (
     DraftWriteGate,
     FaultingUnitOfWork,
@@ -70,6 +76,7 @@ if typ.TYPE_CHECKING:
         UsageSpoolRecord,
     )
     from episodic.cost.pricing_snapshot import PricingSnapshot, PricingSubject
+    from episodic.generation.draft_script import DraftScriptResult
     from episodic.generation.launcher import InProcessGenerationRunLauncher
 
 __all__ = ["postgres_factory"]
@@ -168,40 +175,6 @@ class _StallingSpool:
         )
 
 
-def _snapshot_of_payload(payload: dict[str, object]) -> object:
-    """Return the pricing snapshot embedded in one spool payload, if any."""
-    draft = payload.get("draft_payload")
-    if not isinstance(draft, dict):
-        return None
-    return typ.cast("dict[str, object]", draft).get("pricing_snapshot")
-
-
-async def _spool_row(
-    factory: async_sessionmaker[AsyncSession],
-    run_id: uuid.UUID,
-) -> tuple[WorkflowCheckpointStatus, dict[str, object]] | None:
-    """Return the single spool row's status and payload for *run_id*."""
-    rows = await retention_race._spool_rows(factory, run_id)
-    return None if not rows else rows[0]
-
-
-async def _has_row(
-    factory: async_sessionmaker[AsyncSession],
-    run_id: uuid.UUID,
-) -> bool:
-    """Report whether a committed spool row exists for *run_id*."""
-    return await _spool_row(factory, run_id) is not None
-
-
-async def _has_snapshot_row(
-    factory: async_sessionmaker[AsyncSession],
-    run_id: uuid.UUID,
-) -> bool:
-    """Report whether the spool row carries a selected pricing snapshot."""
-    row = await _spool_row(factory, run_id)
-    return row is not None and _snapshot_of_payload(row[1]) is not None
-
-
 @dc.dataclass(slots=True)
 class _SnapshotRaceCase:
     """Launcher, run, gates, catalogue, spool, and refusing factory."""
@@ -214,13 +187,11 @@ class _SnapshotRaceCase:
     refusing: initial_race._RefusingRearmFactory
     spool: _StallingSpool
     run_launcher: InProcessGenerationRunLauncher
+    holds: SqlAlchemyUsageHolds
 
 
-async def _snapshot_race_case(
-    factory: async_sessionmaker[AsyncSession],
-    directory: pathlib.Path,
-) -> _SnapshotRaceCase:
-    """Persist a pending run and launch it with May and June cards."""
+def _write_cards(directory: pathlib.Path) -> None:
+    """Write the May and June pricing cards used by the race."""
     pricing_pin_race._write_card(
         directory,
         filename="openai-2026-05.yaml",
@@ -233,19 +204,33 @@ async def _snapshot_race_case(
         effective_from=_JUNE_CARD,
         rates={"input_tokens": 10, "output_tokens": 10},
     )
-    run_id, _ = await prepare_pending_run(factory)
+
+
+def _draft_without_call_start() -> DraftScriptResult:
+    """Return the draft fixture with no provider call start instant."""
     draft = draft_result(valid_tei())
     provider_usage = draft.provider_call_usage
     assert provider_usage is not None, "draft fixture needs provider usage"
-    draft = dc.replace(
+    return dc.replace(
         draft,
         provider_call_usage=dc.replace(provider_usage, started_at=None),
     )
+
+
+async def _snapshot_race_case(
+    factory: async_sessionmaker[AsyncSession],
+    directory: pathlib.Path,
+) -> _SnapshotRaceCase:
+    """Persist a pending run and launch it with May and June cards."""
+    _write_cards(directory)
+    run_id, _ = await prepare_pending_run(factory)
+    draft = _draft_without_call_start()
     fault = failed_race._PreservationFault()
     gate = DraftWriteGate(fail=True)
     refusing = initial_race._RefusingRearmFactory(factory, run_id)
     spool = _StallingSpool(SqlAlchemyGenerationUsageSpool(factory))
     catalogue = _GatedCatalogue(directory)
+    holds = SqlAlchemyUsageHolds(typ.cast("async_sessionmaker[AsyncSession]", refusing))
     run_launcher = dc.replace(
         launcher(factory, RecordingDraftGenerator(draft)),
         lease=LeaseSettings(lease_seconds=6.0, margin_seconds=1.0),
@@ -253,9 +238,7 @@ async def _snapshot_race_case(
         cost_recorder_factory=pricing_pin_race._cost_recorder_factory(catalogue),
         uow_factory=lambda: FaultingUnitOfWork(factory, fault, gate),
         usage_spool=spool,
-        usage_hold_session_factory=typ.cast(
-            "async_sessionmaker[AsyncSession]", refusing
-        ),
+        usage_holds=holds,
     )
     # The retained usage keeps the short hold lifetime for a fast refused
     # re-arm, while the run's own lease is long enough that no execution
@@ -263,7 +246,7 @@ async def _snapshot_race_case(
     run_launcher.lease = LeaseSettings(lease_seconds=60.0, margin_seconds=1.0)
     await run_launcher.launch(run_id)
     return _SnapshotRaceCase(
-        factory, run_id, fault, gate, catalogue, refusing, spool, run_launcher
+        factory, run_id, fault, gate, catalogue, refusing, spool, run_launcher, holds
     )
 
 
@@ -360,9 +343,7 @@ async def test_refused_rearm_spools_selected_snapshot_across_period_boundary(
         case.gate.release.set()
         await asyncio.wait_for(case.run_launcher.drain(), _TIMEOUT_SECONDS)
         assert case.fault.failures >= 3, "the initial attempts must fail"
-        holds = shared_holds(
-            typ.cast("async_sessionmaker[AsyncSession]", case.refusing)
-        )
+        holds = case.holds
         assert holds.is_held(case.run_id), "the retained draft must keep the hold"
         status, kinds = await failed_race._load(case.factory, case.run_id)
         assert status is GenerationRunStatus.RUNNING, (status, kinds)

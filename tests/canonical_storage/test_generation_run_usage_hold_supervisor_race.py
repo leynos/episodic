@@ -19,6 +19,7 @@ import typing as typ
 import pytest
 
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.generation.launcher_deadline import LeaseSettings
 from tests.canonical_storage import (
@@ -26,6 +27,9 @@ from tests.canonical_storage import (
 )
 from tests.canonical_storage import (
     test_generation_run_usage_hold_claim_lifetime_race as claim_lifetime_race,
+)
+from tests.canonical_storage import (
+    test_generation_run_usage_hold_retention_race as retention_race,
 )
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
 from tests.canonical_storage._retained_draft_race_support import (
@@ -67,6 +71,7 @@ class _SupervisorCase:
     append_fault: _AppendFault
     spool: _DraftSpool
     rearm_factory: _CountingRearmFactory
+    a_rearms_at_retention: int
     run_launcher: typ.Any
 
 
@@ -86,12 +91,20 @@ async def _supervisor_case(
         clock=claim_lifetime_race._wall_clock,
         uow_factory=lambda: _RetentionUow(factory, fault, append_fault),
         usage_spool=spool,
-        usage_hold_session_factory=typ.cast(
-            "async_sessionmaker[AsyncSession]", rearm_factory
+        usage_holds=SqlAlchemyUsageHolds(
+            typ.cast("async_sessionmaker[AsyncSession]", rearm_factory)
         ),
     )
     return _SupervisorCase(
-        factory, run_a, run_b, fault, append_fault, spool, rearm_factory, run_launcher
+        factory,
+        run_a,
+        run_b,
+        fault,
+        append_fault,
+        spool,
+        rearm_factory,
+        rearm_factory.counts.get(run_a, 0),
+        run_launcher,
     )
 
 
@@ -104,9 +117,15 @@ async def _a_empties_the_set(case: _SupervisorCase) -> None:
         functools.partial(_retained, usage, case.run_a),
         description="run A was retained after its failed write",
     )
-    # The persistent keepalive has re-armed A's hold before storage recovers.
+    # The persistent keepalive has re-armed A's hold after retention, not
+    # merely during its claim-time re-arm.
     await failed_race._wait_for(
-        functools.partial(_rearmed_by, case.rearm_factory, None),
+        functools.partial(
+            _rearmed_by,
+            case.rearm_factory,
+            case.run_a,
+            case.a_rearms_at_retention,
+        ),
         description="the persistent keepalive re-armed A's hold",
     )
     # Storage recovers: A's retry preserves it and removes it from the set,
@@ -128,6 +147,8 @@ async def _b_arrives(case: _SupervisorCase) -> None:
     usage = case.run_launcher._retained_usage
     case.fault.active = True
     case.append_fault.active = True
+    # Restore spool failure too: B shares the response identifier A used.
+    case.spool.allowed.clear()
     await case.run_launcher.launch(case.run_b)
     await asyncio.wait_for(case.run_launcher.drain(), _TIMEOUT_SECONDS)
     await failed_race._wait_for(
@@ -149,6 +170,9 @@ async def test_new_draft_is_guarded_after_run_a_empties_the_set(
     try:
         await _a_empties_the_set(case)
         await _b_arrives(case)
+        assert await retention_race._spool_rows(case.factory, case.run_b) == [], (
+            "B's usage must exist only in memory before the sweep"
+        )
         report = await asyncio.wait_for(
             failed_race._recovery(case.factory).sweep(), _TIMEOUT_SECONDS
         )
@@ -164,7 +188,11 @@ async def test_new_draft_is_guarded_after_run_a_empties_the_set(
     assert not case.rearm_factory.overlapped, "one hold's re-arms overlapped"
 
 
-async def _rearmed_by(factory: _CountingRearmFactory, owner: int | None) -> bool:
-    """Report whether a hold was re-armed by *owner* (``None``: keepalive)."""
+async def _rearmed_by(
+    factory: _CountingRearmFactory,
+    run_id: uuid.UUID,
+    baseline: int,
+) -> bool:
+    """Report whether *run_id* was re-armed again after *baseline*."""
     await asyncio.sleep(0)
-    return any(owner in owners for owners in factory.owners.values())
+    return factory.counts.get(run_id, 0) > baseline

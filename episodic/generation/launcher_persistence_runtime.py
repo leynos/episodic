@@ -16,6 +16,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
+    from episodic.canonical.generation_quality import QualityMode
     from episodic.canonical.generation_usage_spool_ports import GenerationUsageSpoolPort
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.launcher_support import Clock, CostRecorderFactory
@@ -105,6 +106,16 @@ async def read_claim_token(
         return await uow.generation_runs.claim_token_for(run_id)
 
 
+async def read_quality_mode(
+    uow_factory: cabc.Callable[[], CanonicalUnitOfWork],
+    run_id: uuid.UUID,
+) -> QualityMode | None:
+    """Read a run's requested quality mode before the graph forks on it."""
+    async with uow_factory() as uow:
+        run = await uow.generation_runs.get_run(run_id)
+    return None if run is None else run.quality_mode
+
+
 async def replay_transaction_usage(
     uow: CanonicalUnitOfWork,
     run_id: uuid.UUID,
@@ -128,5 +139,6 @@ __all__ = [
     "PersistenceContext",
     "PersistenceRuntime",
     "read_claim_token",
+    "read_quality_mode",
     "replay_transaction_usage",
 ]

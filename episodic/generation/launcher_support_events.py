@@ -55,9 +55,9 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from episodic.canonical.domain import JsonMapping
+    from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
     from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.generation.launcher_support import BillableDraft
-    from episodic.generation.usage_hold_token import UsageHoldToken
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -169,6 +169,18 @@ def draft_generated_payload(
     successful persistence transaction. When ``pricing_snapshot`` is supplied,
     it is embedded immutably so later pinning or recovery uses that snapshot
     instead of resolving the catalogue again.
+
+    Parameters
+    ----------
+    result : DraftScriptResult
+        Generated draft whose usage and provider metadata are recorded.
+    provider_name : str
+        Provider that served the draft.
+    provider_operation : str
+        Provider operation that produced the draft.
+    pricing_snapshot : PricingSnapshot | None
+        Immutable snapshot selected for the draft, or ``None`` when the event
+        was written without a selected snapshot.
 
     Returns
     -------

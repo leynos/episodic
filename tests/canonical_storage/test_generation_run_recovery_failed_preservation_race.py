@@ -1,9 +1,5 @@
 """Real-PostgreSQL race: retain and retry usage preservation after a fault.
 
-py-pglite serves one connection, so the worker and the sweep cannot interleave
-there. These tests run only when ``EPISODIC_TEST_POSTGRES_DSN`` names a
-disposable PostgreSQL server.
-
 The worker's draft append and every initial preservation attempt fail, leaving
 the returned usage only in memory. Production retention spools the draft and
 retries preservation while the hold is open, so a sweep during the fault skips
@@ -27,6 +23,7 @@ from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.generation_run_liveness import (
     SqlAlchemyGenerationRunLivenessReader,
 )
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.cost.engine import PricingEngine
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
@@ -46,8 +43,8 @@ from episodic.generation.launcher_support import (
 )
 from episodic.generation.run_recovery import RunRecoveryService
 from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
-from episodic.generation.usage_hold import RunUsageHolds, shared_holds
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
+from tests.canonical_storage._usage_hold_support import holds_of
 from tests.generation_run_launcher_draft_gate_support import (
     DraftWriteGate,
     FaultingUnitOfWork,
@@ -218,11 +215,12 @@ def _launcher(
 ) -> tuple[InProcessGenerationRunLauncher, DraftWriteGate]:
     """Build a launcher whose draft write and every preservation lock fail."""
     gate = DraftWriteGate(fail=True)
+    holds = SqlAlchemyUsageHolds(factory)
     run_launcher = dc.replace(
         launcher(factory, RecordingDraftGenerator(draft_result(valid_tei()))),
         cost_recorder_factory=_cost_recorder_factory(),
         uow_factory=lambda: FaultingUnitOfWork(factory, fault, gate),
-        usage_hold_session_factory=factory,
+        usage_holds=holds,
         usage_spool=SqlAlchemyGenerationUsageSpool(factory),
     )
     return run_launcher, gate
@@ -271,7 +269,7 @@ async def test_retained_draft_is_preserved_after_all_initial_attempts_fail(
     status, kinds = await _load(factory, run_id)
     assert status is GenerationRunStatus.RUNNING, (status, kinds)
     assert kinds == ["run.started"], kinds
-    holds: RunUsageHolds = shared_holds(factory)
+    holds = holds_of(run_launcher)
     await _wait_for(
         lambda: _is_held(holds, run_id),
         description="the retained draft holds the run",
@@ -315,20 +313,20 @@ async def _is_draft_preserved(
     return await _draft_event_count(factory, run_id) == 1
 
 
-async def _is_held(holds: RunUsageHolds, run_id: uuid.UUID) -> bool:
+async def _is_held(holds: SqlAlchemyUsageHolds, run_id: uuid.UUID) -> bool:
     """Wait one tick, then report whether *run_id* still has a hold."""
     await asyncio.sleep(0)
     return bool(holds.is_held(run_id))
 
 
-async def _is_not_held(holds: RunUsageHolds, run_id: uuid.UUID) -> bool:
+async def _is_not_held(holds: SqlAlchemyUsageHolds, run_id: uuid.UUID) -> bool:
     """Wait one tick, then report whether *run_id* is no longer held."""
     return not await _is_held(holds, run_id)
 
 
 async def _record_preserved_failure(
     factory: async_sessionmaker[AsyncSession],
-    holds: RunUsageHolds,
+    holds: SqlAlchemyUsageHolds,
     run_id: uuid.UUID,
     claim: RunClaim,
 ) -> None:
@@ -385,7 +383,7 @@ async def test_sweep_skips_run_after_preserved_failure_then_costs_retry(
     factory = postgres_factory
     run_id, _ = await prepare_pending_run(factory)
     claim = await _claim_for_terminal_refusal(factory, run_id)
-    holds = shared_holds(factory)
+    holds = SqlAlchemyUsageHolds(factory)
 
     await _record_preserved_failure(factory, holds, run_id, claim)
     status, kinds = await _load(factory, run_id)

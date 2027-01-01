@@ -22,9 +22,9 @@ import pytest
 import sqlalchemy as sa
 
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.generation.launcher_deadline import LeaseSettings
-from episodic.generation.usage_hold import shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
@@ -32,6 +32,7 @@ from tests.canonical_storage import (
     test_generation_run_usage_hold_lifecycle_race as lifecycle_race,
 )
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
+from tests.canonical_storage._usage_hold_support import holds_of
 from tests.generation_run_launcher_draft_gate_support import (
     DraftWriteGate,
     FaultingUnitOfWork,
@@ -168,7 +169,7 @@ async def _delayed_claim_setup(
         ),
         clock=_wall_clock,
         lease=lease,
-        usage_hold_session_factory=factory,
+        usage_holds=SqlAlchemyUsageHolds(factory),
         usage_spool=spool,
     )
     return _DelayedClaimSetup(
@@ -279,11 +280,16 @@ async def test_delayed_pre_claim_read_keeps_the_hold_past_the_lease(
             setup.run_launcher.shutdown(),
             lifecycle_race._TIMEOUT_SECONDS,
         )
-    assert shared_holds(setup.factory).is_held(setup.run_id), "draft kept"
+    assert holds_of(setup.run_launcher).is_held(setup.run_id), "draft kept"
     setup.fault.active = False
     setup.spool.fail_saves = False
     await failed_race._wait_for(
-        functools.partial(_is_preserved_and_released, setup.factory, setup.run_id),
+        functools.partial(
+            _is_preserved_and_released,
+            setup.factory,
+            holds_of(setup.run_launcher),
+            setup.run_id,
+        ),
         description="the retained draft is durable and its hold released",
     )
     report = await _sweep(setup.factory)
@@ -293,13 +299,14 @@ async def test_delayed_pre_claim_read_keeps_the_hold_past_the_lease(
 
 async def _is_preserved_and_released(
     factory: async_sessionmaker[AsyncSession],
+    holds: SqlAlchemyUsageHolds,
     run_id: uuid.UUID,
 ) -> bool:
     """Report a durable draft and, at the same moment, no live hold."""
     await asyncio.sleep(0)
     return await failed_race._draft_event_count(
         factory, run_id
-    ) == 1 and not shared_holds(factory).is_held(run_id)
+    ) == 1 and not holds.is_held(run_id)
 
 
 async def _sweep(factory: async_sessionmaker[AsyncSession]) -> RecoveryReport:

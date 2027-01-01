@@ -20,6 +20,8 @@ from tests.generation_run_launcher_support import (
 )
 
 if typ.TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+
     from episodic.generation.launcher_persistence_runtime import PersistenceRuntime
 
 __all__: tuple[str, ...] = ()
@@ -133,13 +135,27 @@ async def test_close_deadline_bounds_stalled_preservation(
 
     monkeypatch.setattr(retention, "preserve_draft_usage", never_preserve)
     monkeypatch.setattr(spool_module, "spool_retained_draft", never_spool)
-    usage = RetainedDraftUsage(retry_delay_seconds=60.0, max_retry_delay_seconds=60.0)
+    requested_deadlines: list[float] = []
+
+    def recording_timeout(
+        delay: float,
+    ) -> AbstractAsyncContextManager[object, bool | None]:
+        """Record the close deadline and apply it with the real timeout."""
+        requested_deadlines.append(delay)
+        return asyncio.timeout(delay)
+
+    usage = RetainedDraftUsage(
+        retry_delay_seconds=60.0,
+        max_retry_delay_seconds=60.0,
+        timeout_factory=recording_timeout,
+    )
     usage._retained[run_id] = _retained(run_id)
     loop = asyncio.get_running_loop()
     started = loop.time()
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(usage.close(deadline_seconds=0.2), 5.0)
     elapsed = loop.time() - started
+    assert requested_deadlines == [0.2], requested_deadlines
     assert elapsed < 4.0, f"close outran its deadline: {elapsed:.2f}s"
     assert usage.has_draft(run_id), "the unspooled draft stays retained"
     assert "generation_run_launcher.draft_usage_close_timeout" in logged, logged

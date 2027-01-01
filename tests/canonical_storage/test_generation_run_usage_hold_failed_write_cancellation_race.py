@@ -20,9 +20,9 @@ import typing as typ
 import pytest
 
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.generation.launcher_deadline import LeaseSettings
-from episodic.generation.usage_hold import shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
@@ -38,6 +38,7 @@ from tests.canonical_storage._retained_draft_race_support import (
     _PerRunLockUow,
     _StalledLock,
 )
+from tests.canonical_storage._usage_hold_support import holds_of
 from tests.generation_run_launcher_support import (
     RecordingDraftGenerator,
     draft_result,
@@ -89,7 +90,7 @@ def _stalling_launcher(
         clock=claim_lifetime_race._wall_clock,
         cost_recorder_factory=lifecycle_race._cost_recorder_factory(),
         uow_factory=lambda: _PerRunLockUow(factory, fault, append_fault, stalled),
-        usage_hold_session_factory=factory,
+        usage_holds=SqlAlchemyUsageHolds(factory),
         usage_spool=SqlAlchemyGenerationUsageSpool(factory),
         cancellation_write_timeout_seconds=0.5,
     )
@@ -136,12 +137,12 @@ async def _draft_preserved(
 
 
 async def _hold_released(
-    factory: async_sessionmaker[AsyncSession],
+    holds: SqlAlchemyUsageHolds,
     run_id: uuid.UUID,
 ) -> bool:
     """Wait one tick, then report whether the run's hold is released."""
     await asyncio.sleep(0)
-    return not shared_holds(factory).is_held(run_id)
+    return not holds.is_held(run_id)
 
 
 @pytest.mark.asyncio
@@ -173,7 +174,7 @@ async def test_shutdown_during_stalled_first_preservation_keeps_usage(
         description="the retained draft was preserved by its retry",
     )
     await failed_race._wait_for(
-        functools.partial(_hold_released, case.factory, case.run_id),
+        functools.partial(_hold_released, holds_of(case.run_launcher), case.run_id),
         description="preservation released the hold",
     )
     await failed_race._wait_for(

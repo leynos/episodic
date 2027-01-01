@@ -79,7 +79,29 @@ class DraftWriteGateStore:
         payload: object,
         occurred_at: object = None,
     ) -> object:
-        """Block the first ``draft.generated`` append, then delegate."""
+        """Block the first ``draft.generated`` append, then delegate.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Identifier of the run the event belongs to.
+        kind : str
+            Event kind; the first ``draft.generated`` append is gated.
+        payload : object
+            Event payload forwarded to the inner store.
+        occurred_at : object, optional
+            Event instant forwarded to the inner store.
+
+        Returns
+        -------
+        object
+            Whatever the inner store returns for the append.
+
+        Raises
+        ------
+        RuntimeError
+            If the gate's failure flag is set, after its release is awaited.
+        """
         delegate = typ.cast(
             "cabc.Callable[..., cabc.Awaitable[object]]",
             self._inner.append_event,
@@ -175,7 +197,13 @@ class DraftWriteGateUnitOfWork(SqlAlchemyUnitOfWork):
         self._gate = gate
 
     async def __aenter__(self) -> SqlAlchemyUnitOfWork:
-        """Open the real unit of work and wrap only the draft append."""
+        """Open the real unit of work and wrap only the draft append.
+
+        Returns
+        -------
+        SqlAlchemyUnitOfWork
+            The opened unit of work with the gated run store.
+        """
         return _wrap_preservation_lock(
             await super().__aenter__(),
             _NO_FAULT,
@@ -188,7 +216,13 @@ class DraftWriteGateUnitOfWork(SqlAlchemyUnitOfWork):
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        """Roll back, then pause once when the gate asks for it."""
+        """Roll back, then pause once when the gate asks for it.
+
+        Parameters
+        ----------
+        exc_type, exc, traceback : object
+            Exception details passed through to the inner unit of work.
+        """
         await super().__aexit__(exc_type, exc, traceback)
         await _pause_after_rollback(self._gate, exc_type)
 

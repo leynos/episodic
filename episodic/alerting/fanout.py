@@ -41,7 +41,18 @@ class FanoutAlertAdapter:
         self,
         snapshot: FindingSnapshot,
     ) -> DeliveryReceipt:
-        """Publish the snapshot to every adapter and combine their receipts."""
+        """Publish the snapshot to every adapter and combine their receipts.
+
+        Parameters
+        ----------
+        snapshot : FindingSnapshot
+            Snapshot delivered unchanged to each adapter.
+
+        Returns
+        -------
+        DeliveryReceipt
+            Combined receipt carrying the first failed receipt's fixed code.
+        """
         receipts: list[DeliveryReceipt] = []
         for adapter in self.adapters:
             try:
@@ -77,7 +88,19 @@ class FanoutHeartbeatAdapter:
         _validate_fanout(self.adapters, self.provider, noun="heartbeat")
 
     async def begin(self, check: HeartbeatCheck) -> HeartbeatToken:
-        """Start every heartbeat adapter and return a composite token."""
+        """Start every heartbeat adapter and return a composite token.
+
+        Parameters
+        ----------
+        check : HeartbeatCheck
+            Heartbeat definition sent to each adapter.
+
+        Returns
+        -------
+        HeartbeatToken
+            Composite token carrying each child token and the combined start
+            receipt.
+        """
         tokens: list[HeartbeatToken] = []
         for adapter in self.adapters:
             try:
@@ -112,7 +135,26 @@ class FanoutHeartbeatAdapter:
         *,
         succeeded: bool,
     ) -> DeliveryReceipt:
-        """Finish every heartbeat adapter and combine their receipts."""
+        """Finish every heartbeat adapter and combine their receipts.
+
+        Parameters
+        ----------
+        token : HeartbeatToken
+            Composite token returned by :meth:`begin`, or one shared token
+            forwarded to every adapter when it has no children.
+        succeeded : bool
+            Whether the job outcome was successful.
+
+        Returns
+        -------
+        DeliveryReceipt
+            Combined receipt carrying the first failed receipt's fixed code.
+
+        Raises
+        ------
+        ValueError
+            If the token's child count does not match the adapter count.
+        """
         children = token.children or tuple(token for _ in self.adapters)
         if len(children) != len(self.adapters):
             msg = "heartbeat token does not match the fan-out adapter count."

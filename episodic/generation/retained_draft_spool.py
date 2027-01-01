@@ -21,6 +21,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
+    from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
     from episodic.canonical.generation_usage_spool_ports import (
         GenerationUsageSpoolPort,
     )
@@ -30,7 +31,6 @@ if typ.TYPE_CHECKING:
         Clock,
         RunClaim,
     )
-    from episodic.generation.usage_hold_token import UsageHoldToken
 
 __all__ = [
     "RetainedDraft",
@@ -41,7 +41,6 @@ __all__ = [
     "spool_resolve",
     "spool_retained_draft",
     "spool_row_covers",
-    "wait_while_retained",
 ]
 
 
@@ -79,7 +78,18 @@ class SpoolOffers:
     )
 
     def has(self, run_id: uuid.UUID) -> bool:
-        """Return whether *run_id* has an outstanding offer."""
+        """Return whether *run_id* has an outstanding offer.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Run whose outstanding offers are checked.
+
+        Returns
+        -------
+        bool
+            ``True`` while at least one offer task is tracked for the run.
+        """
         return bool(self._tasks.get(run_id))
 
     def spawn(
@@ -87,14 +97,34 @@ class SpoolOffers:
         run_id: uuid.UUID,
         offer: cabc.Callable[[], cabc.Coroutine[object, object, bool]],
     ) -> asyncio.Task[bool]:
-        """Start *offer* for *run_id* as a tracked task."""
+        """Start *offer* for *run_id* as a tracked task.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Run the offer belongs to.
+        offer : Callable[[], Coroutine[object, object, bool]]
+            Coroutine factory creating the offer task.
+
+        Returns
+        -------
+        asyncio.Task[bool]
+            The tracked task, whose failure is logged by its done callback.
+        """
         task = asyncio.create_task(offer())
         self._tasks.setdefault(run_id, set()).add(task)
         task.add_done_callback(lambda done, key=run_id: self._consume(key, done))
         return task
 
     async def drain(self, run_id: uuid.UUID) -> None:
-        """Await every outstanding offer for *run_id* until none remain."""
+        """Await every outstanding offer for *run_id* until none remain.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Run whose outstanding offers are awaited, including offers spawned
+            while draining.
+        """
         while True:
             tasks = tuple(self._tasks.get(run_id, ()))
             if not tasks:
@@ -161,6 +191,13 @@ async def spool_retained_draft(
 ) -> bool:
     """Offer *retained* to its runtime's durable spool.
 
+    Parameters
+    ----------
+    runtime : PersistenceRuntime
+        Persistence collaborators supplying the spool and clock.
+    retained : RetainedDraft
+        Billable draft whose usage is offered to the spool.
+
     Returns
     -------
     bool
@@ -196,7 +233,20 @@ async def spool_call[T](
     run_id: uuid.UUID,
     call: cabc.Callable[[], cabc.Awaitable[T]],
 ) -> T | None:
-    """Await one best-effort spool call, logging any failure."""
+    """Await one best-effort spool call, logging any failure.
+
+    Parameters
+    ----------
+    run_id : uuid.UUID
+        Run whose spool call failed, when it fails.
+    call : collections.abc.Callable[[], collections.abc.Awaitable[T]]
+        Coroutine factory performing the spool call.
+
+    Returns
+    -------
+    T | None
+        The call's result, or ``None`` when the call raised.
+    """
     try:
         return await call()
     except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # A spool failure is logged, never raised.
@@ -213,6 +263,13 @@ async def spool_handoff(
     retained: RetainedDraft,
 ) -> bool:
     """Commit *retained*'s selected facts to its own hand-off row.
+
+    Parameters
+    ----------
+    spool : GenerationUsageSpoolPort | None
+        Durable spool receiving the hand-off row, or ``None`` to skip.
+    retained : RetainedDraft
+        Billable draft whose selected facts are handed off.
 
     Returns
     -------
@@ -231,6 +288,13 @@ async def spool_offer(
 ) -> bool:
     """Offer *retained* to *spool*, confirming a failed save committed its facts.
 
+    Parameters
+    ----------
+    spool : GenerationUsageSpoolPort | None
+        Durable spool queried when the save reports failure.
+    retained : RetainedDraft
+        Billable draft whose usage is offered.
+
     Returns
     -------
     bool
@@ -242,33 +306,6 @@ async def spool_offer(
         return False
     record = _spool_record(retained, clock=retained.runtime.clock)
     return await spool_row_covers(spool, record)
-
-
-async def wait_while_retained(
-    delay: float,
-    is_retained: cabc.Callable[[], bool],
-    *,
-    poll_seconds: float = 0.05,
-) -> bool:
-    """Wait up to *delay* seconds while *is_retained* stays true.
-
-    Wakes early so a draft that left retention or a closing usage stops its
-    worker at once instead of waiting out a long retry delay.
-
-    Returns
-    -------
-    bool
-        ``True`` when the delay elapsed while the draft stayed retained,
-        ``False`` when waiting should stop.
-    """
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + delay
-    while is_retained():
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            return True
-        await asyncio.sleep(min(remaining, poll_seconds))
-    return False
 
 
 async def spool_resolve(
@@ -283,6 +320,15 @@ async def spool_resolve(
     status, and the terminal failure transaction does the same after its
     authority check. A transient resolution failure therefore does not turn a
     successful run into a failure.
+
+    Parameters
+    ----------
+    spool : GenerationUsageSpoolPort | None
+        Durable spool whose row is resolved, or ``None`` to skip.
+    run_id : uuid.UUID
+        Run whose spool row is resolved.
+    provider_response_id : str
+        Provider response identifying the spool row.
     """
     if spool is None:
         return
@@ -293,7 +339,20 @@ async def spool_row_covers(
     spool: GenerationUsageSpoolPort | None,
     record: UsageSpoolRecord,
 ) -> bool:
-    """Return whether a committed spool row covers *record*'s facts."""
+    """Return whether a committed spool row covers *record*'s facts.
+
+    Parameters
+    ----------
+    spool : GenerationUsageSpoolPort | None
+        Durable spool queried for a covering row, or ``None`` for no cover.
+    record : UsageSpoolRecord
+        Record whose committed facts must be covered.
+
+    Returns
+    -------
+    bool
+        ``True`` when the spool reports a committed row covering the record.
+    """
     if spool is None:
         return False
     covers = await spool_call(

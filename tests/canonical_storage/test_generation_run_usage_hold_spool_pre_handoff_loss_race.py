@@ -22,7 +22,6 @@ from episodic.canonical.domain import (
     GenerationRunStatus,
     WorkflowCheckpointStatus,
 )
-from episodic.generation.usage_hold import shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_cost_instants as cost_instants,
 )
@@ -118,7 +117,7 @@ async def _assert_stopped_before_handoff(case: _HandoffCase) -> None:
     status, kinds = await failed_race._load(case.factory, case.run_id)
     assert status is GenerationRunStatus.RUNNING, (status, kinds)
     assert kinds == ["run.started"], kinds
-    holds = shared_holds(typ.cast("async_sessionmaker[AsyncSession]", case.refusing))
+    holds = case.holds
     await failed_race._wait_for(
         functools.partial(failed_race._is_not_held, holds, case.run_id),
         description="the simulated process loss lapses the run's hold",

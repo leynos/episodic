@@ -169,30 +169,42 @@ def _state_findings(
             attributes={"reclaimable": report.reclaimable},
         ),
     ]
-    findings.append(
-        _finding(
-            definitions["reclaim.backlog"],
-            scope=scope,
-            observed_at=report.swept_at,
-            is_active=backlog_active,
-            count=reclaimed_backlog_overdue,
-            attributes={
-                "backlog_count": report.backlog.count,
-                "overdue": reclaimed_backlog_overdue,
-            },
-            severity=backlog_severity,
+    if _should_emit_state_finding(is_active=backlog_active, report=report):
+        findings.append(
+            _finding(
+                definitions["reclaim.backlog"],
+                scope=scope,
+                observed_at=report.swept_at,
+                is_active=backlog_active,
+                count=reclaimed_backlog_overdue,
+                attributes={
+                    "backlog_count": report.backlog.count,
+                    "overdue": reclaimed_backlog_overdue,
+                },
+                severity=backlog_severity,
+            )
         )
-    )
     findings.extend(_stuck_state_findings(definitions, report, scope))
-    findings.append(
-        _finding(
-            definitions["clock.skew"],
-            scope=scope,
-            observed_at=report.swept_at,
-            is_active=abs(report.clock_offset_seconds) > CLOCK_SKEW_THRESHOLD_SECONDS,
+    clock_skew_active = abs(report.clock_offset_seconds) > CLOCK_SKEW_THRESHOLD_SECONDS
+    if _should_emit_state_finding(is_active=clock_skew_active, report=report):
+        findings.append(
+            _finding(
+                definitions["clock.skew"],
+                scope=scope,
+                observed_at=report.swept_at,
+                is_active=clock_skew_active,
+            )
         )
-    )
     return tuple(findings)
+
+
+def _should_emit_state_finding(
+    *,
+    is_active: bool,
+    report: RecoveryReport,
+) -> bool:
+    """Withhold a clear state finding when observation did not complete."""
+    return is_active or report.observation_complete
 
 
 def _stuck_state_findings(
@@ -204,13 +216,16 @@ def _stuck_state_findings(
     findings: list[OperationalFinding] = []
     for reason, condition in _STUCK_CONDITIONS:
         stuck = report.stuck[reason]
+        is_active = stuck.count > 0
+        if not _should_emit_state_finding(is_active=is_active, report=report):
+            continue
         findings.append(
             _finding(
                 definitions[condition],
                 scope=scope,
                 observed_at=report.swept_at,
-                is_active=stuck.count > 0,
-                since=stuck.oldest_since if stuck.count > 0 else None,
+                is_active=is_active,
+                since=stuck.oldest_since if is_active else None,
                 count=stuck.count,
             )
         )

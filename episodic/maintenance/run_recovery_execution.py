@@ -1,7 +1,6 @@
 """Request execution and service wiring for ``episodic-run-recovery``."""
 
 import asyncio
-import dataclasses as dc
 import datetime as dt
 import signal
 import typing as typ
@@ -11,7 +10,7 @@ from episodic.canonical.storage.generation_run_liveness import (
     SqlAlchemyGenerationRunLivenessReader,
 )
 from episodic.cost.engine import PricingEngine
-from episodic.cost.pricing_catalogue import (  # ruff: ignore[typing-only-first-party-import] - dataclass annotation is evaluated at runtime.
+from episodic.cost.pricing_catalogue import (  # ruff: ignore[typing-only-first-party-import] - function annotations are evaluated at runtime.
     FilePricingCatalogue,
 )
 from episodic.cost.recorder import CostRecorder
@@ -32,64 +31,29 @@ from episodic.generation.run_recovery_report import (
     RecoveryReport,
 )
 from episodic.maintenance.run_recovery_alerting import AlertPorts, build_alert_ports
+from episodic.maintenance.run_recovery_context import (
+    AlertTestContext,
+    FailPendingContext,
+    RunContext,
+    SessionFactory,
+    SweepContext,
+)
 from episodic.maintenance.run_recovery_requests import (
     AlertTestRequest,
     FailPendingRequest,
     RecoveryRequest,
     SweepRequest,
 )
-from episodic.maintenance.run_recovery_settings import (  # ruff: ignore[typing-only-first-party-import] - dataclass annotations are evaluated at runtime.
-    AlertSettings,
-    RecoverySettings,
-)
 from episodic.observability import (
-    NoopTracer,
-    NoopValueMetrics,
     PerfCounterClock,
     TracerPort,
     ValueMetricsPort,
 )
-from episodic.runtime_providers import utc_now
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from sqlalchemy.ext.asyncio import AsyncSession
-
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
-
-type SessionFactory = cabc.Callable[[], AsyncSession]
-
-
-@dc.dataclass(frozen=True, slots=True)
-class RunContext:
-    """Shared command inputs for executing one parsed request.
-
-    Attributes
-    ----------
-    settings : RecoverySettings | AlertSettings
-        Validated command settings.
-    session_factory : SessionFactory | None
-        Session factory for database-backed requests, absent for alert-test.
-    metrics : ValueMetricsPort
-        Metrics port for the service and units of work.
-    tracer : TracerPort
-        Tracer port for units of work.
-    catalogue : FilePricingCatalogue | None
-        Pricing catalogue for sweep cost recording, absent for alert-test.
-    heartbeat_start_timeout_seconds : float | None
-        Test override for the heartbeat start budget.
-    alert_phase_timeout_seconds : float | None
-        Test override for the shared publish and finish budget.
-    """
-
-    settings: RecoverySettings | AlertSettings
-    session_factory: SessionFactory | None = None
-    metrics: ValueMetricsPort = dc.field(default_factory=NoopValueMetrics)
-    tracer: TracerPort = dc.field(default_factory=NoopTracer)
-    catalogue: FilePricingCatalogue | None = None
-    heartbeat_start_timeout_seconds: float | None = None
-    alert_phase_timeout_seconds: float | None = None
 
 
 def _build_uow_factory(
@@ -132,14 +96,13 @@ def _build_cost_recorder_factory(
 
 def _build_service(
     *,
-    context: RunContext,
+    context: SweepContext,
     alert_ports: AlertPorts,
     request: SweepRequest,
 ) -> RecoverySweepCoordinator:
     """Assemble the recovery sweep coordinator from command inputs."""
-    settings = typ.cast("RecoverySettings", context.settings)
-    session_factory = typ.cast("SessionFactory", context.session_factory)
-    catalogue = typ.cast("FilePricingCatalogue", context.catalogue)
+    settings = context.settings
+    session_factory = context.session_factory
     uow_factory = _build_uow_factory(
         session_factory,
         context.metrics,
@@ -149,8 +112,8 @@ def _build_service(
     service = RunRecoveryService(
         liveness=SqlAlchemyGenerationRunLivenessReader(session_factory),
         uow_factory=uow_factory,
-        clock=utc_now,
-        cost_recorder_factory=_build_cost_recorder_factory(catalogue),
+        clock=context.clock,
+        cost_recorder_factory=_build_cost_recorder_factory(context.catalogue),
         owner=settings.owner,
         mode=mode,
         batch_size=request.batch_size,
@@ -220,15 +183,18 @@ async def execute_request(
     """Execute one parsed request and return its JSON output and exit code."""
     match request:
         case AlertTestRequest():
-            return await _execute_alert_test(context)
+            return await _execute_alert_test(context.alert_test_context())
         case FailPendingRequest():
-            return await _execute_fail_pending(request, context)
+            return await _execute_fail_pending(
+                request,
+                context.fail_pending_context(),
+            )
         case SweepRequest():
-            return await _execute_sweep(context, request)
+            return await _execute_sweep(context.sweep_context(), request)
 
 
 async def _execute_sweep(
-    context: RunContext,
+    context: SweepContext,
     request: SweepRequest,
 ) -> tuple[dict[str, object], int]:
     """Run one recovery sweep with alert-port cleanup."""
@@ -247,13 +213,16 @@ async def _execute_sweep(
 
 async def _execute_fail_pending(
     request: FailPendingRequest,
-    context: RunContext,
+    context: FailPendingContext,
 ) -> tuple[dict[str, object], int]:
     """Fail one abandoned pending run through the operator remedy."""
-    session_factory = typ.cast("SessionFactory", context.session_factory)
     failer = PendingRunFailer(
-        _build_uow_factory(session_factory, context.metrics, context.tracer),
-        clock=utc_now,
+        _build_uow_factory(
+            context.session_factory,
+            context.metrics,
+            context.tracer,
+        ),
+        clock=context.clock,
     )
     run = await failer.fail(
         request.run_id,
@@ -272,7 +241,7 @@ async def _execute_fail_pending(
 
 
 async def _execute_alert_test(
-    context: RunContext,
+    context: AlertTestContext,
 ) -> tuple[dict[str, object], int]:
     """Run the database-free delivery test and map receipts to an exit code."""
     alert_ports = build_alert_ports(context.settings)
@@ -283,7 +252,7 @@ async def _execute_alert_test(
             provider=context.settings.alert_provider,
             scope=context.settings.alert_environment,
             schedule=context.settings.recovery_schedule,
-            evaluated_at=utc_now(),
+            evaluated_at=context.clock(),
             heartbeat_start_timeout_seconds=context.heartbeat_start_timeout_seconds,
             alert_phase_timeout_seconds=context.alert_phase_timeout_seconds,
         )
@@ -294,8 +263,11 @@ async def _execute_alert_test(
 
 
 __all__ = [
+    "AlertTestContext",
+    "FailPendingContext",
     "RunContext",
     "SessionFactory",
+    "SweepContext",
     "execute_request",
     "sweep_exit_code",
 ]

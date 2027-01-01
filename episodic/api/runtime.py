@@ -14,6 +14,7 @@ import psycopg
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
+from episodic.canonical.generation_usage_hold_ports import InertUsageHolds
 from episodic.canonical.storage import (
     FilesystemObjectStore,
     SqlAlchemyGenerationUsageSpool,
@@ -21,6 +22,7 @@ from episodic.canonical.storage import (
     UnitOfWorkRuntime,
 )
 from episodic.canonical.storage.database_url import normalize_database_urls
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.cost.engine import PricingEngine
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.cost.recorder import CostRecorder
@@ -227,6 +229,11 @@ def _build_generation_launcher(
         "async_sessionmaker[AsyncSession] | None",
         getattr(uow_factory, "session_factory", None),
     )
+    usage_holds = (
+        InertUsageHolds()
+        if session_factory is None
+        else SqlAlchemyUsageHolds(session_factory)
+    )
     return InProcessGenerationRunLauncher(
         uow_factory=uow_factory,
         content_graph=runtime.content_graph,
@@ -254,7 +261,7 @@ def _build_generation_launcher(
         lease=config.generation_run_lease,
         source_limits=config.generation_source_limits,
         on_run_task_done=runtime.on_run_task_done,
-        usage_hold_session_factory=session_factory,
+        usage_holds=usage_holds,
         usage_spool=(
             None
             if session_factory is None

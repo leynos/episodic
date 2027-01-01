@@ -188,8 +188,8 @@ def _database_url(environment: cabc.Mapping[str, str]) -> str:
         raise RecoverySettingsError(msg)
     try:
         normalize_database_urls(database_url)
-    except (ArgumentError, RuntimeError) as error:
-        if isinstance(error, ArgumentError):
+    except (ArgumentError, ValueError, RuntimeError) as error:
+        if isinstance(error, (ArgumentError, ValueError)):
             msg = f"{DATABASE_URL_ENV} must be a valid PostgreSQL URL."
             raise RecoverySettingsError(msg) from None
         raise RecoverySettingsError(str(error)) from None

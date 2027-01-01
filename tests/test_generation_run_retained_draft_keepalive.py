@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 
+from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
 from episodic.generation import retained_draft_spool as spool_module
 from episodic.generation import retained_draft_usage as retention
 from episodic.generation.launcher_support import BillableDraft, RunClaim
@@ -14,7 +15,6 @@ from episodic.generation.retained_draft_usage import (
     RetainedDraft,
     RetainedDraftUsage,
 )
-from episodic.generation.usage_hold_token import UsageHoldToken
 from tests.generation_run_launcher_support import (
     NOW,
     draft_result,
@@ -85,17 +85,22 @@ async def test_finished_keepalive_workers_leave_the_registry(
         )
     try:
         await asyncio.wait_for(_all_preserved(preserved, run_ids), 1.0)
-        await asyncio.wait_for(_workers_empty(usage), 1.0)
+        assert all(run_id in preserved for run_id in run_ids), preserved
+        workers_empty = await asyncio.wait_for(_workers_empty(usage), 1.0)
+        assert workers_empty is True, "resolved workers left the registry"
         assert usage._keepalive is not None, "the supervisor stays alive"
         assert usage._keepalive._workers == {}, "resolved workers left the registry"
     finally:
         await asyncio.wait_for(usage.close(), 1.0)
 
 
-async def _all_preserved(preserved: set[uuid.UUID], run_ids: list[uuid.UUID]) -> bool:
-    """Report whether every run's draft was preserved."""
-    await asyncio.sleep(0)
-    return all(run_id in preserved for run_id in run_ids)
+async def _all_preserved(
+    preserved: set[uuid.UUID],
+    run_ids: list[uuid.UUID],
+) -> None:
+    """Wait until every run's draft has been preserved."""
+    while not all(run_id in preserved for run_id in run_ids):  # ruff: ignore[async-busy-wait]  # Bounded polling of a callback-populated set with no event seam.
+        await asyncio.sleep(0.005)
 
 
 async def _workers_empty(usage: RetainedDraftUsage) -> bool:

@@ -1,9 +1,9 @@
 """Save and merge policy for spooled draft usage.
 
 A save keys each record by run and provider response so repeated offers
-converge on one suspended checkpoint row. When a row already exists, a newer
-offer upgrades it only with at least as authoritative facts: a selected
-pricing snapshot outranks none, and otherwise a later captured instant wins.
+converge on one suspended checkpoint row. When a row already exists, an offer
+upgrades it only with at least as authoritative facts: a selected pricing
+snapshot outranks none, and otherwise a later or equal captured instant wins.
 A non-suspended row is never rewritten because recovery already replayed it.
 """
 

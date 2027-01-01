@@ -95,9 +95,6 @@ class _CountingRearmSession:
             factory.in_flight += 1
             if active > 1:
                 factory.overlapped = True
-            if factory.in_flight > 1:
-                factory.concurrent_runs = True
-                (factory.first, factory.second) = sorted((factory.first, run_id))
             factory.counts[run_id] = factory.counts.get(run_id, 0) + 1
             factory.owners.setdefault(run_id, set()).add(factory.owner)
             await factory.stall()
@@ -123,9 +120,6 @@ class _CountingRearmFactory:
         self.active: dict[uuid.UUID, int] = {}
         self.in_flight = 0
         self.overlapped = False
-        self.concurrent_runs = False
-        self.first: uuid.UUID | None = None
-        self.second: uuid.UUID | None = None
         self.stall_seconds = 0.05
         self.entered = asyncio.Event()
         self.hold: asyncio.Event = asyncio.Event()
@@ -287,7 +281,7 @@ class _OrderedDraftGenerator:
 async def _retained(usage: RetainedDraftUsage, run_id: uuid.UUID) -> bool:
     """Report whether *run_id* is in the retained set."""
     await asyncio.sleep(0)
-    return run_id in usage._retained
+    return run_id in usage.retained_run_ids
 
 
 async def _retained_cleared(usage: RetainedDraftUsage) -> bool:
@@ -304,7 +298,7 @@ async def _b_rearmed(
 ) -> bool:
     """Report whether run B was re-armed *times* times and is still retained."""
     await asyncio.sleep(0)
-    return factory.counts.get(run_b, 0) >= times and run_b in usage._retained
+    return factory.counts.get(run_b, 0) >= times and run_b in usage.retained_run_ids
 
 
 @dc.dataclass(slots=True)

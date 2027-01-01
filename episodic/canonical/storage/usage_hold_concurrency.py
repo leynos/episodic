@@ -61,9 +61,13 @@ async def probe_session_concurrency(
         decide.
     """
     first = factory()
-    probe = asyncio.create_task(_query_one(factory))
+    probe: asyncio.Task[None] | None = None
     try:
         await first.execute(sa.text("SELECT 1"))
+        # Start the second session only once the first has answered and its
+        # transaction is open; starting it earlier lets a fast second query
+        # finish before the first session holds a connection at all.
+        probe = asyncio.create_task(_query_one(factory))
         async with asyncio.timeout(timeout_seconds):
             await asyncio.shield(probe)
     except TimeoutError:
@@ -77,7 +81,8 @@ async def probe_session_concurrency(
             await first.rollback()
         finally:
             await first.close()
-        await _finish_probe(probe, timeout_seconds)
+        if probe is not None:
+            await _finish_probe(probe, timeout_seconds)
     return is_concurrent
 
 

@@ -22,10 +22,10 @@ import pytest
 import sqlalchemy as sa
 
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.generation.launcher_support import BillableDraft, RunClaim
 from episodic.generation.retained_draft_usage import RetainedDraft
 from episodic.generation.retained_hold_keepalive import HoldKeepalive
-from episodic.generation.usage_hold import RunUsageHolds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
@@ -43,7 +43,7 @@ from tests.generation_run_launcher_support import (
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-    from episodic.generation.usage_hold_token import UsageHoldToken
+    from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
 
 __all__ = ["postgres_factory"]
 
@@ -217,12 +217,12 @@ async def _holding(
     gate: _DualRearmGate,
     run_a: uuid.UUID,
     run_b: uuid.UUID,
-) -> tuple[RunUsageHolds, UsageHoldToken, UsageHoldToken]:
+) -> tuple[SqlAlchemyUsageHolds, UsageHoldToken, UsageHoldToken]:
     """Open one 1 s hold for each run through the stalling factory."""
     sessions = _StallingSessionFactory(factory, gate)
-    holds = RunUsageHolds(typ.cast("async_sessionmaker[AsyncSession]", sessions))
-    hold_a = await holds.hold(run_a, 1.0, owner="keeper")
-    hold_b = await holds.hold(run_b, 1.0, owner="keeper")
+    holds = SqlAlchemyUsageHolds(typ.cast("async_sessionmaker[AsyncSession]", sessions))
+    hold_a = await holds.acquire(run_a, 1.0, owner="keeper")
+    hold_b = await holds.acquire(run_b, 1.0, owner="keeper")
     assert hold_a is not None, "run A's hold must open"
     assert hold_b is not None, "run B's hold must open"
     return holds, hold_a, hold_b
@@ -236,7 +236,7 @@ class _TwoDraftCase:
     run_a: uuid.UUID
     run_b: uuid.UUID
     gate: _DualRearmGate
-    holds: RunUsageHolds
+    holds: SqlAlchemyUsageHolds
     hold_a: UsageHoldToken
     hold_b: UsageHoldToken
     keepalive: HoldKeepalive = dc.field(init=False)

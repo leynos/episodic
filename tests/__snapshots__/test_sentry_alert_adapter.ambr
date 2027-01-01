@@ -2,6 +2,8 @@
 # name: test_check_in_payload_matches_snapshot
   dict({
     'json': dict({
+      'check_in_id': 'uuid',
+      'environment': 'production',
       'monitor_config': dict({
         'checkin_margin': 2,
         'failure_issue_threshold': 2,

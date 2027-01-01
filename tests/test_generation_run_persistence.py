@@ -22,19 +22,20 @@ from episodic.cost.ports import BillingPeriodKey
 from episodic.cost.pricing_snapshot import PricedService
 from episodic.cost.pricing_snapshot_payload import pricing_snapshot_payload
 from episodic.generation.launcher_failure import GenerationRunFailurePersistence
+from episodic.generation.launcher_failure_records import send_committed_notification
 from episodic.generation.launcher_persistence import (
     GenerationRunPersistence,
     PersistenceContext,
 )
 from episodic.generation.launcher_support import ClaimToken, Failure, RunClaim
 from tests.fixtures.cost import v1_pricing_snapshot
+from tests.generation_run_claim_support import RecordingMetrics
 from tests.generation_run_launcher_support import valid_tei
 from tests.generation_run_persistence_support import (
     EPISODE_ID,
     NOW,
     RUN_ID,
     RecordingCostRecorder,
-    RecordingMetrics,
     claimed_run_value,
     clock,
     persistence,
@@ -311,12 +312,15 @@ async def test_record_failure_writes_failure_events_and_terminal_status() -> Non
         should_emit_invalid_tei=True,
     )
 
-    await run_persistence.record_failure(
+    outcome = await run_persistence.record_failure(
         RUN_ID,
         failure,
         claim=RunClaim(token=ClaimToken(RUN_ID)),
     )
 
+    assert outcome.written is True, outcome
+    assert outcome.token == ClaimToken(RUN_ID), outcome.token
+    send_committed_notification(metrics, RUN_ID, failure, ClaimToken(RUN_ID))
     assert [(run_id, kind) for run_id, kind, _, _ in uow.generation_runs.events] == [
         (RUN_ID, "tei.invalid"),
         (RUN_ID, "run.failed"),

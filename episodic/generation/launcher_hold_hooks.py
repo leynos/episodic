@@ -1,25 +1,31 @@
 """Usage-hold hooks a launcher hands to its failure writer and retry loop.
 
 Both exports are passed as callbacks during launcher construction but run
-later, so each reads the launcher's current session factory and lease rather
+later, so each reads the launcher's current usage-hold port and lease rather
 than capturing them.
 """
 
 import dataclasses as dc
 import typing as typ
 
-from episodic.generation.usage_hold import shared_holds
-
 if typ.TYPE_CHECKING:
     import uuid
 
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
+    from episodic.canonical.generation_usage_hold_ports import (
+        UsageHoldPort,
+        UsageHoldToken,
+    )
     from episodic.generation.launcher_deadline import LeaseSettings
     from episodic.generation.retained_draft_usage import RetainedDraft
-    from episodic.generation.usage_hold_token import UsageHoldToken
 
-__all__ = ["_HoldHost", "_LauncherHoldHooks"]
+__all__ = ["LauncherHoldOwner", "_HoldHost", "_LauncherHoldHooks"]
+
+
+@dc.dataclass(eq=False, slots=True, weakref_slot=True)
+class LauncherHoldOwner:
+    """One launcher invocation's identity; weakly held so shutdown finds its holds."""
+
+    run_id: uuid.UUID
 
 
 @typ.runtime_checkable
@@ -27,8 +33,8 @@ class _HoldHost(typ.Protocol):
     """Launcher fields the hold hooks read."""
 
     @property
-    def usage_hold_session_factory(self) -> async_sessionmaker[AsyncSession] | None:
-        """Session factory for holds stopping reclamation of in-memory usage."""
+    def usage_holds(self) -> UsageHoldPort:
+        """Port taking holds that stop reclamation of in-memory usage."""
 
     @property
     def lease(self) -> LeaseSettings:
@@ -42,11 +48,9 @@ class _LauncherHoldHooks:
     launcher: _HoldHost
 
     async def release_hold(self, hold: UsageHoldToken | None) -> None:
-        """Release one usage hold token through the shared registry."""
+        """Release one usage hold token through the launcher's hold port."""
         if hold is not None:
-            await shared_holds(self.launcher.usage_hold_session_factory).release_nowait(
-                hold
-            )
+            await self.launcher.usage_holds.release_nowait(hold)
 
     async def release_owned_hold(
         self,
@@ -64,9 +68,9 @@ class _LauncherHoldHooks:
         while storage is still failing, and a sweep reclaiming the run once
         storage recovers could beat the next retry to the draft.
 
-        The shared registry runs only one re-arm of a hold at a time, so a
-        keepalive re-arm that overlaps a draft's guard waits its turn rather
-        than sharing the hold's session.
+        The hold port runs only one re-arm of a hold at a time, so a keepalive
+        re-arm that overlaps a draft's guard waits its turn rather than
+        sharing the hold's session.
 
         Returns
         -------
@@ -81,7 +85,7 @@ class _LauncherHoldHooks:
             if draft.claim.token is not None
             else draft.claim.proof
         )
-        return await shared_holds(self.launcher.usage_hold_session_factory).rearm(
+        return await self.launcher.usage_holds.rearm(
             hold,
             self.launcher.lease.usage_hold_seconds,
             claim_proof=proof,

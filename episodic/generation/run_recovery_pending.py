@@ -82,7 +82,7 @@ class PendingRunFailer:
                 uow,
                 run_id,
                 claim,
-                clock=self.clock,
+                clock=lambda: now,
             )
             if token is None:
                 msg = f"generation run {run_id} could not be claimed."

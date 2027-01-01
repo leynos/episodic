@@ -417,16 +417,20 @@ claim. The default chart ships with the CronJob disabled and, when enabled,
 observe-only; observe-only reports reclaimable runs without failing them. When
 enabled, the chart's CronJob mounts only the `volumeMounts` that cover
 `config.PRICING_SNAPSHOT_DIRECTORY` (the same path, a parent directory, or a
-child mount such as a `subPath` card) and the `volumes` they reference, so a
+child mount such as a `subPath` card) plus any absolute mount path listed in
+`runRecovery.allowedVolumeMounts`, and the `volumes` they reference, so a
 volume-supplied pricing catalogue is readable without mounting unrelated
 volumes. Both paths are normalized before comparison, so equivalent forms such
 as `/srv/./pricing/` and `/srv/pricing` match; an enabled CronJob rejects a
 relative pricing directory or relative `mountPath`, also rejects any `..` path
 segment because lexical cleaning can differ from the runtime's filesystem
 resolution across symlinks, and renders the selected mount path in canonical
-form. A reclaimed draft is priced and billed at its captured provider call
-start or `draft.generated` event instant, not at the later sweep instant, so a
-rate change or billing-month boundary after the call cannot reprice it. A
+form. Rendering rejects a `secretEnvFromKeys` entry for
+`PRICING_SNAPSHOT_DIRECTORY` and any copied mount that uses `subPathExpr`. The
+CronJob's Pod template receives the chart's `nodeSelector`, `affinity`, and
+`tolerations`. A reclaimed draft is priced and billed at its captured provider
+call start or `draft.generated` event instant, not at the later sweep instant,
+so a rate change or billing-month boundary after the call cannot reprice it. A
 draft's `draft.generated` event commits first with its selected immutable
 pricing snapshot embedded in the payload, and that snapshot is pinned
 immediately afterwards in a separate transaction, so a process stop between the
@@ -442,33 +446,38 @@ embedded snapshot is malformed refuses the in-process terminal write, leaving
 the run non-terminal for recovery to report as unledgered. Before that terminal
 cost write is attempted, the returned usage is still recorded in a
 `draft.generated` event together with any pricing snapshot already selected, so
-an expired-lease sweep cannot reclaim the run without it and a later card edit
-or removal cannot reprice it; a later recovery sweep costs it or reports it as
-an unledgered draft rather than losing it. While that usage is only in memory,
-the worker holds the run row from before the claim commits so an expired-lease
-sweep skips it, a failed preservation is retried before the hold ends, and a
-draft whose preservation still fails is retained and retried while that hold
-stays open; a background retry that keeps failing keeps the draft and hold for
-a later attempt. The draft is also persisted in a durable usage spool backed by
-the existing database, so usage that outlives the hold or is still unpreserved
-at shutdown is costed and counted by the sweep that reclaims the run, and a
-draft cancelled during shutdown is kept and spooled rather than terminalized
-without it. When the database cannot confirm that a hold can be taken after
-three probes, the run stays pending and is not claimed rather than being
-claimed without a hold. An invocation that ends without returned usage releases
-its hold at once, so repeated provider failures do not leave runs held until
-the timeout. One launcher's shutdown releases only the holds that launcher
-owns, so it never releases a hold another launcher sharing the database is
-still protecting. Shutdown bounds its final draft cleanup to the cancellation
-write timeout: if preservation or the spool save stalls, the draft and its hold
-stay behind and the spool is retried after restart, and a stalled hold-release
-commit is logged and left to finish without holding shutdown open, so its row
-stays protected until the commit lands or the hold lapses. A cancellation write
-that finishes after shutdown returned still keeps and spools its draft and gets
-its own retry loop, and shutdown keeps the hold of a run whose write is still
-in flight. If the database is unavailable long enough for the hold to lapse and
-the process to exit, the draft cannot be recovered and the sweep fails the run
-without costing it.
+an expired-lease sweep cannot reclaim the run without it and, once the hand-off
+commits the selected snapshot and event instant, a later card edit or removal
+cannot reprice it; a later recovery sweep costs it or reports it as an
+unledgered draft rather than losing it. A provisional snapshot-less usage row
+that commits before the process exits, or a hand-off that has not committed
+when it exits, can still be repriced by recovery against the catalogue in force
+at recovery. While that usage is only in memory, the worker holds the run row
+from before the claim commits so an expired-lease sweep skips it, a failed
+preservation is retried before the hold ends, and a draft whose preservation
+still fails is retained and retried while that hold stays open; a background
+retry that keeps failing keeps the draft and hold for a later attempt. The
+draft is also persisted in a durable usage spool backed by the existing
+database, so usage that outlives the hold or is still unpreserved at shutdown
+is costed and counted by the sweep that reclaims the run, and a draft cancelled
+during shutdown is kept and spooled rather than terminalized without it. When
+the database cannot confirm that a hold can be taken after three probes, the
+run stays pending and is not claimed rather than being claimed without a hold.
+An invocation that ends without returned usage releases its hold at once, so
+repeated provider failures do not leave runs held until the timeout. One
+launcher's shutdown releases only the holds that launcher owns, so it never
+releases a hold another launcher sharing the database is still protecting.
+Shutdown bounds its final draft cleanup to the cancellation write timeout: if
+preservation or the spool save stalls, the draft and its hold stay behind, and
+only usage already committed to the spool can be retried after restart (a
+stalled spool save is not retried after the process exits), and a stalled
+hold-release commit is logged and left to finish without holding shutdown open,
+so its row stays protected until the commit lands or the hold lapses. A
+cancellation write that finishes after shutdown returned still keeps and spools
+its draft and gets its own retry loop, and shutdown keeps the hold of a run
+whose write is still in flight. If the database is unavailable long enough for
+the hold to lapse and the process to exit, the draft cannot be recovered and
+the sweep fails the run without costing it.
 
 Stuck detection is read-only. A run left `pending` for at least four hours is
 reported as `pending_unclaimed` and is never failed automatically, because it

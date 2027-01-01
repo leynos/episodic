@@ -12,6 +12,7 @@ costing the draft.
 """
 
 import asyncio
+import contextlib
 import dataclasses as dc
 import datetime as dt
 import functools
@@ -22,7 +23,6 @@ import pytest
 from episodic.canonical.domain import GenerationRunStatus
 from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.generation.launcher_deadline import LeaseSettings
-from episodic.generation.usage_hold import shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
@@ -33,6 +33,7 @@ from tests.canonical_storage import (
     test_generation_run_usage_hold_retention_race as retention_race,
 )
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
+from tests.canonical_storage._usage_hold_support import holds_of
 from tests.generation_run_launcher_draft_gate_support import FaultingUnitOfWork
 from tests.generation_run_launcher_support import prepare_pending_run
 
@@ -218,7 +219,7 @@ async def _sweep_before_the_paused_retry(case: _RestoredStorageCase) -> None:
 async def _finish_after_the_paused_retry(case: _RestoredStorageCase) -> None:
     """Release the paused retry and assert the run is preserved then costed."""
     case.round_gate.release.set()
-    holds = shared_holds(case.factory)
+    holds = holds_of(case.run_launcher)
     await failed_race._wait_for(
         functools.partial(
             retention_race._is_draft_preserved,
@@ -239,10 +240,23 @@ async def _finish_after_the_paused_retry(case: _RestoredStorageCase) -> None:
     assert report.reclaimed == 1, report
     assert report.unledgered_drafts == 0, report
     await failed_race._assert_costed_failed_run(case.factory, case.run_id)
-    await asyncio.wait_for(
-        case.run_launcher.shutdown(),
-        failed_race._TIMEOUT_SECONDS,
-    )
+
+
+@contextlib.asynccontextmanager
+async def _case_lifetime(
+    case: _RestoredStorageCase,
+) -> cabc.AsyncGenerator[_RestoredStorageCase]:
+    """Release gates and shut the launcher down even when a check fails."""
+    try:
+        yield case
+    finally:
+        case.round_gate.release.set()
+        case.fault.active = False
+        case.spool.fail_saves = False
+        await asyncio.wait_for(
+            case.run_launcher.shutdown(),
+            failed_race._TIMEOUT_SECONDS,
+        )
 
 
 @pytest.mark.asyncio
@@ -251,6 +265,7 @@ async def test_restored_storage_after_hold_expiry_cannot_overtake_the_retry(
 ) -> None:
     """A sweep after storage recovers, before the next retry, finds the hold."""
     case = await _restored_storage_case(postgres_factory)
-    await _launch_into_retention(case)
-    await _sweep_before_the_paused_retry(case)
-    await _finish_after_the_paused_retry(case)
+    async with _case_lifetime(case):
+        await _launch_into_retention(case)
+        await _sweep_before_the_paused_retry(case)
+        await _finish_after_the_paused_retry(case)

@@ -1009,6 +1009,34 @@ deploying the deadline-bearing release before enabling the CronJob.
   finding is addressed within the approved scope with no new milestone,
   dependency, or schema change; additive interfaces are recorded under
   `Interfaces and dependencies`.
+- [x] (2027-01-01) Formal-review repair round for the 44 inline findings on
+  `20bb857d` (review banners 6582838227 and 6582844187; pre-merge rows Testing
+  (Overall) FAIL, Unit Architecture FAIL, Domain Architecture WARN). The five
+  major findings are fixed: Sentry `begin` now carries `check_in_id` and
+  `environment` in the start request JSON body; the recovery CronJob template
+  gains `runRecovery.allowedVolumeMounts` for database-required mounts such as
+  `~/.postgresql`, rejects a Secret-supplied `PRICING_SNAPSHOT_DIRECTORY` and
+  copied `subPathExpr` mounts, and carries chart `nodeSelector`, `affinity` and
+  `tolerations` into the recovery Pod; the retained-draft race support drops the
+  `sorted((factory.first, run_id))` overlap bookkeeping that raised
+  `TypeError`; and the failure-cost deadline scenario uses
+  `BlockingQualityEvaluator`. The remaining 39 minor findings are fixed (Sentry
+  invalid-port translation and ceiling minute rounding,
+  interruption-on-alert-finish reporting, withheld observation-dependent clears
+  when observation is incomplete, one captured instant for the abandonment
+  claim and failure, non-negative aggregate token decoding, the concurrency
+  probe started after the first transaction opens, invalid-port translation in
+  recovery settings, public docstrings across the alerting, launcher and test
+  support modules, tighter test contracts, and documentation corrections in the
+  developer guide, users' guide, migration note and this plan). The Unit
+  Architecture and Domain Architecture rows are addressed by moving the usage
+  hold registry, row lock and concurrency probe behind the canonical
+  `UsageHoldPort` and its `SqlAlchemyUsageHolds` outbound adapter. The Testing
+  (Overall) row is addressed by new direct unit tests for
+  `episodic/alerting/fanout.py` and the spool save policy. Conformance check:
+  every finding is repaired within the approved scope with no new milestone,
+  dependency, or schema change; additive interfaces are recorded under
+  `Interfaces and dependencies`.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -3458,6 +3486,53 @@ explicitly. Negative control (2027-01-01): restoring the per-draft
 stored roll-up total was 300 instead of 1000 for two drafts); removing the
 per-draft call restored all 33 focused tests. No schema migration was added.
 
+### `EP-M1` formal-review repair for the 44 inline findings on `20bb857d` (2027-01-01)
+
+The formal review on `20bb857d` (review banners 6582838227 and 6582844187)
+reported 44 inline findings plus pre-merge rows Testing (Overall) FAIL, Unit
+Architecture FAIL and Domain Architecture WARN. `episodic/alerting/sentry.py`
+now places `check_in_id` and `environment` in the start transition's JSON body
+as well as the query string, because Sentry Relay selects one or the other
+rather than merging them. `episodic/alerting/sentry_protocol.py` translates an
+out-of-range deferred `parsed.port` `ValueError` into a redacted
+`SentryConfigurationError` and rounds fractional minute durations upward with
+`max(1, math.ceil(seconds / 60))`. `run_recovery_coordinator.py` reports
+`INTERRUPTED` and exit status 1 when cancellation arrives during final alert
+delivery; `run_recovery_findings.py` withholds observation-dependent clear
+emissions when observation is incomplete; `run_recovery_pending.py` uses one
+captured instant for the abandonment claim and failure; `draft_cost_payload.py`
+rejects negative aggregate token counts through `_non_negative_int`;
+`usage_hold_concurrency.py` starts the concurrency probe after the first
+transaction opens; and `run_recovery_settings.py` translates an invalid port
+`ValueError` into `RecoverySettingsError`. The recovery CronJob template gains
+`runRecovery.allowedVolumeMounts` so database-required mounts such as
+`/app/.postgresql` are carried with their volumes, rejects a conflicting
+`secretEnvFromKeys.PRICING_SNAPSHOT_DIRECTORY` and copied `subPathExpr` mounts,
+and carries the chart's `nodeSelector`, `affinity` and `tolerations` into the
+recovery Pod. The retained-draft race support drops the unused
+`sorted((factory.first, run_id))` overlap bookkeeping that raised `TypeError`
+on the first overlap, and the retained-draft, supervisor and stalled-retry race
+tests wait on post-retention re-arm counts, restore spool failure before
+launching run B, count reclamations across both sweeps, and protect their
+launcher lifetimes with teardown that releases gates and awaits bounded
+shutdown. The failure-cost deadline scenario uses `BlockingQualityEvaluator`,
+the recovery alerting test uses the production structured-log adapters, and the
+remaining test-contract and docstring findings are addressed across the
+alerting, launcher and test-support modules. The Unit Architecture and Domain
+Architecture findings are addressed by moving the process-wide hold registry
+into the canonical `UsageHoldPort`
+(`episodic/canonical/generation_usage_hold_ports.py`) with its outbound adapter
+`SqlAlchemyUsageHolds` (`episodic/canonical/storage/usage_hold.py`) and moved
+registry, row-lock and concurrency modules, so `episodic.generation` no longer
+imports SQLAlchemy; a guard test (`tests/test_generation_import_purity.py`)
+keeps the application package free of storage drivers. The Testing (Overall)
+row is addressed by new direct unit tests for `episodic/alerting/fanout.py`
+(`tests/test_alerting_fanout.py`) and the spool save merge policy
+(`tests/test_usage_spool_save.py`). Documentation was corrected in
+`docs/developers-guide.md`, `docs/users-guide.md`, `docs/migration-0.2.0.md`
+and this plan, including removing retired interfaces from the current
+inventory. No schema migration was added.
+
 ### `EP-M1` keepalive decoupling and stale-claim sweep repair (2026-12-31)
 
 The assessment on `4ca2ccc3` (request `EP480-4ca2ccc3-20261231T073400Z`, reply
@@ -4694,16 +4769,24 @@ is missing or terminal or the save does not commit;
 `episodic.canonical.storage.usage_spool.count_suspended_spool_rows`;
 `SqlAlchemyGenerationRunStore.replay_suspended_usage(run_id)` and its terminal
 `RunStatusConflict` guard in `update_run_status`;
-`PersistenceRuntime.usage_spool`, `claim_token_for(run_id)`, and
-`replay_spooled_usage(run_id)` on `PersistenceRuntime`, `PersistenceContext`,
-and `_LauncherPersistenceRuntime`, backed by the module helpers
-`read_claim_token` and `replay_suspended_usage`; and
-`RetainedDraftUsage.has_draft(run_id)`, `start_loops()`, `schedule_retry()`,
+`PersistenceRuntime.usage_spool` and `claim_token_for(run_id)` on
+`PersistenceRuntime`, `PersistenceContext`, and `_LauncherPersistenceRuntime`,
+with replay now performed inside the terminal transaction by
+`replay_transaction_usage(uow, run_id)` in
+`episodic.generation.launcher_persistence_runtime` through
+`GenerationRunUsageReplayPort` (the pre-authority `replay_spooled_usage` method
+was removed by the `080c83ed` repair); and
+`RetainedDraftUsage.has_draft(run_id)`, `resume()`, `schedule_retry()`,
 `close(deadline_seconds: float | None = None)`, the
 `GenerationRunScheduler.active_run_ids` property (run ids of unfinished tasks
 plus pending cancellation writes, so shutdown keeps their holds), and the
-`spool_retained_draft(runtime, retained) -> bool` helper. The hold-keepalive
-repair adds `RetainedDraftUsage.keep_hold` (a
+`spool_retained_draft(runtime, retained) -> bool` helper. The review repair adds
+`RetainedDraftUsage.retry_scheduler`, `stop_background_work()`,
+`retained_run_ids`, `timeout_factory`, and the `RetainedDraftScheduler`
+(`episodic/generation/retained_draft_retry.py`) that replaced the removed
+`_retry_draft`, `_ensure_retry`, `_forget_retry`, `_wait_before_retry` and
+`_retry_tasks` internals. The hold-keepalive repair adds
+`RetainedDraftUsage.keep_hold` (a
 `KeepHoldHook = Callable[[RetainedDraft], Awaitable[bool]]`, wired by
 `InProcessGenerationRunLauncher` through
 `launcher_hold_hooks._LauncherHoldHooks` to
@@ -4800,7 +4883,37 @@ repair also narrows the documented hand-off guarantee in `INV-COST`: the
 selected snapshot and event instant are durable from the hand-off row's commit,
 which the writer awaits before appending its event, and recovery replays
 earlier committed rows at their captured instant against the catalogue in force
-at recovery.
+at recovery. The review repair replaces the process-wide hold registry with the
+domain port `episodic.canonical.generation_usage_hold_ports` (`UsageHoldPort`,
+`UsageHoldToken`, `owner_key`, `InertUsageHolds`), the outbound adapter
+`episodic.canonical.storage.usage_hold.SqlAlchemyUsageHolds`, and the moved
+modules `episodic/canonical/storage/usage_hold_registry.py`,
+`usage_hold_row_lock.py` and `usage_hold_concurrency.py` (removing
+`episodic/generation/usage_hold.py`, `usage_hold_token.py`,
+`usage_hold_registry.py`, `usage_hold_row_lock.py` and
+`usage_hold_concurrency.py`, and the `shared_holds` registry);
+`InProcessGenerationRunLauncher`, `_LauncherRunSession` and
+`_LauncherHoldHooks` take the port as `usage_holds`; `record_failure` returns
+`FailureWriteResult(written, token, usage_retained)` without mutating
+`RunClaim`, the failure authority lookup is named
+`resolve_or_claim_failure_authority`, and `record_owned_failure` /
+`send_committed_notification` in
+`episodic/generation/launcher_failure_records.py` move the committed
+notification to the caller; `RunContext` moves to
+`episodic/maintenance/run_recovery_context.py` with a `clock` field and typed
+`SweepContext`, `FailPendingContext` and `AlertTestContext`;
+`RecoverySweepCoordinator` takes a `report_observer` and
+`RecoveryMetrics.observe` is the default observer; `RetainedDraftScheduler`
+moves retry timing to `episodic/generation/retained_draft_retry.py`; session
+hold methods move to `episodic/generation/launcher_session_holds.py` (
+`_SessionHoldsMixin`, `RunNotClaimedError`), shutdown to
+`episodic/generation/launcher_shutdown.py`, and the launcher protocol to
+`episodic/generation/launcher_protocol.py`; `HoldKeepalive.suspend()`,
+`RetainedDraftUsage.stop_background_work()`, `retained_run_ids` and
+`timeout_factory` are added, and `retained_draft_spool.wait_while_retained` is
+removed; the chart adds `runRecovery.allowedVolumeMounts`, rejects a
+Secret-based `PRICING_SNAPSHOT_DIRECTORY` and copied `subPathExpr` mounts, and
+carries `nodeSelector`, `affinity` and `tolerations` into the recovery Pod.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -5868,3 +5981,17 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `episodic/generation/draft_cost_recording.py`, in the terminal transaction
   and in the recovery sweep. `record_draft_cost` no longer finalizes the run
   itself, and the roll-up uses the latest draft's captured instant.
+- 2027-01-01 (formal-review repair for the 44 inline findings on `20bb857d`):
+  the five major findings (Sentry start-body correlation fields, recovery
+  CronJob database-mount allowlist and scheduling settings, the retained-draft
+  race support overlap sort, and the failure-cost deadline evaluator), the 39
+  minor findings (Sentry port translation and minute rounding,
+  interruption-on-alert-finish reporting, withheld observation-dependent
+  clears, one abandonment instant, negative-token decoding, the concurrency
+  probe start, invalid-port settings translation, public docstrings, test
+  contracts and documentation corrections), and the pre-merge Testing
+  (Overall), Unit Architecture and Domain Architecture rows were addressed
+  within the approved scope with no new milestone, dependency, or schema
+  change; the usage hold registry moved behind the canonical `UsageHoldPort`
+  and its `SqlAlchemyUsageHolds` adapter, and direct unit tests were added for
+  `episodic/alerting/fanout.py` and the spool save policy.

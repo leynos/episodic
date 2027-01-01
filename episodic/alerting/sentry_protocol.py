@@ -7,6 +7,7 @@ keeping every emitted field inside an explicit allow-list.
 
 import dataclasses as dc
 import datetime as dt  # ruff: ignore[typing-only-standard-library-import] - dataclass annotations are evaluated at runtime.
+import math
 import typing as typ
 import urllib.parse
 import uuid
@@ -90,12 +91,29 @@ class SentryDsn:
         return _join_url(self.base_url, self.project_id)
 
     def check_in_url(self, monitor: str) -> str:
-        """Return the cron check-in URL for one monitor slug."""
+        """Return the cron check-in URL for one monitor slug.
+
+        Parameters
+        ----------
+        monitor : str
+            Monitor slug naming the cron check-in.
+
+        Returns
+        -------
+        str
+            Ingest URL for the monitor's start and finish check-ins.
+        """
         slug = urllib.parse.quote(monitor, safe="")
         return f"{self._project_root()}/cron/{slug}/{self.public_key}/"
 
     def envelope_url(self) -> str:
-        """Return the ingest envelope URL for this project."""
+        """Return the ingest envelope URL for this project.
+
+        Returns
+        -------
+        str
+            Ingest URL accepting one event envelope per request.
+        """
         return f"{self._project_root()}/envelope/"
 
     def _project_root(self) -> str:
@@ -103,7 +121,13 @@ class SentryDsn:
         return _join_url(self.base_url, "api", self.project_id)
 
     def auth_header(self) -> str:
-        """Return the ``X-Sentry-Auth`` header value without logging secrets."""
+        """Return the ``X-Sentry-Auth`` header value without logging secrets.
+
+        Returns
+        -------
+        str
+            ``X-Sentry-Auth`` header value authenticating this DSN's key.
+        """
         return (
             f"Sentry sentry_version=7, sentry_client={CLIENT_NAME}, "
             f"sentry_key={self.public_key}"
@@ -181,14 +205,35 @@ def _dsn_components(
     path_parts = _dsn_path_parts(parsed)
     hostname, public_key = _dsn_identity(parsed, path_parts)
     host = f"[{hostname}]" if ":" in hostname else hostname
-    netloc = host if parsed.port is None else f"{host}:{parsed.port}"
+    port = _dsn_port(parsed)
+    netloc = host if port is None else f"{host}:{port}"
     prefix = "/".join(path_parts[:-1])
     base_url = f"{scheme}://{netloc}" if not prefix else f"{scheme}://{netloc}/{prefix}"
     return base_url, path_parts[-1], public_key
 
 
+def _dsn_port(parsed: urllib.parse.SplitResult) -> int | None:
+    """Return the validated DSN port, translating deferred parse errors."""
+    try:
+        return parsed.port
+    except ValueError:
+        msg = "SENTRY_DSN must be a valid Sentry DSN."
+        raise SentryConfigurationError(msg) from None
+
+
 def monitor_config(check: HeartbeatCheck) -> dict[str, object]:
-    """Return the Sentry cron monitor configuration for a heartbeat check."""
+    """Return the Sentry cron monitor configuration for a heartbeat check.
+
+    Parameters
+    ----------
+    check : HeartbeatCheck
+        Heartbeat name, scope, schedule, and timing windows.
+
+    Returns
+    -------
+    dict[str, object]
+        Monitor configuration safe to embed in the start check-in body.
+    """
     return {
         "schedule": {"type": "crontab", "value": check.schedule},
         "checkin_margin": _whole_minutes(check.grace_period),
@@ -203,7 +248,20 @@ def event_payload(
     finding: OperationalFinding,
     snapshot: FindingSnapshot,
 ) -> dict[str, object]:
-    """Build one Sentry event from an allow-list of finding fields."""
+    """Build one Sentry event from an allow-list of finding fields.
+
+    Parameters
+    ----------
+    finding : OperationalFinding
+        Active finding whose allow-listed fields become the event.
+    snapshot : FindingSnapshot
+        Snapshot supplying the evaluation instant for state event ids.
+
+    Returns
+    -------
+    dict[str, object]
+        Sentry event payload containing only allow-listed finding fields.
+    """
     identity = finding.identity
     tags = _tag_values(finding)
     payload: dict[str, object] = {
@@ -225,6 +283,13 @@ def envelope_body(
 
     Sentry permits at most one ``event`` item in an envelope, so callers must
     send one envelope request for each active finding.
+
+    Parameters
+    ----------
+    snapshot : FindingSnapshot
+        Snapshot supplying the evaluation instant and event context.
+    finding : OperationalFinding
+        Active finding serialized as the envelope's single event item.
 
     Returns
     -------
@@ -255,7 +320,18 @@ def envelope_body(
 def active_findings(
     snapshot: FindingSnapshot,
 ) -> tuple[OperationalFinding, ...]:
-    """Return the snapshot's findings in active state."""
+    """Return the snapshot's findings in active state.
+
+    Parameters
+    ----------
+    snapshot : FindingSnapshot
+        Snapshot whose findings are filtered by activity.
+
+    Returns
+    -------
+    tuple[OperationalFinding, ...]
+        Active findings in snapshot order.
+    """
     return tuple(finding for finding in snapshot.findings if finding.is_active)
 
 
@@ -307,7 +383,7 @@ def _tag_scalar(*, value: str | int | float | bool) -> str:
 def _whole_minutes(value: dt.timedelta) -> int:
     """Convert a positive duration to whole minutes for the Sentry config."""
     seconds = value.total_seconds()
-    return max(1, int((seconds + 59) // 60))
+    return max(1, math.ceil(seconds / 60))
 
 
 __all__ = [

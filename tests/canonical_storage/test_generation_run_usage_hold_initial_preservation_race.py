@@ -18,6 +18,7 @@ import typing as typ
 import pytest
 
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.generation.launcher_deadline import LeaseSettings
 from tests.canonical_storage import (
@@ -39,6 +40,8 @@ if typ.TYPE_CHECKING:
     import uuid
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from episodic.generation.run_recovery_report import RecoveryReport
 
 __all__ = ["postgres_factory"]
 
@@ -259,8 +262,8 @@ async def _refused_guard_case(
             factory, fault, gate, round_gate
         ),
         usage_spool=spool,
-        usage_hold_session_factory=typ.cast(
-            "async_sessionmaker[AsyncSession]", refusing
+        usage_holds=SqlAlchemyUsageHolds(
+            typ.cast("async_sessionmaker[AsyncSession]", refusing)
         ),
     )
     await run_launcher.launch(run_id)
@@ -275,6 +278,7 @@ async def test_refused_rearm_during_first_preservation_spools_the_draft(
 ) -> None:
     """A refused guard re-arm during stalled preservation still spools usage."""
     case = await _refused_guard_case(postgres_factory)
+    first_report: RecoveryReport | None = None
     try:
         await asyncio.wait_for(case.gate.started.wait(), _TIMEOUT_SECONDS)
         case.gate.release.set()
@@ -299,6 +303,7 @@ async def test_refused_rearm_during_first_preservation_spools_the_draft(
         # without its usage.
         assert report.unledgered_drafts == 0, report
         status, kinds = await failed_race._load(case.factory, case.run_id)
+        first_report = report
         if report.reclaimed == 0:
             assert status is GenerationRunStatus.RUNNING, (status, kinds)
             assert kinds == ["run.started"], kinds
@@ -308,9 +313,13 @@ async def test_refused_rearm_during_first_preservation_spools_the_draft(
         # durable in the spool for recovery to replay and cost after a sweep.
         case.round_gate.release.set()
         await asyncio.wait_for(case.run_launcher.shutdown(), _TIMEOUT_SECONDS)
-        report = await asyncio.wait_for(
+        final_report = await asyncio.wait_for(
             failed_race._recovery(case.factory).sweep(), _TIMEOUT_SECONDS
         )
-        assert report.reclaimed == 1, report
-        assert report.unledgered_drafts == 0, report
+        first_reclaimed = 0 if first_report is None else first_report.reclaimed
+        assert first_reclaimed + final_report.reclaimed == 1, (
+            first_report,
+            final_report,
+        )
+        assert final_report.unledgered_drafts == 0, final_report
         await failed_race._assert_costed_failed_run(case.factory, case.run_id)

@@ -988,15 +988,22 @@ Helm conventions:
   such as the source-intake object store root; `values.local.yaml` mounts an
   `emptyDir` at `/tmp` for that purpose. The recovery CronJob copies only the
   `volumeMounts` whose `mountPath` equals the pricing snapshot directory, is a
-  parent of it, or is below it (including a `subPath` file card), with the
-  `volumes` they reference, so a volume-supplied pricing catalogue is readable
-  without exposing unrelated volumes. Both the configured
-  `config.PRICING_SNAPSHOT_DIRECTORY` and each `mountPath` are normalized with
-  Helm `clean` before comparison; an enabled CronJob rejects relative paths and
-  any `..` path segment in either, because lexical `clean` can differ from
-  runtime filesystem resolution across symlinks, and renders canonical selected
-  mount paths and environment values, so equivalent paths such as
-  `/srv/./pricing/` and `/srv/pricing` select the same directory.
+  parent of it, or is below it (including a `subPath` file card), plus any
+  absolute mount path listed in `runRecovery.allowedVolumeMounts` (for example
+  a database client certificate mount), with the `volumes` they reference, so a
+  volume-supplied pricing catalogue is readable without exposing unrelated
+  volumes. Both the configured `config.PRICING_SNAPSHOT_DIRECTORY` and each
+  `mountPath` are normalized with Helm `clean` before comparison; an enabled
+  CronJob rejects relative paths and any `..` path segment in either, because
+  lexical `clean` can differ from runtime filesystem resolution across
+  symlinks, and renders canonical selected mount paths and environment values,
+  so equivalent paths such as `/srv/./pricing/` and `/srv/pricing` select the
+  same directory. A `secretEnvFromKeys` entry for `PRICING_SNAPSHOT_DIRECTORY`
+  and a copied mount using `subPathExpr` both fail rendering, because the first
+  would point the CronJob at a directory it does not mount and the second
+  depends on environment expansion the CronJob cannot preserve. The CronJob
+  also carries the chart's `nodeSelector`, `affinity`, and `tolerations` into
+  its Pod template.
 - Keep the Deployment pod-template `checksum/config` annotation aligned with
   `templates/configmap.yaml` so ConfigMap-backed environment changes roll pods.
 - Validate chart edits with
@@ -3887,16 +3894,22 @@ another `resume()` call; `close` stops the workers cooperatively (a sleeping
 worker wakes and drains, and `close` then makes one final preservation and
 spool pass) and `resume()` restarts workers for drafts that survive a bounded
 `close`. Each retained draft has its own `_retry_draft` worker, so a stalled
-retry of one draft never delays another's. A hold keepalive (`HoldKeepalive` in
+retry of one draft never delays another's. Retry timing is its own unit:
+`RetainedDraftScheduler` in `episodic/generation/retained_draft_retry.py` owns
+the per-draft workers, the doubling delay and the early-wake wait, while
+`RetainedDraftUsage` keeps spool policy and hold release, and tests can
+substitute the scheduler through `RetainedDraftUsage.retry_scheduler` or stop
+its `stop_background_work()`. A hold keepalive (`HoldKeepalive` in
 `episodic/generation/retained_hold_keepalive.py`), started by `retain` before
 it awaits the first spool save, gives each held draft its own worker that
 re-arms that draft's hold every third of the hold lifetime through
 `_LauncherHoldHooks.keep_hold` (`launcher_hold_hooks.py`) and
-`shared_holds(...).rearm`, so a stalled retry, spool save, or another draft's
+`UsageHoldPort.rearm`, so a stalled retry, spool save, or another draft's
 stalled re-arm cannot let the hold lapse. The supervisor that starts those
 workers stays alive until `stop()`, so a draft arriving after the retained set
-emptied is still picked up and re-armed. Each re-arm is a detached task that
-the worker awaits under a shield and never cancels, and repeated cancels are
+emptied is still picked up and re-armed; `HoldKeepalive.suspend()` pauses
+re-arming while a guard owns the hold. Each re-arm is a detached task that the
+worker awaits under a shield and never cancels, and repeated cancels are
 absorbed until the in-flight re-arm finishes, so a shutdown deadline or a
 second cancel cannot abort re-arm SQL and drop the row lock. The session's
 `draft.generated` event write, including a unit-of-work cleanup stalled after
@@ -3918,40 +3931,55 @@ keeps re-arming every other retained draft (`GuardedDrafts` in
 on entry and exit, so one hold's session is never re-armed by two workers at
 once; `HeldRows.enter_rearm_lock` also serializes any number of concurrent
 re-arms of the same hold through an exclusive per-hold flag that is rechecked
-after each wake-up. Each retry worker waits only while its own run is retained,
-and a finished worker removes itself from `_retry_tasks` through
-`_forget_retry`, so a resolved draft's worker stops while another draft remains
-retained. A keepalive worker that sees its draft leave its view exits and its
-done callback `_forget_worker` drops it from `_workers`. A release waits for
-in-flight re-arms before committing and closes a replacement opened for a
-released owner; a re-arm that raises or is refused offers the draft (retained
-or guarded) to the spool again. A storage fault that outlasts the hold's server
-timeout therefore does not leave the run reclaimable ahead of a retry once
-storage recovers; `LeaseSettings.usage_hold_seconds` is the lifetime one hold
-covers before its server-side timeout, not a deadline for a live worker, and a
-worker stalled in the draft event write or its cleanup is re-armed the same
-way. If every database write path fails past the hold's server timeout and the
-process exits, the in-memory draft is lost and the sweep reclaims the run
-without it; this is the accepted storage-failure limit, and the hold keeps the
-run skipped until then. The worker opens the hold on a dedicated transaction
-before it claims the run (`episodic/generation/usage_hold.py`), and releases it
-once the usage is durable or the invocation ends with no returned usage to
-preserve. A terminal or cancellation write receives the returned draft and the
-invocation's hold together as a `DraftFailure`
-(`episodic/generation/launcher_support.py`), so the failure writer releases the
-hold exactly when preservation makes the usage durable, resolves it without
-retry, or when no draft was returned to preserve; the sweep's
+after each wake-up. Each retry worker waits only while its own run is retained
+(`RetainedDraftScheduler.is_active`), and a finished worker removes itself from
+the scheduler's task map through `_forget`, so a resolved draft's worker stops
+while another draft remains retained. A keepalive worker that sees its draft
+leave its view exits and its done callback `_forget_worker` drops it from
+`_workers`. A release waits for in-flight re-arms before committing and closes
+a replacement opened for a released owner; a re-arm that raises or is refused
+offers the draft (retained or guarded) to the spool again. A storage fault that
+outlasts the hold's server timeout therefore does not leave the run reclaimable
+ahead of a retry once storage recovers; `LeaseSettings.usage_hold_seconds` is
+the lifetime one hold covers before its server-side timeout, not a deadline for
+a live worker, and a worker stalled in the draft event write or its cleanup is
+re-armed the same way. If every database write path fails past the hold's
+server timeout and the process exits, the in-memory draft is lost and the sweep
+reclaims the run without it; this is the accepted storage-failure limit, and
+the hold keeps the run skipped until then. The domain port for that guarantee is
+`UsageHoldPort` in `episodic/canonical/generation_usage_hold_ports.py`, with
+`UsageHoldToken` and `InertUsageHolds`; application code in
+`episodic/generation/` never imports SQLAlchemy (a guard test in
+`tests/test_generation_import_purity.py` enforces it). The PostgreSQL adapter is
+`SqlAlchemyUsageHolds` (`episodic/canonical/storage/usage_hold.py`), composed
+once per composition root (`episodic/api/runtime.py`) and injected as the
+launcher's `usage_holds` field, which defaults to `InertUsageHolds` for
+backends without durable hold storage. Each launcher holds only the port
+instance it was given, so two launchers with separate instances keep separate
+hold state. The worker opens the hold through `UsageHoldPort.acquire` on a
+dedicated transaction before it claims the run and releases it once the usage
+is durable or the invocation ends with no returned usage to preserve. A
+terminal or cancellation write receives the returned draft and the invocation's
+hold together as a `DraftFailure` (`episodic/generation/launcher_support.py`),
+so the failure writer releases the hold exactly when preservation makes the
+usage durable, resolves it without retry, or when no draft was returned to
+preserve; `record_failure` returns a `FailureWriteResult` carrying `written`,
+`token` and `usage_retained` instead of mutating the caller's `RunClaim`, and
+the caller (`record_owned_failure` in
+`episodic/generation/launcher_failure_records.py`) schedules the committed
+notification after the write commits. The failure writer's claim step is named
+`resolve_or_claim_failure_authority` to state that it can write. The sweep's
 `FOR UPDATE SKIP LOCKED` skips the held row, while the worker's own appends and
 status transitions lock `FOR NO KEY UPDATE` so they stay compatible with the
 hold. While the row is `pending` the guard is `FOR KEY SHARE`; a missing,
 terminal, or already-running row refuses the hold, so that worker stops before
-claiming. A hold belongs to the invocation that took it: `RunUsageHolds.hold`
-returns a `UsageHoldToken` (`episodic/generation/usage_hold_token.py`), and a
-release naming another invocation's token is ignored, so a duplicate invocation
-that loses the claim cannot release the owner's hold. Each invocation owns its
-hold through its own `LauncherHoldOwner`, and the launcher keeps its owners in
-a weak set: shutdown calls
-`RunUsageHolds.release_owned(owner, deadline_seconds=...)` for each owner whose
+claiming. A hold belongs to the invocation that took it:
+`SqlAlchemyUsageHolds.acquire` returns a `UsageHoldToken`, and a release naming
+another invocation's token is ignored, so a duplicate invocation that loses the
+claim cannot release the owner's hold. Each invocation owns its hold through
+its own `LauncherHoldOwner` (`launcher_hold_hooks.py`), and the launcher keeps
+its owners in a weak set: shutdown calls
+`UsageHoldPort.release_owned(owner, deadline_seconds=...)` for each owner whose
 run has no retained draft and is not active, bounded by the remaining
 cancellation-write timeout, so one invocation on the same launcher and one
 launcher's shutdown never release another's hold, and a stalled hold commit logs
@@ -3959,32 +3987,35 @@ launcher's shutdown never release another's hold, and a stalled hold commit logs
 (its transaction keeps protecting the row until the commit lands or the
 server-side idle timeout lapses). Every invocation opens its own row-lock
 transaction under its own owner and lifetime, tracked per `(run, owner)` by
-`HeldRows` (`episodic/generation/usage_hold_registry.py`), so a later
+`HeldRows` (`episodic/canonical/storage/usage_hold_registry.py`), so a later
 claimant's hold outlives an earlier holder's lapse and no join shares or
 touches another owner's session; a commit that fails on a lapsed transaction is
 logged and its connection discarded. Because the hold opens before the
 quality-mode read while the lease starts at claim time, the owning invocation
-re-arms its own hold through `RunUsageHolds.rearm` right after its claim returns
-(`_RowLockHold.set_timeout` on its own session, replacing a lapsed hold on its
-own `running` row while the stored claim proof and unexpired lease match, and
-rolling back and closing the replaced session through `_RowLockHold.discard`),
-so the lifetime starts at that re-arm (the claim also hydrates the run before
-it returns, so it is not exactly the claim instant) and a delayed step cannot
-leave the hold expiring before the lease; a join still never runs SQL on
-another owner's session. Whether a session factory can serve two concurrent
-sessions is probed rather than inferred from the connection URL, so a regular
-PostgreSQL Unix-socket server is held while a serializing test backend such as
-py-pglite is left unheld. The probe
-(`episodic/generation/usage_hold_concurrency.py`) treats a timeout as
-inconclusive and retries at doubling deadlines; with a configured session
-factory, three inconclusive probes make `RunUsageHolds.hold` return `None`, and
-`_LauncherRunSession.acquire_usage_hold` raises `RunNotClaimedError` so the run
-stays `pending` and unclaimed rather than being claimed unheld. Pool contention
-on a concurrent server therefore never disables holds for the registry's life.
-Holds are shared per session factory in a weak-keyed registry, bounded by a
-lease-derived `idle_in_transaction_session_timeout`, and best-effort: a hold
-failure logs `generation_run_launcher.usage_hold_failed` without failing the
-draft. A preservation failure is logged as
+re-arms its own hold through `UsageHoldPort.rearm` right after its claim returns
+(`_RowLockHold.set_timeout` in
+`episodic/canonical/storage/usage_hold_row_lock.py` on its own session,
+replacing a lapsed hold on its own `running` row while the stored claim proof
+and unexpired lease match, and rolling back and closing the replaced session
+through `_RowLockHold.discard`), so the lifetime starts at that re-arm (the
+claim also hydrates the run before it returns, so it is not exactly the claim
+instant) and a delayed step cannot leave the hold expiring before the lease; a
+join still never runs SQL on another owner's session. Whether a session factory
+can serve two concurrent sessions is probed rather than inferred from the
+connection URL, so a regular PostgreSQL Unix-socket server is held while a
+serializing test backend such as py-pglite is left unheld. The probe
+(`probe_session_concurrency` in
+`episodic/canonical/storage/usage_hold_concurrency.py`) starts its second
+session only after the first session's transaction is open, treats a timeout as
+inconclusive and retries at doubling deadlines; with three inconclusive probes
+`SqlAlchemyUsageHolds.acquire` returns `None`, and
+`_LauncherRunSession.acquire_usage_hold` (`launcher_session_holds.py`) raises
+`RunNotClaimedError` so the run stays `pending` and unclaimed rather than being
+claimed unheld. Pool contention on a concurrent server therefore never disables
+holds for the instance's life. Holds are bounded by a lease-derived
+`idle_in_transaction_session_timeout` and best-effort: a hold failure logs
+`generation_run_launcher.usage_hold_failed` without failing the draft. A
+preservation failure is logged as
 `generation_run_launcher.draft_usage_preservation_failed` without masking the
 original failure. Captured call or event instants drive pricing and billing,
 while terminal run timestamps keep the terminal transaction instant.
@@ -4018,12 +4049,24 @@ cancellation writers keep the same terminal transaction semantics and
 #### The recovery sweep and its phases
 
 `episodic-run-recovery` (`episodic/maintenance/run_recovery.py`) is a one-shot
-Cyclopts command. Its `sweep` subcommand runs `RecoverySweepCoordinator.sweep()`
+Cyclopts command. Its command boundary is typed: `RunContext`
+(`episodic/maintenance/run_recovery_context.py`) carries the validated
+settings, session factory, metrics, tracer, catalogue, alert timeouts and an
+injectable `clock: Clock` defaulting to `utc_now`; `sweep_context()`,
+`fail_pending_context()` and `alert_test_context()` narrow it by type (raising a
+`RuntimeError` naming the missing input) into `SweepContext`,
+`FailPendingContext` and `AlertTestContext`, so `run_recovery_execution.py`
+casts nothing and tests can fix the clock for a deterministic report. Its
+`sweep` subcommand runs `RecoverySweepCoordinator.sweep()`
 (`episodic/generation/run_recovery_coordinator.py`), which composes alert
-delivery and metric recording around the `RunRecoveryService` observation and
-reclamation engine (`episodic/generation/run_recovery.py`). The sweep runs in
-four phases, with observation and reclamation inside a 120-second
-`asyncio.timeout`, and a `SIGTERM`/`SIGINT` handler that cancels the sweep task:
+delivery around the `RunRecoveryService` observation and reclamation engine
+(`episodic/generation/run_recovery.py`) and hands the final report to a
+`ReportObserver` (`episodic/generation/run_recovery_metrics.py`, defaulting to
+`RecoveryMetrics`, which records the sweep counters and stuck gauges) after
+alerting settles; cancellation during the final alert phase yields an
+`interrupted` report. The sweep runs in four phases, with observation and
+reclamation inside a 120-second `asyncio.timeout`, and a `SIGTERM`/`SIGINT`
+handler that cancels the sweep task:
 
 1. Observe. `SqlAlchemyGenerationRunLivenessReader`
    (`episodic/canonical/storage/generation_run_liveness.py`) opens one
@@ -4176,11 +4219,12 @@ All metrics go through `ValueMetricsPort` and carry no run identifiers:
 - `generation_run_execution_timeouts_total{cause}` counts timeout outcomes with
   `cause` of `deadline` or `provider_start_refused`.
 - `generation_run_recovery_sweeps_total{outcome,mode}` increments once per
-  sweep after the report is built, so a crash can lose it.
+  sweep through `RecoveryMetrics.observe`, after the report and alerting
+  settle, so a crash can lose it.
 - `generation_run_recovery_reclaimed_total` increments once per committed
   reclaimed run, after each batch commit.
 - `generation_run_stuck{reason}` observes the count for each stuck reason as a
-  gauge after the report is built.
+  gauge from the same observer call.
 - `operational_alert_deliveries_total{provider,outcome}` counts each delivery
   receipt with `outcome` of `delivered` or `failed`.
 
@@ -4366,7 +4410,7 @@ To add a provider:
 1. Implement `OperationalAlertPort` and `HeartbeatPort` in a new module under
    `episodic/alerting/`, or reuse one adapter object where both fit. Return a
    `DeliveryReceipt` with a fixed failure code, catch transport errors rather
-   than raise them, and enforce your own request timeout.
+   than raise them, and enforce a request timeout.
 2. Build payloads from an explicit allow-list of the finding and heartbeat
    fields. Never send run, episode, or tenant identifiers, free text, exception
    messages, the owner value, hostnames, connection strings, credentials, or

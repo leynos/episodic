@@ -22,6 +22,7 @@ import typing as typ
 import pytest
 
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.generation.launcher_deadline import LeaseSettings
 from tests.canonical_storage import (
@@ -83,7 +84,7 @@ async def _cleanup_case(
         clock=claim_lifetime_race._wall_clock,
         cost_recorder_factory=lifecycle_race._cost_recorder_factory(),
         uow_factory=lambda: DraftWriteGateUnitOfWork(factory, gate),
-        usage_hold_session_factory=factory,
+        usage_holds=SqlAlchemyUsageHolds(factory),
         usage_spool=SqlAlchemyGenerationUsageSpool(factory),
     )
     await run_launcher.launch(run_id)

@@ -24,8 +24,8 @@ import typing as typ
 import pytest
 
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.generation.launcher_deadline import LeaseSettings
-from episodic.generation.usage_hold import shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
@@ -39,6 +39,7 @@ from tests.canonical_storage import (
     test_generation_run_usage_hold_retry_race as retry_race,
 )
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
+from tests.canonical_storage._usage_hold_support import holds_of
 from tests.generation_run_launcher_support import prepare_pending_run
 
 if typ.TYPE_CHECKING:
@@ -199,7 +200,7 @@ async def test_stalled_retry_beyond_hold_lifetime_keeps_the_hold(
     case.fault.active = False
     case.spool.fail_saves = False
     case.round_gate.release.set()
-    holds = shared_holds(case.factory)
+    holds = holds_of(case.run_launcher)
     await failed_race._wait_for(
         functools.partial(
             retention_race._is_draft_preserved,
@@ -254,14 +255,14 @@ async def _launch_with_stalled_rearm(
         base_launcher,
         lease=LeaseSettings(lease_seconds=2.0, margin_seconds=1.0),
         clock=claim_lifetime_race._wall_clock,
-        usage_hold_session_factory=gated,
+        usage_holds=SqlAlchemyUsageHolds(gated),
         cancellation_write_timeout_seconds=0.5,
     )
     await run_launcher.launch(run_id)
     await asyncio.wait_for(gate.started.wait(), failed_race._TIMEOUT_SECONDS)
     gate.release.set()
     await asyncio.wait_for(run_launcher.drain(), failed_race._TIMEOUT_SECONDS)
-    assert shared_holds(gated).is_held(run_id), "the retained draft holds the run"
+    assert holds_of(run_launcher).is_held(run_id), "the retained draft holds the run"
     return _StalledRearmCase(factory, run_id, fault, run_launcher, stall_gate, gated)
 
 
@@ -294,7 +295,7 @@ async def _finish_after_release(case: _StalledRearmCase) -> None:
     run_launcher = typ.cast("typ.Any", case.run_launcher)
     case.fault.active = False
     case.stall_gate.release.set()
-    holds = shared_holds(case.gated)
+    holds = holds_of(run_launcher)
     await failed_race._wait_for(
         functools.partial(
             retention_race._is_draft_preserved,

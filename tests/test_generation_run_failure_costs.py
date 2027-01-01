@@ -183,10 +183,10 @@ def _setup(case: str) -> _Setup:
         return _Setup(
             qa_gated=True,
             evaluator_set=QualityEvaluatorSet(
-                (passing_evaluator(),),
+                (BlockingQualityEvaluator(),),
                 evaluator_timeout_seconds=60.0,
             ),
-            lease=LeaseSettings(lease_seconds=30.0, margin_seconds=0.05),
+            lease=LeaseSettings(lease_seconds=1.0, margin_seconds=0.7),
         )
     if case == "cancelled":
         blocking = BlockingQualityEvaluator()

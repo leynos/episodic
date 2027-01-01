@@ -28,6 +28,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from episodic.canonical.execution_deadline import ExecutionDeadline
+    from episodic.observability import MonotonicClockPort
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -103,6 +104,17 @@ class LeaseSettings:
 
 class GenerationExecutionTimeoutError(RuntimeError):
     """Raised when a run exceeds the execution deadline derived from its lease."""
+
+
+def execution_deadline(
+    settings: LeaseSettings,
+    clock: MonotonicClockPort,
+) -> ExecutionDeadline:
+    """Derive one invocation's absolute execution deadline from its lease."""
+    from episodic.canonical.execution_deadline import ExecutionDeadline
+
+    expires_at = clock.monotonic_seconds() + settings.execution_seconds
+    return ExecutionDeadline(expires_at=expires_at, clock=clock)
 
 
 async def run_within_lease[T](

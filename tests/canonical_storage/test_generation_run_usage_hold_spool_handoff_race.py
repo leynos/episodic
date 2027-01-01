@@ -23,7 +23,6 @@ from episodic.canonical.domain import (
     GenerationRunStatus,
     WorkflowCheckpointStatus,
 )
-from episodic.generation.usage_hold import shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
@@ -109,9 +108,7 @@ async def test_process_loss_before_upgrade_commits_recovers_selected_snapshot(
         status, kinds = await failed_race._load(case.factory, case.run_id)
         assert status is GenerationRunStatus.RUNNING, (status, kinds)
         assert kinds == ["run.started"], kinds
-        holds = shared_holds(
-            typ.cast("async_sessionmaker[AsyncSession]", case.refusing)
-        )
+        holds = case.holds
         await failed_race._wait_for(
             functools.partial(failed_race._is_not_held, holds, case.run_id),
             description="the simulated process loss lapses the run's hold",
@@ -206,9 +203,7 @@ async def test_failed_pricing_handoff_aborts_event_and_retains_draft(
         assert usage[0] is WorkflowCheckpointStatus.SUSPENDED, usage
         assert snapshot_race._snapshot_of_payload(usage[1]) is None, usage[1]
         assert await _retained_count_is(case, 1), "the draft must be retained"
-        holds = shared_holds(
-            typ.cast("async_sessionmaker[AsyncSession]", case.refusing)
-        )
+        holds = case.holds
         assert holds.is_held(case.run_id), "the retained draft keeps its hold"
         report = await asyncio.wait_for(
             pricing_pin_race._service(case.factory, tmp_path).sweep(),
@@ -280,9 +275,7 @@ async def test_failed_upgrade_with_confirmed_handoff_survives_interruption(
         assert await failed_race._draft_event_count(case.factory, case.run_id) == 0, (
             "the failed event write must leave no committed draft event"
         )
-        holds = shared_holds(
-            typ.cast("async_sessionmaker[AsyncSession]", case.refusing)
-        )
+        holds = case.holds
         assert holds.is_held(case.run_id), "the retained draft keeps its hold"
 
         # Shutdown may drop the retained draft once the hand-off covers it.

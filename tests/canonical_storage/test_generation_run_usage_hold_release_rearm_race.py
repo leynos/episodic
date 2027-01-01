@@ -16,7 +16,7 @@ import typing as typ
 import pytest
 import sqlalchemy as sa
 
-from episodic.generation.usage_hold import RunUsageHolds
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
 from tests.generation_run_launcher_support import prepare_pending_run
 
@@ -139,10 +139,10 @@ async def test_release_during_a_paused_replacement_leaves_no_hold_or_session(
     run_id, _ = await prepare_pending_run(factory)
     gate = _ReplacementGate()
     sessions = _PausedReplacementFactory(factory, gate)
-    holds = RunUsageHolds(
+    holds = SqlAlchemyUsageHolds(
         typ.cast("async_sessionmaker[AsyncSession]", sessions), ttl_seconds=0.3
     )
-    token = await holds.hold(run_id, 0.3, owner="claimant")
+    token = await holds.acquire(run_id, 0.3, owner="claimant")
     assert token is not None, "the hold must open"
     # Arm the pause only now: the initial hold's guard query has already run,
     # so the next scalar is the replacement's guard query.

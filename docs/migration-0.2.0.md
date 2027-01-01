@@ -16,18 +16,19 @@ generation-run API, and for consumers of episode TEI.
 
 ## Impact at a glance
 
-| Priority            | Area                    | What to do                                                                                                                                                                                                           |
-| ------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Required            | Database                | Apply the 0.2.0 migrations through `20261123_000019`.                                                                                                                                                                |
-| Required if called  | Generation-run API      | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                                                                             |
-| Required if set     | Celery workers          | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.                                                                                                    |
-| Review if called    | Source-intake API       | Retries after failure or cancellation may duplicate resources. Source-attachment keys are now bound to a job.                                                                                                        |
-| Review if enabled   | Observability           | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
-| Optional            | Generation metrics      | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
-| Optional            | Clients                 | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
-| Optional            | Logging / ingress       | Configure the new `API_CORRELATION_*` variables and an edge middleware when trusted ingress identifiers are required; log lines may gain a trailing `request_correlation_id=` field.                                 |
-| Optional            | Celery workers          | An `rpc://` result backend now fails startup unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`.                                                                                                           |
-| Required if enabled | Generation-run recovery | Handle the new terminal error categories, keep `OPENAI_TIMEOUT_SECONDS` plus start headroom within the execution window, and configure the CronJob owner and alert route before enabling reclamation.                |
+| Priority            | Area                        | What to do                                                                                                                                                                                                           |
+| ------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Required            | Database                    | Apply the 0.2.0 migrations through `20261123_000019`.                                                                                                                                                                |
+| Required if called  | Generation-run API          | Handle the new `qa_gated` mode where it is advertised, and the new `400` rationale rule.                                                                                                                             |
+| Required if set     | Celery workers              | Replace any `eventlet` pool setting or `--pool` flag: use `gevent` for I/O workers and `prefork` for CPU workers.                                                                                                    |
+| Review if called    | Source-intake API           | Retries after failure or cancellation may duplicate resources. Source-attachment keys are now bound to a job.                                                                                                        |
+| Review if enabled   | Observability               | Alert on the new `qa.*` events and error categories, and on Chrono's bounded `chrono.runtime_estimator.*` failure metrics. Watch the new [adapter budget and retry telemetry](#openai-compatible-adapter-telemetry). |
+| Optional            | Generation metrics          | Inject a Prometheus recorder to export chapter-marker and show-notes metrics; without one, nothing is exported.                                                                                                      |
+| Optional            | Clients                     | Adopt QA-gated runs where the deployment configures evaluators.                                                                                                                                                      |
+| Optional            | Logging / ingress           | Configure the new `API_CORRELATION_*` variables and an edge middleware when trusted ingress identifiers are required; log lines may gain a trailing `request_correlation_id=` field.                                 |
+| Optional            | Celery workers              | An `rpc://` result backend now fails startup unless `EPISODIC_CELERY_ALLOW_UNCORRELATED_RPC_BACKEND=true`.                                                                                                           |
+| Required            | Generation-run HTTP runtime | Handle the new terminal error categories, and keep `OPENAI_TIMEOUT_SECONDS` plus start headroom within the execution window; startup rejects a timeout that exceeds it even when recovery is disabled.               |
+| Required if enabled | Generation-run recovery     | Configure the CronJob owner and alert route before enabling reclamation.                                                                                                                                             |
 
 *Table 1: Obligations when moving to 0.2.0.*
 
@@ -456,14 +457,18 @@ ISO `runRecovery.alertRouteVerifiedOn` date recording the owner's
 acknowledgement of a test alert; the chart renders it as the
 `episodic.dev/alert-route-verified-on` annotation. The CronJob copies only the
 chart `volumeMounts` covering `config.PRICING_SNAPSHOT_DIRECTORY` (including
-child and `subPath` mounts) and the `volumes` they reference, so a
-volume-supplied pricing catalogue is readable by the sweep without mounting
-unrelated volumes. While the CronJob is enabled, both the configured pricing
-directory and every `mountPath` are normalized, must be absolute, and must not
-contain `..` segments; the selected mount path is rendered in canonical form.
-Configure the alert route, run `episodic-run-recovery alert-test`, and record
-the acknowledgement date following the rollout order in
-`charts/episodic/README.md`.
+child and `subPath` mounts) and any absolute mount path listed in
+`runRecovery.allowedVolumeMounts`, together with the `volumes` they reference,
+so a volume-supplied pricing catalogue is readable by the sweep without
+mounting unrelated volumes. While the CronJob is enabled, both the configured
+pricing directory and every `mountPath` are normalized, must be absolute, and
+must not contain `..` segments; the selected mount path is rendered in
+canonical form. Rendering rejects a `secretEnvFromKeys` entry for
+`PRICING_SNAPSHOT_DIRECTORY` and any copied mount using `subPathExpr`. The
+CronJob's Pod template receives the chart's `nodeSelector`, `affinity`, and
+`tolerations`. Configure the alert route, run
+`episodic-run-recovery alert-test`, and record the acknowledgement date
+following the rollout order in `charts/episodic/README.md`.
 
 ## Authorization logging and adapter failures
 

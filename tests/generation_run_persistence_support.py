@@ -137,7 +137,18 @@ class RecordingGenerationRuns:
     status_error: Exception | None = None
 
     async def replay_suspended_usage(self, run_id: uuid.UUID) -> int:
-        """Record one replay request and report that nothing was replayed."""
+        """Record one replay request and report that nothing was replayed.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Identifier of the run whose suspended spool rows were replayed.
+
+        Returns
+        -------
+        int
+            Always zero; the fake records the request without replaying.
+        """
         self.replayed.append(run_id)
         return 0
 
@@ -161,7 +172,24 @@ class RecordingGenerationRuns:
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[GenerationEvent, ...]:
-        """Return recorded events for one run with simple pagination."""
+        """Return recorded events for one run with simple pagination.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Identifier of the run whose events are requested.
+        after_seq : int | None, optional
+            Return only events whose sequence number exceeds this value.
+        limit : int, optional
+            Maximum number of events returned.
+        offset : int, optional
+            Number of matching events skipped before returning results.
+
+        Returns
+        -------
+        tuple[GenerationEvent, ...]
+            Recorded events for the run, ordered by sequence number.
+        """
         run_events = [event for event in self.events if event[0] == run_id]
         events = tuple(
             GenerationEvent(
@@ -181,7 +209,18 @@ class RecordingGenerationRuns:
 
     @staticmethod
     async def lock_mutable_run(run_id: uuid.UUID) -> object:
-        """Report that no run is stored to lock."""
+        """Report that no run is stored to lock.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Identifier of the run whose preservation lock was requested.
+
+        Raises
+        ------
+        RunNotFound
+            Always, because the fake stores no runs to lock.
+        """
         from episodic.canonical.generation_run_errors import RunNotFound
 
         raise RunNotFound(run_id)
@@ -253,7 +292,25 @@ class RecordingCostRecorder:
         *,
         at: dt.datetime | None = None,
     ) -> ResolvedProviderPricing:
-        """Select the configured snapshot, or raise the configured failure."""
+        """Select the configured snapshot, or raise the configured failure.
+
+        Parameters
+        ----------
+        provider : CostProviderOperation
+            Provider operation the snapshot prices.
+        at : dt.datetime | None, optional
+            Instant the snapshot is selected for; recorded for assertions.
+
+        Returns
+        -------
+        ResolvedProviderPricing
+            The configured snapshot bound to *provider*.
+
+        Raises
+        ------
+        AssertionError
+            If no snapshot was configured on the fake.
+        """
         if self.resolve_error is not None:
             raise self.resolve_error
         if self.snapshot is None:
@@ -298,38 +355,6 @@ class RecordingCostRecorder:
         self.finalized.append((workflow_run_id, workflow_node))
         self.finalized_instants.append(recorded_at)
         return CostLedgerEntryId("entry:rollup")
-
-
-@dc.dataclass(slots=True)
-class RecordingMetrics:
-    """Metrics fake capturing counters and scalar observations."""
-
-    counters: list[tuple[str, dict[str, str]]] = dc.field(default_factory=list)
-    values: list[tuple[str, float, dict[str, str]]] = dc.field(default_factory=list)
-
-    def increment_counter(self, name: str, *, labels: cabc.Mapping[str, str]) -> None:
-        """Capture one counter increment."""
-        self.counters.append((name, dict(labels)))
-
-    def observe_latency_ms(  # ruff: ignore[unused-self]  # The metrics protocol fixes this instance method.
-        self,
-        name: str,
-        value: float,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Accept latency observations outside this component's scope."""
-        _ = (name, value, labels)
-
-    def observe_value(
-        self,
-        name: str,
-        value: float,
-        *,
-        labels: cabc.Mapping[str, str],
-    ) -> None:
-        """Capture one scalar observation."""
-        self.values.append((name, value, dict(labels)))
 
 
 def unit_of_work(

@@ -2,17 +2,23 @@
 
 import asyncio
 import datetime as dt
+import json
 import time
 import typing as typ
 import uuid
 
 import pytest
 
+from episodic import logging as episodic_logging
 from episodic.alerting.ports import (
     DeliveryReceipt,
     FindingSnapshot,
     HeartbeatCheck,
     HeartbeatToken,
+)
+from episodic.alerting.structured_log import (
+    StructuredLogAlertAdapter,
+    StructuredLogHeartbeatAdapter,
 )
 from episodic.generation.run_recovery import RunRecoveryService
 from episodic.generation.run_recovery_alert_delivery import failed_receipt
@@ -36,6 +42,7 @@ from tests.generation_run_recovery_service_support import (
     generation_run,
     observation,
 )
+from tests.logging_support import handle
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -214,9 +221,45 @@ async def test_alerting_outcome_never_changes_reclamation_or_report(
     )
 
 
+class _EventRecorder:
+    """Capture structured log events emitted through the logging port."""
+
+    def __init__(self) -> None:
+        """Initialize an empty event list."""
+        self.events: list[dict[str, object]] = []
+
+    def __getattr__(self, name: str) -> cabc.Callable[..., None]:
+        """Return a recorder for any supported logger level."""
+        if name not in {"debug", "info", "warning", "error", "exception", "critical"}:
+            msg = f"unexpected logger method {name!r}"
+            raise AttributeError(msg)
+
+        def record(message: str, *args: object, **kwargs: object) -> None:
+            """Capture one event; structured events arrive as JSON text."""
+            del args
+            assert not kwargs, kwargs
+            self.events.append(json.loads(message))
+
+        return record
+
+    def log(self, level: object, message: str, *args: object, **kwargs: object) -> None:
+        """Capture a generic-level event rendered as JSON text."""
+        del level, args
+        assert not kwargs, kwargs
+        self.events.append(json.loads(message))
+
+
 @pytest.mark.asyncio
-async def test_default_log_adapters_deliver_findings_and_heartbeat() -> None:
-    """The structured log adapter path reports delivered findings and heartbeat."""
+async def test_default_log_adapters_deliver_findings_and_heartbeat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The structured log adapter path emits delivered finding and heartbeat events."""
+    recorder = _EventRecorder()
+    monkeypatch.setattr(
+        episodic_logging,
+        "_event_handle",
+        handle(recorder),
+    )
     run = generation_run(RUN_A)
     store = FakeGenerationRunStore(eligible=[run], runs={RUN_A: run})
     metrics = RecordingMetrics()
@@ -227,8 +270,8 @@ async def test_default_log_adapters_deliver_findings_and_heartbeat() -> None:
             clock=lambda: NOW,
             cost_recorder_factory=None,
         ),
-        alert_port=RecordingAlertPort(),
-        heartbeat_port=RecordingHeartbeatPort(),
+        alert_port=StructuredLogAlertAdapter(),
+        heartbeat_port=StructuredLogHeartbeatAdapter(),
         metrics=metrics,
     )
     report = await service.sweep()
@@ -236,6 +279,25 @@ async def test_default_log_adapters_deliver_findings_and_heartbeat() -> None:
     assert report.alerting.delivered is True, report.alerting
     assert report.alerting.heartbeat is True, report.alerting
     assert sweep_exit_code(report) == 0, sweep_exit_code(report)
+    finding_events = [
+        event for event in recorder.events if event.get("event") == "alert_finding"
+    ]
+    assert finding_events, recorder.events
+    assert all(event.get("delivered") is True for event in finding_events), (
+        finding_events
+    )
+    assert all("run_id" not in event for event in finding_events), finding_events
+    heartbeat_events = [
+        event for event in recorder.events if event.get("event") == "alert_heartbeat"
+    ]
+    assert [event.get("phase") for event in heartbeat_events] == [
+        "begin",
+        "finish",
+    ], heartbeat_events
+    assert all(event.get("delivered") is True for event in heartbeat_events), (
+        heartbeat_events
+    )
+    assert heartbeat_events[-1].get("succeeded") is True, heartbeat_events
 
 
 @pytest.mark.asyncio

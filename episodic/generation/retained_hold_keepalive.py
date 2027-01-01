@@ -187,6 +187,18 @@ class HoldKeepalive:
             task.cancel()
         await asyncio.wait(active)
 
+    def suspend(self) -> None:
+        """Request the supervisor and workers to stop without awaiting them.
+
+        Used to model process exit in tests: the supervisor task and each
+        worker see cancellation, and any re-arm already in flight completes
+        before cancellation propagates, matching :meth:`stop`.
+        """
+        tasks = [self._task, *self._workers.values()]
+        for task in tasks:
+            if task is not None and not task.done():
+                task.cancel()
+
     async def _supervise(self) -> None:
         """Keep one live worker per held draft until stopped."""
         while True:

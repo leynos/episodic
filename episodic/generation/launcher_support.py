@@ -228,10 +228,22 @@ class FailureWrite:
 
 @dc.dataclass(frozen=True, slots=True)
 class FailureWriteResult:
-    """Outcome of a failure write attempt."""
+    """Outcome of a failure write attempt.
+
+    Attributes
+    ----------
+    written : bool
+        Whether the terminal failure transaction committed.
+    token : ClaimToken | None
+        Authority token the committed write used, when written.
+    usage_retained : bool
+        Whether the invocation's draft is still retained for retry, so a later
+        write must not terminalize the run without that usage.
+    """
 
     written: bool
     token: ClaimToken | None = None
+    usage_retained: bool = False
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -286,7 +298,17 @@ def log_launcher_failure(
     run_id: uuid.UUID,
     error: Exception,
 ) -> None:
-    """Log one launcher failure event with its run and error type."""
+    """Log one launcher failure event with its run and error type.
+
+    Parameters
+    ----------
+    message : str
+        Event name template naming the failed launcher operation.
+    run_id : uuid.UUID
+        Run whose operation failed.
+    error : Exception
+        Failure whose type is logged; the message is not echoed.
+    """
     log_info(
         _launcher_logger,
         "%s run_id=%s error_type=%s",
@@ -317,13 +339,31 @@ def draft_request(
 
 
 async def drain_tasks(tasks: cabc.Iterable[asyncio.Task[None]]) -> None:
-    """Await every scheduled background task, ignoring its outcome."""
+    """Await every scheduled background task, ignoring its outcome.
+
+    Parameters
+    ----------
+    tasks : collections.abc.Iterable[asyncio.Task[None]]
+        Background tasks to await; each task's exception is suppressed.
+    """
     pending = tuple(tasks)
     if pending:
         await asyncio.gather(*pending, return_exceptions=True)
 
 
 def terminal_outcome_name(terminal: GenerationTerminal) -> str:
-    """Name the span outcome a terminal records."""
+    """Name the span outcome a terminal records.
+
+    Parameters
+    ----------
+    terminal : GenerationTerminal
+        Terminal value the content-generation graph returned.
+
+    Returns
+    -------
+    str
+        ``escalated`` when the terminal records an error category, otherwise
+        ``completed``.
+    """
     outcome = terminal_outcome(terminal)
     return "escalated" if outcome.error_category is not None else "completed"

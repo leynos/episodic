@@ -99,7 +99,7 @@ async def test_blocked_authority_then_second_cancellation(
     await run_launcher._components[0].claim(run_id, claim)
     claim.token = None
 
-    original = GenerationRunFailurePersistence._failure_authority
+    original = GenerationRunFailurePersistence._resolve_or_claim_failure_authority
     gate = asyncio.Event()
     release = asyncio.Event()
 
@@ -116,7 +116,7 @@ async def test_blocked_authority_then_second_cancellation(
 
     monkeypatch.setattr(
         GenerationRunFailurePersistence,
-        "_failure_authority",
+        "_resolve_or_claim_failure_authority",
         blocked_authority,
     )
 

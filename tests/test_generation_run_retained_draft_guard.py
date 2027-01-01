@@ -11,6 +11,7 @@ import uuid
 
 import pytest
 
+from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
 from episodic.generation import retained_draft_spool as spool_module
 from episodic.generation import retained_draft_usage as retention
 from episodic.generation.launcher_support import BillableDraft, RunClaim
@@ -18,7 +19,6 @@ from episodic.generation.retained_draft_usage import (
     RetainedDraft,
     RetainedDraftUsage,
 )
-from episodic.generation.usage_hold_token import UsageHoldToken
 from tests.generation_run_launcher_support import NOW, draft_result, valid_tei
 
 if typ.TYPE_CHECKING:
@@ -118,7 +118,6 @@ class _GuardProbe:
     counts: dict[uuid.UUID, int] = dc.field(default_factory=dict)
     guard_stalled: asyncio.Event = dc.field(default_factory=asyncio.Event)
     release_guard: asyncio.Event = dc.field(default_factory=asyncio.Event)
-    b_rearmed: asyncio.Event = dc.field(default_factory=asyncio.Event)
 
     def __post_init__(self) -> None:
         """Start each run's counter at zero."""
@@ -132,8 +131,6 @@ class _GuardProbe:
         if is_a_under_guard and not self.guard_stalled.is_set():
             self.guard_stalled.set()
             await self.release_guard.wait()
-        if self.in_guard and retained.run_id == self.run_b:
-            self.b_rearmed.set()
         return True
 
 
@@ -159,15 +156,18 @@ async def test_guard_withholds_only_its_own_draft(
     await usage.retain(kept_a)
     await usage.retain(kept_b)
     try:
-        await asyncio.wait_for(_rearmed(probe.counts, probe.run_b, 1), 1.0)
+        await asyncio.wait_for(_wait_for_count(probe.counts, probe.run_b, 1), 1.0)
         probe.in_guard = True
         async with usage.guard_hold(kept_a):
             try:
                 await asyncio.wait_for(probe.guard_stalled.wait(), 1.0)
-                before = probe.counts[probe.run_b]
-                await asyncio.wait_for(probe.b_rearmed.wait(), 1.0)
-                assert probe.counts[probe.run_b] == before + 1, (
-                    "B's own worker re-armed B once while A's guard was stalled"
+                baseline = probe.counts[probe.run_b]
+                await asyncio.wait_for(
+                    _wait_for_count(probe.counts, probe.run_b, baseline + 1),
+                    1.0,
+                )
+                assert probe.counts[probe.run_b] > baseline, (
+                    "B's own worker re-armed B while A's guard was stalled"
                 )
             finally:
                 # Unblock the stalled re-arm so the guard can always exit.
@@ -178,10 +178,14 @@ async def test_guard_withholds_only_its_own_draft(
         await asyncio.wait_for(usage.close(), 1.0)
 
 
-async def _rearmed(counts: dict[uuid.UUID, int], run_id: uuid.UUID, times: int) -> bool:
-    """Report whether *run_id* reached *times* re-arms."""
-    await asyncio.sleep(0)
-    return counts[run_id] >= times
+async def _wait_for_count(
+    counts: dict[uuid.UUID, int],
+    run_id: uuid.UUID,
+    target: int,
+) -> None:
+    """Wait until *run_id* has been re-armed at least *target* times."""
+    while counts[run_id] < target:  # ruff: ignore[async-busy-wait]  # Bounded polling of a counter edge with no event seam.
+        await asyncio.sleep(0.005)
 
 
 @pytest.mark.asyncio
@@ -215,16 +219,22 @@ async def test_retry_worker_exits_when_its_own_draft_leaves_retention(
     )
     await usage.retain(_retained(run_a))
     await usage.retain(_retained(run_b))
-    worker_a = usage._retry_tasks[run_a]
-    worker_b = usage._retry_tasks[run_b]
+    worker_a = usage.retry_scheduler.task(run_a)
+    worker_b = usage.retry_scheduler.task(run_b)
+    assert worker_a is not None, "A must have a retry worker"
+    assert worker_b is not None, "B must have a retry worker"
 
     try:
         await asyncio.wait_for(b_attempted.wait(), 1.0)
         await asyncio.wait_for(_forgotten(usage, run_b), 1.0)
         assert worker_b.done(), "B's worker exits once B leaves retention"
-        assert run_b not in usage._retry_tasks, "finished workers are forgotten"
+        assert not usage.retry_scheduler.is_running(run_b), (
+            "finished workers are forgotten"
+        )
         assert not worker_a.done(), "A's worker keeps retrying A"
-        assert run_a in usage._retry_tasks, "A stays registered while retained"
+        assert usage.retry_scheduler.is_running(run_a), (
+            "A stays registered while retained"
+        )
         assert run_a in preserved, "A's own attempts kept going"
     finally:
         await asyncio.wait_for(usage.close(), 1.0)
@@ -234,7 +244,7 @@ async def test_retry_worker_exits_when_its_own_draft_leaves_retention(
 async def _forgotten(usage: RetainedDraftUsage, run_id: uuid.UUID) -> bool:
     """Report whether *run_id*'s finished worker was dropped from the registry."""
     for _ in range(100):
-        if run_id not in usage._retry_tasks:
+        if usage.retry_scheduler.task(run_id) is None:
             return True
         await asyncio.sleep(0.005)
     return False

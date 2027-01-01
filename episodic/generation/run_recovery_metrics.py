@@ -15,6 +15,20 @@ _METRIC_RECLAIMED = "generation_run_recovery_reclaimed_total"
 _METRIC_STUCK = "generation_run_stuck"
 
 
+class ReportObserver(typ.Protocol):
+    """Observer notified once with the final report of a sweep."""
+
+    def observe(self, report: RecoveryReport) -> None:
+        """Record one final sweep report.
+
+        Parameters
+        ----------
+        report : RecoveryReport
+            Final report after alerting and interruption outcomes are applied.
+        """
+        ...
+
+
 @dc.dataclass(frozen=True, slots=True)
 class RecoveryMetrics:
     """Record recovery sweep counters and gauges through a metrics port.
@@ -32,8 +46,14 @@ class RecoveryMetrics:
         for _ in range(count):
             self.sink.increment_counter(_METRIC_RECLAIMED, labels={})
 
-    def record_sweep(self, report: RecoveryReport) -> None:
-        """Record stuck gauges and the sweep outcome counter."""
+    def observe(self, report: RecoveryReport) -> None:
+        """Record the final sweep report as stuck gauges and outcome counters.
+
+        Parameters
+        ----------
+        report : RecoveryReport
+            Final report after alerting and interruption outcomes are applied.
+        """
         for reason, reason_report in report.stuck.items():
             self.sink.observe_value(
                 _METRIC_STUCK,
@@ -49,4 +69,4 @@ class RecoveryMetrics:
         )
 
 
-__all__ = ["RecoveryMetrics"]
+__all__ = ["RecoveryMetrics", "ReportObserver"]

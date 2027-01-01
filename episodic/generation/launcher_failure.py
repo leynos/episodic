@@ -18,10 +18,6 @@ from episodic.generation.draft_usage_preservation import (
     is_durable_preservation,
     preserve_draft_usage,
 )
-from episodic.generation.launcher_failure_notify import (
-    CommittedFailure,
-    notify_committed_failure,
-)
 from episodic.generation.launcher_persistence_runtime import replay_transaction_usage
 from episodic.generation.launcher_quality import qa_result_payload
 from episodic.generation.launcher_support import (
@@ -40,9 +36,9 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
+    from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.generation.retained_draft_usage import RetainedDraftUsage
-    from episodic.generation.usage_hold_token import UsageHoldToken
 
     from .launcher_persistence import PersistenceRuntime
 
@@ -93,34 +89,29 @@ class GenerationRunFailurePersistence:
     ) -> FailureWriteResult:
         """Record a terminal failed run state and report its authority token.
 
-        A write deferred because the draft's preservation was exhausted marks
-        *claim* as having retained it, so a later cancellation does not
-        terminalize the run without that draft.
+        A write deferred because the draft's preservation was exhausted reports
+        the retained draft in :attr:`FailureWriteResult.usage_retained`, so a
+        later cancellation does not terminalize the run without that draft.
+        The caller owns its :class:`RunClaim` and any post-commit observation.
 
         Returns
         -------
         FailureWriteResult
-            Whether the failure was written, and the token that authorized it.
+            Whether the failure was written, the token that authorized it, and
+            whether the caller's draft is retained for a later retry.
         """
-        before = bool(self.retained_usage and self.retained_usage.has_draft(run_id))
-        try:
-            token = await self._write_failure(run_id, failure, claim=claim, draft=draft)
-        except BaseException:
-            # A cancellation or other interruption of the write: tell the
-            # caller what is already protected, so a fallback cancellation
-            # write does not terminalize the run ahead of a retained draft.
-            if self.retained_usage is not None:
-                claim.usage_retained = self.retained_usage.has_draft(run_id)
-            raise
+        token = await self._write_failure(run_id, failure, claim=claim, draft=draft)
+        usage_retained = self._has_retained_draft(run_id)
         if token is None:
-            if not before and self.retained_usage is not None:
-                claim.usage_retained = self.retained_usage.has_draft(run_id)
-            return FailureWriteResult(written=False)
-        notify_committed_failure(
-            self.runtime.metrics,
-            CommittedFailure(run_id=run_id, failure=failure, token=token),
+            return FailureWriteResult(
+                written=False,
+                usage_retained=usage_retained,
+            )
+        return FailureWriteResult(
+            written=True,
+            token=token,
+            usage_retained=usage_retained,
         )
-        return FailureWriteResult(written=True, token=token)
 
     async def _write_failure(
         self,
@@ -185,9 +176,6 @@ class GenerationRunFailurePersistence:
         """Retain a draft interrupted before its first preservation settled."""
         if self.retained_usage is None or hold is None:
             return
-        # Flag before awaiting: retain records the draft synchronously, so a
-        # second cancellation still leaves it retained.
-        claim.usage_retained = True
         await self.retained_usage.retain(
             RetainedDraft(self.runtime, run_id, billable, claim, hold),
         )
@@ -245,7 +233,9 @@ class GenerationRunFailurePersistence:
         """
         async with self.runtime.uow_factory() as uow:
             try:
-                token = await self._failure_authority(uow, run_id, claim)
+                token = await self._resolve_or_claim_failure_authority(
+                    uow, run_id, claim
+                )
                 if token is None:
                     return None
                 # Replay inside the authorized terminal transaction: a writer
@@ -315,13 +305,13 @@ class GenerationRunFailurePersistence:
         async with self.retained_usage.guard_hold(draft):
             return await preserve_draft_usage(self.runtime, run_id, billable, claim)
 
-    async def _failure_authority(
+    async def _resolve_or_claim_failure_authority(
         self,
         uow: CanonicalUnitOfWork,
         run_id: uuid.UUID,
         claim: RunClaim,
     ) -> ClaimToken | None:
-        """Return the token authorizing this failure write, if any."""
+        """Resolve the failure write's token, claiming an unowned run inside *uow*."""
         if claim.token is not None:
             if claim.token.run_id != run_id:
                 # A token names one run. Accepting another run's token would

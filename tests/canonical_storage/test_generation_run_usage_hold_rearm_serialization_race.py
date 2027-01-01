@@ -15,7 +15,7 @@ import typing as typ
 
 import pytest
 
-from episodic.generation.usage_hold import RunUsageHolds
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
@@ -43,8 +43,8 @@ async def test_concurrent_rearms_of_one_hold_are_serialized(
     """A second re-arm waits while the first holds the session, and no sweep."""
     run_id, _ = await prepare_pending_run(postgres_factory)
     rearm_factory = _CountingRearmFactory(postgres_factory)
-    holds = RunUsageHolds(typ.cast("typ.Any", rearm_factory))
-    hold = await holds.hold(run_id, 1.0, owner="keeper")
+    holds = SqlAlchemyUsageHolds(typ.cast("typ.Any", rearm_factory))
+    hold = await holds.acquire(run_id, 1.0, owner="keeper")
     assert hold is not None, "the run's hold must open"
     await concurrent_race._claim_run(
         postgres_factory,

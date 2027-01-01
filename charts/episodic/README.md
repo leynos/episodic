@@ -71,17 +71,22 @@ the resolved Secret, and mounts `SENTRY_DSN` only when `alerting.provider` is
 `sentry`; rendering fails if a needed key is missing from `secretEnvFromKeys`.
 It also copies only the chart `volumeMounts` whose `mountPath` equals, is a
 parent of, or is below `config.PRICING_SNAPSHOT_DIRECTORY` (default
-`/app/config/pricing-snapshots`, including a `subPath` file card), with the
-`volumes` they reference, so a volume-supplied pricing catalogue is readable
-without mounting unrelated volumes such as `/tmp`. When the CronJob is enabled,
+`/app/config/pricing-snapshots`, including a `subPath` file card), plus any
+absolute mount path listed in `runRecovery.allowedVolumeMounts` (for example
+`/etc/ssl/postgresql`), with the `volumes` they reference, so a volume-supplied
+pricing catalogue or database certificate is readable without mounting
+unrelated volumes such as `/tmp`. When the CronJob is enabled,
 `config.PRICING_SNAPSHOT_DIRECTORY` and every `mountPath` are normalized with
 Helm's canonical path cleaning, both must be absolute paths without any `..`
 path segment (lexical cleaning can differ from runtime filesystem resolution
 across symlinks), and the rendered environment value and selected `mountPath`
 use the normalized form so equivalent paths such as `/srv/./pricing/` and
-`/srv/pricing` match. The CronJob and its Job and Pod templates use the
-recovery-only `app.kubernetes.io/name` label, never the API selector labels, so
-deleting Jobs by that label does not select the API Deployment.
+`/srv/pricing` match. Rendering fails on a `secretEnvFromKeys` entry for
+`PRICING_SNAPSHOT_DIRECTORY` and on a copied mount that uses `subPathExpr`. The
+CronJob's Pod template carries the chart's `nodeSelector`, `affinity`, and
+`tolerations`. The CronJob and its Job and Pod templates use the recovery-only
+`app.kubernetes.io/name` label, never the API selector labels, so deleting Jobs
+by that label does not select the API Deployment.
 
 ### Rollout order
 

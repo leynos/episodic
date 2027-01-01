@@ -122,9 +122,14 @@ class SentryAlertAdapter:
                     "check_in_id": str(check_in_id),
                     "environment": check.scope,
                 },
+                # Relay reads the JSON body when present and ignores query
+                # parameters, so the correlation id and environment must be
+                # repeated here for the start check-in to carry them.
                 json_body={
                     "monitor_config": monitor_config(check),
                     "status": "in_progress",
+                    "check_in_id": str(check_in_id),
+                    "environment": check.scope,
                 },
             )
         )

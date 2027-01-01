@@ -10,7 +10,7 @@ import typing as typ
 
 import pytest
 
-from episodic.generation.usage_hold import shared_holds
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from tests.canonical_storage import (
     test_generation_run_usage_hold_lifecycle_race as lifecycle_race,
 )
@@ -53,8 +53,8 @@ async def test_duplicate_on_same_launcher_cannot_release_the_owners_hold(
     factory = postgres_factory
     run_id, _ = await prepare_pending_run(factory)
     gate = DraftWriteGate(fail=True, pause_after_rollback=True)
-    owner = lifecycle_race._gated_launcher(factory, gate, factory)
-    holds = shared_holds(factory)
+    holds = SqlAlchemyUsageHolds(factory)
+    owner = lifecycle_race._gated_launcher(factory, gate, holds)
     try:
         await lifecycle_race._pause_after_rollback(run_id, owner, gate)
         # A second invocation through the same launcher exits while the owner
@@ -69,4 +69,4 @@ async def test_duplicate_on_same_launcher_cannot_release_the_owners_hold(
         gate.rollback_ready.set()
         await asyncio.wait_for(owner.drain(), lifecycle_race._TIMEOUT_SECONDS)
         await owner.shutdown()
-    await lifecycle_race._assert_owner_costs_draft(factory, run_id)
+    await lifecycle_race._assert_owner_costs_draft(factory, holds, run_id)

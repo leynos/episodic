@@ -5,6 +5,9 @@
 {{- $alertRouteVerifiedOn = required "runRecovery.alertRouteVerifiedOn is required when runRecovery.observeOnly is false" .Values.runRecovery.alertRouteVerifiedOn -}}
 {{- end -}}
 {{- $secretKeys := .Values.secretEnvFromKeys | default dict -}}
+{{- if hasKey $secretKeys "PRICING_SNAPSHOT_DIRECTORY" -}}
+{{- fail "secretEnvFromKeys.PRICING_SNAPSHOT_DIRECTORY is not supported when runRecovery.enabled is true; set config.PRICING_SNAPSHOT_DIRECTORY so the recovery CronJob and Deployment agree" -}}
+{{- end -}}
 {{- $databaseSecret := index $secretKeys "DATABASE_URL" | default dict -}}
 {{- $sentrySecret := index $secretKeys "SENTRY_DSN" | default dict -}}
 {{- $rawPricingDirectory := (.Values.config.PRICING_SNAPSHOT_DIRECTORY | default "/app/config/pricing-snapshots") -}}
@@ -14,6 +17,17 @@
 {{- $pricingDirectory := clean $rawPricingDirectory -}}
 {{- if not (isAbs $pricingDirectory) -}}
 {{- fail (printf "config.PRICING_SNAPSHOT_DIRECTORY must be an absolute path when runRecovery.enabled is true: %q" .Values.config.PRICING_SNAPSHOT_DIRECTORY) -}}
+{{- end -}}
+{{- $allowedMountPaths := list -}}
+{{- range $allowedPath := (.Values.runRecovery.allowedVolumeMounts | default list) -}}
+{{- if has ".." (splitList "/" $allowedPath) -}}
+{{- fail (printf "runRecovery.allowedVolumeMounts must not contain a '..' path segment: %q" $allowedPath) -}}
+{{- end -}}
+{{- $cleanAllowed := clean $allowedPath -}}
+{{- if not (isAbs $cleanAllowed) -}}
+{{- fail (printf "runRecovery.allowedVolumeMounts must be absolute paths: %q" $allowedPath) -}}
+{{- end -}}
+{{- $allowedMountPaths = append $allowedMountPaths $cleanAllowed -}}
 {{- end -}}
 {{- $requiredMounts := list -}}
 {{- range $mount := (.Values.volumeMounts | default list) -}}
@@ -28,7 +42,10 @@
 {{- end -}}
 {{- $coversPricing := or (eq $mountPath "/") (eq $mountPath $pricingDirectory) (hasPrefix (printf "%s/" $mountPath) $pricingDirectory) -}}
 {{- $insidePricing := or (eq $pricingDirectory "/") (hasPrefix (printf "%s/" $pricingDirectory) $mountPath) -}}
-{{- if or $coversPricing $insidePricing -}}
+{{- if or $coversPricing $insidePricing (has $mountPath $allowedMountPaths) -}}
+{{- if hasKey $mount "subPathExpr" -}}
+{{- fail (printf "volumeMounts mountPath %q uses subPathExpr, which is not supported by the recovery CronJob; use a static subPath instead" $mountPath) -}}
+{{- end -}}
 {{- $requiredMounts = append $requiredMounts (mergeOverwrite (dict) $mount (dict "mountPath" $mountPath)) -}}
 {{- end -}}
 {{- end -}}
@@ -83,6 +100,18 @@ spec:
           serviceAccountName: {{ include "episodic.serviceAccountName" . }}
           {{- with .Values.imagePullSecrets }}
           imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.tolerations }}
+          tolerations:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           securityContext:

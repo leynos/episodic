@@ -27,7 +27,7 @@ from episodic.generation.run_recovery_alerting import (
     DEFAULT_RECOVERY_SCHEDULE,
     RecoveryAlerting,
 )
-from episodic.generation.run_recovery_metrics import RecoveryMetrics
+from episodic.generation.run_recovery_metrics import RecoveryMetrics, ReportObserver
 from episodic.generation.run_recovery_report import (
     AlertingReport,
     RecoveryOutcome,
@@ -62,6 +62,9 @@ class RecoverySweepCoordinator:
     alert_phase_timeout_seconds : float
         Phase budget split between publishing findings and the reserved
         heartbeat finish.
+    report_observer : ReportObserver | None
+        Observer receiving the final report; defaults to the metrics
+        recorder built from ``metrics``.
     """
 
     service: RunRecoveryService
@@ -73,7 +76,9 @@ class RecoverySweepCoordinator:
     heartbeat_schedule: str = DEFAULT_RECOVERY_SCHEDULE
     heartbeat_start_timeout_seconds: float = HEARTBEAT_START_TIMEOUT_SECONDS
     alert_phase_timeout_seconds: float = ALERT_PHASE_TIMEOUT_SECONDS
+    report_observer: ReportObserver | None = None
     _recovery_metrics: RecoveryMetrics = dc.field(init=False, repr=False)
+    _report_observer: ReportObserver = dc.field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         """Validate alerting settings and build the metrics recorder."""
@@ -85,6 +90,7 @@ class RecoverySweepCoordinator:
             ),
         )
         self._recovery_metrics = RecoveryMetrics(self.metrics)
+        self._report_observer = self.report_observer or self._recovery_metrics
 
     async def sweep(self) -> RecoveryReport:
         """Observe, reclaim, report, and alert in one bounded sweep.
@@ -97,8 +103,15 @@ class RecoverySweepCoordinator:
 
         The sweep's own operation timeout produces an ``interrupted`` report;
         a collaborator timeout or other failure becomes an ``error`` report so
-        alerting still runs for it.
+        alerting still runs for it. The final report is handed to the
+        configured observer after alerting settles.
         """
+        report = await self._run_sweep()
+        self._report_observer.observe(report)
+        return report
+
+    async def _run_sweep(self) -> RecoveryReport:
+        """Run the sweep phases and return the final report."""
         state = SweepState(mode=self.service.mode, clock=self.service.clock)
         alerting = RecoveryAlerting(
             alert_port=self.alert_port,
@@ -125,15 +138,26 @@ class RecoverySweepCoordinator:
             else:
                 state.outcome = RecoveryOutcome.INCOMPLETE
         report = state.build_report(self.service.owner)
-        self._recovery_metrics.record_sweep(report)
+        return await self._finish_alerting(alerting, state, report)
+
+    async def _finish_alerting(
+        self,
+        alerting: RecoveryAlerting,
+        state: SweepState,
+        report: RecoveryReport,
+    ) -> RecoveryReport:
+        """Publish findings and finish the heartbeat, reporting interruption."""
         try:
             alerting_report = await alerting.finish(report)
         except asyncio.CancelledError:
+            state.outcome = RecoveryOutcome.INTERRUPTED
+            interrupted = state.build_report(self.service.owner)
             alerting_report = AlertingReport(
                 provider=self.alert_provider,
                 delivered=False,
                 heartbeat=False,
             )
+            return dc.replace(interrupted, alerting=alerting_report)
         return dc.replace(report, alerting=alerting_report)
 
 

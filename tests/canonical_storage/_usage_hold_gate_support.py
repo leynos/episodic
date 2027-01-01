@@ -54,44 +54,18 @@ class _GatedTransaction:
         await self._inner.commit()
 
 
-class _GatedSession:
-    """Session proxy that pauses hold acquisition and stalls hold commits."""
+class _SessionProxy:
+    """Session proxy delegating every attribute to one real session."""
 
-    def __init__(self, inner: AsyncSession, gate: HoldSessionGate) -> None:
-        """Wrap one real session under the shared gate."""
+    def __init__(self, inner: AsyncSession) -> None:
+        """Wrap one real session."""
         self._inner = inner
-        self._gate = gate
 
     def __getattr__(self, name: str) -> object:
         """Delegate every other session attribute to the real session."""
         return getattr(self._inner, name)
 
-    async def begin(self) -> AsyncSessionTransaction:
-        """Begin the real transaction, wrapping its commit under the gate."""
-        transaction = await self._inner.begin()
-        if self._gate.stall_commit:
-            return typ.cast(
-                "AsyncSessionTransaction",
-                _GatedTransaction(transaction, self._gate),
-            )
-        return transaction
-
-    async def scalar(
-        self, statement: object, *args: object, **kwargs: object
-    ) -> object:
-        """Pause the hold's guard query until both invocations arrived."""
-        if self._gate.pause_acquire:
-            self._gate.acquiring += 1
-            if self._gate.acquiring >= _PAIR:
-                self._gate.acquire_entered.set()
-            await self._gate.acquire_release.wait()
-        return await typ.cast("typ.Any", self._inner.scalar)(
-            statement,
-            *args,
-            **kwargs,
-        )
-
-    async def __aenter__(self) -> _GatedSession:
+    async def __aenter__(self) -> typ.Self:
         """Enter the real session and return this proxy."""
         await self._inner.__aenter__()
         return self
@@ -103,6 +77,47 @@ class _GatedSession:
             typ.cast("typ.Any", exc),
             typ.cast("typ.Any", tb),
         )
+
+    async def scalar(
+        self, statement: object, *args: object, **kwargs: object
+    ) -> object:
+        """Pause when this proxy is gated, then delegate the query."""
+        await self._pause_if_gated(statement)
+        return await typ.cast("typ.Any", self._inner.scalar)(
+            statement,
+            *args,
+            **kwargs,
+        )
+
+    async def _pause_if_gated(self, statement: object) -> None:
+        """Pause before the query when the gate applies to *statement*."""
+
+
+class _GatedSession(_SessionProxy):
+    """Session proxy that pauses hold acquisition and stalls hold commits."""
+
+    def __init__(self, inner: AsyncSession, gate: HoldSessionGate) -> None:
+        """Wrap one real session under the shared gate."""
+        super().__init__(inner)
+        self._gate = gate
+
+    async def begin(self) -> AsyncSessionTransaction:
+        """Begin the real transaction, wrapping its commit under the gate."""
+        transaction = await self._inner.begin()
+        if self._gate.stall_commit:
+            return typ.cast(
+                "AsyncSessionTransaction",
+                _GatedTransaction(transaction, self._gate),
+            )
+        return transaction
+
+    async def _pause_if_gated(self, statement: object) -> None:
+        """Pause the hold's guard query until both invocations arrived."""
+        if self._gate.pause_acquire:
+            self._gate.acquiring += 1
+            if self._gate.acquiring >= _PAIR:
+                self._gate.acquire_entered.set()
+            await self._gate.acquire_release.wait()
 
 
 class GatedHoldSessionFactory:
@@ -122,4 +137,50 @@ class GatedHoldSessionFactory:
         return typ.cast("AsyncSession", _GatedSession(self._inner(), self._gate))
 
 
-__all__ = ["GatedHoldSessionFactory", "HoldSessionGate"]
+@dc.dataclass(slots=True)
+class GuardEntryGate:
+    """Signal and pause the next armed hold guard query."""
+
+    armed: bool = False
+    entered: asyncio.Event = dc.field(default_factory=asyncio.Event)
+    release: asyncio.Event = dc.field(default_factory=asyncio.Event)
+
+
+class _GuardEntrySession(_SessionProxy):
+    """Session proxy pausing an armed hold guard query."""
+
+    def __init__(self, inner: AsyncSession, gate: GuardEntryGate) -> None:
+        """Wrap *inner* under *gate*."""
+        super().__init__(inner)
+        self._gate = gate
+
+    async def _pause_if_gated(self, statement: object) -> None:
+        """Pause an armed hold guard query until the test releases it."""
+        if self._gate.armed and "FOR KEY SHARE" in str(statement):
+            self._gate.entered.set()
+            await self._gate.release.wait()
+
+
+class GuardEntryFactory:
+    """Session factory whose sessions honor a :class:`GuardEntryGate`."""
+
+    def __init__(
+        self,
+        inner: async_sessionmaker[AsyncSession],
+        gate: GuardEntryGate,
+    ) -> None:
+        """Wrap *inner* so its guard queries can be paused."""
+        self._inner = inner
+        self._gate = gate
+
+    def __call__(self) -> AsyncSession:
+        """Open a real session wrapped under the gate."""
+        return typ.cast("AsyncSession", _GuardEntrySession(self._inner(), self._gate))
+
+
+__all__ = [
+    "GatedHoldSessionFactory",
+    "GuardEntryFactory",
+    "GuardEntryGate",
+    "HoldSessionGate",
+]

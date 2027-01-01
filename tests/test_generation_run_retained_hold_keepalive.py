@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 
+from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
 from episodic.generation import retained_draft_spool as spool_module
 from episodic.generation import retained_draft_usage as retention
 from episodic.generation.launcher_support import BillableDraft, RunClaim
@@ -15,7 +16,6 @@ from episodic.generation.retained_draft_usage import (
     RetainedDraftUsage,
 )
 from episodic.generation.retained_hold_keepalive import HoldKeepalive
-from episodic.generation.usage_hold_token import UsageHoldToken
 from tests.generation_run_launcher_support import NOW, draft_result, valid_tei
 
 if typ.TYPE_CHECKING:

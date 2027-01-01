@@ -39,14 +39,15 @@ from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.generation_run_liveness import (
     SqlAlchemyGenerationRunLivenessReader,
 )
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.cost.engine import PricingEngine
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.cost.recorder import CostRecorder
 from episodic.cost.storage import CostLedgerEntryRecord, RunPricingPinRecord
 from episodic.generation.run_recovery import RunRecoveryService
 from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
-from episodic.generation.usage_hold import shared_holds
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
+from tests.canonical_storage._usage_hold_support import holds_of
 from tests.generation_run_launcher_support import (
     NOW,
     RecordingDraftGenerator,
@@ -228,11 +229,12 @@ def _launcher(
 ) -> tuple[InProcessGenerationRunLauncher, RecordingDraftGenerator]:
     """Build a launcher that pauses after its claim transaction commits."""
     generator = RecordingDraftGenerator(draft_result(valid_tei()))
+    holds = SqlAlchemyUsageHolds(factory)
     run_launcher = dc.replace(
         launcher(factory, generator),
         uow_factory=lambda: _PausingUnitOfWork(factory, gate),
         cost_recorder_factory=_cost_recorder_factory(),
-        usage_hold_session_factory=factory,
+        usage_holds=holds,
     )
     return run_launcher, generator
 
@@ -271,7 +273,7 @@ async def test_sweep_after_claim_commit_skips_the_held_run(
     await run_launcher.launch(run_id)
     try:
         await asyncio.wait_for(gate.entered.wait(), _TIMEOUT_SECONDS)
-        assert shared_holds(factory).is_held(run_id), "the hold must precede the claim"
+        assert holds_of(run_launcher).is_held(run_id), "the hold must precede the claim"
         report = await asyncio.wait_for(
             _recovery(factory).sweep(),
             _TIMEOUT_SECONDS,
@@ -282,11 +284,11 @@ async def test_sweep_after_claim_commit_skips_the_held_run(
     finally:
         gate.release.set()
         await asyncio.wait_for(run_launcher.drain(), _TIMEOUT_SECONDS)
-        await shared_holds(factory).drain()
+        await holds_of(run_launcher).drain()
         await run_launcher.shutdown()
 
     assert len(generator.requests) == 1, generator.requests
-    assert not shared_holds(factory).is_held(run_id), "the hold must be released"
+    assert not holds_of(run_launcher).is_held(run_id), "the hold must be released"
     await _assert_completed_with_costs(factory, run_id)
 
 
@@ -372,17 +374,18 @@ async def test_sweep_after_provider_return_skips_the_held_run(
     factory = postgres_factory
     run_id, _ = await prepare_pending_run(factory)
     gate = _ReturnGate()
+    holds = SqlAlchemyUsageHolds(factory)
     run_launcher = dc.replace(
         launcher(factory, RecordingDraftGenerator(draft_result(valid_tei()))),
         uow_factory=lambda: _ReturnPausingUnitOfWork(factory, gate),
         cost_recorder_factory=_cost_recorder_factory(),
-        usage_hold_session_factory=factory,
+        usage_holds=holds,
     )
 
     await run_launcher.launch(run_id)
     try:
         await asyncio.wait_for(gate.entered.wait(), _TIMEOUT_SECONDS)
-        assert shared_holds(factory).is_held(run_id), "the hold must predate the claim"
+        assert holds_of(run_launcher).is_held(run_id), "the hold must predate the claim"
         report = await asyncio.wait_for(_recovery(factory).sweep(), _TIMEOUT_SECONDS)
         assert report.reclaimed == 0, report
         status, kinds = await _load(factory, run_id)
@@ -390,8 +393,8 @@ async def test_sweep_after_provider_return_skips_the_held_run(
     finally:
         gate.release.set()
         await asyncio.wait_for(run_launcher.drain(), _TIMEOUT_SECONDS)
-        await shared_holds(factory).drain()
+        await holds_of(run_launcher).drain()
         await run_launcher.shutdown()
 
-    assert not shared_holds(factory).is_held(run_id), "the hold must be released"
+    assert not holds_of(run_launcher).is_held(run_id), "the hold must be released"
     await _assert_completed_with_costs(factory, run_id)

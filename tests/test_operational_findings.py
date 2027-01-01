@@ -1,5 +1,6 @@
 """Property and contract tests for recovery finding snapshots."""
 
+import dataclasses as dc
 import datetime as dt
 import typing as typ
 import uuid
@@ -11,6 +12,7 @@ from hypothesis import given, settings
 from episodic.alerting.ports import FindingKind, FindingSnapshot, OperationalFinding
 from episodic.canonical.generation_run_liveness import StuckReason
 from episodic.generation.run_recovery_finding_catalogue import (
+    CLOCK_SKEW_THRESHOLD_SECONDS,
     RECOVERY_FINDING_CATALOGUE,
     SOURCE,
 )
@@ -104,17 +106,17 @@ def test_snapshot_names_each_condition_once_and_only_allowlisted_data(
         for condition in OCCURRENCE_CONDITIONS
         if _occurrence_expected(condition, report)
     }
-    assert set(findings) == set(STATE_CONDITIONS) | expected_occurrences, findings
+    expected_states = {
+        condition
+        for condition in STATE_CONDITIONS
+        if _state_expected(condition, report)
+    }
+    assert set(findings) == expected_states | expected_occurrences, findings
     definitions = {
         definition.condition: definition for definition in RECOVERY_FINDING_CATALOGUE
     }
-    for condition in STATE_CONDITIONS:
-        finding = findings[condition]
-        assert finding.kind is FindingKind.STATE, condition
-        assert finding.occurrence_id is None, condition
-        assert finding.identity.source == SOURCE, condition
-        assert finding.identity.scope == "staging", condition
-        assert finding.runbook.startswith("#runbook-"), condition
+    for condition, finding in findings.items():
+        _assert_finding_contract(condition, finding, report)
     for condition, finding in findings.items():
         definition = definitions[condition]
         assert set(finding.attributes) <= set(definition.allowed_attributes), (
@@ -125,6 +127,73 @@ def test_snapshot_names_each_condition_once_and_only_allowlisted_data(
             count=0 if finding.count is None else finding.count
         ), condition
     _assert_no_sample_run_ids(snapshot, report)
+
+
+_OBSERVATION_DEPENDENT = frozenset({
+    "reclaim.backlog",
+    "clock.skew",
+    "stuck.pending_unclaimed",
+    "stuck.review_overdue",
+    "stuck.unleased",
+})
+
+
+def _assert_finding_contract(
+    condition: str,
+    finding: OperationalFinding,
+    report: RecoveryReport,
+) -> None:
+    """Assert one state finding's identity and observation-dependent activity."""
+    if condition in OCCURRENCE_CONDITIONS:
+        return
+    assert finding.kind is FindingKind.STATE, condition
+    assert finding.occurrence_id is None, condition
+    assert finding.identity.source == SOURCE, condition
+    assert finding.identity.scope == "staging", condition
+    assert finding.runbook.startswith("#runbook-"), condition
+    if not report.observation_complete and condition in _OBSERVATION_DEPENDENT:
+        assert finding.is_active is True, condition
+
+
+def test_incomplete_observation_withholds_observation_dependent_clears() -> None:
+    """An incomplete sweep never reports unobserved conditions as cleared."""
+    report = _sample_report(
+        outcome=RecoveryOutcome.INCOMPLETE,
+        observation_complete=False,
+    )
+    report = dc.replace(
+        report,
+        stuck={
+            reason: StuckReasonReport(count=0, oldest_since=None, sample_run_ids=())
+            for reason in StuckReason
+        },
+        backlog=BacklogReport(count=0, overdue=0),
+        clock_offset_seconds=0.0,
+    )
+    findings = _finding_map(build_recovery_findings(report, "production"))
+    for condition in (
+        "stuck.pending_unclaimed",
+        "stuck.review_overdue",
+        "stuck.unleased",
+        "reclaim.backlog",
+        "clock.skew",
+    ):
+        assert condition not in findings, condition
+    assert findings["sweep.observation_incomplete"].is_active is True, (
+        "incomplete observation is active"
+    )
+    complete = dc.replace(
+        report, outcome=RecoveryOutcome.COMPLETED, observation_complete=True
+    )
+    complete_findings = _finding_map(build_recovery_findings(complete, "production"))
+    for condition in (
+        "stuck.pending_unclaimed",
+        "stuck.review_overdue",
+        "stuck.unleased",
+        "reclaim.backlog",
+        "clock.skew",
+    ):
+        assert complete_findings[condition].is_active is False, condition
 
 
 def test_snapshot_is_pure_and_state_identity_is_stable() -> None:
@@ -224,6 +293,34 @@ def _occurrence_expected(condition: str, report: RecoveryReport) -> bool:
     return report.reclaimed > 0
 
 
+def _state_expected(condition: str, report: RecoveryReport) -> bool:
+    """Return whether a report should emit the given state condition."""
+    if condition in {
+        "sweep.failed",
+        "sweep.observation_incomplete",
+        "reclaim.refused_mass_expiry",
+    }:
+        return True
+    is_active = _state_is_active(condition, report)
+    return is_active or report.observation_complete
+
+
+def _state_is_active(condition: str, report: RecoveryReport) -> bool:
+    """Return whether a state condition is active under table three."""
+    if condition == "reclaim.backlog":
+        return report.backlog.overdue > 0
+    if condition == "clock.skew":
+        return abs(report.clock_offset_seconds) > CLOCK_SKEW_THRESHOLD_SECONDS
+    if condition == "stuck.pending_unclaimed":
+        return report.stuck[StuckReason.PENDING_UNCLAIMED].count > 0
+    if condition == "stuck.review_overdue":
+        return report.stuck[StuckReason.REVIEW_OVERDUE].count > 0
+    if condition == "stuck.unleased":
+        return report.stuck[StuckReason.UNLEASED].count > 0
+    msg = f"unknown state condition {condition}"
+    raise AssertionError(msg)
+
+
 class _SampleReportOverrides(typ.TypedDict, total=False):
     """Optional report fields accepted by :func:`_sample_report`."""
 
@@ -233,6 +330,7 @@ class _SampleReportOverrides(typ.TypedDict, total=False):
     backlog: BacklogReport | None
     clock_offset_seconds: float
     swept_at: dt.datetime
+    observation_complete: bool
 
 
 def _sample_report(
@@ -245,6 +343,7 @@ def _sample_report(
     backlog = overrides.get("backlog")
     clock_offset_seconds = overrides.get("clock_offset_seconds", 0.0)
     swept_at = overrides.get("swept_at", INSTANT)
+    observation_complete = overrides.get("observation_complete", True)
     stuck = {
         reason: StuckReasonReport(
             count=1 if reason is StuckReason.PENDING_UNCLAIMED else 0,
@@ -267,7 +366,7 @@ def _sample_report(
         owner="Platform rota",
         swept_at=swept_at,
         clock_offset_seconds=clock_offset_seconds,
-        observation_complete=True,
+        observation_complete=observation_complete,
         non_terminal=reclaimable,
         reclaimable=reclaimable,
         reclaimed=1 if reclaimable else 0,

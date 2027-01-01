@@ -15,6 +15,8 @@ import pytest
 import sqlalchemy as sa
 
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.canonical.storage.workflow_checkpoint_models import (
     WorkflowCheckpointRecord,
@@ -23,7 +25,6 @@ from episodic.generation import retained_draft_usage as retention
 from episodic.generation.launcher_scheduling import (
     DEFAULT_CANCELLATION_WRITE_TIMEOUT_SECONDS,
 )
-from episodic.generation.usage_hold import UsageHoldToken, shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
@@ -34,6 +35,7 @@ from tests.canonical_storage import (
     test_generation_run_usage_spool_recovery_race as spool_race,
 )
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
+from tests.canonical_storage._usage_hold_support import holds_of
 from tests.generation_run_launcher_draft_gate_support import (
     DraftWriteGate,
     FaultingUnitOfWork,
@@ -99,11 +101,12 @@ def _faulting_launcher(
     cancellation_write_timeout_seconds: float | None = None,
 ) -> InProcessGenerationRunLauncher:
     """Build a launcher whose draft append and preservation lock fail."""
+    holds = SqlAlchemyUsageHolds(factory)
     built = dc.replace(
         launcher(factory, RecordingDraftGenerator(draft_result(valid_tei()))),
         uow_factory=lambda: FaultingUnitOfWork(factory, fault, gate),
         cost_recorder_factory=lifecycle_race._cost_recorder_factory(),
-        usage_hold_session_factory=factory,
+        usage_holds=holds,
         usage_spool=SqlAlchemyGenerationUsageSpool(factory),
     )
     if cancellation_write_timeout_seconds is None:
@@ -162,20 +165,19 @@ async def _draft_preserved(
 
 
 async def _hold_released(
-    factory: async_sessionmaker[AsyncSession],
+    holds: SqlAlchemyUsageHolds,
     run_id: uuid.UUID,
 ) -> bool:
     """Wait one tick, then report whether *run_id*'s hold is released."""
     await asyncio.sleep(0)
-    return not shared_holds(factory).is_held(run_id)
+    return not holds.is_held(run_id)
 
 
 async def _lapse_hold(
-    factory: async_sessionmaker[AsyncSession],
+    holds: SqlAlchemyUsageHolds,
     run_id: uuid.UUID,
 ) -> None:
     """End *run_id*'s server-side hold the way its idle timeout would."""
-    holds = shared_holds(factory)
     for owner in holds.owners_of(run_id):
         await holds.release(UsageHoldToken(run_id, owner))
 
@@ -203,7 +205,7 @@ async def test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft(
     assert run_launcher._retained_usage.retained_count == 0, "not retained yet"
     # The write is still in flight and has not reached retain: shutdown must
     # keep its hold, so a sweep now cannot reclaim the run.
-    holds = shared_holds(factory)
+    holds = holds_of(run_launcher)
     assert holds.is_held(run_id), "shutdown kept the in-flight write's hold"
     report = await asyncio.wait_for(
         failed_race._recovery(factory).sweep(), _TIMEOUT_SECONDS
@@ -219,7 +221,7 @@ async def test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft(
     assert run_launcher._retained_usage.retained_count == 1, "draft kept"
     # The fault stays live; a sweep reclaims the run once the hold expires
     # and costs the draft from the spool.
-    await _lapse_hold(factory, run_id)
+    await _lapse_hold(holds_of(run_launcher), run_id)
     report = await asyncio.wait_for(
         failed_race._recovery(factory).sweep(), _TIMEOUT_SECONDS
     )
@@ -255,7 +257,7 @@ async def test_late_draft_with_failed_spool_save_is_retried(
         description="the late draft's own loop retried the spool save",
     )
     assert run_launcher._retained_usage.retained_count == 1, "draft kept"
-    assert shared_holds(factory).is_held(run_id), "hold kept with the draft"
+    assert holds_of(run_launcher).is_held(run_id), "hold kept with the draft"
     # Once the fault clears, that loop preserves the draft and a sweep
     # reclaims and costs the run after the hold is released.
     fault.active = False
@@ -264,7 +266,7 @@ async def test_late_draft_with_failed_spool_save_is_retried(
         description="the late draft's own loop preserved the usage",
     )
     await failed_race._wait_for(
-        functools.partial(_hold_released, factory, run_id),
+        functools.partial(_hold_released, holds_of(run_launcher), run_id),
         description="preservation released the hold",
     )
     await run_launcher.shutdown()
@@ -359,7 +361,7 @@ async def test_shutdown_bounds_a_stalled_final_preservation(
     )
     assert await _is_spooled(factory, run_id), "the draft was spooled"
     assert run_launcher._retained_usage.retained_count == 1, "draft kept"
-    assert shared_holds(factory).is_held(run_id), "hold kept with the draft"
+    assert holds_of(run_launcher).is_held(run_id), "hold kept with the draft"
     # Releasing the stall lets the restarted loop preserve the draft, after
     # which a later sweep reclaims and costs it.
     stall.release.set()
@@ -368,7 +370,7 @@ async def test_shutdown_bounds_a_stalled_final_preservation(
         description="the restarted loop preserved the retained draft",
     )
     await failed_race._wait_for(
-        functools.partial(_hold_released, factory, run_id),
+        functools.partial(_hold_released, holds_of(run_launcher), run_id),
         description="preservation released the hold",
     )
     report = await asyncio.wait_for(

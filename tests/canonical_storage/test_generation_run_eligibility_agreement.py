@@ -128,18 +128,6 @@ async def _reclaimable_from_reader(
     return reclaimable, observed
 
 
-@example(
-    specs=(
-        RunSpec(GenerationRunStatus.PAUSED, dt.timedelta(0), ()),
-        RunSpec(
-            GenerationRunStatus.RUNNING,
-            dt.timedelta(0),
-            (CheckpointStatus.CREATED,),
-        ),
-        RunSpec(GenerationRunStatus.RUNNING, dt.timedelta(0), ()),
-        RunSpec(GenerationRunStatus.RUNNING, None, ()),
-    )
-)
 def _is_paused_with_expired_lease(spec: RunSpec) -> bool:
     """Return whether a spec is a paused run with an expired lease."""
     if spec.status is not GenerationRunStatus.PAUSED:
@@ -155,6 +143,18 @@ def _is_paused_with_expired_lease(spec: RunSpec) -> bool:
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
 @given(specs=_specs())
+@example(
+    specs=(
+        RunSpec(GenerationRunStatus.PAUSED, dt.timedelta(0), ()),
+        RunSpec(
+            GenerationRunStatus.RUNNING,
+            dt.timedelta(0),
+            (CheckpointStatus.CREATED,),
+        ),
+        RunSpec(GenerationRunStatus.RUNNING, dt.timedelta(0), ()),
+        RunSpec(GenerationRunStatus.RUNNING, None, ()),
+    )
+)
 @pytest.mark.asyncio
 async def test_sql_reclamation_selects_exactly_domain_reclaimable_runs(
     session_factory: SessionFactory,

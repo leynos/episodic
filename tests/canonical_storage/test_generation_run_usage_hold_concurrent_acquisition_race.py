@@ -14,14 +14,16 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from episodic.generation.usage_hold import RunUsageHolds, shared_holds
-from episodic.generation.usage_hold_token import UsageHoldToken
+from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from tests.canonical_storage import (
     test_generation_run_usage_hold_lifecycle_race as lifecycle_race,
 )
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
 from tests.canonical_storage._usage_hold_gate_support import (
     GatedHoldSessionFactory,
+    GuardEntryFactory,
+    GuardEntryGate,
     HoldSessionGate,
 )
 from tests.generation_run_launcher_support import prepare_pending_run
@@ -44,15 +46,15 @@ async def test_concurrent_first_acquisitions_keep_both_owners(
     factory = postgres_factory
     run_id, _ = await prepare_pending_run(factory)
     gate = HoldSessionGate(pause_acquire=True)
-    holds = RunUsageHolds(
+    holds = SqlAlchemyUsageHolds(
         typ.cast(
             "async_sessionmaker[AsyncSession]",
             GatedHoldSessionFactory(factory, gate),
         ),
         ttl_seconds=30.0,
     )
-    first = asyncio.create_task(holds.hold(run_id, 30.0, owner="first"))
-    second = asyncio.create_task(holds.hold(run_id, 30.0, owner="second"))
+    first = asyncio.create_task(holds.acquire(run_id, 30.0, owner="first"))
+    second = asyncio.create_task(holds.acquire(run_id, 30.0, owner="second"))
     try:
         await asyncio.wait_for(gate.acquire_entered.wait(), _TIMEOUT_SECONDS)
         gate.acquire_release.set()
@@ -74,22 +76,28 @@ async def test_concurrent_first_acquisitions_keep_both_owners(
 
 
 async def _join_during_pending_hold(
-    holds: RunUsageHolds,
+    holds: SqlAlchemyUsageHolds,
     run_id: uuid.UUID,
+    gate: GuardEntryGate,
 ) -> list[UsageHoldToken]:
-    """Cancel one join and run three more; return the three joined tokens."""
-    cancelled = asyncio.create_task(holds.hold(run_id, 30.0, owner="cancelled"))
+    """Cancel one join inside its acquisition and run three more joins."""
+    gate.armed = True
+    cancelled = asyncio.create_task(holds.acquire(run_id, 30.0, owner="cancelled"))
+    try:
+        await asyncio.wait_for(gate.entered.wait(), _TIMEOUT_SECONDS)
+        cancelled.cancel()
+        outcomes = await asyncio.gather(cancelled, return_exceptions=True)
+    finally:
+        gate.release.set()
+        gate.armed = False
+    assert isinstance(outcomes[0], asyncio.CancelledError), outcomes
     joins = [
-        asyncio.create_task(holds.hold(run_id, 30.0, owner=f"dup-{index}"))
+        asyncio.create_task(holds.acquire(run_id, 30.0, owner=f"dup-{index}"))
         for index in range(3)
     ]
-    cancelled.cancel()
-    outcomes = await asyncio.gather(cancelled, *joins, return_exceptions=True)
-    assert isinstance(outcomes[0], asyncio.CancelledError), outcomes
-    joined = [
-        outcome for outcome in outcomes[1:] if isinstance(outcome, UsageHoldToken)
-    ]
-    assert len(joined) == len(joins), outcomes
+    results = await asyncio.gather(*joins, return_exceptions=True)
+    joined = [result for result in results if isinstance(result, UsageHoldToken)]
+    assert len(joined) == len(joins), results
     return joined
 
 
@@ -119,11 +127,17 @@ async def test_cancelled_and_concurrent_joins_keep_the_owners_lock(
     """Cancelled and concurrent joins leave the owner's row lock intact."""
     factory = postgres_factory
     run_id, _ = await prepare_pending_run(factory)
-    holds = shared_holds(factory)
-    owner = await holds.hold(run_id, 30.0, owner="owner")
+    guard_gate = GuardEntryGate()
+    holds = SqlAlchemyUsageHolds(
+        typ.cast(
+            "async_sessionmaker[AsyncSession]",
+            GuardEntryFactory(factory, guard_gate),
+        )
+    )
+    owner = await holds.acquire(run_id, 30.0, owner="owner")
     assert owner is not None, "the owner must obtain a hold"
     try:
-        joined = await _join_during_pending_hold(holds, run_id)
+        joined = await _join_during_pending_hold(holds, run_id, guard_gate)
         expected = {"owner", *(t.owner for t in joined)}
         assert holds.owners_of(run_id) == expected, holds.owners_of(run_id)
         await _assert_lock_blocks_sweep(factory, run_id, pending_only=True)
@@ -187,13 +201,13 @@ async def test_later_claimants_hold_lasts_past_the_first_owners_lapse(
     """The first owner's hold lapsing must not shorten a later claimant's hold."""
     factory = postgres_factory
     run_id, _ = await prepare_pending_run(factory)
-    holds = shared_holds(factory)
-    first = await holds.hold(run_id, 1.2, owner="first")
+    holds = SqlAlchemyUsageHolds(factory)
+    first = await holds.acquire(run_id, 1.2, owner="first")
     assert first is not None, "the first owner must obtain a hold"
     # The first invocation stalled before claiming, so its 1.2 s hold lapses
     # while the run is still pending.
     await asyncio.sleep(1.4)
-    later = await holds.hold(run_id, 1.2, owner="later")
+    later = await holds.acquire(run_id, 1.2, owner="later")
     assert later is not None, "the later claimant takes its own row lock"
     await _claim_run(factory, run_id, _Claim(-7200, -3600))
     report = await _sweep(factory)
@@ -215,9 +229,9 @@ async def test_rearm_replaces_a_lapsed_hold_on_the_claimed_row(
     """A post-claim re-arm replaces a hold that lapsed before the claim."""
     factory = postgres_factory
     run_id, _ = await prepare_pending_run(factory)
-    holds = shared_holds(factory)
+    holds = SqlAlchemyUsageHolds(factory)
     proof = uuid.uuid4()
-    stale = await holds.hold(run_id, 0.3, owner="claimant")
+    stale = await holds.acquire(run_id, 0.3, owner="claimant")
     assert stale is not None, "the first hold must open"
     await _claim_run(factory, run_id, _Claim(0, 10, str(proof)))
     # The claim and the delay outlast the hold's idle timeout.
@@ -329,8 +343,8 @@ async def test_replaced_lapsed_hold_is_discarded_after_rearm_failure(
     run_id, _ = await prepare_pending_run(factory)
     counting = _CountingSessionFactory(factory)
     counting_factory = typ.cast("async_sessionmaker[AsyncSession]", counting)
-    holds = RunUsageHolds(counting_factory, ttl_seconds=0.3)
-    stale = await holds.hold(run_id, 0.3, owner="claimant")
+    holds = SqlAlchemyUsageHolds(counting_factory, ttl_seconds=0.3)
+    stale = await holds.acquire(run_id, 0.3, owner="claimant")
     assert stale is not None, "the first hold must open"
     # The probe and the hold each open and close a session; the hold's session
     # is expected to be the only one left open after the hold call returns.

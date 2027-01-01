@@ -198,7 +198,13 @@ class DeliveryReceipt:
     failure: str | None = None
 
     def as_json(self) -> dict[str, object]:
-        """Render the receipt as JSON values without any provider content."""
+        """Render the receipt as JSON values without any provider content.
+
+        Returns
+        -------
+        dict[str, object]
+            Mapping with provider, delivery flag, and fixed failure code.
+        """
         return typ.cast("dict[str, object]", dc.asdict(self))
 
 
@@ -265,7 +271,18 @@ class OperationalAlertPort(typ.Protocol):
     """Port that publishes one finding snapshot to an alert adapter."""
 
     async def publish(self, snapshot: FindingSnapshot) -> DeliveryReceipt:
-        """Publish one snapshot and return its provider receipt."""
+        """Publish one snapshot and return its provider receipt.
+
+        Parameters
+        ----------
+        snapshot : FindingSnapshot
+            Evaluation containing state findings and active occurrences.
+
+        Returns
+        -------
+        DeliveryReceipt
+            Receipt reporting whether the provider acknowledged delivery.
+        """
         ...
 
 
@@ -273,7 +290,18 @@ class HeartbeatPort(typ.Protocol):
     """Port that marks the start and finish of a scheduled job check-in."""
 
     async def begin(self, check: HeartbeatCheck) -> HeartbeatToken:
-        """Send the start check-in and return its correlation token."""
+        """Send the start check-in and return its correlation token.
+
+        Parameters
+        ----------
+        check : HeartbeatCheck
+            Heartbeat definition naming the monitor and timing windows.
+
+        Returns
+        -------
+        HeartbeatToken
+            Correlation token carrying the start check-in's receipt.
+        """
         ...
 
     async def finish(
@@ -282,7 +310,20 @@ class HeartbeatPort(typ.Protocol):
         *,
         succeeded: bool,
     ) -> DeliveryReceipt:
-        """Send the finish check-in for a previously started heartbeat."""
+        """Send the finish check-in for a previously started heartbeat.
+
+        Parameters
+        ----------
+        token : HeartbeatToken
+            Correlation token returned by :meth:`begin`.
+        succeeded : bool
+            Whether the job outcome was successful.
+
+        Returns
+        -------
+        DeliveryReceipt
+            Receipt reporting whether the provider acknowledged the finish.
+        """
         ...
 
 

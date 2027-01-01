@@ -55,7 +55,14 @@ APP_NAME = "episodic-run-recovery"
 
 
 def build_app() -> cyclopts.App:
-    """Assemble the recovery command tree."""
+    """Assemble the recovery command tree.
+
+    Returns
+    -------
+    cyclopts.App
+        Application exposing the ``sweep``, ``fail-pending``, and
+        ``alert-test`` commands.
+    """
     app = cyclopts.App(
         name=APP_NAME,
         help="Observe and reclaim generation runs left without a live worker.",

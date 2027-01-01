@@ -18,6 +18,7 @@ import uuid
 import pytest
 
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.generation.launcher_deadline import LeaseSettings
 from tests.canonical_storage import (
@@ -37,6 +38,7 @@ from tests.canonical_storage._retained_draft_race_support import (
     _second_pending_run,
     _StalledLock,
 )
+from tests.canonical_storage._usage_hold_support import holds_of
 from tests.generation_run_launcher_support import (
     draft_result,
     launcher,
@@ -84,6 +86,7 @@ class _TwoRetainedCase:
     append_fault: _AppendFault
     spool: _DraftSpool
     rearm_factory: _CountingRearmFactory
+    rearm_counts_at_retention: dict[uuid.UUID, int]
     stalled: _StalledLock
     run_launcher: InProcessGenerationRunLauncher
 
@@ -98,18 +101,23 @@ def _ordered_launcher(
     base = launcher(
         factory, _OrderedDraftGenerator([draft_result(valid_tei()) for _ in range(3)])
     )
+    holds = SqlAlchemyUsageHolds(
+        typ.cast(
+            "async_sessionmaker[AsyncSession]",
+            _CountingRearmFactory(factory),
+        )
+    )
     return dc.replace(
         base,
         # A lease long enough that the stalled first preservation times out
         # by its own deadline, not the run's execution deadline; the hold
-        # keepalive's interval still follows lease_seconds.
-        lease=LeaseSettings(lease_seconds=60.0, margin_seconds=1.0),
+        # keepalive's interval (a third of the hold lifetime) still fits the
+        # polling timeout so the test observes a post-retention re-arm.
+        lease=LeaseSettings(lease_seconds=9.0, margin_seconds=1.0),
         clock=claim_lifetime_race._wall_clock,
         uow_factory=lambda: _PerRunLockUow(factory, fault, append_fault, stalled),
         usage_spool=_DraftSpool(SqlAlchemyGenerationUsageSpool(factory)),
-        usage_hold_session_factory=typ.cast(
-            "async_sessionmaker[AsyncSession]", _CountingRearmFactory(factory)
-        ),
+        usage_holds=holds,
     )
 
 
@@ -143,7 +151,8 @@ async def _two_retained_case(
     run_launcher = _ordered_launcher(factory, (fault, append_fault), stalled)
     spool = typ.cast("_DraftSpool", run_launcher.usage_spool)
     rearm_factory = typ.cast(
-        "_CountingRearmFactory", run_launcher.usage_hold_session_factory
+        "_CountingRearmFactory",
+        holds_of(run_launcher).session_factory,
     )
     spool.allowed.add("never")
     usage = run_launcher._retained_usage
@@ -163,6 +172,7 @@ async def _two_retained_case(
         append_fault,
         spool,
         rearm_factory,
+        dict(rearm_factory.counts),
         stalled,
         run_launcher,
     )
@@ -180,7 +190,12 @@ async def test_run_b_recovers_while_run_a_retry_stays_stalled(
         # going and, once storage recovers, must preserve B on its own.
         usage = case.run_launcher._retained_usage
         await failed_race._wait_for(
-            functools.partial(_keepalive_rearmed_both, case.rearm_factory, usage),
+            functools.partial(
+                _keepalive_rearmed_both,
+                case.rearm_factory,
+                case.rearm_counts_at_retention,
+                usage,
+            ),
             description="the persistent keepalive re-armed both retained holds",
         )
         case.stalled.run_id = case.run_a
@@ -205,11 +220,12 @@ async def test_run_b_recovers_while_run_a_retry_stays_stalled(
 
 async def _keepalive_rearmed_both(
     factory: _CountingRearmFactory,
+    baseline: dict[uuid.UUID, int],
     usage: RetainedDraftUsage,
 ) -> bool:
     """Report whether the persistent keepalive re-armed both retained holds."""
     await asyncio.sleep(0)
-    retained = set(usage._retained)
+    retained = set(usage.retained_run_ids)
     return len(retained) == 2 and all(
-        None in factory.owners.get(run_id, set()) for run_id in retained
+        factory.counts.get(run_id, 0) > baseline.get(run_id, 0) for run_id in retained
     )

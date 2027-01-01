@@ -36,7 +36,21 @@ class ClaimerSteps(typ.Protocol):
         run_id: uuid.UUID,
         claim: RunClaim | None = None,
     ) -> ClaimedRun | None:
-        """Claim and hydrate the run."""
+        """Claim and hydrate the run.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Run to claim.
+        claim : RunClaim | None
+            Per-attempt claim record whose proof the store compares.
+
+        Returns
+        -------
+        ClaimedRun | None
+            The hydrated run and authority token, or ``None`` when another
+            worker owns the run or it is absent.
+        """
         ...
 
     async def generate(
@@ -45,7 +59,21 @@ class ClaimerSteps(typ.Protocol):
         *,
         deadline: ExecutionDeadline | None = None,
     ) -> DraftScriptResult:
-        """Generate one draft."""
+        """Generate one draft.
+
+        Parameters
+        ----------
+        claimed : ClaimedRun
+            Hydrated run whose draft is generated.
+        deadline : ExecutionDeadline | None
+            Execution deadline bounding provider start and completion; no
+            deadline applies when omitted.
+
+        Returns
+        -------
+        DraftScriptResult
+            Generated draft and its provider usage metadata.
+        """
         ...
 
 
@@ -60,7 +88,25 @@ class FailureSteps(typ.Protocol):
         claim: RunClaim,
         draft: DraftFailure = NO_DRAFT,
     ) -> FailureWriteResult:
-        """Record a terminal failure."""
+        """Record a terminal failure.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Run to fail.
+        failure : Failure
+            Classified failure to persist.
+        claim : RunClaim
+            Invoking attempt's claim record carrying its proof.
+        draft : DraftFailure
+            Billable draft and usage hold, if the provider call returned one.
+
+        Returns
+        -------
+        FailureWriteResult
+            Whether the write committed, its authority token, and whether the
+            draft is retained for a later retry.
+        """
         ...
 
 
@@ -79,7 +125,26 @@ class SessionPersistenceSteps(typ.Protocol):
         ]
         | None = None,
     ) -> dt.datetime:
-        """Record that generation returned a draft and return its instant."""
+        """Record that generation returned a draft and return its instant.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Run whose draft event is appended.
+        result : DraftScriptResult
+            Generated draft to record.
+        on_committed : Callable[[DraftScriptResult, datetime.datetime], None] | None
+            Callback invoked with the committed draft and event instant before
+            the transaction's cleanup, so a later cancellation cannot lose it.
+        on_pricing_snapshot : Callable[..., Awaitable[None]] | None
+            Callback that selects the pricing snapshot at the event instant and
+            may await a refreshed hand-off before the event is written.
+
+        Returns
+        -------
+        datetime.datetime
+            Event instant recorded for the committed draft event.
+        """
         ...
 
     async def record_evaluation_started(
@@ -89,7 +154,17 @@ class SessionPersistenceSteps(typ.Protocol):
         evaluator_names: tuple[str, ...],
         content_hash: str,
     ) -> None:
-        """Record that evaluation started and the run moved to its node."""
+        """Record that evaluation started and the run moved to its node.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Run entering evaluation.
+        evaluator_names : tuple[str, ...]
+            Evaluators the graph is about to run.
+        content_hash : str
+            Content hash of the draft under evaluation.
+        """
         ...
 
     async def persist_success(
@@ -100,5 +175,17 @@ class SessionPersistenceSteps(typ.Protocol):
         qa: QaOutcome | None = None,
         captured_at: dt.datetime | None = None,
     ) -> None:
-        """Persist a successful run."""
+        """Persist a successful run.
+
+        Parameters
+        ----------
+        claimed : ClaimedRun
+            Hydrated run and the claim authority that owns it.
+        result : DraftScriptResult
+            Generated draft to persist as the run's TEI.
+        qa : QaOutcome | None
+            Concluded QA verdict and evaluations, when a gate ran.
+        captured_at : datetime.datetime | None
+            Event instant used to price the draft, when one was recorded.
+        """
         ...

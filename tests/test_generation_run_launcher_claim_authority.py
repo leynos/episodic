@@ -14,7 +14,7 @@ import pytest
 from episodic.canonical.domain import GenerationRun, GenerationRunStatus
 from episodic.canonical.generation_graph_ports import QualityEvaluatorSet
 from episodic.canonical.storage import SqlAlchemyUnitOfWork
-from episodic.generation import launcher_failure
+from episodic.generation import launcher_failure_records as failure_records_module
 from episodic.generation.launcher_support import (
     BillableDraft,
     ClaimToken,
@@ -39,8 +39,11 @@ from tests.generation_run_quality_support import prepare_pending_qa_gated_run
 if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
     from episodic.generation.launcher import InProcessGenerationRunLauncher
-    from episodic.generation.launcher_failure import CommittedFailure
+    from episodic.generation.launcher_failure_notify import CommittedFailure
+    from episodic.generation.launcher_session import _LauncherRunSession
+    from episodic.generation.launcher_support import BillableDraft as BillableDraftType
 
 
 async def _load(
@@ -268,6 +271,17 @@ class _RaisingCommitUnitOfWork(SqlAlchemyUnitOfWork):
         self._watch.committed = True
 
 
+@dc.dataclass(slots=True)
+class _StubSession:
+    """Provide the draft fields the launcher's failure hook reads."""
+
+    billable: BillableDraftType | None = None
+
+    def take_usage_hold(self) -> UsageHoldToken | None:
+        """Return no usage hold for this failure record."""
+        return None
+
+
 def _capture_notifications(
     monkeypatch: pytest.MonkeyPatch,
     watch: _CommitWatch | None,
@@ -288,8 +302,13 @@ def _capture_notifications(
         entry = typ.cast("CommittedFailure", committed)
         seen.append((entry.run_id, entry.failure, watch is None or watch.committed))
 
-    monkeypatch.setattr(launcher_failure, "notify_committed_failure", capture)
+    monkeypatch.setattr(failure_records_module, "notify_committed_failure", capture)
     return seen
+
+
+def _stub_session() -> _LauncherRunSession:
+    """Return a session double carrying no billable draft or hold."""
+    return typ.cast("_LauncherRunSession", _StubSession())
 
 
 @pytest.mark.asyncio
@@ -308,11 +327,15 @@ async def test_the_notifier_runs_once_after_a_committed_failure(
         _launcher(session_factory),
         uow_factory=lambda: _WatchingUnitOfWork(session_factory, watch),
     )
-    failures = run_launcher._components[2]
     seen = _capture_notifications(monkeypatch, watch)
     failure = Failure("observed", "unexpected")
 
-    result = await failures.record_failure(run_id, failure, claim=RunClaim())
+    result = await run_launcher._record_failure(
+        run_id,
+        failure,
+        claim=RunClaim(),
+        session=_stub_session(),
+    )
 
     assert result.written is True, result
     assert seen == [(run_id, failure, True)], seen
@@ -326,13 +349,13 @@ async def test_the_notifier_does_not_run_for_a_refused_write(
     """A refused write commits nothing, so the notifier never runs."""
     this_run, _ = await prepare_pending_qa_gated_run(session_factory)
     run_launcher = _launcher(session_factory)
-    failures = run_launcher._components[2]
     seen = _capture_notifications(monkeypatch, None)
 
-    result = await failures.record_failure(
+    result = await run_launcher._record_failure(
         this_run,
         Failure("foreign token", "unexpected"),
         claim=RunClaim(token=ClaimToken(uuid.uuid4())),
+        session=_stub_session(),
     )
 
     assert result.written is False, result
@@ -351,14 +374,14 @@ async def test_the_notifier_never_runs_when_the_commit_raises(
         _launcher(session_factory),
         uow_factory=lambda: _RaisingCommitUnitOfWork(session_factory, watch),
     )
-    failures = run_launcher._components[2]
     seen = _capture_notifications(monkeypatch, watch)
 
     with pytest.raises(RuntimeError, match="commit fault"):
-        await failures.record_failure(
+        await run_launcher._record_failure(
             run_id,
             Failure("uncommitted", "unexpected"),
             claim=RunClaim(),
+            session=_stub_session(),
         )
 
     assert watch.committed is False, "the fault must precede the commit"

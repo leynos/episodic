@@ -11,18 +11,17 @@ re-arms only its own row through :meth:`HeldRows.get` (see
 """
 
 import asyncio
-import dataclasses as dc
 import typing as typ
 
-from episodic.generation.launcher_support import drain_tasks, log_launcher_failure
 from episodic.logging import get_logger, log_info
 
 logger = get_logger(__name__)
+_launcher_logger = get_logger(__name__)
 
 if typ.TYPE_CHECKING:
     import uuid
 
-    from episodic.generation.usage_hold_row_lock import _RowLockHold
+    from episodic.canonical.storage.usage_hold_row_lock import _RowLockHold
 
 
 class HeldRows:
@@ -171,7 +170,7 @@ class HeldRows:
         if not pending:
             return
         if deadline_seconds is None:
-            await drain_tasks(pending)
+            await asyncio.gather(*pending, return_exceptions=True)
             return
         _done, still_pending = await asyncio.wait(
             pending,
@@ -206,25 +205,12 @@ async def _discard_tracked(run_id: uuid.UUID, row_hold: _RowLockHold) -> None:
 
 def _log_hold_failure(run_id: uuid.UUID, error: Exception) -> None:
     """Log one failed usage-hold operation without raising."""
-    log_launcher_failure("generation_run_launcher.usage_hold_failed", run_id, error)
+    log_info(
+        _launcher_logger,
+        "generation_run_launcher.usage_hold_failed run_id=%s error_type=%s",
+        run_id,
+        type(error).__name__,
+    )
 
 
-@dc.dataclass(eq=False, slots=True, weakref_slot=True)
-class LauncherHoldOwner:
-    """One launcher invocation's identity; weakly held so shutdown finds its holds."""
-
-    run_id: uuid.UUID
-
-
-def _owner_key(owner: object) -> object:
-    """Return a hashable key for an invocation that may be a mutable object."""
-    match owner:
-        case None | str() | bytes() | int() | float() | bool() | tuple() | frozenset():
-            return owner
-        case LauncherHoldOwner():
-            return owner
-        case _:
-            return ("owner", id(owner))
-
-
-__all__ = ["HeldRows", "LauncherHoldOwner"]
+__all__ = ["HeldRows"]

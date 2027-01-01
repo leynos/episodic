@@ -2,12 +2,12 @@
 
 The launcher creates one session per run and hands it to the graph as the
 step port, each method running in the run's launcher task; the session keeps
-the claimed run and draft in memory only.
+the claimed run and draft in memory only. Hold acquisition, guarded draft
+writes, and hold release live in
+:mod:`episodic.generation.launcher_session_holds`.
 """
 
-import contextlib
 import dataclasses as dc
-import datetime as dt  # ruff: ignore[typing-only-standard-library-import] - annotations are evaluated at runtime.
 import typing as typ
 
 from episodic.canonical.generation_graph_ports import (
@@ -17,9 +17,15 @@ from episodic.canonical.generation_graph_ports import (
 from episodic.canonical.generation_persistence import InvalidDraftTeiError
 from episodic.canonical.generation_quality import QaStatus, QualityMode
 from episodic.canonical.generation_routing import QualityVerdict
+from episodic.canonical.generation_usage_hold_ports import InertUsageHolds
 from episodic.canonical.tei import parse_tei_header
+from episodic.generation.launcher_failure_records import record_owned_failure
 from episodic.generation.launcher_observations import QaBypassed, QaConcluded
 from episodic.generation.launcher_quality import QaOutcome
+from episodic.generation.launcher_session_holds import (
+    RunNotClaimedError as RunNotClaimedError,
+)
+from episodic.generation.launcher_session_holds import _SessionHoldsMixin
 from episodic.generation.launcher_support import (
     BillableDraft,
     ClaimedRun,
@@ -28,16 +34,17 @@ from episodic.generation.launcher_support import (
     Failure,
     RunClaim,
 )
-from episodic.generation.retained_draft_usage import RetainedDraft
-from episodic.generation.usage_hold import shared_holds
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import datetime as dt
     import uuid
 
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
     from episodic.canonical.execution_deadline import ExecutionDeadline
+    from episodic.canonical.generation_usage_hold_ports import (
+        UsageHoldPort,
+        UsageHoldToken,
+    )
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.cost.pricing_snapshot import PricingSnapshot
     from episodic.generation.draft_script import DraftScriptResult
@@ -49,16 +56,21 @@ if typ.TYPE_CHECKING:
         SessionPersistenceSteps,
     )
     from episodic.generation.retained_draft_usage import RetainedDraftUsage
-    from episodic.generation.usage_hold_token import UsageHoldToken
     from episodic.runtime_providers import Clock
 
+__all__ = ["RunNotClaimedError", "_LauncherRunSession"]
 
-class RunNotClaimedError(Exception):
-    """Raised when a scheduled run was claimed elsewhere or no longer exists."""
+
+def _ignore_committed_failure(
+    _run_id: uuid.UUID,
+    _failure: Failure,
+    _token: ClaimToken,
+) -> None:
+    """Ignore a committed failure when no observer is wired."""
 
 
 @dc.dataclass(slots=True)
-class _LauncherRunSession:
+class _LauncherRunSession(_SessionHoldsMixin):
     """Step port implementation for one claimed run.
 
     ``claim`` is the per-invocation claim record shared with the scheduling
@@ -81,71 +93,15 @@ class _LauncherRunSession:
     token: ClaimToken | None = None
     deadline: ExecutionDeadline | None = None
     observations: list[RunObservation] = dc.field(default_factory=list)
-    usage_hold_session_factory: async_sessionmaker[AsyncSession] | None = None
+    usage_holds: UsageHoldPort = dc.field(default_factory=InertUsageHolds)
     usage_hold_ttl_seconds: float | None = None
     usage_hold_owner: object = dc.field(default_factory=object, repr=False)
     usage_hold: UsageHoldToken | None = None
     retained_usage: RetainedDraftUsage | None = None
     persistence_runtime: PersistenceRuntime | None = None
-
-    async def acquire_usage_hold(self) -> None:
-        """Take this invocation's usage hold before the claim; defer if none.
-
-        Raises
-        ------
-        RunNotClaimedError
-            If no usage hold can be established, including a missing or
-            already-terminal run, so the claim must be deferred.
-        """
-        if self.usage_hold is not None:
-            return
-        holds = shared_holds(self.usage_hold_session_factory)
-        token = await holds.hold(
-            self.run_id,
-            self.usage_hold_ttl_seconds,
-            owner=self.usage_hold_owner,
-        )
-        if token is None:
-            msg = f"generation run {self.run_id} could not take a usage hold"
-            raise RunNotClaimedError(msg)
-        self.usage_hold = token
-
-    async def _rearm_hold_at_claim(self) -> None:
-        """Re-arm this invocation's hold after the claim returns.
-
-        The claim also hydrates the run before it returns, so the lifetime
-        starts at this re-arm rather than exactly at the claim instant.
-
-        Raises
-        ------
-        RuntimeError
-            If the hold cannot be re-armed to cover the claimed lease.
-        """
-        if self.usage_hold is None:
-            return
-        holds = shared_holds(self.usage_hold_session_factory)
-        proof = self.token.proof if self.token is not None else self.claim.proof
-        if not await holds.rearm(
-            self.usage_hold,
-            self.usage_hold_ttl_seconds,
-            claim_proof=proof,
-        ):
-            msg = f"generation run {self.run_id} hold did not cover its claim"
-            raise RuntimeError(msg)
-
-    def take_usage_hold(self) -> UsageHoldToken | None:
-        """Return this invocation's hold token, clearing the session's copy."""
-        token = self.usage_hold
-        self.usage_hold = None
-        return token
-
-    async def release_usage_hold(self, *, nowait: bool = False) -> None:
-        """Release this invocation's usage hold, if it still owns one."""
-        token = self.take_usage_hold()
-        if token is None:
-            return
-        holds = shared_holds(self.usage_hold_session_factory)
-        await (holds.release_nowait(token) if nowait else holds.release(token))
+    on_committed_failure: cabc.Callable[[uuid.UUID, Failure, ClaimToken], None] = (
+        _ignore_committed_failure
+    )
 
     async def initialize(self) -> None:
         """Hold, claim, and hydrate the run.
@@ -235,77 +191,6 @@ class _LauncherRunSession:
             raise InvalidDraftTeiError(str(exc)) from exc
         self.draft = result
 
-    async def _write_draft_event(
-        self,
-        run_id: uuid.UUID,
-        result: DraftScriptResult,
-        *,
-        on_committed: cabc.Callable[[DraftScriptResult, dt.datetime], None],
-        on_pricing_snapshot: cabc.Callable[
-            [PricingSnapshot, dt.datetime], cabc.Awaitable[None]
-        ],
-    ) -> dt.datetime:
-        """Record the draft event while a hold guard keeps the hold alive."""
-        guard = self._draft_event_guard(run_id)
-        context = guard if guard is not None else contextlib.nullcontext()
-        async with context:
-            try:
-                occurred_at = await self.persistence.record_draft_generated(
-                    run_id,
-                    result,
-                    on_committed=on_committed,
-                    on_pricing_snapshot=on_pricing_snapshot,
-                )
-            except BaseException:
-                await self._finish_guarded_write(run_id, result, committed=False)
-                raise
-            # Settled before the guard exits, which would forget the request.
-            await self._finish_guarded_write(run_id, result, committed=True)
-        return occurred_at
-
-    async def _finish_guarded_write(
-        self,
-        run_id: uuid.UUID,
-        result: DraftScriptResult,
-        *,
-        committed: bool,
-    ) -> None:
-        """Resolve or clear the guarded write's spool request."""
-        if self.retained_usage is not None:
-            await self.retained_usage.complete_guarded_write(
-                run_id, result.provider_response_id, committed=committed
-            )
-
-    def _draft_event_guard(
-        self, run_id: uuid.UUID
-    ) -> contextlib.AbstractAsyncContextManager[None] | None:
-        """Return the hold guard for the draft event write, if wired."""
-        usage = self.retained_usage
-        runtime = self.persistence_runtime
-        billable = self.billable
-        if usage is None or runtime is None:
-            return None
-        if billable is None:
-            return None
-        draft = RetainedDraft(runtime, run_id, billable, self.claim, self.usage_hold)
-        return usage.guard_hold(draft)
-
-    async def _release_usage_hold_if_owned(self, run_id: uuid.UUID) -> None:
-        """Release the usage hold once the draft event is durable and owned."""
-        proof = self.token.proof if self.token is not None else self.claim.proof
-        resolve = getattr(self.persistence, "claim_token_for", None)
-        if resolve is None:
-            return
-        try:
-            stored = await typ.cast(
-                "cabc.Callable[[uuid.UUID], cabc.Awaitable[uuid.UUID | None]]",
-                resolve,
-            )(run_id)
-        except Exception:  # ruff: ignore[catch-exception-or-base-exception]  # A failed proof read keeps the hold until the run ends.
-            return
-        if stored is None or stored == proof:
-            await self.release_usage_hold(nowait=True)
-
     async def begin_evaluation(self, evaluator_names: tuple[str, ...]) -> None:
         """Record that evaluation started and expose the current node."""
         draft = self._require_draft()
@@ -355,13 +240,16 @@ class _LauncherRunSession:
         draft = self._require_draft()
         # The session already holds a token; assert it rather than re-assign.
         self._require_token()
-        result = await self.failures.record_failure(
+        failure = Failure.escalation_failure(
+            verdict=verdict,
+            evaluations=evaluations,
+            content_hash=draft.content_hash,
+        )
+        result = await record_owned_failure(
+            self.failures,
+            self.retained_usage,
             self.run_id,
-            Failure.escalation_failure(
-                verdict=verdict,
-                evaluations=evaluations,
-                content_hash=draft.content_hash,
-            ),
+            failure,
             claim=self.claim,
             draft=DraftFailure(self.billable, self.take_usage_hold()),
         )
@@ -371,6 +259,7 @@ class _LauncherRunSession:
         if result.token is not None:
             # The escalation committed; keep the authority it returned.
             self.token = result.token
+            self.on_committed_failure(self.run_id, failure, result.token)
         # The escalation is durable now, so its QA outcome metrics are real.
         self.observations.append(QaConcluded(verdict, evaluations))
 

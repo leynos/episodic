@@ -39,6 +39,7 @@ from tests.canonical_storage._retained_draft_race_support import (
     _DraftSpool,
     _retained,
 )
+from tests.canonical_storage._usage_hold_support import holds_of
 from tests.generation_run_launcher_support import prepare_pending_run
 
 if typ.TYPE_CHECKING:
@@ -98,7 +99,8 @@ async def _guard_scope_case(
     await run_launcher.launch(run_a)
     await asyncio.wait_for(stalled.entered.wait(), _TIMEOUT_SECONDS)
     rearm_factory = typ.cast(
-        "_CountingRearmFactory", run_launcher.usage_hold_session_factory
+        "_CountingRearmFactory",
+        holds_of(run_launcher).session_factory,
     )
     b_at_guard_start = rearm_factory.counts.get(run_b, 0)
     return _GuardScopeCase(

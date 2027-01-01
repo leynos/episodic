@@ -11,8 +11,8 @@ import typing as typ
 
 import pytest
 
-from episodic.generation import usage_hold_registry as registry_module
-from episodic.generation.usage_hold import shared_holds
+from episodic.canonical.storage import usage_hold_registry as registry_module
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
@@ -30,7 +30,6 @@ if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from episodic.generation.launcher import InProcessGenerationRunLauncher
-    from episodic.generation.usage_hold import RunUsageHolds
     from tests.generation_run_launcher_draft_gate_support import DraftWriteGate
 
 __all__ = ["postgres_factory"]
@@ -58,7 +57,7 @@ class _StalledHoldSetup:
     run_launcher: InProcessGenerationRunLauncher
     gate: DraftWriteGate
     hold_gate: HoldSessionGate
-    holds: RunUsageHolds
+    holds: SqlAlchemyUsageHolds
 
 
 def _stall_setup(
@@ -72,9 +71,10 @@ def _stall_setup(
         "async_sessionmaker[AsyncSession]",
         GatedHoldSessionFactory(factory, hold_gate),
     )
+    holds = SqlAlchemyUsageHolds(gated)
     run_launcher = dc.replace(
         base_launcher,
-        usage_hold_session_factory=gated,
+        usage_holds=holds,
         # Long enough for the retained-draft close to finish its attempts,
         # short enough that the stalled hold commit's wait is visibly bounded.
         cancellation_write_timeout_seconds=2.0,
@@ -84,7 +84,7 @@ def _stall_setup(
         run_launcher,
         gate,
         hold_gate,
-        shared_holds(gated),
+        holds,
     )
 
 

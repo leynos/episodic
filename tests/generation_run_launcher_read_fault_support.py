@@ -94,7 +94,18 @@ def blocking_read_fault() -> ReadFault:
 
 
 def delayed_read_fault(delay_seconds: float) -> ReadFault:
-    """Return a fault that delays the first run read by *delay_seconds*."""
+    """Return a fault that delays the first run read by *delay_seconds*.
+
+    Parameters
+    ----------
+    delay_seconds : float
+        Delay applied to the first ``get_run`` call in seconds.
+
+    Returns
+    -------
+    ReadFault
+        Fault configured to delay its first run read.
+    """
     return ReadFault(mode=_DELAY, delay_seconds=delay_seconds)
 
 
@@ -126,7 +137,20 @@ class ClaimExitFaultStore:
         run_id: uuid.UUID,
         claim: object,
     ) -> object:
-        """Delegate the claim and record that it succeeded."""
+        """Delegate the claim and record that it succeeded.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Identifier of the run being claimed.
+        claim : object
+            Claim request forwarded unchanged to the inner store.
+
+        Returns
+        -------
+        object
+            The claimed run, or ``None`` when the inner store refused it.
+        """
         delegate = typ.cast(
             "cabc.Callable[..., cabc.Awaitable[object]]",
             self._inner.claim_run_for_execution,
@@ -137,7 +161,45 @@ class ClaimExitFaultStore:
         return run
 
 
-class ClaimExitFaultUnitOfWork(SqlAlchemyUnitOfWork):
+class _ExitFaultUnitOfWork(SqlAlchemyUnitOfWork):
+    """Unit of work that blocks or raises once while closing after a fault."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Open the real unit of work."""
+        super().__init__(session_factory)
+
+    async def __aenter__(self) -> SqlAlchemyUnitOfWork:
+        """Open the real unit of work and wrap its run store."""
+        uow = await super().__aenter__()
+        uow.generation_runs = typ.cast(
+            "GenerationRunPort",
+            self._wrap_store(uow.generation_runs),
+        )
+        return uow
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Close the real unit of work, then block or raise once."""
+        await super().__aexit__(exc_type, exc, traceback)
+        await self._fail_once()
+
+    def _wrap_store(self, store: GenerationRunPort) -> object:
+        """Return the fault-observing store proxy."""
+        raise NotImplementedError
+
+    async def _fail_once(self) -> None:
+        """Block or raise once when the fault's condition was observed."""
+        raise NotImplementedError
+
+
+class ClaimExitFaultUnitOfWork(_ExitFaultUnitOfWork):
     """Unit of work that raises while closing a session that claimed a run."""
 
     def __init__(
@@ -149,23 +211,12 @@ class ClaimExitFaultUnitOfWork(SqlAlchemyUnitOfWork):
         super().__init__(session_factory)
         self._fault = fault
 
-    async def __aenter__(self) -> SqlAlchemyUnitOfWork:
-        """Open the real unit of work and wrap only the claim call."""
-        uow = await super().__aenter__()
-        uow.generation_runs = typ.cast(
-            "GenerationRunPort",
-            ClaimExitFaultStore(uow.generation_runs, self._fault),
-        )
-        return uow
+    def _wrap_store(self, store: GenerationRunPort) -> object:
+        """Wrap the store to observe a successful claim."""
+        return ClaimExitFaultStore(store, self._fault)
 
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        """Raise once while closing, after the claim has already committed."""
-        await super().__aexit__(exc_type, exc, traceback)
+    async def _fail_once(self) -> None:
+        """Block or raise once after the claim committed."""
         if not self._fault.claimed or self._fault.failed:
             return
         self._fault.failed = True
@@ -268,7 +319,24 @@ class DraftExitFaultStore:
         payload: object,
         occurred_at: object = None,
     ) -> object:
-        """Delegate the append and record that a draft event was written."""
+        """Delegate the append and record that a draft event was written.
+
+        Parameters
+        ----------
+        run_id : uuid.UUID
+            Identifier of the run the event belongs to.
+        kind : str
+            Event kind; ``draft.generated`` marks the fault as triggered.
+        payload : object
+            Event payload forwarded to the inner store.
+        occurred_at : object, optional
+            Event instant forwarded to the inner store.
+
+        Returns
+        -------
+        object
+            Whatever the inner store returns for the append.
+        """
         delegate = typ.cast(
             "cabc.Callable[..., cabc.Awaitable[object]]",
             self._inner.append_event,
@@ -284,7 +352,7 @@ class DraftExitFaultStore:
         return event
 
 
-class DraftExitFaultUnitOfWork(SqlAlchemyUnitOfWork):
+class DraftExitFaultUnitOfWork(_ExitFaultUnitOfWork):
     """Unit of work that faults while closing a session after a draft commit."""
 
     def __init__(
@@ -296,23 +364,12 @@ class DraftExitFaultUnitOfWork(SqlAlchemyUnitOfWork):
         super().__init__(session_factory)
         self._fault = fault
 
-    async def __aenter__(self) -> SqlAlchemyUnitOfWork:
-        """Open the real unit of work and wrap only the draft append."""
-        uow = await super().__aenter__()
-        uow.generation_runs = typ.cast(
-            "GenerationRunPort",
-            DraftExitFaultStore(uow.generation_runs, self._fault),
-        )
-        return uow
+    def _wrap_store(self, store: GenerationRunPort) -> object:
+        """Wrap the store to observe a committed draft append."""
+        return DraftExitFaultStore(store, self._fault)
 
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        """Block or raise once while closing, after the draft was committed."""
-        await super().__aexit__(exc_type, exc, traceback)
+    async def _fail_once(self) -> None:
+        """Block or raise once after the draft was committed."""
         if not self._fault.appended or self._fault.failed:
             return
         self._fault.failed = True

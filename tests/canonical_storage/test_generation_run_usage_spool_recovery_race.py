@@ -15,12 +15,13 @@ from functools import partial
 import pytest
 
 from episodic.canonical.domain import GenerationRunStatus
+from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
 from episodic.cost.storage import CostLedgerEntryRecord
-from episodic.generation.usage_hold import UsageHoldToken, shared_holds
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
+from tests.canonical_storage._usage_hold_support import holds_of
 from tests.generation_run_launcher_support import prepare_pending_run
 
 if typ.TYPE_CHECKING:
@@ -32,6 +33,7 @@ if typ.TYPE_CHECKING:
         GenerationUsageSpoolPort,
         UsageSpoolRecord,
     )
+    from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
     from episodic.generation.launcher import InProcessGenerationRunLauncher
     from tests.generation_run_launcher_draft_gate_support import DraftWriteGate
 
@@ -105,11 +107,10 @@ def _failing_spool_launcher(
 
 
 async def _lapse_hold(
-    factory: async_sessionmaker[AsyncSession],
+    holds: SqlAlchemyUsageHolds,
     run_id: uuid.UUID,
 ) -> None:
     """End *run_id*'s server-side hold the way its idle timeout would."""
-    holds = shared_holds(factory)
     for owner in holds.owners_of(run_id):
         await holds.release(UsageHoldToken(run_id, owner))
 
@@ -130,7 +131,7 @@ async def test_shutdown_keeps_the_draft_when_spool_save_fails(
     await asyncio.wait_for(run_launcher.drain(), failed_race._TIMEOUT_SECONDS)
     assert fault.failures >= 3, "the initial attempts must fail"
     assert spool.saves > 0, "retain must have tried the spool"
-    holds = shared_holds(factory)
+    holds = holds_of(run_launcher)
     await asyncio.wait_for(run_launcher.shutdown(), failed_race._TIMEOUT_SECONDS)
     assert run_launcher._retained_usage.retained_count == 1, "draft kept"
     assert holds.is_held(run_id), "the hold stays until the draft is safe"
@@ -143,8 +144,8 @@ async def test_shutdown_keeps_the_draft_when_spool_save_fails(
     # and the hold's server-side timeout lapses. With every database write
     # path failing the usage cannot become durable, so the sweep reclaims
     # the run without it -- the documented storage-failure limitation.
-    run_launcher._retained_usage._retained.clear()
-    await _lapse_hold(factory, run_id)
+    run_launcher._retained_usage.stop_background_work()
+    await _lapse_hold(holds, run_id)
     assert not holds.is_held(run_id), "the server-side hold lapsed"
     report = await asyncio.wait_for(
         failed_race._recovery(factory).sweep(), failed_race._TIMEOUT_SECONDS
@@ -224,7 +225,7 @@ async def test_shutdown_bounds_a_stalled_spool_save(
     assert spool.stalled.is_set(), "shutdown reached the stalled save"
     assert elapsed < 8.0, f"shutdown outran its bound: {elapsed:.2f}s"
     assert run_launcher._retained_usage.retained_count == 1, "draft kept"
-    assert shared_holds(factory).is_held(run_id), "hold kept with the draft"
+    assert holds_of(run_launcher).is_held(run_id), "hold kept with the draft"
     # Shutdown stopped the earlier loop; start_loops restarted one that
     # retries preservation once the hold and its save are released.
     fault.active = False

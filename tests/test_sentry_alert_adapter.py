@@ -180,6 +180,16 @@ async def test_request_bodies_match_closed_allow_list() -> None:
         body = request.content.decode("utf-8")
         for forbidden in (OWNER, DATABASE_URL, EXCEPTION_TEXT, str(SAMPLE_RUN_ID)):
             assert forbidden not in body, (forbidden, body)
+        if request.url.path.endswith("/cron/generation-run-recovery/public-key/"):
+            decoded = json.loads(body)
+            assert set(decoded) <= {
+                "check_in_id",
+                "environment",
+                "monitor_config",
+                "status",
+            }, decoded
+            assert decoded["check_in_id"] == request.url.params["check_in_id"], decoded
+            body = body.replace(decoded["check_in_id"], "uuid")
         assert _UUID_PATTERN.findall(body) == [], (body, _UUID_PATTERN.findall(body))
     _, events = _parse_envelope(requests[0].content)
     assert len(events) == 1, events
@@ -353,8 +363,13 @@ def _snapshot_safe_envelope(
 def _snapshot_safe_check_in(
     request: httpx.Request,
     monitor: str,
+    *,
+    check_in_id: uuid.UUID | None = None,
 ) -> dict[str, object]:
     """Redact the generated check-in identifier from a captured check-in."""
+    body = json.loads(request.content)
+    if check_in_id is None:
+        body["check_in_id"] = "uuid"
     return {
         "method": request.method,
         "path": request.url.path,
@@ -364,5 +379,5 @@ def _snapshot_safe_check_in(
             "environment": request.url.params["environment"],
             "has_check_in_id": bool(request.url.params["check_in_id"]),
         },
-        "json": json.loads(request.content),
+        "json": body,
     }

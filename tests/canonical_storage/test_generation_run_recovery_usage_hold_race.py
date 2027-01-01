@@ -22,14 +22,15 @@ from episodic.canonical.storage import SqlAlchemyUnitOfWork
 from episodic.canonical.storage.generation_run_liveness import (
     SqlAlchemyGenerationRunLivenessReader,
 )
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.cost.engine import PricingEngine
 from episodic.cost.pricing_catalogue import FilePricingCatalogue
 from episodic.cost.recorder import CostRecorder
 from episodic.cost.storage import CostLedgerEntryRecord, RunPricingPinRecord
 from episodic.generation.run_recovery import RunRecoveryService
 from episodic.generation.run_recovery_coordinator import RecoverySweepCoordinator
-from episodic.generation.usage_hold import shared_holds
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
+from tests.canonical_storage._usage_hold_support import holds_of
 from tests.generation_run_launcher_draft_gate_support import (
     DraftWriteGate,
     DraftWriteGateUnitOfWork,
@@ -132,7 +133,7 @@ def _launcher(
         launcher(factory, RecordingDraftGenerator(draft_result(valid_tei()))),
         cost_recorder_factory=_cost_recorder_factory(),
         uow_factory=lambda: DraftWriteGateUnitOfWork(factory, gate),
-        usage_hold_session_factory=factory,
+        usage_holds=SqlAlchemyUsageHolds(factory),
     )
 
 
@@ -170,7 +171,7 @@ async def test_sweep_cannot_overtake_usage_held_in_memory(
         status, kinds = await _load(factory, run_id)
         assert status is GenerationRunStatus.RUNNING, (status, kinds)
         assert kinds == ["run.started"], kinds
-        holds = shared_holds(factory)
+        holds = holds_of(run_launcher)
         assert holds.is_held(run_id), "the worker must hold the run row"
 
         report = await asyncio.wait_for(_recovery(factory).sweep(), _TIMEOUT_SECONDS)
@@ -181,8 +182,8 @@ async def test_sweep_cannot_overtake_usage_held_in_memory(
     finally:
         gate.rollback_ready.set()
         await asyncio.wait_for(run_launcher.drain(), _TIMEOUT_SECONDS)
-        await shared_holds(factory).drain()
+        await holds_of(run_launcher).drain()
         await run_launcher.shutdown()
 
-    assert not shared_holds(factory).is_held(run_id), "the hold must be released"
+    assert not holds_of(run_launcher).is_held(run_id), "the hold must be released"
     await _assert_final_state(factory, run_id)

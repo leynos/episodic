@@ -220,20 +220,26 @@ history. It mounts `DATABASE_URL` from the resolved Secret and, only when
 `runRecovery.alerting.provider=sentry`, `SENTRY_DSN`. It also mounts only the
 chart `volumeMounts` whose `mountPath` equals, is a parent of, or is below
 `config.PRICING_SNAPSHOT_DIRECTORY` (default `/app/config/pricing-snapshots`,
-including a `subPath` file card), together with the `volumes` they reference,
-so a volume-supplied pricing catalogue is readable without exposing unrelated
-volumes to the sweep. Both paths are canonicalized with Helm `clean` before
-comparison, must be absolute without any `..` segment while the CronJob is
-enabled, and the rendered environment value and selected `mountPath` use the
-canonical form. In the `log` provider mode, findings remain in Loki/structured
-logs and no provider egress is needed. In `sentry` mode, the cluster network
-policy must allow HTTPS egress from the CronJob Pod to the Sentry ingest host
-named by the DSN; a blocked host turns every delivery into a failed receipt, so
-egress drift is alerted on as configuration drift rather than discovered
-through missed check-ins. An observation or reclamation error, including a
-collaborator timeout, still produces an `error` report, publishes
-`sweep.failed`, and finishes the heartbeat with an error status; only the
-sweep's own operation timeout is `interrupted`.
+including a `subPath` file card), plus any absolute mount path listed in
+`runRecovery.allowedVolumeMounts` (for example a database certificate mount),
+together with the `volumes` they reference, so a volume-supplied pricing
+catalogue is readable without exposing unrelated volumes to the sweep. Both
+paths are canonicalized with Helm `clean` before comparison, must be absolute
+without any `..` segment while the CronJob is enabled, and the rendered
+environment value and selected `mountPath` use the canonical form. Rendering
+fails on a `secretEnvFromKeys` entry for `PRICING_SNAPSHOT_DIRECTORY` and on a
+copied mount using `subPathExpr`, which would depend on environment expansion
+the CronJob does not carry. The CronJob's Pod template receives the chart's
+`nodeSelector`, `affinity`, and `tolerations`. In the `log` provider mode,
+findings remain in Loki/structured logs and no provider egress is needed. In
+`sentry` mode, the cluster network policy must allow HTTPS egress from the
+CronJob Pod to the Sentry ingest host named by the DSN; a blocked host turns
+every delivery into a failed receipt, so egress drift is alerted on as
+configuration drift rather than discovered through missed check-ins. An
+observation or reclamation error, including a collaborator timeout, still
+produces an `error` report, publishes `sweep.failed`, and finishes the
+heartbeat with an error status; only the sweep's own operation timeout is
+`interrupted`.
 
 The alert provider and its route to a person are deployment concerns outside
 this repository: the owner configures alert rules, integrations, quotas, and

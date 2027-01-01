@@ -14,11 +14,11 @@ import typing as typ
 import sqlalchemy as sa
 
 from episodic.canonical.domain import WorkflowCheckpointStatus
+from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
 from episodic.canonical.storage.models import WorkflowCheckpointRecord
+from episodic.canonical.storage.usage_hold import SqlAlchemyUsageHolds
 from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
 from episodic.generation.launcher_deadline import LeaseSettings
-from episodic.generation.usage_hold import shared_holds
-from episodic.generation.usage_hold_token import UsageHoldToken
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
@@ -103,6 +103,7 @@ class _HandoffCase:
     refusing: initial_race._RefusingRearmFactory
     spool: _HandoffSpool
     run_launcher: InProcessGenerationRunLauncher
+    holds: SqlAlchemyUsageHolds
 
 
 def _write_cards(directory: pathlib.Path) -> None:
@@ -158,6 +159,22 @@ def _draft_without_call_start() -> DraftScriptResult:
     )
 
 
+def _uow_builder_for(
+    factory: async_sessionmaker[AsyncSession],
+    uow_builder: _UowBuilder | None,
+) -> _UowBuilder:
+    """Return *uow_builder*, or the faulting builder the hand-off tests use."""
+
+    def default_uow(
+        uow_fault: failed_race._PreservationFault,
+        uow_gate: DraftWriteGate,
+    ) -> CanonicalUnitOfWork:
+        """Build the faulting unit of work the hand-off tests inject."""
+        return FaultingUnitOfWork(factory, uow_fault, uow_gate)
+
+    return default_uow if uow_builder is None else uow_builder
+
+
 async def _handoff_case(
     factory: async_sessionmaker[AsyncSession],
     directory: pathlib.Path,
@@ -174,35 +191,25 @@ async def _handoff_case(
     refusing = initial_race._RefusingRearmFactory(factory, run_id)
     spool = _HandoffSpool(SqlAlchemyGenerationUsageSpool(factory))
     catalogue = snapshot_race._GatedCatalogue(directory)
-    recorder_factory = _wrap_recorder_factory(
-        pricing_pin_race._cost_recorder_factory(catalogue), wrap_recorder
-    )
-
-    def default_uow(
-        uow_fault: failed_race._PreservationFault,
-        uow_gate: DraftWriteGate,
-    ) -> CanonicalUnitOfWork:
-        """Build the faulting unit of work the hand-off tests inject."""
-        return FaultingUnitOfWork(factory, uow_fault, uow_gate)
-
-    build_uow = default_uow if uow_builder is None else uow_builder
+    build_uow = _uow_builder_for(factory, uow_builder)
+    holds = SqlAlchemyUsageHolds(typ.cast("async_sessionmaker[AsyncSession]", refusing))
     run_launcher = dc.replace(
         launcher(factory, RecordingDraftGenerator(draft)),
         lease=LeaseSettings(lease_seconds=6.0, margin_seconds=1.0),
         clock=snapshot_race._BillingClock(),
-        cost_recorder_factory=recorder_factory,
+        cost_recorder_factory=_wrap_recorder_factory(
+            pricing_pin_race._cost_recorder_factory(catalogue), wrap_recorder
+        ),
         uow_factory=lambda: build_uow(fault, gate),
         usage_spool=spool,
-        usage_hold_session_factory=typ.cast(
-            "async_sessionmaker[AsyncSession]", refusing
-        ),
+        usage_holds=holds,
     )
     # Keep the short retained hold lifetime for a fast refused re-arm while
     # giving the run's own lease room so no deadline masks the hand-off.
     run_launcher.lease = LeaseSettings(lease_seconds=60.0, margin_seconds=1.0)
     await run_launcher.launch(run_id)
     return _HandoffCase(
-        factory, run_id, fault, gate, catalogue, refusing, spool, run_launcher
+        factory, run_id, fault, gate, catalogue, refusing, spool, run_launcher, holds
     )
 
 
@@ -228,11 +235,10 @@ async def _wait_for_provisional_row(case: _HandoffCase) -> None:
 
 
 async def _lapse_hold(
-    factory: async_sessionmaker[AsyncSession],
+    holds: SqlAlchemyUsageHolds,
     run_id: uuid.UUID,
 ) -> None:
     """End *run_id*'s server-side hold the way its idle timeout would."""
-    holds = shared_holds(factory)
     for owner in holds.owners_of(run_id):
         await holds.release(UsageHoldToken(run_id, owner))
 
@@ -342,16 +348,10 @@ async def _simulate_process_loss(case: _HandoffCase) -> None:
         description="the cancelled writer retained the draft",
     )
     usage = case.run_launcher._retained_usage
-    if usage._keepalive is not None:
-        await usage._keepalive.stop()
+    usage.stop_background_work()
     for paused in (case.spool.paused_snapshot_task, case.spool.paused_handoff_task):
         if paused is not None and not paused.done():
             paused.cancel()
             await asyncio.gather(paused, return_exceptions=True)
-    usage._is_closing = True
-    usage._retained.clear()
     await asyncio.wait_for(usage.drain(), _TIMEOUT_SECONDS)
-    await _lapse_hold(
-        typ.cast("async_sessionmaker[AsyncSession]", case.refusing),
-        case.run_id,
-    )
+    await _lapse_hold(case.holds, case.run_id)

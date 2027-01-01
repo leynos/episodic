@@ -10,33 +10,47 @@ and failures live in sibling :mod:`episodic.generation.launcher_*` modules.
 """
 
 import asyncio
-import contextlib
 import dataclasses as dc
 import datetime as dt
 import typing as typ
 import weakref
 
-from episodic.canonical.execution_deadline import ExecutionDeadline
 from episodic.canonical.generation_graph_ports import (
     ContentGenerationGraphPort,
     ContentGenerationRequest,
 )
 from episodic.canonical.generation_routing import route_quality_mode
+from episodic.canonical.generation_usage_hold_ports import (
+    InertUsageHolds,
+    UsageHoldPort,
+)
 from episodic.generation.launcher_claim import (
     DEFAULT_RECONCILE_TIMEOUT_SECONDS,
     GenerationRunClaimer,
 )
 from episodic.generation.launcher_deadline import (
     LeaseSettings,
+    execution_deadline,
     run_within_lease,
 )
 from episodic.generation.launcher_failure import GenerationRunFailurePersistence
-from episodic.generation.launcher_hold_hooks import _LauncherHoldHooks
+from episodic.generation.launcher_failure_records import (
+    record_owned_failure,
+    send_committed_notification,
+)
+from episodic.generation.launcher_hold_hooks import (
+    LauncherHoldOwner,
+    _LauncherHoldHooks,
+)
 from episodic.generation.launcher_observations import (
     record_run_observations,
     record_timeout_cause,
 )
 from episodic.generation.launcher_persistence import GenerationRunPersistence
+from episodic.generation.launcher_persistence_runtime import read_quality_mode
+from episodic.generation.launcher_protocol import (
+    GenerationRunLauncher as GenerationRunLauncher,
+)
 from episodic.generation.launcher_runtime_views import (
     _LauncherClaimerRuntime,
     _LauncherPersistenceRuntime,
@@ -56,6 +70,7 @@ from episodic.generation.launcher_session import (
     RunNotClaimedError,
     _LauncherRunSession,
 )
+from episodic.generation.launcher_shutdown import shutdown_launcher
 from episodic.generation.launcher_support import (
     NO_DRAFT,
     ClaimToken,
@@ -74,7 +89,6 @@ from episodic.generation.launcher_support import (
     terminal_outcome_name,
 )
 from episodic.generation.retained_draft_usage import RetainedDraftUsage
-from episodic.generation.usage_hold import LauncherHoldOwner, shared_holds
 from episodic.observability import (
     MonotonicClockPort,
     NoopTracer,
@@ -88,10 +102,8 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import uuid
 
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
     from episodic.canonical.domain import SourceDocument
-    from episodic.canonical.generation_quality import QualityMode
+    from episodic.canonical.execution_deadline import ExecutionDeadline
     from episodic.canonical.generation_usage_spool_ports import GenerationUsageSpoolPort
     from episodic.canonical.object_store import ObjectStorePort
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
@@ -104,13 +116,6 @@ __all__ = [
     "GenerationRunLauncher",
     "InProcessGenerationRunLauncher",
 ]
-
-
-class GenerationRunLauncher(typ.Protocol):
-    """Port for scheduling asynchronous generation-run execution."""
-
-    async def launch(self, run_id: uuid.UUID) -> None:
-        """Schedule generation for one run."""
 
 
 async def _load_source_document(
@@ -145,8 +150,9 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         Factory binding a cost recorder to a persistence unit of work.
     lease : LeaseSettings
         Lease length and margin for each started run's claim and deadline.
-    usage_hold_session_factory : async_sessionmaker[AsyncSession] | None
-        Session factory for holds stopping reclamation of in-memory usage.
+    usage_holds : UsageHoldPort
+        Port taking holds that stop reclamation of in-memory usage; inert when
+        the deployment has no durable hold storage.
     usage_spool : GenerationUsageSpoolPort | None
         Durable spool replaying returned usage before reclamation costs it.
     """
@@ -175,7 +181,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     monotonic_clock: MonotonicClockPort = dc.field(default_factory=PerfCounterClock)
     source_document_loader: SourceDocumentLoader = _load_source_document
     on_run_task_done: cabc.Callable[[uuid.UUID], None] | None = None
-    usage_hold_session_factory: async_sessionmaker[AsyncSession] | None = None
+    usage_holds: UsageHoldPort = dc.field(default_factory=InertUsageHolds)
     usage_spool: GenerationUsageSpoolPort | None = None
     _components: tuple[
         GenerationRunClaimer,
@@ -236,33 +242,13 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
 
     async def shutdown(self) -> None:
         """Cancel and drain all scheduled generation tasks."""
-        await self._scheduler.shutdown()
-        loop = asyncio.get_running_loop()
-        deadline_at = loop.time() + self.cancellation_write_timeout_seconds
-        with contextlib.suppress(TimeoutError):  # Close logged the timeout.
-            await self._retained_usage.close(
-                deadline_seconds=max(0.0, deadline_at - loop.time())
-            )
-        self._retained_usage.resume()
-        holds = shared_holds(self.usage_hold_session_factory)
-        busy = self._scheduler.active_run_ids
-        for owner in tuple(self._hold_owners):
-            run_id = owner.run_id
-            if run_id in busy or self._retained_usage.has_draft(run_id):
-                continue
-            remaining = max(0.0, deadline_at - loop.time())
-            await holds.release_owned(owner, deadline_seconds=remaining)
-
-    @property
-    def _failures(self) -> GenerationRunFailurePersistence:
-        """The launcher's terminal failure writer."""
-        return self._components[2]
-
-    def _execution_deadline(self) -> ExecutionDeadline:
-        """Derive this run's execution deadline from the configured lease."""
-        clock = self.monotonic_clock
-        expires_at = clock.monotonic_seconds() + self.lease.execution_seconds
-        return ExecutionDeadline(expires_at=expires_at, clock=clock)
+        await shutdown_launcher(
+            self._scheduler,
+            self._retained_usage,
+            self.usage_holds,
+            self._hold_owners,
+            timeout_seconds=self.cancellation_write_timeout_seconds,
+        )
 
     async def _execute_run(
         self,
@@ -271,7 +257,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     ) -> ExecutionOutcome:
         """Execute one generation run through the content-generation graph."""
         claimer, persistence, failures = self._components
-        deadline = self._execution_deadline()
+        deadline = execution_deadline(self.lease, self.monotonic_clock)
         hold_owner = LauncherHoldOwner(run_id)
         self._hold_owners.add(hold_owner)
         session = _LauncherRunSession(
@@ -283,11 +269,12 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
             run_id=run_id,
             claim=claim,
             deadline=deadline,
-            usage_hold_session_factory=self.usage_hold_session_factory,
+            usage_holds=self.usage_holds,
             usage_hold_ttl_seconds=self.lease.usage_hold_seconds,
             usage_hold_owner=hold_owner,
             retained_usage=self._retained_usage,
             persistence_runtime=persistence.runtime,
+            on_committed_failure=self._notify_committed_failure,
         )
         try:
             return await self._drive_run(run_id, claim, session, deadline)
@@ -343,7 +330,7 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
     ) -> ExecutionOutcome:
         """Hold, read the quality mode and drive the graph for one run."""
         await session.acquire_usage_hold()
-        quality_mode = await self._read_quality_mode(run_id)
+        quality_mode = await read_quality_mode(self.uow_factory, run_id)
         if quality_mode is None:
             return ExecutionOutcome(outcome="not_claimed")
         request = ContentGenerationRequest(
@@ -365,18 +352,26 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         session: _LauncherRunSession,
     ) -> FailureWriteResult:
         """Write *failure*, handing the session's hold to the failure writer."""
-        return await self._failures.record_failure(
+        result = await record_owned_failure(
+            self._components[2],
+            self._retained_usage,
             run_id,
             failure,
             claim=claim,
             draft=DraftFailure(session.billable, session.take_usage_hold()),
         )
+        if result.written and result.token is not None:
+            self._notify_committed_failure(run_id, failure, result.token)
+        return result
 
-    async def _read_quality_mode(self, run_id: uuid.UUID) -> QualityMode | None:
-        """Read a run's requested quality mode before the graph forks on it."""
-        async with self.uow_factory() as uow:
-            run = await uow.generation_runs.get_run(run_id)
-        return None if run is None else run.quality_mode
+    def _notify_committed_failure(
+        self,
+        run_id: uuid.UUID,
+        failure: Failure,
+        token: ClaimToken,
+    ) -> None:
+        """Record the metric and log line for one committed failure write."""
+        send_committed_notification(self.metrics, run_id, failure, token)
 
     async def _record_cancellation(
         self,
@@ -385,13 +380,18 @@ class InProcessGenerationRunLauncher(GenerationRunLauncher):
         draft: DraftFailure = NO_DRAFT,
     ) -> ClaimToken | None:
         """Record cancellation and report the authority the write used."""
-        result = await self._failures.record_failure(
+        failure = Failure(
+            message="Generation task cancelled during shutdown.",
+            category="launcher.shutdown",
+        )
+        result = await record_owned_failure(
+            self._components[2],
+            self._retained_usage,
             run_id,
-            Failure(
-                message="Generation task cancelled during shutdown.",
-                category="launcher.shutdown",
-            ),
+            failure,
             claim=claim,
             draft=draft,
         )
+        if result.written and result.token is not None:
+            self._notify_committed_failure(run_id, failure, result.token)
         return result.token if result.written else None

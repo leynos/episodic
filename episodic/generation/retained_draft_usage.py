@@ -17,9 +17,9 @@ from episodic.generation import retained_draft_spool
 from episodic.generation.draft_usage_preservation import preserve_draft_usage
 from episodic.generation.launcher_support import (
     BillableDraft,
-    drain_tasks,
     log_launcher_failure,
 )
+from episodic.generation.retained_draft_retry import RetainedDraftScheduler
 from episodic.generation.retained_draft_spool import RetainedDraft
 from episodic.generation.retained_hold_guards import GuardedDrafts
 from episodic.generation.retained_hold_keepalive import (
@@ -37,13 +37,17 @@ if typ.TYPE_CHECKING:
     import uuid
     from contextlib import AbstractAsyncContextManager
 
+    from episodic.canonical.generation_usage_hold_ports import UsageHoldToken
     from episodic.canonical.generation_usage_spool_ports import (
         GenerationUsageSpoolPort,
     )
-    from episodic.generation.usage_hold_token import UsageHoldToken
 
 type ReleaseHoldHook = cabc.Callable[[UsageHoldToken | None], cabc.Awaitable[None]]
 type KeepHoldHook = cabc.Callable[[RetainedDraft], cabc.Awaitable[bool]]
+type TimeoutFactory = cabc.Callable[
+    [float],
+    AbstractAsyncContextManager[object, bool | None],
+]
 
 
 @dc.dataclass(slots=True)
@@ -69,6 +73,9 @@ class RetainedDraftUsage:
         twice as long, up to ``max_retry_delay_seconds``.
     max_retry_delay_seconds : float
         Longest delay between one draft's background retries.
+    timeout_factory : TimeoutFactory
+        Builds the context manager that bounds ``close``'s deadline; injectable
+        so tests can observe the requested deadline without waiting it out.
     """
 
     release_hold: ReleaseHoldHook | None = None
@@ -77,14 +84,12 @@ class RetainedDraftUsage:
     hold_lifetime_seconds: float | None = None
     retry_delay_seconds: float = 0.25
     max_retry_delay_seconds: float = 5.0
+    timeout_factory: TimeoutFactory = asyncio.timeout
     _retained: dict[uuid.UUID, RetainedDraft] = dc.field(
         default_factory=dict, init=False, repr=False
     )
     _guards: GuardedDrafts = dc.field(
         default_factory=GuardedDrafts, init=False, repr=False
-    )
-    _retry_tasks: dict[uuid.UUID, asyncio.Task[None]] = dc.field(
-        default_factory=dict, init=False, repr=False
     )
     _spool_offers: retained_draft_spool.SpoolOffers = dc.field(
         default_factory=retained_draft_spool.SpoolOffers, init=False, repr=False
@@ -97,17 +102,40 @@ class RetainedDraftUsage:
     )
     _keepalive: HoldKeepalive | None = dc.field(default=None, init=False, repr=False)
     _is_closing: bool = dc.field(default=False, init=False, repr=False)
+    retry_scheduler: RetainedDraftScheduler = dc.field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Build the retry scheduler over this usage's timing and retention."""
+        self.retry_scheduler = RetainedDraftScheduler(
+            attempt=self._try_preserve,
+            is_active=self._should_retry,
+            delay_seconds=self.retry_delay_seconds,
+            max_delay_seconds=self.max_retry_delay_seconds,
+        )
 
     def schedule_retry(self) -> None:
         """Start a retry worker per retained draft that lacks one, and keepalive."""
-        for run_id in tuple(self._retained):
-            self._ensure_retry(run_id)
+        self.retry_scheduler.ensure_all(self._retained)
         self._start_keepalive()
 
     def resume(self) -> None:
         """Resume background retries after a bounded close left drafts behind."""
         self._is_closing = False
         self.schedule_retry()
+
+    @property
+    def retained_run_ids(self) -> tuple[uuid.UUID, ...]:
+        """The run ids of every draft still awaiting preservation."""
+        return tuple(self._retained)
+
+    def stop_background_work(self) -> tuple[RetainedDraft, ...]:
+        """Stop keepalive re-arms and drop retained drafts to model exit."""
+        dropped = tuple(self._retained.values())
+        if self._keepalive is not None:
+            self._keepalive.suspend()
+        self._is_closing = True
+        self._retained.clear()
+        return dropped
 
     def _hold_lifetime(self) -> float | None:
         """Return the hold lifetime when this usage keeps its holds alive."""
@@ -153,19 +181,9 @@ class RetainedDraftUsage:
             if not self._guards.exposed(draft.run_id, None)
         )
 
-    def _ensure_retry(self, run_id: uuid.UUID) -> None:
-        """Start *run_id*'s retry worker unless a live one already runs."""
-        task = self._retry_tasks.get(run_id)
-        if task is not None and not task.done():
-            return
-        task = asyncio.create_task(self._retry_draft(run_id))
-        self._retry_tasks[run_id] = task
-        task.add_done_callback(lambda done, key=run_id: self._forget_retry(key, done))
-
-    def _forget_retry(self, run_id: uuid.UUID, task: asyncio.Task[None]) -> None:
-        """Drop *task* from the registry once *run_id*'s worker finishes."""
-        if self._retry_tasks.get(run_id) is task:
-            del self._retry_tasks[run_id]
+    def _should_retry(self, run_id: uuid.UUID) -> bool:
+        """Return whether *run_id* is still retained and not closing."""
+        return run_id in self._retained and not self._is_closing
 
     @property
     def retained_count(self) -> int:
@@ -275,21 +293,6 @@ class RetainedDraftUsage:
             return False
         return await retained_draft_spool.spool_offer(self.spool, draft)
 
-    async def _retry_draft(self, run_id: uuid.UUID) -> None:
-        """Retry *run_id* on its own schedule until durable, final, or closed."""
-        delay = self.retry_delay_seconds
-        while True:
-            if not await self._wait_before_retry(run_id, delay):
-                return
-            await self._try_preserve(run_id)
-            delay = min(delay * 2, self.max_retry_delay_seconds)
-
-    async def _wait_before_retry(self, run_id: uuid.UUID, delay: float) -> bool:
-        """Sleep *delay*, waking early to stop once *run_id* is done or closing."""
-        return await retained_draft_spool.wait_while_retained(
-            delay, lambda: run_id in self._retained and not self._is_closing
-        )
-
     def _spawn_spool_offer(self, run_id: uuid.UUID) -> None:
         """Offer *run_id* to the spool after a refused keepalive re-arm."""
         if run_id in self._spool_closed and run_id not in self._retained:
@@ -355,16 +358,13 @@ class RetainedDraftUsage:
 
     async def drain(self) -> None:
         """Wait for every retry worker to stop."""
-        await drain_tasks(tuple(self._retry_tasks.values()))
+        await self.retry_scheduler.drain()
 
     async def close(self, *, deadline_seconds: float | None = None) -> None:
-        """Stop retrying and preserve retained drafts within the deadline.
+        """Stop retrying and preserve drafts within *deadline_seconds*.
 
-        Each draft gets one final preservation attempt and one spool save.
-        Work cut off by the deadline logs
-        ``generation_run_launcher.draft_usage_close_timeout`` and leaves its
-        drafts retained, with their holds, rather than making shutdown wait
-        on a stalled database.
+        Work cut off by the deadline logs the close timeout and leaves the
+        drafts and their holds behind instead of waiting on a stalled database.
 
         Raises
         ------
@@ -376,7 +376,7 @@ class RetainedDraftUsage:
             await self._close_unbounded()
             return
         try:
-            async with asyncio.timeout(deadline_seconds):
+            async with self.timeout_factory(deadline_seconds):
                 await self._close_unbounded()
         except TimeoutError:
             log_info(logger, "generation_run_launcher.draft_usage_close_timeout")
@@ -392,8 +392,8 @@ class RetainedDraftUsage:
         drafts = tuple(self._retained.values())
         if drafts:
             await self._preserve_all(drafts)
-        for retained in tuple(self._retained.values()):
-            if await self._offer_spool(retained.run_id):
-                self._retained.pop(retained.run_id, None)
-                self._spool_requested.discard(retained.run_id)
-                self._spool_closed.discard(retained.run_id)
+        for run_id in tuple(self._retained):
+            if await self._offer_spool(run_id):
+                self._retained.pop(run_id, None)
+                self._spool_requested.discard(run_id)
+                self._spool_closed.discard(run_id)
