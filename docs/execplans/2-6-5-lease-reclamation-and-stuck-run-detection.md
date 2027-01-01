@@ -1133,10 +1133,14 @@ deploying the deadline-bearing release before enabling the CronJob.
   and preservation-guard re-arms cannot satisfy the wait. The
   `LeaseSettings.usage_hold_seconds` docstring in
   `episodic/generation/launcher_deadline.py` no longer claims reclamation
-  requires the process to have exited; it states the ADR-0040 accepted limit
-  that a run can become reclaimable while its process is still alive after
-  every database write path, including the spool, has failed for a whole
-  lifetime. The reply's note on the full-suite failure
+  requires the process to have exited; CodeRabbit's follow-up (8290458975)
+  accepted B's baseline repair but asked the docstring to distinguish a hold
+  lapse from loss of returned usage, so the final wording says a successful
+  spool save makes the usage durable without keeping the hold's row lock alive,
+  the suspended spool row is replayed and costed by the next sweep or terminal
+  transaction, and retains the ADR-0040 accepted limit that a run can become
+  reclaimable while its process is still alive once re-arms stop refreshing the
+  hold. The reply's note on the full-suite failure
   (`tests/test_api_request_correlation_properties.py`, Hypothesis example
   `supplied='0\x85'`) is dispositioned as pre-existing on `main`: the test file
   and the `episodic/_request_correlation_*.py` modules are byte-identical to
@@ -1146,6 +1150,15 @@ deploying the deadline-bearing release before enabling the CronJob.
   fresh Hypothesis database (`2 passed in 1.39s`); the required hosted
   `lint-test` gate passed on `624799e5` and `707a744a`. Within the approved
   scope, with no new milestone, dependency, or schema change.
+- [x] (2027-01-01) Outage docstring follow-up on `e9bf5205`: CodeRabbit's
+  reply 8290458975 accepted the run B baseline repair and asked the
+  `LeaseSettings.usage_hold_seconds` docstring to separate a hold lapse from
+  loss of returned usage. The docstring now says a successful spool save makes
+  the usage durable without keeping the hold's row lock alive, that the
+  suspended spool row is replayed and costed by the next sweep or terminal
+  transaction, and retains the ADR-0040 accepted limit that a run can become
+  reclaimable while its process is still alive once re-arms stop refreshing the
+  hold. Documentation only, with no new milestone, dependency, or schema change.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -3907,9 +3920,14 @@ findings, both repaired on top of it:
 2. **Live-process outage limit.** `LeaseSettings.usage_hold_seconds` in
    `episodic/generation/launcher_deadline.py` said reclamation requires the
    process to have exited, contradicting ADR-0040's accepted limit that a run
-   can become reclaimable while its process is alive once every database write
-   path, including the spool, has failed for a whole lifetime. The docstring
-   now states that limit.
+   can become reclaimable while its process is alive once re-arms stop
+   refreshing the hold. CodeRabbit's follow-up reply (8290458975) accepted the
+   point but drew the distinction the first wording still missed: a hold lapse
+   and loss of returned usage are different, because a successful spool save
+   makes the usage durable without keeping the hold's row lock alive; the
+   suspended spool row is replayed and costed by the next sweep or terminal
+   transaction. The docstring now states that distinction and retains the
+   accepted ADR-0040 limit.
 
 The same reply asked for the full-suite failure
 `tests/test_api_request_correlation_properties.py::test_http_request_identifier_obeys_contract`
@@ -6472,3 +6490,11 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   (`tests/test_api_request_correlation_properties.py`, example `0\x85`) is
   pre-existing on `main`, whose file is byte-identical here, and passes with a
   fresh Hypothesis database.
+- 2027-01-01 (outage docstring follow-up on `e9bf5205`): CodeRabbit's reply
+  8290458975 accepted run B's post-retention baseline and asked the
+  `LeaseSettings.usage_hold_seconds` docstring to distinguish a hold lapse from
+  loss of returned usage: a successful spool save makes the usage durable
+  without keeping the hold's row lock alive, and the suspended spool row is
+  replayed and costed by the next sweep or terminal transaction. The docstring
+  now states that distinction and retains the ADR-0040 accepted live-process
+  limit.

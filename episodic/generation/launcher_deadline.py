@@ -88,13 +88,19 @@ class LeaseSettings:
         every third of this lifetime: while doing the draft event write, its
         cancellation cleanup, a failure path's preservation or a retained
         retry. A re-arm that is refused offers the draft to the durable spool.
-        The hold lapsing therefore requires every database write path,
-        including the spool, to have failed for a whole lifetime; the accepted
-        limit in ADR-0040 is that a run can then become reclaimable while its
-        process is still alive, and it is the normal case only once the
-        process has exited. The hold is not a deadline after which a live
-        worker's usage is abandoned; it bounds how long a lapsed hold's row
-        lock can keep a sweep from reclaiming its run.
+
+        A hold lapse and loss of returned usage are different: the hold can
+        lapse when re-arms fail for a whole lifetime even while a spool save
+        succeeds, because a spool save makes the draft's usage durable rather
+        than keeping the hold's row lock alive. Losing the usage row lock does
+        not lose the usage; the suspended spool row is replayed and costed by
+        the next sweep or terminal transaction. The accepted limit in
+        ADR-0040 is that a run can become reclaimable while its process is
+        still alive once re-arms stop refreshing the hold, and before the
+        spool row is durable the draft exists only in memory. The hold is not
+        a deadline after which a live worker's usage is abandoned; it bounds
+        how long a lapsed hold's row lock can keep a sweep from reclaiming its
+        run.
 
         Returns
         -------
