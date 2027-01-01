@@ -3540,8 +3540,32 @@ imports SQLAlchemy; a guard test (`tests/test_generation_import_purity.py`)
 keeps the application package free of storage drivers. The Testing (Overall)
 row is addressed by new direct unit tests for `episodic/alerting/fanout.py`
 (`tests/test_alerting_fanout.py`) and the spool save merge policy
-(`tests/test_usage_spool_save.py`). Documentation was corrected in
-`docs/developers-guide.md`, `docs/users-guide.md`, `docs/migration-0.2.0.md`
+(`tests/test_usage_spool_save.py`). The row's negative controls were run on
+`a37e4a8c`, each mutation applied alone, observed to fail a named assertion and
+reverted: in `episodic/alerting/fanout.py`, re-raising in
+`FanoutAlertAdapter.publish` failed
+`test_fanout_alert_delivers_later_adapters_after_a_raising_child` with
+`RuntimeError: provider outage`, re-raising in `FanoutHeartbeatAdapter.begin`
+failed `test_fanout_heartbeat_begin_and_finish_survive_raising_children` with
+`RuntimeError: begin refused`, re-raising in `FanoutHeartbeatAdapter.finish`
+failed the same test with `RuntimeError: finish refused`, collapsing
+`_combine_receipts`'s failure code to `delivery_failed` failed three tests
+(`test_fanout_alert_preserves_the_first_failure_code[fixed-code]` among them),
+removing the adapter check in `_validate_fanout` failed
+`test_fanout_rejects_no_adapters`, and removing the provider check failed
+`test_fanout_rejects_an_empty_provider_label`; in
+`episodic/canonical/storage/usage_spool_save.py`, inverting or dropping the
+snapshot preference failed
+`test_select_preferred_prefers_a_selected_snapshot_over_none` and the
+`payload_covers` test, making the instant comparison strict failed
+`test_select_preferred_prefers_the_incoming_record_on_an_equal_instant`,
+reversing it failed
+`test_select_preferred_prefers_the_later_instant_without_snapshot_change`,
+making `payload_covers` always false or equality-only failed
+`test_payload_covers_is_true_only_when_the_existing_row_dominates`, and making
+`select_preferred` always return the incoming or always the existing record
+each failed two or three `select_preferred` tests. Documentation was corrected
+in `docs/developers-guide.md`, `docs/users-guide.md`, `docs/migration-0.2.0.md`
 and this plan, including removing retired interfaces from the current
 inventory. No schema migration was added.
 
