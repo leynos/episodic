@@ -6277,9 +6277,11 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   impossible calendar dates, the recovery CronJob metadata carries
   recovery-only labels, and the recovery findings read `1 expired lease`; the
   race-test gates and tokens are released in finalizers, with
-  `_CountingRearmSession` implementing the async session context manager, and
-  the developer guide, users' guide, design document, migration note, ADR-0032
-  and ADR-0040 were aligned.
+  `_CountingRearmSession` and `_RefusingSession` implementing the async session
+  context manager (without it every probe under each delayed/refusing factory
+  failed once probe exceptions became inconclusive), and the developer guide,
+  users' guide, design document, migration note, ADR-0032 and ADR-0040 were
+  aligned.
 - 2027-01-01 (reconciliation repair on `307a8459`): `HoldKeepalive.start`
   replaces a supervisor already cancelling and
   `RetainedDraftKeepalive.stop_if_idle` restarts the supervisor when a draft is
@@ -6295,3 +6297,9 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   names to the strengthened tests in
   `tests/test_generation_run_keepalive_stop_race.py` while preserving the
   historical control record.
+- 2027-01-01 (full-suite repair on `155cb51e`): `_RefusingSession` in
+  `tests/canonical_storage/test_generation_run_usage_hold_initial_preservation_race.py`
+  now implements `__aenter__`/`__aexit__`, so probes opened through the
+  refusing factory reach the real session; the earlier 13 full-suite failures
+  under the spool and keepalive tests all shared that proxy and pass after the
+  fix.
