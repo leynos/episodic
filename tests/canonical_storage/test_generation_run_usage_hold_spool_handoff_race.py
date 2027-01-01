@@ -3,16 +3,17 @@
 py-pglite serves one connection, so these tests run only when
 ``EPISODIC_TEST_POSTGRES_DSN`` names a disposable PostgreSQL server.
 
-The refused re-arm first commits a provisional, snapshot-less spool row.
-The selected-snapshot hand-off is paused, and the writer is stopped before
-that save commits: recovery must still price the draft from the shielded
-hand-off after the June card changes. A second test fails every snapshot
-upgrade save and shuts down: the provisional row does not confirm the
-upgrade, so the retained draft and its hold must survive.
+The refused re-arm first commits a provisional, snapshot-less usage row.
+Selection then commits its own hand-off row before the writer may append its
+draft event. Losing the whole process before the provisional row's upgrade
+commits still lets recovery price the draft from the hand-off after the June
+card changes. A failed hand-off aborts the draft event and keeps the draft and
+its hold. A failed upgrade with a confirmed hand-off survives interruption
+before the event commits, and shutdown may drop the retained draft whose facts
+the hand-off already covers.
 """
 
 import asyncio
-import dataclasses as dc
 import functools
 import typing as typ
 
@@ -22,10 +23,7 @@ from episodic.canonical.domain import (
     GenerationRunStatus,
     WorkflowCheckpointStatus,
 )
-from episodic.canonical.storage.usage_spool import SqlAlchemyGenerationUsageSpool
-from episodic.generation.launcher_deadline import LeaseSettings
 from episodic.generation.usage_hold import shared_holds
-from episodic.generation.usage_hold_token import UsageHoldToken
 from tests.canonical_storage import (
     test_generation_run_recovery_failed_preservation_race as failed_race,
 )
@@ -33,193 +31,79 @@ from tests.canonical_storage import (
     test_generation_run_recovery_pricing_pin as pricing_pin_race,
 )
 from tests.canonical_storage import (
-    test_generation_run_usage_hold_initial_preservation_race as initial_race,
-)
-from tests.canonical_storage import (
     test_generation_run_usage_hold_spool_snapshot_race as snapshot_race,
 )
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
-from tests.generation_run_launcher_draft_gate_support import (
-    DraftWriteGate,
-    FaultingUnitOfWork,
-)
-from tests.generation_run_launcher_support import (
-    RecordingDraftGenerator,
-    draft_result,
-    launcher,
-    prepare_pending_run,
-    valid_tei,
+from tests.canonical_storage._spool_handoff_race_support import (
+    _TIMEOUT_SECONDS,
+    _handoff_case,
+    _handoff_rows,
+    _HandoffCase,
+    _retained_count_is,
+    _simulate_process_loss,
+    _wait_for_provisional_row,
 )
 
 if typ.TYPE_CHECKING:
     import pathlib
-    import uuid
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-    from episodic.canonical.generation_usage_spool_ports import (
-        GenerationUsageSpoolPort,
-        UsageSpoolRecord,
-    )
-    from episodic.generation.launcher import InProcessGenerationRunLauncher
-
 __all__ = ["postgres_factory"]
 
-_TIMEOUT_SECONDS = 20.0
+
+async def _draft_event_count_is(case: _HandoffCase, expected: int) -> bool:
+    """Report whether *case* committed *expected* draft events."""
+    return await failed_race._draft_event_count(case.factory, case.run_id) == expected
 
 
-class _HandoffSpool:
-    """Spool double that pauses the first snapshot save and can fail upgrades."""
-
-    def __init__(self, inner: GenerationUsageSpoolPort) -> None:
-        """Wrap the real SQL spool and start with no saves."""
-        self._inner = inner
-        self.pause_snapshots = False
-        self.fail_snapshots = False
-        self.saves = 0
-        self.snapshot_saves = 0
-        self.snapshot_stalled = asyncio.Event()
-        self.release_snapshot = asyncio.Event()
-
-    async def save(self, record: UsageSpoolRecord) -> None:
-        """Pause or fail snapshot-bearing saves while letting provisional ones pass."""
-        self.saves += 1
-        has_snapshot = (
-            snapshot_race._snapshot_of_payload({"draft_payload": record.draft_payload})
-            is not None
-        )
-        if has_snapshot:
-            self.snapshot_saves += 1
-            paused = self.pause_snapshots and self.snapshot_saves == 1
-            if paused:
-                self.snapshot_stalled.set()
-                await self.release_snapshot.wait()
-            if self.fail_snapshots and not paused:
-                msg = "injected snapshot upgrade save failure"
-                raise RuntimeError(msg)
-        await self._inner.save(record)
-
-    async def resolve(self, run_id: uuid.UUID, provider_response_id: str) -> None:
-        """Delegate resolution to the wrapped spool."""
-        await self._inner.resolve(run_id, provider_response_id)
-
-    async def is_spooled(
-        self,
-        run_id: uuid.UUID,
-        provider_response_id: str,
-        *,
-        expected: UsageSpoolRecord | None = None,
-    ) -> bool:
-        """Delegate the committed-row check to the wrapped spool."""
-        return await self._inner.is_spooled(
-            run_id, provider_response_id, expected=expected
-        )
-
-
-@dc.dataclass(slots=True)
-class _HandoffCase:
-    """Launcher, run, gates, catalogue, spool, and refusing factory."""
-
-    factory: async_sessionmaker[AsyncSession]
-    run_id: uuid.UUID
-    fault: failed_race._PreservationFault
-    gate: DraftWriteGate
-    catalogue: snapshot_race._GatedCatalogue
-    refusing: initial_race._RefusingRearmFactory
-    spool: _HandoffSpool
-    run_launcher: InProcessGenerationRunLauncher
-
-
-async def _handoff_case(
-    factory: async_sessionmaker[AsyncSession],
-    directory: pathlib.Path,
-) -> _HandoffCase:
-    """Persist a pending run and launch it with May and June cards."""
-    pricing_pin_race._write_card(
-        directory,
-        filename="openai-2026-05.yaml",
-        effective_from=snapshot_race._MAY_CARD,
-        rates={"input_tokens": 2, "output_tokens": 3},
-    )
-    pricing_pin_race._write_card(
-        directory,
-        filename="openai-2026-06.yaml",
-        effective_from=snapshot_race._JUNE_CARD,
-        rates={"input_tokens": 10, "output_tokens": 10},
-    )
-    run_id, _ = await prepare_pending_run(factory)
-    draft = draft_result(valid_tei())
-    provider_usage = draft.provider_call_usage
-    assert provider_usage is not None, "draft fixture needs provider usage"
-    draft = dc.replace(
-        draft,
-        provider_call_usage=dc.replace(provider_usage, started_at=None),
-    )
-    fault = failed_race._PreservationFault()
-    gate = DraftWriteGate(fail=True)
-    refusing = initial_race._RefusingRearmFactory(factory, run_id)
-    spool = _HandoffSpool(SqlAlchemyGenerationUsageSpool(factory))
-    catalogue = snapshot_race._GatedCatalogue(directory)
-    run_launcher = dc.replace(
-        launcher(factory, RecordingDraftGenerator(draft)),
-        lease=LeaseSettings(lease_seconds=6.0, margin_seconds=1.0),
-        clock=snapshot_race._BillingClock(),
-        cost_recorder_factory=pricing_pin_race._cost_recorder_factory(catalogue),
-        uow_factory=lambda: FaultingUnitOfWork(factory, fault, gate),
-        usage_spool=spool,
-        usage_hold_session_factory=typ.cast(
-            "async_sessionmaker[AsyncSession]", refusing
-        ),
-    )
-    # Keep the short retained hold lifetime for a fast refused re-arm while
-    # giving the run's own lease room so no deadline masks the hand-off.
-    run_launcher.lease = LeaseSettings(lease_seconds=60.0, margin_seconds=1.0)
-    await run_launcher.launch(run_id)
-    return _HandoffCase(
-        factory, run_id, fault, gate, catalogue, refusing, spool, run_launcher
-    )
-
-
-async def _wait_for_provisional_row(case: _HandoffCase) -> None:
-    """Drive the refused re-arm until a provisional snapshot-less row commits."""
-    await asyncio.wait_for(case.catalogue.entered.wait(), _TIMEOUT_SECONDS)
-    case.refusing.armed = True
-    await asyncio.wait_for(case.refusing.failed.wait(), _TIMEOUT_SECONDS)
-    await failed_race._wait_for(
-        functools.partial(snapshot_race._has_row, case.factory, case.run_id),
-        description="a refused offer commits a provisional spool row",
-    )
-    row = await snapshot_race._spool_row(case.factory, case.run_id)
-    assert row is not None, "the committed provisional row is missing"
-    assert row[0] is WorkflowCheckpointStatus.SUSPENDED, row
-    assert row[1].get("captured_at") == snapshot_race._PROVISIONAL.isoformat(), row[1]
-    assert snapshot_race._snapshot_of_payload(row[1]) is None, row[1]
-
-
-async def _lapse_hold(
-    factory: async_sessionmaker[AsyncSession],
-    run_id: uuid.UUID,
-) -> None:
-    """End *run_id*'s server-side hold the way its idle timeout would."""
-    holds = shared_holds(factory)
-    for owner in holds.owners_of(run_id):
-        await holds.release(UsageHoldToken(run_id, owner))
-
-
-async def _retained_count_is(case: _HandoffCase, expected: int) -> bool:
-    """Report whether *case* currently retains *expected* drafts."""
+async def _gate_started_or_retained(case: _HandoffCase) -> bool:
+    """Report whether the writer engaged the gate or retained the draft."""
     await asyncio.sleep(0)
-    return case.run_launcher._retained_usage.retained_count == expected
+    return (
+        case.gate.started.is_set()
+        or case.run_launcher._retained_usage.retained_count == 1
+    )
+
+
+async def _usage_row(
+    case: _HandoffCase,
+) -> tuple[WorkflowCheckpointStatus, dict[str, object]]:
+    """Return *case*'s committed draft-usage spool row."""
+    row = await snapshot_race._spool_row(case.factory, case.run_id)
+    assert row is not None, "the committed usage spool row is missing"
+    return row
+
+
+def _assert_june_snapshot(payload: dict[str, object]) -> None:
+    """Assert *payload* embeds the June pricing snapshot."""
+    snapshot = snapshot_race._snapshot_of_payload(payload)
+    assert isinstance(snapshot, dict), payload
+    fields = typ.cast("dict[str, object]", snapshot)
+    assert fields.get("effective_from") == snapshot_race._JUNE_CARD.isoformat(), (
+        snapshot
+    )
+
+
+def _assert_snapshot_rows_resumed(
+    usage: list[tuple[WorkflowCheckpointStatus, dict[str, object]]],
+    handoff: list[tuple[WorkflowCheckpointStatus, dict[str, object]]],
+) -> None:
+    """Assert the usage and hand-off rows were all resolved by recovery."""
+    assert len(usage) == 1, usage
+    assert usage[0][0] is WorkflowCheckpointStatus.RESUMED, usage
+    assert len(handoff) == 1, handoff
+    assert handoff[0][0] is WorkflowCheckpointStatus.RESUMED, handoff
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["removed", "edited"])
-async def test_writer_loss_before_refreshed_handoff_commits_recovers_snapshot(
+async def test_process_loss_before_upgrade_commits_recovers_selected_snapshot(
     postgres_factory: async_sessionmaker[AsyncSession],
     tmp_path: pathlib.Path,
     change: str,
 ) -> None:
-    """A stopped writer still recovers the selected snapshot from its hand-off."""
+    """Whole-process loss before the upgrade commits still keeps the snapshot."""
     case = await _handoff_case(postgres_factory, tmp_path)
     try:
         await _wait_for_provisional_row(case)
@@ -228,41 +112,59 @@ async def test_writer_loss_before_refreshed_handoff_commits_recovers_snapshot(
         case.catalogue.release.set()
         await asyncio.wait_for(case.spool.snapshot_stalled.wait(), _TIMEOUT_SECONDS)
         assert not case.gate.started.is_set(), (
-            "the writer must wait for the refreshed spool hand-off"
+            "the writer must wait for the refreshed offer before the event"
         )
-        tasks = tuple(case.run_launcher._scheduler._tasks)
-        assert len(tasks) == 1, "one scheduled run task"
-        tasks[0].cancel()
-        await asyncio.wait_for(case.run_launcher.drain(), _TIMEOUT_SECONDS)
+        # The hand-off commits before the paused usage-row upgrade starts.
+        handoff = await _handoff_rows(case.factory, case.run_id)
+        assert len(handoff) == 1, "the pricing hand-off row must commit first"
+        assert handoff[0][0] is WorkflowCheckpointStatus.SUSPENDED, handoff
+        assert handoff[0][1].get("captured_at") == (
+            snapshot_race._EVENT_INSTANT.isoformat()
+        ), handoff[0][1]
+        _assert_june_snapshot(handoff[0][1])
+        usage = await _usage_row(case)
+        assert usage[0] is WorkflowCheckpointStatus.SUSPENDED, usage
+        assert usage[1].get("captured_at") == (
+            snapshot_race._PROVISIONAL.isoformat()
+        ), usage[1]
+        assert snapshot_race._snapshot_of_payload(usage[1]) is None, usage[1]
+
+        await _simulate_process_loss(case)
+        assert await failed_race._draft_event_count(case.factory, case.run_id) == 0, (
+            "the interrupted write must leave no committed draft event"
+        )
+        status, kinds = await failed_race._load(case.factory, case.run_id)
+        assert status is GenerationRunStatus.RUNNING, (status, kinds)
+        assert kinds == ["run.started"], kinds
+        holds = shared_holds(
+            typ.cast("async_sessionmaker[AsyncSession]", case.refusing)
+        )
         await failed_race._wait_for(
-            functools.partial(_retained_count_is, case, 1),
-            description="the cancellation handler retained the draft",
+            functools.partial(failed_race._is_not_held, holds, case.run_id),
+            description="the simulated process loss lapses the run's hold",
         )
-        # Simulate process termination before the refreshed save commits: stop
-        # the keepalive, drop the in-memory draft, and lapse the hold while
-        # the shielded hand-off completes.
-        usage = case.run_launcher._retained_usage
-        if usage._keepalive is not None:
-            await usage._keepalive.stop()
-        usage._retained.clear()
-        await _lapse_hold(
-            typ.cast("async_sessionmaker[AsyncSession]", case.refusing),
-            case.run_id,
-        )
-        case.spool.release_snapshot.set()
-        await failed_race._wait_for(
-            functools.partial(
-                snapshot_race._has_snapshot_row, case.factory, case.run_id
-            ),
-            description="the shielded refreshed hand-off commits the selected facts",
-        )
+        usage_after = await _usage_row(case)
+        assert usage_after[0] is WorkflowCheckpointStatus.SUSPENDED, usage_after
+        assert snapshot_race._snapshot_of_payload(usage_after[1]) is None, usage_after
+        handoff_after = await _handoff_rows(case.factory, case.run_id)
+        assert len(handoff_after) == 1, handoff_after
+        assert handoff_after[0][0] is WorkflowCheckpointStatus.SUSPENDED, handoff_after
+        _assert_june_snapshot(handoff_after[0][1])
+
         await snapshot_race._assert_snapshot_survives_recovery(
             typ.cast("snapshot_race._SnapshotRaceCase", case), tmp_path, change
+        )
+        usage_final = await snapshot_race._spool_row(case.factory, case.run_id)
+        assert usage_final is not None, usage_final
+        _assert_snapshot_rows_resumed(
+            [usage_final],
+            await _handoff_rows(case.factory, case.run_id),
         )
     finally:
         case.catalogue.release.set()
         case.spool.release_snapshot.set()
         case.gate.release.set()
+        case.fault.active = False
         await asyncio.wait_for(case.run_launcher.shutdown(), _TIMEOUT_SECONDS)
 
 
@@ -271,7 +173,7 @@ async def test_successful_event_write_resolves_the_refused_rearm_spool_row(
     postgres_factory: async_sessionmaker[AsyncSession],
     tmp_path: pathlib.Path,
 ) -> None:
-    """A committed draft event retires the spool row its refused re-arm left."""
+    """A committed draft event retires both spool rows its refused re-arm left."""
     case = await _handoff_case(postgres_factory, tmp_path)
     try:
         await _wait_for_provisional_row(case)
@@ -284,10 +186,13 @@ async def test_successful_event_write_resolves_the_refused_rearm_spool_row(
         status, kinds = await failed_race._load(case.factory, case.run_id)
         assert status is GenerationRunStatus.SUCCEEDED, (status, kinds)
         assert "draft.generated" in kinds, kinds
-        row = await snapshot_race._spool_row(case.factory, case.run_id)
-        assert row is not None, "the refused re-arm left a spool row"
+        row = await _usage_row(case)
         assert row[0] is WorkflowCheckpointStatus.RESUMED, row
-        assert snapshot_race._snapshot_of_payload(row[1]) is not None, row[1]
+        _assert_june_snapshot(row[1])
+        handoff = await _handoff_rows(case.factory, case.run_id)
+        assert len(handoff) == 1, handoff
+        assert handoff[0][0] is WorkflowCheckpointStatus.RESUMED, handoff
+        _assert_june_snapshot(handoff[0][1])
     finally:
         case.catalogue.release.set()
         case.gate.release.set()
@@ -296,43 +201,141 @@ async def test_successful_event_write_resolves_the_refused_rearm_spool_row(
 
 
 @pytest.mark.asyncio
-async def test_failed_upgrade_saves_keep_draft_and_hold_across_shutdown(
+async def test_failed_pricing_handoff_aborts_event_and_retains_draft(
     postgres_factory: async_sessionmaker[AsyncSession],
     tmp_path: pathlib.Path,
 ) -> None:
-    """A provisional row does not confirm a failed snapshot upgrade at shutdown."""
+    """An unconfirmed hand-off must abort the event, keeping the draft's hold."""
+    case = await _handoff_case(postgres_factory, tmp_path)
+    try:
+        await _wait_for_provisional_row(case)
+        case.spool.fail_handoffs = True
+        case.spool.fail_snapshots = True
+        case.catalogue.release.set()
+        await failed_race._wait_for(
+            functools.partial(_gate_started_or_retained, case),
+            description="the unconfirmed hand-off aborts or engages the gate",
+        )
+        assert not case.gate.started.is_set(), (
+            "the writer must not append its event without a confirmed hand-off"
+        )
+        await asyncio.wait_for(case.run_launcher.drain(), _TIMEOUT_SECONDS)
+        assert await failed_race._draft_event_count(case.factory, case.run_id) == 0, (
+            "no draft event may commit after an unconfirmed hand-off"
+        )
+        status, kinds = await failed_race._load(case.factory, case.run_id)
+        assert status is GenerationRunStatus.RUNNING, (status, kinds)
+        assert kinds == ["run.started"], kinds
+        assert await _handoff_rows(case.factory, case.run_id) == [], (
+            "the hand-off save failed, so no hand-off row may exist"
+        )
+        usage = await _usage_row(case)
+        assert usage[0] is WorkflowCheckpointStatus.SUSPENDED, usage
+        assert snapshot_race._snapshot_of_payload(usage[1]) is None, usage[1]
+        assert await _retained_count_is(case, 1), "the draft must be retained"
+        holds = shared_holds(
+            typ.cast("async_sessionmaker[AsyncSession]", case.refusing)
+        )
+        assert holds.is_held(case.run_id), "the retained draft keeps its hold"
+        report = await asyncio.wait_for(
+            pricing_pin_race._service(case.factory, tmp_path).sweep(),
+            _TIMEOUT_SECONDS,
+        )
+        assert report.reclaimed == 0, report
+
+        # Clearing the fault lets the background retry preserve the draft with
+        # the snapshot it selected before the hand-off failure.
+        case.fault.active = False
+        case.gate.fail = False
+        case.gate.release.set()
+        case.spool.fail_snapshots = False
+        case.spool.fail_handoffs = False
+        await failed_race._wait_for(
+            functools.partial(_draft_event_count_is, case, 1),
+            description="the retry preserves the draft with its selected facts",
+        )
+        await failed_race._wait_for(
+            functools.partial(_retained_count_is, case, 0),
+            description="the preserved draft leaves retention",
+        )
+        await failed_race._wait_for(
+            functools.partial(failed_race._is_not_held, holds, case.run_id),
+            description="preserving the draft releases its hold",
+        )
+        await asyncio.wait_for(case.run_launcher.shutdown(), _TIMEOUT_SECONDS)
+        await snapshot_race._assert_snapshot_survives_recovery(
+            typ.cast("snapshot_race._SnapshotRaceCase", case), tmp_path, "removed"
+        )
+    finally:
+        case.catalogue.release.set()
+        case.gate.release.set()
+        case.fault.active = False
+        case.spool.fail_snapshots = False
+        case.spool.fail_handoffs = False
+        await asyncio.wait_for(case.run_launcher.shutdown(), _TIMEOUT_SECONDS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["removed", "edited"])
+async def test_failed_upgrade_with_confirmed_handoff_survives_interruption(
+    postgres_factory: async_sessionmaker[AsyncSession],
+    tmp_path: pathlib.Path,
+    change: str,
+) -> None:
+    """A failed upgrade is harmless once the hand-off covers the selected facts."""
     case = await _handoff_case(postgres_factory, tmp_path)
     try:
         await _wait_for_provisional_row(case)
         case.spool.fail_snapshots = True
         case.catalogue.release.set()
         await asyncio.wait_for(case.gate.started.wait(), _TIMEOUT_SECONDS)
+        handoff = await _handoff_rows(case.factory, case.run_id)
+        assert len(handoff) == 1, "the hand-off must commit before the event"
+        assert handoff[0][0] is WorkflowCheckpointStatus.SUSPENDED, handoff
+        _assert_june_snapshot(handoff[0][1])
+        usage = await _usage_row(case)
+        assert usage[0] is WorkflowCheckpointStatus.SUSPENDED, usage
+        assert snapshot_race._snapshot_of_payload(usage[1]) is None, usage[1]
+
+        # Interrupt the event write before it commits.
         case.gate.release.set()
         await asyncio.wait_for(case.run_launcher.drain(), _TIMEOUT_SECONDS)
         await failed_race._wait_for(
             functools.partial(_retained_count_is, case, 1),
             description="the failed event write retained the draft",
         )
+        assert await failed_race._draft_event_count(case.factory, case.run_id) == 0, (
+            "the failed event write must leave no committed draft event"
+        )
         holds = shared_holds(
             typ.cast("async_sessionmaker[AsyncSession]", case.refusing)
         )
         assert holds.is_held(case.run_id), "the retained draft keeps its hold"
+
+        # Shutdown may drop the retained draft once the hand-off covers it.
         await asyncio.wait_for(case.run_launcher.shutdown(), _TIMEOUT_SECONDS)
-        assert case.run_launcher._retained_usage.retained_count == 1, (
-            "a provisional row must not confirm the failed upgrade"
+        assert await _retained_count_is(case, 0), (
+            "the confirmed hand-off must let shutdown drop the retained draft"
         )
-        assert holds.is_held(case.run_id), "shutdown must keep the draft's hold"
-        report = await asyncio.wait_for(
-            failed_race._recovery(case.factory).sweep(), _TIMEOUT_SECONDS
+        await failed_race._wait_for(
+            functools.partial(failed_race._is_not_held, holds, case.run_id),
+            description="shutdown releases the hold once the hand-off covers it",
         )
-        assert report.reclaimed == 0, report
-        row = await snapshot_race._spool_row(case.factory, case.run_id)
-        assert row is not None, "the provisional spool row remains"
-        assert row[0] is WorkflowCheckpointStatus.SUSPENDED, row
-        assert snapshot_race._snapshot_of_payload(row[1]) is None, row[1]
+        usage_after = await _usage_row(case)
+        assert usage_after[0] is WorkflowCheckpointStatus.SUSPENDED, usage_after
+        handoff_after = await _handoff_rows(case.factory, case.run_id)
+        assert len(handoff_after) == 1, handoff_after
+        assert handoff_after[0][0] is WorkflowCheckpointStatus.SUSPENDED, handoff_after
+
+        await snapshot_race._assert_snapshot_survives_recovery(
+            typ.cast("snapshot_race._SnapshotRaceCase", case), tmp_path, change
+        )
+        usage_final = await snapshot_race._spool_row(case.factory, case.run_id)
+        assert usage_final is not None, usage_final
+        handoff_final = await _handoff_rows(case.factory, case.run_id)
+        _assert_snapshot_rows_resumed([usage_final], handoff_final)
     finally:
         case.catalogue.release.set()
-        case.spool.release_snapshot.set()
         case.gate.release.set()
         case.fault.active = False
         case.spool.fail_snapshots = False

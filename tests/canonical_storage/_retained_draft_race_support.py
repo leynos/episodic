@@ -161,6 +161,13 @@ class _DraftSpool:
             raise RuntimeError(msg)
         await self._inner.save(record)
 
+    async def save_handoff(self, record: UsageSpoolRecord) -> None:
+        """Delegate the pricing hand-off save when *record* is allowed."""
+        if record.provider_response_id not in self.allowed:
+            msg = "injected spool hand-off failure"
+            raise RuntimeError(msg)
+        await self._inner.save_handoff(record)
+
     async def resolve(self, run_id: uuid.UUID, provider_response_id: str) -> None:
         """Pause on the resolve gate, then delegate resolution."""
         self.resolving.set()

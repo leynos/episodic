@@ -3823,15 +3823,26 @@ spool when the sweep reclaims the run. A spool save locks the run row
 spool row refuses terminal transitions, and the failure writer replays
 suspended spool rows before its terminal write; a save to an existing suspended
 row merges rather than reusing it unchanged, preferring a snapshot-bearing
-payload and then the later captured instant (`usage_spool_save.py`); a refused
-re-arm that already requested a spool offer makes `refresh_guarded` start and
-await a tracked, shielded refreshed spool save before the writer may append its
-`draft.generated` event (`start_spool_task`, `asyncio.shield`), so the selected
-snapshot and event instant reach the durable row even while an earlier offer is
-in flight or committed, and `complete_guarded_write` resolves that row once the
-event commits (or clears the request after a failed write); a failed spool save
-is treated as a hand-off only when the committed row is resolved or its payload
-covers the offered facts (`is_spooled(…, expected=…)`, `payload_covers`,
+payload and then the later captured instant (`usage_spool_save.py`). Recovery
+replays suspended rows of both spool workflow types, grouping them by provider
+response identifier, costing the preferred payload once (snapshot-bearing
+before snapshot-less, then the later captured instant), and resuming every
+grouped row. A refused re-arm that already requested a spool offer makes
+`refresh_guarded` commit a dedicated hand-off row (`save_handoff`, workflow type
+`generation_run_draft_pricing_handoff`) through `spool_handoff` before the
+writer may append its `draft.generated` event, so the selected snapshot and
+event instant are durable even if the process exits before the event commits; a
+hand-off row that cannot commit raises and aborts the event write, retaining
+the draft and its hold, while the usage-row upgrade that follows is best effort
+because the hand-off row already covers the facts. `SpoolOffers` in
+`retained_draft_spool.py` tracks detached spool offers per run; a committed
+draft event makes `complete_guarded_write` drain every outstanding offer for
+the run and resolve its rows before the writer returns (a failed write clears
+the request), so a late offer cannot leave a suspended row that blocks the
+success transition. `resolve`, `is_spooled` and `count_suspended_spool_rows`
+cover both workflow types, and a failed spool save is treated as a hand-off
+only when a committed row of either type is resolved or its payload covers the
+offered facts (`is_spooled(…, expected=…)`, `payload_covers`,
 `spool_row_covers`). Shutdown keeps a draft whose spool save fails and keeps a
 draft and its hold whose only committed row is provisional, and releases an
 owner's hold only when the run has no retained draft and is neither still
@@ -3864,8 +3875,8 @@ rollback, and the failure writer's first preservation attempt run under
 `RetainedDraftUsage.guard_hold` (`HoldGuard` behind `guarded_hold`), so a draft
 event write or first preservation stalled past the hold lifetime keeps its
 hold; the guarded draft is refreshed with the pricing snapshot the event write
-selects (`RetainedDraftUsage.refresh_guarded`), which the writer awaits as a
-shielded spool hand-off before appending the event, and is exposed to the
+selects (`RetainedDraftUsage.refresh_guarded`), which the writer awaits as the
+dedicated spool hand-off row before appending the event, and is exposed to the
 keepalive and to the refused-re-arm spool offer for the guard's lifetime only,
 so a refused re-arm during the write or initial preservation still spools the
 draft with that price. A cancellation that interrupts that first preservation

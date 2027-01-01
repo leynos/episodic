@@ -311,11 +311,17 @@ before propagating, and recovery costs the preserved snapshot rather than a
 changed catalogue. The snapshot callback carries the writer's event instant
 with the selected snapshot, so the hand-off and retained draft use that instant
 even when the provider recorded no call start; a refused re-arm during the
-event write makes the writer await a tracked, shielded refreshed spool save
-before it may append its event, so the selected facts reach the durable row
-before the writer can be lost or commit, and the successful event resolves that
-row; a failed refreshed save counts only when the committed row is resolved or
-its payload already covers the offered facts, so an earlier provisional
+event write makes the writer await a dedicated hand-off row carrying the
+selected facts before it may append its event, so the facts are durable before
+the writer commits or its process exits; a hand-off row that cannot commit
+aborts the event write and keeps the retained draft and its hold, while the
+usage-row upgrade that follows is best effort because the hand-off row already
+covers the facts, and recovery costs the preferred row of either workflow type
+once and resumes every grouped row. The successful event drains any outstanding
+detached spool offers for the run and resolves its rows before the writer
+returns, so a late offer cannot leave a suspended row that blocks the terminal
+transition. A failed spool save counts only when the committed row is resolved
+or its payload already covers the offered facts, so an earlier provisional
 snapshot-less offer cannot be mistaken for the durable record and let shutdown
 drop the retained draft and its hold. To close the remaining window in which a
 sweep runs between the original `draft.generated` rollback and the preservation

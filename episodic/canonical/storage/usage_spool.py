@@ -19,7 +19,6 @@ any row that committed before they took the run's row lock.
 """
 
 import collections.abc as cabc  # ruff: ignore[typing-only-standard-library-import] - autospec resolves annotations
-import dataclasses as dc
 import datetime as dt
 import typing as typ
 import uuid
@@ -29,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession  # ruff: ignore[typing-only-thir
 
 from episodic.canonical.domain import WorkflowCheckpointStatus
 from episodic.canonical.generation_usage_spool_ports import (
+    USAGE_HANDOFF_WORKFLOW_TYPE,
     USAGE_SPOOL_WORKFLOW_TYPE,
     GenerationUsageSpoolPort,
     UsageSpoolRecord,
@@ -36,7 +36,12 @@ from episodic.canonical.generation_usage_spool_ports import (
 from episodic.logging import log_event
 
 from .generation_run_models import GenerationEventRecord
-from .usage_spool_save import idempotency_key, payload_covers, save_locked
+from .usage_spool_save import (
+    idempotency_key,
+    payload_covers,
+    save_locked,
+    select_preferred,
+)
 from .workflow_checkpoint_models import WorkflowCheckpointRecord
 
 if typ.TYPE_CHECKING:
@@ -95,17 +100,24 @@ class SqlAlchemyGenerationUsageSpool(GenerationUsageSpoolPort):
         starts while the worker's hold is open cannot commit behind a
         reclamation that already retired the run; a save that lost the row
         sees the terminal status and fails instead of stranding the record.
-
-        Raises
-        ------
-        RuntimeError
-            If the run is missing or terminal, or the save did not commit.
         """
-        key = idempotency_key(record.run_id, record.provider_response_id)
+        await self._save(record, handoff=False)
+
+    async def save_handoff(self, record: UsageSpoolRecord) -> None:
+        """Persist *record* as the selected-pricing hand-off row."""
+        await self._save(record, handoff=True)
+
+    async def _save(self, record: UsageSpoolRecord, *, handoff: bool) -> None:
+        """Commit *record* to its usage or hand-off row."""
+        key = idempotency_key(
+            record.run_id,
+            record.provider_response_id,
+            handoff=handoff,
+        )
         async with self._session_factory() as session:
             try:
                 async with session.begin():
-                    await save_locked(session, record, key)
+                    await save_locked(session, record, key, handoff=handoff)
             except Exception as error:
                 msg = f"generation run {record.run_id} spool save did not commit"
                 raise RuntimeError(msg) from error
@@ -115,19 +127,27 @@ class SqlAlchemyGenerationUsageSpool(GenerationUsageSpoolPort):
         run_id: uuid.UUID,
         provider_response_id: str,
     ) -> None:
-        """Mark the spool record for one response resolved."""
-        key = idempotency_key(run_id, provider_response_id)
+        """Mark the spool records for one response resolved."""
+        keys = (
+            idempotency_key(run_id, provider_response_id),
+            idempotency_key(run_id, provider_response_id, handoff=True),
+        )
         async with self._session_factory() as session, session.begin():
-            result = await session.execute(
-                sa.select(WorkflowCheckpointRecord).where(
-                    WorkflowCheckpointRecord.idempotency_key == key
+            rows = (
+                (
+                    await session.execute(
+                        sa.select(WorkflowCheckpointRecord).where(
+                            WorkflowCheckpointRecord.idempotency_key.in_(keys)
+                        )
+                    )
                 )
+                .scalars()
+                .all()
             )
-            record = result.scalar_one_or_none()
-            if record is None:
-                return
-            record.status = WorkflowCheckpointStatus.RESUMED
-            await session.flush()
+            for record in rows:
+                record.status = WorkflowCheckpointStatus.RESUMED
+            if rows:
+                await session.flush()
 
     async def is_spooled(
         self,
@@ -137,23 +157,30 @@ class SqlAlchemyGenerationUsageSpool(GenerationUsageSpoolPort):
         expected: UsageSpoolRecord | None = None,
     ) -> bool:
         """Return whether the spool row for one response is committed."""
-        key = idempotency_key(run_id, provider_response_id)
+        keys = (
+            idempotency_key(run_id, provider_response_id),
+            idempotency_key(run_id, provider_response_id, handoff=True),
+        )
         async with self._session_factory() as session:
-            row = (
+            rows = (
                 await session.execute(
                     sa.select(
                         WorkflowCheckpointRecord.status,
                         WorkflowCheckpointRecord.payload,
-                    ).where(WorkflowCheckpointRecord.idempotency_key == key)
+                    ).where(WorkflowCheckpointRecord.idempotency_key.in_(keys))
                 )
-            ).one_or_none()
-        if row is None:
+            ).all()
+        if not rows:
             return False
-        if expected is None or row.status == WorkflowCheckpointStatus.RESUMED:
+        if expected is None:
             return True
-        if row.status != WorkflowCheckpointStatus.SUSPENDED:
-            return False
-        return payload_covers(row.payload, expected)
+        if any(row.status == WorkflowCheckpointStatus.RESUMED for row in rows):
+            return True
+        return any(
+            row.status == WorkflowCheckpointStatus.SUSPENDED
+            and payload_covers(row.payload, expected)
+            for row in rows
+        )
 
 
 async def replay_spooled_usage(
@@ -167,9 +194,10 @@ async def replay_spooled_usage(
 
     Called while the caller holds the run's row lock, which a spool save's
     key-share lock conflicts with, so no save can commit a row behind this
-    replay. Each decoded record is deduplicated by provider response
-    identifier and marked resumed once its event is staged in the same
-    transaction.
+    replay. Rows for one provider response are merged by preference, so a
+    selected-pricing hand-off supersedes its provisional usage row. Each
+    response is deduplicated against existing events and every row is marked
+    resumed once its event is staged in the same transaction.
 
     Returns
     -------
@@ -177,92 +205,108 @@ async def replay_spooled_usage(
         The number of spool rows replayed or retired.
     """
     async with session.begin_nested():
-        existing = set(
-            (
-                await session.execute(
-                    sa.select(
-                        GenerationEventRecord.payload["provider_response_id"].astext
-                    ).where(
-                        GenerationEventRecord.generation_run_id == run_id,
-                        GenerationEventRecord.kind == "draft.generated",
-                    )
+        existing = await _existing_draft_responses(session, run_id)
+        rows = await _suspended_spool_rows(session, run_id)
+        chosen, grouped = _group_spool_rows(rows, run_id, claim_token)
+        for response_id, selected in chosen.items():
+            if response_id not in existing:
+                await append_event(
+                    run_id,
+                    kind="draft.generated",
+                    payload=selected.draft_payload,
+                    occurred_at=selected.captured_at,
                 )
-            )
-            .scalars()
-            .all()
-        )
-        rows = tuple(
-            (
-                await session.execute(
-                    sa
-                    .select(WorkflowCheckpointRecord)
-                    .where(
-                        WorkflowCheckpointRecord.workflow_id == str(run_id),
-                        WorkflowCheckpointRecord.workflow_type
-                        == USAGE_SPOOL_WORKFLOW_TYPE,
-                        WorkflowCheckpointRecord.status
-                        == WorkflowCheckpointStatus.SUSPENDED,
-                    )
-                    .order_by(
-                        WorkflowCheckpointRecord.created_at,
-                        WorkflowCheckpointRecord.id,
-                    )
-                )
-            ).scalars()
-        )
-        context = _ReplayContext(
-            session=session,
-            run_id=run_id,
-            claim_token=claim_token,
-            existing=existing,
-            append_event=append_event,
-        )
-        for row in rows:
-            await _replay_row(context, row)
+                existing.add(response_id)
+            for row in grouped[response_id]:
+                row.status = WorkflowCheckpointStatus.RESUMED
+        await session.flush()
         return len(rows)
 
 
-@dc.dataclass(slots=True)
-class _ReplayContext:
-    """Shared inputs for replaying the spool rows of one run."""
-
-    session: AsyncSession
-    run_id: uuid.UUID
-    claim_token: uuid.UUID | None
-    existing: set[str | None]
-    append_event: cabc.Callable[..., cabc.Awaitable[object]]
-
-
-async def _replay_row(
-    context: _ReplayContext,
-    row: WorkflowCheckpointRecord,
-) -> None:
-    """Replay one spool row, retiring it even when it is invalid or foreign."""
-    record = _decode_record(row.workflow_id, row.payload)
-    if record is None:
-        log_event(
-            "warning",
-            "generation_usage_spool.record_invalid",
-            checkpoint_id=str(row.id),
-            workflow_id=row.workflow_id,
+async def _existing_draft_responses(
+    session: AsyncSession,
+    run_id: uuid.UUID,
+) -> set[str | None]:
+    """Return provider response ids already staged for *run_id*'s drafts."""
+    return set(
+        (
+            await session.execute(
+                sa.select(
+                    GenerationEventRecord.payload["provider_response_id"].astext
+                ).where(
+                    GenerationEventRecord.generation_run_id == run_id,
+                    GenerationEventRecord.kind == "draft.generated",
+                )
+            )
         )
-    elif record.claim_proof is not None and context.claim_token != record.claim_proof:
-        log_event(
-            "warning",
-            "generation_usage_spool.claim_mismatch",
-            run_id=str(context.run_id),
-            provider_response_id=record.provider_response_id,
-        )
-    elif record.provider_response_id not in context.existing:
-        await context.append_event(
-            context.run_id,
-            kind="draft.generated",
-            payload=record.draft_payload,
-            occurred_at=record.captured_at,
-        )
-        context.existing.add(record.provider_response_id)
-    row.status = WorkflowCheckpointStatus.RESUMED
-    await context.session.flush()
+        .scalars()
+        .all()
+    )
+
+
+async def _suspended_spool_rows(
+    session: AsyncSession,
+    run_id: uuid.UUID,
+) -> tuple[WorkflowCheckpointRecord, ...]:
+    """Return *run_id*'s suspended spool rows in creation order."""
+    return tuple(
+        (
+            await session.execute(
+                sa
+                .select(WorkflowCheckpointRecord)
+                .where(
+                    WorkflowCheckpointRecord.workflow_id == str(run_id),
+                    WorkflowCheckpointRecord.workflow_type.in_((
+                        USAGE_SPOOL_WORKFLOW_TYPE,
+                        USAGE_HANDOFF_WORKFLOW_TYPE,
+                    )),
+                    WorkflowCheckpointRecord.status
+                    == WorkflowCheckpointStatus.SUSPENDED,
+                )
+                .order_by(
+                    WorkflowCheckpointRecord.created_at,
+                    WorkflowCheckpointRecord.id,
+                )
+            )
+        ).scalars()
+    )
+
+
+def _group_spool_rows(
+    rows: tuple[WorkflowCheckpointRecord, ...],
+    run_id: uuid.UUID,
+    claim_token: uuid.UUID | None,
+) -> tuple[
+    dict[str, UsageSpoolRecord],
+    dict[str, list[WorkflowCheckpointRecord]],
+]:
+    """Retire invalid or foreign rows and group the rest by response."""
+    chosen: dict[str, UsageSpoolRecord] = {}
+    grouped: dict[str, list[WorkflowCheckpointRecord]] = {}
+    for row in rows:
+        record = _decode_record(row.workflow_id, row.payload)
+        if record is None:
+            log_event(
+                "warning",
+                "generation_usage_spool.record_invalid",
+                checkpoint_id=str(row.id),
+                workflow_id=row.workflow_id,
+            )
+            row.status = WorkflowCheckpointStatus.RESUMED
+            continue
+        if record.claim_proof is not None and claim_token != record.claim_proof:
+            log_event(
+                "warning",
+                "generation_usage_spool.claim_mismatch",
+                run_id=str(run_id),
+                provider_response_id=record.provider_response_id,
+            )
+            row.status = WorkflowCheckpointStatus.RESUMED
+            continue
+        response_id = record.provider_response_id
+        chosen[response_id] = select_preferred(chosen.get(response_id), record)
+        grouped.setdefault(response_id, []).append(row)
+    return chosen, grouped
 
 
 async def count_suspended_spool_rows(
@@ -282,7 +326,10 @@ async def count_suspended_spool_rows(
     result = await session.execute(
         sa.select(WorkflowCheckpointRecord.id).where(
             WorkflowCheckpointRecord.workflow_id == str(run_id),
-            WorkflowCheckpointRecord.workflow_type == USAGE_SPOOL_WORKFLOW_TYPE,
+            WorkflowCheckpointRecord.workflow_type.in_((
+                USAGE_SPOOL_WORKFLOW_TYPE,
+                USAGE_HANDOFF_WORKFLOW_TYPE,
+            )),
             WorkflowCheckpointRecord.status == WorkflowCheckpointStatus.SUSPENDED,
         )
     )

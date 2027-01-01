@@ -53,6 +53,10 @@ class _WrappedSpool:
         """Wrap the real SQL spool."""
         self._inner = inner
 
+    async def save_handoff(self, record: UsageSpoolRecord) -> None:
+        """Delegate the pricing hand-off save to the wrapped spool."""
+        await self._inner.save_handoff(record)
+
     async def resolve(self, run_id: uuid.UUID, provider_response_id: str) -> None:
         """Delegate resolution to the wrapped spool."""
         await self._inner.resolve(run_id, provider_response_id)

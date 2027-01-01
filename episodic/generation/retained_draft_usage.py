@@ -17,10 +17,10 @@ from episodic.generation import retained_draft_spool
 from episodic.generation.draft_usage_preservation import preserve_draft_usage
 from episodic.generation.launcher_support import (
     BillableDraft,
-    RunClaim,
     drain_tasks,
     log_launcher_failure,
 )
+from episodic.generation.retained_draft_spool import RetainedDraft
 from episodic.generation.retained_hold_guards import GuardedDrafts
 from episodic.generation.retained_hold_keepalive import (
     GuardHooks,
@@ -40,36 +40,10 @@ if typ.TYPE_CHECKING:
     from episodic.canonical.generation_usage_spool_ports import (
         GenerationUsageSpoolPort,
     )
-    from episodic.generation.launcher_persistence_runtime import PersistenceRuntime
     from episodic.generation.usage_hold_token import UsageHoldToken
 
 type ReleaseHoldHook = cabc.Callable[[UsageHoldToken | None], cabc.Awaitable[None]]
 type KeepHoldHook = cabc.Callable[[RetainedDraft], cabc.Awaitable[bool]]
-
-
-@dc.dataclass(frozen=True, slots=True)
-class RetainedDraft:
-    """One billable draft awaiting a successful preservation.
-
-    Attributes
-    ----------
-    runtime : PersistenceRuntime
-        Live persistence collaborators used for the retries.
-    run_id : uuid.UUID
-        The run whose usage is retained.
-    billable : BillableDraft
-        The provider draft whose usage must become durable.
-    claim : RunClaim
-        The invoking claim whose proof must own the run for a retry to write.
-    hold : UsageHoldToken | None
-        The usage hold protecting the run until the retry succeeds.
-    """
-
-    runtime: PersistenceRuntime
-    run_id: uuid.UUID
-    billable: BillableDraft
-    claim: RunClaim
-    hold: UsageHoldToken | None
 
 
 @dc.dataclass(slots=True)
@@ -112,10 +86,13 @@ class RetainedDraftUsage:
     _retry_tasks: dict[uuid.UUID, asyncio.Task[None]] = dc.field(
         default_factory=dict, init=False, repr=False
     )
-    _spool_tasks: set[asyncio.Task[bool]] = dc.field(
-        default_factory=set, init=False, repr=False
+    _spool_offers: retained_draft_spool.SpoolOffers = dc.field(
+        default_factory=retained_draft_spool.SpoolOffers, init=False, repr=False
     )
     _spool_requested: set[uuid.UUID] = dc.field(
+        default_factory=set, init=False, repr=False
+    )
+    _spool_closed: set[uuid.UUID] = dc.field(
         default_factory=set, init=False, repr=False
     )
     _keepalive: HoldKeepalive | None = dc.field(default=None, init=False, repr=False)
@@ -161,7 +138,11 @@ class RetainedDraftUsage:
 
     def _spool_unrearmed(self, run_id: uuid.UUID) -> None:
         """Offer *run_id* to the spool when a guard's re-arm was refused."""
-        if run_id in self._retained or self._guards.exposed(run_id, None):
+        if run_id in self._retained:
+            self._spawn_spool_offer(run_id)
+            return
+        is_open = run_id not in self._spool_closed
+        if is_open and self._guards.exposed(run_id, None):
             self._spawn_spool_offer(run_id)
 
     def _retained_drafts(self) -> tuple[RetainedDraft, ...]:
@@ -199,6 +180,7 @@ class RetainedDraftUsage:
         ``close`` is still kept and offered.
         """
         self._retained[request.run_id] = request
+        self._spool_closed.discard(request.run_id)
         self.schedule_retry()
         await self._offer_spool(request.run_id)
 
@@ -234,21 +216,30 @@ class RetainedDraftUsage:
         self._guards.toggle(run_id, guard)
         if not self._guards.exposed(run_id, None) and run_id not in self._retained:
             self._spool_requested.discard(run_id)
+            self._spool_closed.discard(run_id)
         return True
 
     async def refresh_guarded(self, run_id: uuid.UUID, billable: BillableDraft) -> None:
-        """Keep a guarded draft current and hand off refreshed spool facts."""
+        """Keep a guarded draft current and confirm its durable hand-off."""
         current = self._guards.guarded_draft(run_id)
         if current is None:
             return
-        self._guards.update_draft(run_id, dc.replace(current, billable=billable))
-        if run_id in self._spool_requested:
-            # Shield the hand-off so losing the writer does not abort the
-            # durable save; the writer still waits for it to finish first.
-            task = retained_draft_spool.start_spool_task(
-                self._spool_tasks, lambda: self._offer_spool(run_id)
-            )
-            await asyncio.shield(task)
+        updated = dc.replace(current, billable=billable)
+        self._guards.update_draft(run_id, updated)
+        if run_id not in self._spool_requested:
+            return
+        # Commit the hand-off row before the event so process exit recovers it.
+        handoff = self._spool_offers.spawn(
+            run_id,
+            lambda: retained_draft_spool.spool_handoff(self.spool, updated),
+        )
+        if not await asyncio.shield(handoff):
+            msg = f"generation run {run_id} could not commit its pricing hand-off"
+            raise RuntimeError(msg)
+        # A failed upgrade is harmless once the hand-off row covers the facts.
+        await asyncio.shield(
+            self._spool_offers.spawn(run_id, lambda: self._offer_spool(run_id))
+        )
 
     def update_guarded(self, run_id: uuid.UUID, billable: BillableDraft) -> None:
         """Replace a guarded draft's billable facts after event commit."""
@@ -259,14 +250,19 @@ class RetainedDraftUsage:
     async def complete_guarded_write(
         self, run_id: uuid.UUID, provider_response_id: str, *, committed: bool
     ) -> None:
-        """Resolve a refused-re-arm spool row once its event commits."""
-        if run_id not in self._spool_requested:
-            return
+        """Resolve spool rows once the event commits or abandon the request."""
+        requested = run_id in self._spool_requested
         self._spool_requested.discard(run_id)
-        if committed:
-            await retained_draft_spool.spool_resolve(
-                self.spool, run_id, provider_response_id
-            )
+        if not committed:
+            return
+        # Close offers so cleanup refusals cannot insert a row after resolution.
+        self._spool_closed.add(run_id)
+        if not (requested or self._spool_offers.has(run_id)):
+            return
+        await self._spool_offers.drain(run_id)
+        await retained_draft_spool.spool_resolve(
+            self.spool, run_id, provider_response_id
+        )
 
     def has_draft(self, run_id: uuid.UUID) -> bool:
         """Return whether *run_id* has a draft retained or under guard."""
@@ -296,11 +292,11 @@ class RetainedDraftUsage:
 
     def _spawn_spool_offer(self, run_id: uuid.UUID) -> None:
         """Offer *run_id* to the spool after a refused keepalive re-arm."""
+        if run_id in self._spool_closed and run_id not in self._retained:
+            return
         if run_id in self._retained or self._guards.exposed(run_id, None):
             self._spool_requested.add(run_id)
-            retained_draft_spool.start_spool_task(
-                self._spool_tasks, lambda: self._offer_spool(run_id)
-            )
+            self._spool_offers.spawn(run_id, lambda: self._offer_spool(run_id))
 
     async def _preserve_all(self, retained: tuple[RetainedDraft, ...]) -> None:
         """Try each retained draft once."""
@@ -335,10 +331,14 @@ class RetainedDraftUsage:
             return
         del self._retained[run_id]
         self._spool_requested.discard(run_id)
+        self._spool_closed.discard(run_id)
         # Durable usage, or a terminal, absent, or foreign-claimed run that no
         # later retry can write to: the spool row has nothing left to replay
-        # and the hold has nothing left to protect.
+        # and the hold has nothing left to protect. Outstanding offers are
+        # drained first so a late save cannot leave a suspended row behind
+        # after resolution.
         if result != "refused":
+            await self._spool_offers.drain(run_id)
             await self._resolve_spool(retained)
         await self._release(retained.hold)
 
@@ -396,3 +396,4 @@ class RetainedDraftUsage:
             if await self._offer_spool(retained.run_id):
                 self._retained.pop(retained.run_id, None)
                 self._spool_requested.discard(retained.run_id)
+                self._spool_closed.discard(retained.run_id)

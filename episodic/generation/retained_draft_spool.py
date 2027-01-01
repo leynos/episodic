@@ -8,8 +8,8 @@ repeated offers converge on one row.
 """
 
 import asyncio
+import dataclasses as dc
 import typing as typ
-import uuid
 
 from episodic.canonical.generation_usage_spool_ports import UsageSpoolRecord
 from episodic.generation.launcher_support import (
@@ -19,23 +19,118 @@ from episodic.generation.launcher_support import (
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import uuid
 
     from episodic.canonical.generation_usage_spool_ports import (
         GenerationUsageSpoolPort,
     )
     from episodic.generation.launcher_persistence_runtime import PersistenceRuntime
-    from episodic.generation.launcher_support import Clock
-    from episodic.generation.retained_draft_usage import RetainedDraft
+    from episodic.generation.launcher_support import (
+        BillableDraft,
+        Clock,
+        RunClaim,
+    )
+    from episodic.generation.usage_hold_token import UsageHoldToken
 
 __all__ = [
+    "RetainedDraft",
+    "SpoolOffers",
     "spool_call",
+    "spool_handoff",
     "spool_offer",
     "spool_resolve",
     "spool_retained_draft",
     "spool_row_covers",
-    "start_spool_task",
     "wait_while_retained",
 ]
+
+
+@dc.dataclass(frozen=True, slots=True)
+class RetainedDraft:
+    """One billable draft awaiting a successful preservation.
+
+    Attributes
+    ----------
+    runtime : PersistenceRuntime
+        Live persistence collaborators used for the retries.
+    run_id : uuid.UUID
+        The run whose usage is retained.
+    billable : BillableDraft
+        The provider draft whose usage must become durable.
+    claim : RunClaim
+        The invoking claim whose proof must own the run for a retry to write.
+    hold : UsageHoldToken | None
+        The usage hold protecting the run until the retry succeeds.
+    """
+
+    runtime: PersistenceRuntime
+    run_id: uuid.UUID
+    billable: BillableDraft
+    claim: RunClaim
+    hold: UsageHoldToken | None
+
+
+@dc.dataclass(slots=True)
+class SpoolOffers:
+    """Track detached spool-offer tasks per run and drain them."""
+
+    _tasks: dict[uuid.UUID, set[asyncio.Task[bool]]] = dc.field(
+        default_factory=dict, init=False
+    )
+
+    def has(self, run_id: uuid.UUID) -> bool:
+        """Return whether *run_id* has an outstanding offer."""
+        return bool(self._tasks.get(run_id))
+
+    def spawn(
+        self,
+        run_id: uuid.UUID,
+        offer: cabc.Callable[[], cabc.Coroutine[object, object, bool]],
+    ) -> asyncio.Task[bool]:
+        """Start *offer* for *run_id* as a tracked task."""
+        task = asyncio.create_task(offer())
+        self._tasks.setdefault(run_id, set()).add(task)
+        task.add_done_callback(lambda done, key=run_id: self._consume(key, done))
+        return task
+
+    async def drain(self, run_id: uuid.UUID) -> None:
+        """Await every outstanding offer for *run_id* until none remain."""
+        while True:
+            tasks = tuple(self._tasks.get(run_id, ()))
+            if not tasks:
+                return
+            await asyncio.gather(*tasks, return_exceptions=True)
+            # Done callbacks run on a later loop turn, so retire the awaited
+            # tasks here to keep a settled gather from spinning.
+            self._retire(run_id, tasks)
+
+    def _retire(
+        self,
+        run_id: uuid.UUID,
+        tasks: tuple[asyncio.Task[bool], ...],
+    ) -> None:
+        """Forget *tasks* once *drain* has awaited them."""
+        remaining = self._tasks.get(run_id)
+        if remaining is None:
+            return
+        remaining.difference_update(tasks)
+        if not remaining:
+            del self._tasks[run_id]
+
+    def _consume(self, run_id: uuid.UUID, task: asyncio.Task[bool]) -> None:
+        """Forget *task* and log an unexpected detached-offer failure."""
+        tasks = self._tasks.get(run_id)
+        if tasks is not None:
+            tasks.discard(task)
+            if not tasks:
+                del self._tasks[run_id]
+        if task.cancelled():
+            return
+        error = task.exception()
+        if isinstance(error, Exception):
+            log_launcher_failure(
+                "generation_run_launcher.draft_usage_spool_failed", run_id, error
+            )
 
 
 def _spool_record(
@@ -82,10 +177,13 @@ async def _save_record(
     run_id: uuid.UUID,
     spool: GenerationUsageSpoolPort,
     record: UsageSpoolRecord,
+    *,
+    handoff: bool = False,
 ) -> bool:
     """Save one spool record best-effort, reporting whether it committed."""
+    save = spool.save_handoff if handoff else spool.save
     try:
-        await spool.save(record)
+        await save(record)
     except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # The spool save is best-effort beside the in-memory draft.
         log_launcher_failure(
             "generation_run_launcher.draft_usage_spool_failed", run_id, error
@@ -108,6 +206,23 @@ async def spool_call[T](
             error,
         )
         return None
+
+
+async def spool_handoff(
+    spool: GenerationUsageSpoolPort | None,
+    retained: RetainedDraft,
+) -> bool:
+    """Commit *retained*'s selected facts to its own hand-off row.
+
+    Returns
+    -------
+    bool
+        ``True`` when the hand-off row committed or no spool is configured.
+    """
+    if spool is None:
+        return True
+    record = _spool_record(retained, clock=retained.runtime.clock)
+    return await _save_record(retained.run_id, spool, record, handoff=True)
 
 
 async def spool_offer(
@@ -181,40 +296,3 @@ async def spool_row_covers(
         ),
     )
     return covers is True
-
-
-def start_spool_task(
-    tasks: set[asyncio.Task[bool]],
-    offer: cabc.Callable[[], cabc.Coroutine[object, object, bool]],
-) -> asyncio.Task[bool]:
-    """Start *offer* as a tracked spool task and return it.
-
-    A caller may await the task with :func:`asyncio.shield` so losing the
-    writer does not abort an in-flight durable hand-off.
-
-    Returns
-    -------
-    asyncio.Task[bool]
-        The tracked task running *offer*.
-    """
-    task = asyncio.create_task(offer())
-    tasks.add(task)
-    task.add_done_callback(lambda done: _consume_spool_result(tasks, done))
-    return task
-
-
-def _consume_spool_result(
-    tasks: set[asyncio.Task[bool]],
-    task: asyncio.Task[bool],
-) -> None:
-    """Log an unexpected failure from a detached spool-offer task."""
-    tasks.discard(task)
-    if task.cancelled():
-        return
-    error = task.exception()
-    if isinstance(error, Exception):
-        log_launcher_failure(
-            "generation_run_launcher.draft_usage_spool_failed",
-            uuid.UUID(int=0),
-            error,
-        )

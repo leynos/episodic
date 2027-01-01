@@ -753,12 +753,35 @@ deploying the deadline-bearing release before enabling the CronJob.
   tests. Negative controls recorded under `EP-M1`. Conformance check: all three
   findings are addressed within the approved scope with no new milestone,
   dependency, or schema change.
+- [x] (2026-12-31) Assessment repair round for the three findings on `a8cfd97e`
+  (`EP480-a8cfd97e-20261231T194249Z`). (1) `refresh_guarded` now commits a
+  dedicated pricing hand-off row (`GenerationUsageSpoolPort.save_handoff`,
+  workflow type `generation_run_draft_pricing_handoff`) before the writer may
+  append its `draft.generated` event, so the selected facts survive a process
+  exit rather than only writer-task cancellation; recovery merges both spool
+  workflow types and costs the preferred row once. (2) A hand-off that cannot
+  commit raises and aborts the event write, keeping the retained draft and its
+  hold, while the usage-row upgrade that follows is best effort. (3) A
+  committed event drains outstanding detached spool offers
+  (`SpoolOffers.has`/`spawn`/`drain`) and resolves the run's spool rows before
+  the writer returns, so a late offer cannot leave a suspended row that blocks
+  the success transition. New real-PostgreSQL tests
+  `test_process_loss_before_upgrade_commits_recovers_selected_snapshot`,
+  `test_failed_upgrade_with_confirmed_handoff_survives_interruption`,
+  `test_failed_pricing_handoff_aborts_event_and_retains_draft`,
+  `test_successful_event_write_resolves_the_refused_rearm_spool_row`, and
+  `test_committed_event_drains_a_paused_offer_before_success` cover the three
+  findings, with negative controls recorded under `EP-M1`; the earlier
+  shield-only claim was corrected. Conformance check: all three findings are
+  addressed within the approved scope with no new milestone, dependency, or
+  schema change; interfaces, ADR-0032, ADR-0040, the developer guide, and the
+  migration note were updated.
 - [x] (2026-12-31) Assessment repair round for the two findings on `eb96ef7c`
   (`EP480-eb96ef7-20261231T182500Z`). (1) `refresh_guarded` now awaits a
-  tracked, shielded refreshed spool offer before the writer appends its
-  `draft.generated` event (`start_spool_task` and `asyncio.shield`), so losing
-  the writer before the refreshed offer commits leaves the shielded hand-off to
-  finish; the guard update after commit is synchronous (`update_guarded`), and
+  tracked refreshed spool offer before the writer appends its `draft.generated`
+  event (`asyncio.shield`; later superseded by the dedicated hand-off row,
+  since a shield covers writer-task cancellation only, not process exit); the
+  guard update after commit is synchronous (`update_guarded`), and
   `complete_guarded_write` resolves or clears the refused-re-arm request once
   the event write ends. (2) A failed spool save is treated as a hand-off only
   when the committed row is resolved or its payload covers the offered facts:
@@ -1687,13 +1710,18 @@ alert. Each phase can fail without undoing an earlier one.
   hand-off carries the selected snapshot and the event's pricing instant even
   when a spool offer made before selection is still in flight or already
   committed: a refused-re-arm offer that was requested causes the guard refresh
-  to start and await a shielded refreshed spool save before the writer may
-  append its event, a committed draft event resolves any row the refused re-arm
-  left, and a save merges an existing suspended row by preferring a
+  to commit a dedicated pricing hand-off row carrying the selected snapshot and
+  event instant before the writer may append its event, so the facts are
+  durable even if the process exits before the event commits; a hand-off row
+  that cannot commit aborts the event write and keeps the retained draft and
+  its hold, a committed draft event drains outstanding spool offers and
+  resolves the run's rows before the writer returns, recovery costs the
+  preferred row of either spool workflow type once and resumes every grouped
+  row, and a save merges an existing suspended row by preferring a
   snapshot-bearing payload and then the later captured instant, so an older
-  offer cannot downgrade the row. A failed refreshed save counts as a hand-off
-  only when the committed row is resolved or its payload is identical to or
-  dominates the offered record (`is_spooled(..., expected=...)` and
+  offer cannot downgrade the row. A failed spool save counts as a hand-off only
+  when a committed row of either workflow type is resolved or its payload is
+  identical to or dominates the offered record (`is_spooled(…, expected=…)` and
   `payload_covers`), so a provisional row cannot let shutdown drop the retained
   draft and its hold. The entries' pricing card selection, billing period, and
   `recorded_at` values use the captured call start instant when the provider
@@ -3305,6 +3333,76 @@ second test's final `report.reclaimed == 1` assertion failed against
 against an unshielded wait, which cancels the in-flight re-arm). No schema
 migration was added.
 
+### `EP-M1` process-loss hand-off, failed-hand-off propagation, and late-offer drain repair (2026-12-31)
+
+The assessment on `a8cfd97e` (request `EP480-a8cfd97e-20261231T194249Z`, reply
+8263838922) found three gaps in the spooled-snapshot hand-off. (1) A process
+exit after snapshot selection but before the usage upgrade committed could
+still leave the provisional row: `refresh_guarded` shielded an in-process task
+from writer cancellation, which does not survive process exit, and the
+rewritten hand-off test released the shielded save before recovery. The writer's
+`on_pricing_snapshot` callback now awaits `refresh_guarded`, which first
+commits a dedicated hand-off row through the new
+`GenerationUsageSpoolPort.save_handoff` (workflow type
+`generation_run_draft_pricing_handoff`, step `draft.pricing_handoff`, key
+`generation-draft-pricing-handoff:{run}:{sha256(response)}`) carrying the
+selected pricing snapshot and event instant before the writer may append its
+draft event. The usage-row upgrade remains a best-effort follow-up: a failed
+upgrade is harmless once the hand-off row covers the facts, and `spool_offer`
+confirms a failed save with `spool_row_covers`, which checks rows of both
+workflow types. Recovery (`replay_spooled_usage`) groups suspended rows of both
+workflow types by `provider_response_id`, selects the preferred payload with
+`select_preferred` (snapshot-bearing before snapshot-less, then later
+`captured_at`, with equal payloads resolved by `_prefer_incoming`), appends one
+`draft.generated` from the winner at its captured instant, and marks every
+grouped row resumed; `resolve`, `is_spooled` and `count_suspended_spool_rows`
+cover both workflow types. Covered by the real-PostgreSQL tests
+`test_process_loss_before_upgrade_commits_recovers_selected_snapshot` and
+`test_failed_upgrade_with_confirmed_handoff_survives_interruption` (each
+parametrized over `removed` and `edited`) in
+`tests/canonical_storage/test_generation_run_usage_hold_spool_handoff_race.py`:
+the snapshot upgrade is stalled or failed, the hand-off row commits the June
+snapshot at the June instant while the usage row stays provisional and
+snapshot-less, the test simulates loss of the writer process (cancels the
+scheduled writer, stops the keepalive, cancels the stalled snapshot task and
+lapses the hold) or interrupts the event with the fault live, removes or edits
+the June card, and asserts the sweep costs 300 minor units in period `2026-06`
+at the June instant with the June snapshot and both rows resumed;
+`test_successful_event_write_resolves_the_refused_rearm_spool_row` proves a
+successful event write resolves both rows instead of blocking the terminal
+transition. (2) A failed snapshot hand-off was ignored: `_offer_spool` returns
+`False` when the save fails and no row covers the selected facts, but
+`refresh_guarded` discarded that result, so the writer could append its event
+without a confirmed hand-off. `refresh_guarded` now raises `RuntimeError` when
+the hand-off row cannot commit, aborting `record_draft_generated` before
+`append_event`, retaining the draft and its hold. Covered by
+`test_failed_pricing_handoff_aborts_event_and_retains_draft`: the hand-off and
+snapshot saves fail, no draft event appends, the run stays RUNNING with only
+`run.started`, the provisional usage row stays suspended and snapshot-less, the
+retained draft keeps its hold and a sweep reclaims nothing; clearing the faults
+then lets the event commit and the June snapshot survive recovery. (3) A late
+spool offer could block a successful run: a refused re-arm starts a detached
+spool offer that can insert a suspended row after the event commits while the
+run is still running, and the terminal status update rejects it. `SpoolOffers`
+in `retained_draft_spool.py` tracks detached offers per run (`has`, `spawn`,
+`drain`, and the done callback `_consume`), and `complete_guarded_write` now
+drains every outstanding offer for the run and resolves its spool row after the
+event commits, before the writer returns from `_write_draft_event`, so the
+success transition sees no suspended rows. Covered by the real-PostgreSQL race
+`test_committed_event_drains_a_paused_offer_before_success` in
+`tests/canonical_storage/test_generation_run_usage_late_spool_offer_race.py`: a
+refused re-arm's provisional offer is paused before insertion, snapshot
+resolution returns no snapshot, the draft event commits, and the paused offer
+is released before the success gate; the test asserts the writer waits for the
+offer, resolves the row, and the run succeeds with the expected ledger and June
+pin. Negative controls (2026-12-31): restoring the `a8cfd97e` production files
+fails all seven new tests with the expected assertions
+(`the pricing hand-off row must commit first`, an empty hand-off-row list,
+`the writer must not append its event without a confirmed hand-off`,
+`the hand-off must commit before the event`, and
+`a suspended spool row must not reach the success transition`). No schema
+migration was added.
+
 ### `EP-M1` durable spooled-snapshot hand-off and row-confirmation repair (2026-12-31)
 
 The assessment on `eb96ef7c` (request `EP480-eb96ef7-20261231T182500Z`, reply
@@ -3316,37 +3414,38 @@ left recovery resolving a changed catalogue or the provisional instant. The
 writer's `on_pricing_snapshot` callback is now awaitable and
 `remember_snapshot` awaits `refresh_guarded`, which starts the refreshed offer
 as a tracked task and awaits it under `asyncio.shield` so losing the writer
-does not abort the durable save; the writer cannot append its draft event until
-the selected facts are committed, `update_guarded` keeps the guarded draft
-current after commit, and `complete_guarded_write` resolves a row the refused
-re-arm left once the event commits (or clears the request after a failed
-write). Covered by the real-PostgreSQL tests in
-`tests/canonical_storage/test_generation_run_usage_hold_spool_handoff_race.py`:
-`test_writer_loss_before_refreshed_handoff_commits_recovers_snapshot` pauses
-the refreshed save, asserts the writer has not started the draft event, stops
-the task, drops the in-memory draft and lapses its hold, releases the shielded
-hand-off, removes or edits the June card, and asserts the sweep costs the draft
-at 300 minor units in period `2026-06` at the June instant with the June
-snapshot; `test_successful_event_write_resolves_the_refused_rearm_spool_row`
-proves a successful event write retires the row instead of blocking the
-terminal transition. (2) A failed spool save was treated as a hand-off whenever
-any row existed: `is_spooled` checked neither payload nor status, so with an
-existing provisional row and failed snapshot saves `_close_drafts` could drop
-the retained draft, shutdown could release its hold, and a later sweep replayed
-the stale row at the changed catalogue. `is_spooled` now takes an optional
-`expected` record, accepts a resolved row or a suspended row whose payload
-covers the offered facts under the merge policy (`payload_covers`), and
-`spool_row_covers` uses it after a failed save, so `_offer_spool` keeps the
-draft and hold when only a provisional row exists. Covered by
-`test_failed_upgrade_saves_keep_draft_and_hold_across_shutdown`: a provisional
-May row commits, every snapshot upgrade save fails, the event write fails and
-retains the draft, shutdown keeps the retained draft and its hold, and a sweep
-reclaims nothing. Negative controls (2026-12-31): restoring the detached
-refresh fails the writer-wait assertion
+does not abort that in-task save. Shielding protects only writer-task
+cancellation, not a process exit; the durable guarantee demonstrated after the
+`a8cfd97e` assessment is the separately committed hand-off row described in the
+EP-M1 repair below, which `refresh_guarded` commits before the writer may
+append its draft event. `update_guarded` keeps the guarded draft current after
+commit, and `complete_guarded_write` resolves a row the refused re-arm left
+once the event commits (or clears the request after a failed write). Covered by
+the real-PostgreSQL tests in
+`tests/canonical_storage/test_generation_run_usage_hold_spool_handoff_race.py`
+(rewritten by the `a8cfd97e` repair above, which replaced the writer-loss and
+failed-upgrade tests with process-loss and propagation coverage). (2) A failed
+spool save was treated as a hand-off whenever any row existed: `is_spooled`
+checked neither payload nor status, so with an existing provisional row and
+failed snapshot saves `_close_drafts` could drop the retained draft, shutdown
+could release its hold, and a later sweep replayed the stale row at the changed
+catalogue. `is_spooled` now takes an optional `expected` record, accepts a
+resolved row or a suspended row whose payload covers the offered facts under
+the merge policy (`payload_covers`), and `spool_row_covers` uses it after a
+failed save, so `_offer_spool` keeps the draft and hold when only a provisional
+row exists. Covered by
+`test_failed_upgrade_saves_keep_draft_and_hold_across_shutdown` (later
+rewritten by the `a8cfd97e` repair): a provisional May row commits, every
+snapshot upgrade save fails, the event write fails and retains the draft,
+shutdown keeps the retained draft and its hold, and a sweep reclaims nothing.
+Negative controls recorded when that repair landed: restoring the detached
+refresh failed the writer-wait assertion
 (`the writer must wait for the refreshed spool hand-off`); replacing payload
-confirmation with row presence makes the failed upgrade shutdown test fail
-(`a provisional row must not confirm the failed upgrade`). No schema migration
-was added.
+confirmation with row presence failed the failed upgrade shutdown test
+(`a provisional row must not confirm the failed upgrade`). The `a8cfd97e`
+repair above replaces the in-task shield guarantee with the separately
+committed hand-off row and adds process-loss coverage. No schema migration was
+added.
 
 ### `EP-M1` spooled-snapshot hand-off and off-instant repair (2026-12-31)
 
@@ -4506,16 +4605,26 @@ awaits it with the event instant and selected snapshot before appending the
 event, stores that instant on `BillableDraft` in `_LauncherRunSession`, and adds
 `RetainedDraftUsage._spool_requested` so `refresh_guarded` re-offers a guarded
 draft when a refused re-arm was already requested. The hand-off completion
-repair makes `refresh_guarded` await a tracked, shielded spool task
-(`start_spool_task` in `episodic/generation/retained_draft_spool.py`), adds
-`update_guarded` and
+repair makes `refresh_guarded` await a tracked spool task (later `SpoolOffers`
+in `episodic/generation/retained_draft_spool.py`), adds `update_guarded` and
 `complete_guarded_write(run_id, provider_response_id, *, committed)`, adds
 `payload_covers(existing, record)` to the spool save module with
 `spool_row_covers(spool, record)`, `is_spooled(..., expected=record)`'s payload
 and status confirmation, and moves the SQL spool's save/merge policy to
 `episodic/canonical/storage/usage_spool_save.py` with public
 `idempotency_key(run_id, provider_response_id)` and
-`save_locked(session, record, key)`.
+`save_locked(session, record, key)`. The `a8cfd97e` hand-off repair adds
+`USAGE_HANDOFF_WORKFLOW_TYPE` and `USAGE_HANDOFF_STEP_NAME` with
+`GenerationUsageSpoolPort.save_handoff(record)` (key prefix
+`generation-draft-pricing-handoff`), `idempotency_key(..., handoff=False)`,
+`save_locked(..., handoff=False)` and `select_preferred(existing, incoming)` in
+the spool save module, `spool_handoff(spool, retained)` and `SpoolOffers`
+(`has`, `spawn`, `drain`, `_consume`) in `retained_draft_spool.py` (replacing
+`start_spool_task` and `_consume_spool_result`),
+`RetainedDraftUsage._spool_closed` beside `_spool_offers`, and extends
+`SqlAlchemyGenerationUsageSpool.resolve`, `is_spooled` and
+`count_suspended_spool_rows`, plus `replay_spooled_usage`'s grouping by
+response, to both spool workflow types.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -5343,6 +5452,25 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   `test_delayed_read_shortens_the_graphs_remaining_deadline`, with negative
   controls recorded under `EP-M1`; interfaces, ADR-0032, ADR-0040, the
   developer and user guides, and the migration doc were updated.
+- 2026-12-31 (assessment repair for the three findings on `a8cfd97e`): the
+  writer now commits a dedicated pricing hand-off row
+  (`GenerationUsageSpoolPort.save_handoff`, workflow type
+  `generation_run_draft_pricing_handoff`) through `spool_handoff` before it may
+  append its draft event, so process loss before the usage upgrade recovers the
+  selected snapshot and event instant; a failed hand-off raises and aborts the
+  event, keeping the draft and its hold; and a committed event drains
+  outstanding detached spool offers (`SpoolOffers`) and resolves the run's rows
+  before the writer returns, so a late offer cannot block the success
+  transition. Recovery merges both spool workflow types and costs the preferred
+  row once. Covered by the real-PostgreSQL tests
+  `test_process_loss_before_upgrade_commits_recovers_selected_snapshot`,
+  `test_failed_upgrade_with_confirmed_handoff_survives_interruption`,
+  `test_failed_pricing_handoff_aborts_event_and_retains_draft`,
+  `test_successful_event_write_resolves_the_refused_rearm_spool_row`, and
+  `test_committed_event_drains_a_paused_offer_before_success`, with negative
+  controls recorded under `EP-M1`; the shield-only claim was corrected. The
+  EP-M1 repair section, interfaces, ADR-0032, ADR-0040, the developer guide,
+  and the migration note were updated.
 - 2026-12-31 (assessment repair for the two findings on `eb96ef7c`): the
   writer awaits a tracked, shielded refreshed spool hand-off (`refresh_guarded`,
   `start_spool_task`, `update_guarded`, `complete_guarded_write`) before
@@ -5353,10 +5481,11 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   provisional row exists. Covered by the real-PostgreSQL tests
   `test_writer_loss_before_refreshed_handoff_commits_recovers_snapshot`,
   `test_successful_event_write_resolves_the_refused_rearm_spool_row`, and
-  `test_failed_upgrade_saves_keep_draft_and_hold_across_shutdown`, with
-  negative controls recorded under `EP-M1`; the EP-M1 repair section,
-  interfaces, ADR-0032, ADR-0040, the developer guide, and the migration note
-  were updated.
+  `test_failed_upgrade_saves_keep_draft_and_hold_across_shutdown` (later
+  rewritten by the `a8cfd97e` repair, which replaced the in-task shield
+  guarantee with the dedicated hand-off row), with negative controls recorded
+  under `EP-M1`; the EP-M1 repair section, interfaces, ADR-0032, ADR-0040, the
+  developer guide, and the migration note were updated.
 - 2026-12-31 (assessment repair for the finding on `c2649bb3`): the
   `on_pricing_snapshot` callback now carries the writer's event instant with
   the selected snapshot, `remember_snapshot` stores that instant on

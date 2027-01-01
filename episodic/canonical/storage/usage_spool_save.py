@@ -17,6 +17,8 @@ from sqlalchemy.exc import IntegrityError
 
 from episodic.canonical.domain import WorkflowCheckpointStatus
 from episodic.canonical.generation_usage_spool_ports import (
+    USAGE_HANDOFF_STEP_NAME,
+    USAGE_HANDOFF_WORKFLOW_TYPE,
     USAGE_SPOOL_STEP_NAME,
     USAGE_SPOOL_WORKFLOW_TYPE,
     UsageSpoolRecord,
@@ -30,18 +32,27 @@ if typ.TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 _KEY_PREFIX = "generation-draft-usage"
+_HANDOFF_KEY_PREFIX = "generation-draft-pricing-handoff"
 
 
-def idempotency_key(run_id: uuid.UUID, provider_response_id: str) -> str:
+def idempotency_key(
+    run_id: uuid.UUID,
+    provider_response_id: str,
+    *,
+    handoff: bool = False,
+) -> str:
     """Return one deterministic key for a run and provider response."""
     digest = hashlib.sha256(provider_response_id.encode("utf-8")).hexdigest()
-    return f"{_KEY_PREFIX}:{run_id}:{digest}"
+    prefix = _HANDOFF_KEY_PREFIX if handoff else _KEY_PREFIX
+    return f"{prefix}:{run_id}:{digest}"
 
 
 async def save_locked(
     session: AsyncSession,
     record: UsageSpoolRecord,
     key: str,
+    *,
+    handoff: bool = False,
 ) -> None:
     """Lock the run row key-share, then insert or upgrade *record*.
 
@@ -67,11 +78,15 @@ async def save_locked(
     if existing is not None:
         await _merge_existing(session, existing, record)
         return
+    workflow_type = (
+        USAGE_HANDOFF_WORKFLOW_TYPE if handoff else USAGE_SPOOL_WORKFLOW_TYPE
+    )
+    step_name = USAGE_HANDOFF_STEP_NAME if handoff else USAGE_SPOOL_STEP_NAME
     row = WorkflowCheckpointRecord(
         id=uuid.uuid7(),
         workflow_id=str(record.run_id),
-        workflow_type=USAGE_SPOOL_WORKFLOW_TYPE,
-        step_name=USAGE_SPOOL_STEP_NAME,
+        workflow_type=workflow_type,
+        step_name=step_name,
         idempotency_key=key,
         payload=_encode_record(record),
         status=WorkflowCheckpointStatus.SUSPENDED,
@@ -141,6 +156,18 @@ def payload_covers(existing: object, record: UsageSpoolRecord) -> bool:
     if old == incoming:
         return True
     return not _prefer_incoming(old, incoming)
+
+
+def select_preferred(
+    existing: UsageSpoolRecord | None,
+    incoming: UsageSpoolRecord,
+) -> UsageSpoolRecord:
+    """Return the more authoritative of two records for one response."""
+    if existing is None or _prefer_incoming(
+        _encode_record(existing), _encode_record(incoming)
+    ):
+        return incoming
+    return existing
 
 
 def _prefer_incoming(existing: object, incoming: dict[str, object]) -> bool:

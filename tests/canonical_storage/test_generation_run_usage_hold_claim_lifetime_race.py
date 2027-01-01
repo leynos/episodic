@@ -112,6 +112,10 @@ class _FailingSpool:
             raise RuntimeError(msg)
         await self._inner.save(record)
 
+    async def save_handoff(self, record: UsageSpoolRecord) -> None:
+        """Delegate the pricing hand-off save to the wrapped spool."""
+        await self._inner.save_handoff(record)
+
     async def resolve(self, run_id: uuid.UUID, provider_response_id: str) -> None:
         """Delegate resolution to the wrapped spool."""
         await self._inner.resolve(run_id, provider_response_id)

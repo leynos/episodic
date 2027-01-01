@@ -21,6 +21,10 @@ if typ.TYPE_CHECKING:
 USAGE_SPOOL_WORKFLOW_TYPE = "generation_run_draft_usage"
 #: Step name carried by every draft-usage spool row.
 USAGE_SPOOL_STEP_NAME = "draft.generated"
+#: Workflow type marking the selected-pricing hand-off row.
+USAGE_HANDOFF_WORKFLOW_TYPE = "generation_run_draft_pricing_handoff"
+#: Step name carried by a selected-pricing hand-off row.
+USAGE_HANDOFF_STEP_NAME = "draft.pricing_handoff"
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -55,6 +59,15 @@ class GenerationUsageSpoolPort(typ.Protocol):
         """Persist *record*, reusing an existing record for the same response."""
         raise NotImplementedError
 
+    async def save_handoff(self, record: UsageSpoolRecord) -> None:
+        """Persist *record* as the selection hand-off for its response.
+
+        The hand-off row is durable independent of the usage row, so recovery
+        can prefer its selected facts over a provisional row for the same
+        response even when the usage-row upgrade never committed.
+        """
+        raise NotImplementedError
+
     async def resolve(
         self,
         run_id: uuid.UUID,
@@ -79,6 +92,8 @@ class GenerationUsageSpoolPort(typ.Protocol):
 
 
 __all__ = [
+    "USAGE_HANDOFF_STEP_NAME",
+    "USAGE_HANDOFF_WORKFLOW_TYPE",
     "USAGE_SPOOL_STEP_NAME",
     "USAGE_SPOOL_WORKFLOW_TYPE",
     "GenerationUsageSpoolPort",
