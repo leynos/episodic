@@ -36,11 +36,14 @@ from tests.canonical_storage import (
 from tests.canonical_storage._postgres_claim_race_support import postgres_factory
 from tests.canonical_storage._spool_handoff_race_support import (
     _TIMEOUT_SECONDS,
+    _assert_june_snapshot,
+    _assert_snapshot_rows_resumed,
     _handoff_case,
     _handoff_rows,
     _HandoffCase,
     _retained_count_is,
     _simulate_process_loss,
+    _usage_row,
     _wait_for_provisional_row,
 )
 
@@ -64,36 +67,6 @@ async def _gate_started_or_retained(case: _HandoffCase) -> bool:
         case.gate.started.is_set()
         or case.run_launcher._retained_usage.retained_count == 1
     )
-
-
-async def _usage_row(
-    case: _HandoffCase,
-) -> tuple[WorkflowCheckpointStatus, dict[str, object]]:
-    """Return *case*'s committed draft-usage spool row."""
-    row = await snapshot_race._spool_row(case.factory, case.run_id)
-    assert row is not None, "the committed usage spool row is missing"
-    return row
-
-
-def _assert_june_snapshot(payload: dict[str, object]) -> None:
-    """Assert *payload* embeds the June pricing snapshot."""
-    snapshot = snapshot_race._snapshot_of_payload(payload)
-    assert isinstance(snapshot, dict), payload
-    fields = typ.cast("dict[str, object]", snapshot)
-    assert fields.get("effective_from") == snapshot_race._JUNE_CARD.isoformat(), (
-        snapshot
-    )
-
-
-def _assert_snapshot_rows_resumed(
-    usage: list[tuple[WorkflowCheckpointStatus, dict[str, object]]],
-    handoff: list[tuple[WorkflowCheckpointStatus, dict[str, object]]],
-) -> None:
-    """Assert the usage and hand-off rows were all resolved by recovery."""
-    assert len(usage) == 1, usage
-    assert usage[0][0] is WorkflowCheckpointStatus.RESUMED, usage
-    assert len(handoff) == 1, handoff
-    assert handoff[0][0] is WorkflowCheckpointStatus.RESUMED, handoff
 
 
 @pytest.mark.asyncio

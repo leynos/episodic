@@ -6,7 +6,6 @@ the commit; the store compares the update's ``claim_token`` with the stored
 proof under the row lock and refuses a foreign claim with ``RunClaimMismatch``.
 """
 
-import contextlib
 import dataclasses as dc
 import typing as typ
 
@@ -23,6 +22,7 @@ from episodic.generation.launcher_failure_notify import (
     CommittedFailure,
     notify_committed_failure,
 )
+from episodic.generation.launcher_persistence_runtime import replay_transaction_usage
 from episodic.generation.launcher_quality import qa_result_payload
 from episodic.generation.launcher_support import (
     NO_DRAFT,
@@ -200,16 +200,10 @@ class GenerationRunFailurePersistence:
         claim: RunClaim,
         billable: BillableDraft | None,
     ) -> ClaimToken | None:
-        """Replay spooled usage, then commit the terminal failure."""
-        await self._replay_spooled_usage(run_id)
+        """Commit the terminal failure transaction."""
         return await self._commit_failure(
             run_id, failure, claim=claim, billable=billable
         )
-
-    async def _replay_spooled_usage(self, run_id: uuid.UUID) -> None:
-        """Replay spooled usage before the terminal transaction and guard."""
-        with contextlib.suppress(Exception):
-            await self.runtime.replay_spooled_usage(run_id)
 
     async def _release_hold(
         self, run_id: uuid.UUID, hold: UsageHoldToken | None
@@ -254,6 +248,10 @@ class GenerationRunFailurePersistence:
                 token = await self._failure_authority(uow, run_id, claim)
                 if token is None:
                     return None
+                # Replay inside the authorized terminal transaction: a writer
+                # without authority must not make retained usage durable, and
+                # the row lock the terminal write takes prevents a later save.
+                await replay_transaction_usage(uow, run_id)
                 await self._append_failure_events(uow, run_id, failure)
                 if self.record_costs is not None:
                     # Reconcile committed draft events, and any draft whose

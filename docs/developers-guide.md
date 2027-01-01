@@ -3821,33 +3821,44 @@ hold expires; usage that outlives the hold or the process is costed from the
 spool when the sweep reclaims the run. A spool save locks the run row
 `FOR KEY SHARE` and refuses a missing or terminal run, a run with a suspended
 spool row refuses terminal transitions, and the failure writer replays
-suspended spool rows before its terminal write; a save to an existing suspended
-row merges rather than reusing it unchanged, preferring a snapshot-bearing
-payload and then the later captured instant (`usage_spool_save.py`). Recovery
-replays suspended rows of both spool workflow types, grouping them by provider
-response identifier, costing the preferred payload once (snapshot-bearing
-before snapshot-less, then the later captured instant), and resuming every
-grouped row. A refused re-arm that already requested a spool offer makes
-`refresh_guarded` commit a dedicated hand-off row (`save_handoff`, workflow type
+suspended spool rows inside its authorized terminal transaction after its
+authority check; a save to an existing suspended row merges rather than reusing
+it unchanged, preferring a snapshot-bearing payload and then the later captured
+instant (`usage_spool_save.py`). Recovery replays suspended rows of both spool
+workflow types, grouping them by provider response identifier, costing the
+preferred payload once (snapshot-bearing before snapshot-less, then the later
+captured instant), and resuming every grouped row. A refused re-arm that
+already requested a spool offer makes `refresh_guarded` commit a dedicated
+hand-off row (`save_handoff`, workflow type
 `generation_run_draft_pricing_handoff`) through `spool_handoff` before the
 writer may append its `draft.generated` event, so the selected snapshot and
-event instant are durable even if the process exits before the event commits; a
-hand-off row that cannot commit raises and aborts the event write, retaining
-the draft and its hold, while the usage-row upgrade that follows is best effort
-because the hand-off row already covers the facts. `SpoolOffers` in
+event instant are durable from that commit onward; if the process exits after
+selection but before the hand-off row commits, only earlier committed facts
+survive and recovery replays them at their captured instant against the
+catalogue in force at recovery (an offer made before selection carries no
+snapshot and is replayed at its provisional instant). A hand-off row that
+cannot commit raises and aborts the event write, retaining the draft and its
+hold, while the usage-row upgrade that follows is best effort because the
+hand-off row already covers the facts. `SpoolOffers` in
 `retained_draft_spool.py` tracks detached spool offers per run; a committed
 draft event makes `complete_guarded_write` drain every outstanding offer for
 the run and resolve its rows before the writer returns (a failed write clears
 the request), so a late offer cannot leave a suspended row that blocks the
-success transition. `resolve`, `is_spooled` and `count_suspended_spool_rows`
-cover both workflow types, and a failed spool save is treated as a hand-off
-only when a committed row of either type is resolved or its payload covers the
-offered facts (`is_spooled(…, expected=…)`, `payload_covers`,
-`spool_row_covers`). Shutdown keeps a draft whose spool save fails and keeps a
-draft and its hold whose only committed row is provisional, and releases an
-owner's hold only when the run has no retained draft and is neither still
-executing nor awaiting a cancellation write
-(`GenerationRunScheduler.active_run_ids`). Shutdown bounds
+success transition. A transient resolution failure is harmless as well:
+`persist_success` replays any row still suspended inside its terminal
+transaction through `replay_transaction_usage` (backed by the port adapter's
+`replay_suspended_usage` forwarding to the store), and the failure writer does
+the same inside its terminal transaction after `_failure_authority` returns a
+token, so the run still succeeds with the usage counted and resumed and an
+unauthorized fallback cancellation write cannot replay a retained draft.
+`resolve`, `is_spooled` and `count_suspended_spool_rows` cover both workflow
+types, and a failed spool save is treated as a hand-off only when a committed
+row of either type is resolved or its payload covers the offered facts
+(`is_spooled(…, expected=…)`, `payload_covers`, `spool_row_covers`). Shutdown
+keeps a draft whose spool save fails and keeps a draft and its hold whose only
+committed row is provisional, and releases an owner's hold only when the run
+has no retained draft and is neither still executing nor awaiting a
+cancellation write (`GenerationRunScheduler.active_run_ids`). Shutdown bounds
 `RetainedDraftUsage.close(deadline_seconds=...)` to the cancellation-write
 timeout: a stalled final preservation or spool save logs
 `generation_run_launcher.draft_usage_close_timeout` and leaves the draft, its

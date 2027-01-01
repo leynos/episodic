@@ -228,7 +228,7 @@ class RetainedDraftUsage:
         self._guards.update_draft(run_id, updated)
         if run_id not in self._spool_requested:
             return
-        # Commit the hand-off row before the event so process exit recovers it.
+        # Commit the hand-off row before the event; recovery keeps it once committed.
         handoff = self._spool_offers.spawn(
             run_id,
             lambda: retained_draft_spool.spool_handoff(self.spool, updated),

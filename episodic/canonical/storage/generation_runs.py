@@ -369,10 +369,11 @@ class SqlAlchemyGenerationRunStore(
     async def replay_suspended_usage(self, run_id: uuid.UUID) -> int:
         """Replay suspended spooled usage under the run's row lock.
 
-        Used by the failure writer inside its terminal transaction so a run
-        never becomes terminal while usage a worker already returned is still
-        suspended in the spool. Rows are deduplicated against committed
-        ``draft.generated`` events and marked resumed in the same transaction.
+        Used by the terminal success and failure writers inside their terminal
+        transaction so a run never becomes terminal while usage a worker
+        already returned is still suspended in the spool. Rows are
+        deduplicated against committed ``draft.generated`` events and marked
+        resumed in the same transaction.
 
         Returns
         -------

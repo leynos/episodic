@@ -312,64 +312,75 @@ changed catalogue. The snapshot callback carries the writer's event instant
 with the selected snapshot, so the hand-off and retained draft use that instant
 even when the provider recorded no call start; a refused re-arm during the
 event write makes the writer await a dedicated hand-off row carrying the
-selected facts before it may append its event, so the facts are durable before
-the writer commits or its process exits; a hand-off row that cannot commit
-aborts the event write and keeps the retained draft and its hold, while the
-usage-row upgrade that follows is best effort because the hand-off row already
-covers the facts, and recovery costs the preferred row of either workflow type
-once and resumes every grouped row. The successful event drains any outstanding
-detached spool offers for the run and resolves its rows before the writer
-returns, so a late offer cannot leave a suspended row that blocks the terminal
-transition. A failed spool save counts only when the committed row is resolved
-or its payload already covers the offered facts, so an earlier provisional
-snapshot-less offer cannot be mistaken for the durable record and let shutdown
-drop the retained draft and its hold. To close the remaining window in which a
-sweep runs between the original `draft.generated` rollback and the preservation
-append, the worker opens a `FOR KEY SHARE` hold on its run row in a dedicated
-transaction before it claims the run and releases it once the usage is durable;
-the sweep's `FOR UPDATE SKIP LOCKED` candidate query skips the held row, and
-the worker's own appends and status transitions lock `FOR NO KEY UPDATE` so
-they stay compatible with the hold. A failed preservation is retried a bounded
-number of times; when those attempts exhaust, the launcher retains the real
-billable draft in `RetainedDraftUsage`
-(`episodic/generation/retained_draft_usage.py`) and retries it in the
-background while the hold stays open, releasing the hold once a retry resolves
-the draft and keeping the draft after a failed round. A hold belongs to the
-invocation that took it: the registry returns a `UsageHoldToken`, a release
-naming another invocation's token is ignored, a launcher's shutdown releases
-only its own holds, and an invocation that ends with no returned usage to
-preserve releases its own hold immediately. Preservation locks the run and
-compares the caller's claim proof with the stored claim under that lock.
-Whether a session factory can serve two concurrent sessions is probed rather
-than inferred from a Unix-socket URL, so regular PostgreSQL servers keep the
-hold; a timed-out probe is inconclusive and retried once at twice the deadline,
-and a configured factory's claim is deferred when three probes at doubling
-deadlines all time out, so pool contention cannot disable holds for the
-registry's life. Usage that outlives the process's hold or the process itself
-is spooled to a suspended `workflow_checkpoints` row with its claim proof and
-pricing snapshot and replayed into the reclaiming transaction before
-`run.failed`, so the sweep costs it exactly once; the spool reuses the existing
-table and adds no schema migration. A spool save locks the run row
-`FOR KEY SHARE` and refuses a missing or terminal run, so a run cannot turn
-terminal while a save is uncommitted or after a row was stranded; the store
-refuses a terminal transition while a suspended spool row exists and the
-failure writer replays suspended rows before its terminal write. An existing
-suspended row is merged rather than reused unchanged: a snapshot-bearing
-payload replaces one without a snapshot and otherwise the later captured
-instant wins, so a refused-re-arm offer taken before pricing selection cannot
-downgrade the refreshed row. A cancelled task's draft is retained and spooled
-before the scheduler would write a fallback cancellation, the hold stays open
-while a draft is retained or a cancellation write is still pending, and
-launcher shutdown releases a hold only when its run has no retained draft and
-is not still active or awaiting a cancellation write; each invocation opens its
-own row-lock transaction under its own owner and lifetime, tracked per
-`(run, owner)` so a later claimant's hold outlives an earlier holder's lapse
-without touching another owner's session; an invocation re-arms its own hold to
-the full lease plus margin right after its claim returns (the claim also
-hydrates the run before it returns, so the lifetime starts at that re-arm
-rather than exactly at the claim instant), and a delayed step cannot leave it
-expiring before the lease, replacing a hold that already lapsed on its own
-claimed row while the lease is unexpired and rolling back and closing the
+selected facts before it may append its event, so the selected snapshot and
+event instant are durable from that commit onward, which the writer awaits
+before the event commits; if the process exits after selection but before the
+hand-off row commits, only earlier committed facts survive and recovery costs
+them against the catalogue in force at recovery, since an offer made before
+selection carries no snapshot and is replayed at its captured provisional
+instant. A hand-off row that cannot commit aborts the event write and keeps the
+retained draft and its hold, while the usage-row upgrade that follows is best
+effort because the hand-off row already covers the facts, and recovery costs
+the preferred row of either workflow type once and resumes every grouped row.
+The successful event drains any outstanding detached spool offers for the run
+and resolves its rows before the writer returns, so a late offer cannot leave a
+suspended row that blocks the terminal transition; the terminal success
+transaction also replays any row still suspended in that transaction before it
+applies the terminal status, and the failure writer replays inside its
+authorized terminal transaction after its authority check (never before it, so
+an unauthorized cancellation write cannot replay a retained draft), so a
+transient resolution failure cannot turn a successful run into a failed one. A
+failed spool save counts only when the committed row is resolved or its payload
+already covers the offered facts, so an earlier provisional snapshot-less offer
+cannot be mistaken for the durable record and let shutdown drop the retained
+draft and its hold. To close the remaining window in which a sweep runs between
+the original `draft.generated` rollback and the preservation append, the worker
+opens a `FOR KEY SHARE` hold on its run row in a dedicated transaction before
+it claims the run and releases it once the usage is durable; the sweep's
+`FOR UPDATE SKIP LOCKED` candidate query skips the held row, and the worker's
+own appends and status transitions lock `FOR NO KEY UPDATE` so they stay
+compatible with the hold. A failed preservation is retried a bounded number of
+times; when those attempts exhaust, the launcher retains the real billable
+draft in `RetainedDraftUsage` (`episodic/generation/retained_draft_usage.py`)
+and retries it in the background while the hold stays open, releasing the hold
+once a retry resolves the draft and keeping the draft after a failed round. A
+hold belongs to the invocation that took it: the registry returns a
+`UsageHoldToken`, a release naming another invocation's token is ignored, a
+launcher's shutdown releases only its own holds, and an invocation that ends
+with no returned usage to preserve releases its own hold immediately.
+Preservation locks the run and compares the caller's claim proof with the
+stored claim under that lock. Whether a session factory can serve two
+concurrent sessions is probed rather than inferred from a Unix-socket URL, so
+regular PostgreSQL servers keep the hold; a timed-out probe is inconclusive and
+retried once at twice the deadline, and a configured factory's claim is
+deferred when three probes at doubling deadlines all time out, so pool
+contention cannot disable holds for the registry's life. Usage that outlives
+the process's hold or the process itself is spooled to a suspended
+`workflow_checkpoints` row with its claim proof and pricing snapshot and
+replayed into the reclaiming transaction before `run.failed`, so the sweep
+costs it exactly once; the spool reuses the existing table and adds no schema
+migration. A spool save locks the run row `FOR KEY SHARE` and refuses a missing
+or terminal run, so a run cannot turn terminal while a save is uncommitted or
+after a row was stranded; the store refuses a terminal transition while a
+suspended spool row exists, and both terminal writers replay suspended rows
+inside their terminal transactions before the terminal write through
+`replay_transaction_usage` and the adapter's `replay_suspended_usage`
+forwarding. An existing suspended row is merged rather than reused unchanged: a
+snapshot-bearing payload replaces one without a snapshot and otherwise the
+later captured instant wins, so a refused-re-arm offer taken before pricing
+selection cannot downgrade the refreshed row. A cancelled task's draft is
+retained and spooled before the scheduler would write a fallback cancellation,
+the hold stays open while a draft is retained or a cancellation write is still
+pending, and launcher shutdown releases a hold only when its run has no
+retained draft and is not still active or awaiting a cancellation write; each
+invocation opens its own row-lock transaction under its own owner and lifetime,
+tracked per `(run, owner)` so a later claimant's hold outlives an earlier
+holder's lapse without touching another owner's session; an invocation re-arms
+its own hold to the full lease plus margin right after its claim returns (the
+claim also hydrates the run before it returns, so the lifetime starts at that
+re-arm rather than exactly at the claim instant), and a delayed step cannot
+leave it expiring before the lease, replacing a hold that already lapsed on its
+own claimed row while the lease is unexpired and rolling back and closing the
 replaced session; a hold keepalive gives each retained draft its own worker
 that re-arms that draft's hold every third of the hold lifetime, with each
 re-arm a detached task that a cancellation of the keepalive (a shutdown

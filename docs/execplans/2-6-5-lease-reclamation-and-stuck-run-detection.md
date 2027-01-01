@@ -955,6 +955,35 @@ deploying the deadline-bearing release before enabling the CronJob.
   finding is addressed within the approved scope with no new milestone,
   dependency, or schema change; additive interfaces are recorded under
   `Interfaces and dependencies`.
+- [x] (2027-01-01) Assessment repair round for the findings on `080c83ed`
+  (`EP480-080c83ed-20270101T033824Z`). A process exit after snapshot selection
+  but before the hand-off row commits can leave only the provisional
+  snapshot-less row; `INV-COST`, ADR-0032, ADR-0040, the developer guide, and
+  the migration note now state the narrower guarantee that the selected
+  snapshot and event instant are durable from the hand-off commit, which the
+  writer awaits before appending the event, while recovery replays earlier
+  committed rows at their captured instant against the catalogue in force at
+  recovery. New real-PostgreSQL test
+  `test_process_loss_before_handoff_commit_replays_provisional_facts`
+  (`tests/canonical_storage/test_generation_run_usage_hold_spool_pre_handoff_loss_race.py`)
+  pauses the hand-off save, simulates process loss, edits the May card, and
+  asserts recovery costs the provisional facts against the edited card. A
+  transient `spool.resolve` failure after the draft event commits could leave a
+  suspended spool row that rejected the success transition and failed a
+  successful run; `persist_success` now replays suspended spooled usage in its
+  own terminal transaction through `replay_transaction_usage`, backed by the new
+  `SqlAlchemyGenerationRunPortAdapter.replay_suspended_usage` forwarding, and
+  the failure writer replays the same way inside its authorized terminal
+  transaction rather than in a separate pre-authority transaction (which let
+  the fallback shutdown cancellation write replay a still-retained draft and
+  let a replay transaction take the row lock before the failure claim). New
+  real-PostgreSQL test `test_failed_spool_resolution_still_succeeds`
+  (`tests/canonical_storage/test_generation_run_usage_spool_resolve_failure_race.py`)
+  fails `spool.resolve` once after the draft event and asserts the run
+  succeeds with the June ledger entries and pin and resumed spool rows.
+  Conformance check: both findings are addressed within the approved scope with
+  no new milestone, dependency, or schema change; additive interfaces are
+  recorded under `Interfaces and dependencies`.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -1711,23 +1740,32 @@ alert. Each phase can fail without undoing an earlier one.
   when a spool offer made before selection is still in flight or already
   committed: a refused-re-arm offer that was requested causes the guard refresh
   to commit a dedicated pricing hand-off row carrying the selected snapshot and
-  event instant before the writer may append its event, so the facts are
-  durable even if the process exits before the event commits; a hand-off row
-  that cannot commit aborts the event write and keeps the retained draft and
-  its hold, a committed draft event drains outstanding spool offers and
-  resolves the run's rows before the writer returns, recovery costs the
-  preferred row of either spool workflow type once and resumes every grouped
-  row, and a save merges an existing suspended row by preferring a
-  snapshot-bearing payload and then the later captured instant, so an older
-  offer cannot downgrade the row. A failed spool save counts as a hand-off only
-  when a committed row of either workflow type is resolved or its payload is
-  identical to or dominates the offered record (`is_spooled(…, expected=…)` and
-  `payload_covers`), so a provisional row cannot let shutdown drop the retained
-  draft and its hold. The entries' pricing card selection, billing period, and
-  `recorded_at` values use the captured call start instant when the provider
-  recorded one and the event's `occurred_at` otherwise; the billing period is
-  that instant's UTC calendar month. A delayed reclamation therefore does not
-  reprice an old draft with a later card or billing month.
+  event instant before the writer may append its event, so the selected
+  snapshot and event instant are durable from that commit onward, which the
+  writer awaits before appending the event; if the process exits after
+  selection but before the hand-off row commits, only earlier committed facts
+  survive and recovery costs them against the catalogue in force at recovery
+  (an offer made before selection carries no snapshot and is replayed at its
+  captured provisional instant). A hand-off row that cannot commit aborts the
+  event write and keeps the retained draft and its hold. A committed draft
+  event drains outstanding spool offers and resolves the run's rows before the
+  writer returns, and the terminal success transaction replays any row still
+  suspended in that same transaction before it applies the terminal status, as
+  the failure writer's terminal transaction also replays through the same
+  adapter forwarding, so a transient resolution failure cannot turn a
+  successful run into a failed one; recovery costs the preferred row of either
+  spool workflow type once and resumes every grouped row, and a save merges an
+  existing suspended row by preferring a snapshot-bearing payload and then the
+  later captured instant, so an older offer cannot downgrade the row. A failed
+  spool save counts as a hand-off only when a committed row of either workflow
+  type is resolved or its payload is identical to or dominates the offered
+  record (`is_spooled(…, expected=…)` and `payload_covers`), so a provisional
+  row cannot let shutdown drop the retained draft and its hold. The entries'
+  pricing card selection, billing period, and `recorded_at` values use the
+  captured call start instant when the provider recorded one and the event's
+  `occurred_at` otherwise; the billing period is that instant's UTC calendar
+  month. A delayed reclamation therefore does not reprice an old draft with a
+  later card or billing month.
 - `INV-REVIEW`: a run with an open checkpoint is never reclaimed.
 - `INV-SKIP` (`GAP-blocked-sweep`): a candidate whose row another transaction
   has locked does not delay or prevent reclamation of the other candidates.
@@ -3306,6 +3344,58 @@ bounds lock waits, not every stalled server response. Unit tests
 capped wait, and the spool offer after a failed or refused re-arm. No schema
 migration was added.
 
+### `EP-M1` pre-hand-off process loss and failed-resolution success repair (2027-01-01)
+
+The assessment on `080c83ed` (request `EP480-080c83ed-20270101T033824Z`, reply
+8272297069) found two gaps in the spooled-snapshot hand-off and resolution
+paths. (1) Process loss after snapshot selection but before the hand-off row
+commits can still leave only the earlier provisional, snapshot-less spool row
+durable. A selected snapshot held only in memory cannot survive process exit;
+the guarantee is the narrower one that the hand-off row's commit is the point
+from which the selected snapshot and event instant are durable, awaited by the
+writer before it appends its draft event, and that recovery never treats the
+provisional row as selected: it replays that row at its captured provisional
+instant against the catalogue in force at recovery. `refresh_guarded` still
+commits the hand-off row before the event; `INV-COST`, ADR-0032, ADR-0040, the
+developer guide, and the migration note now state this boundary, and a
+real-PostgreSQL test stops the writer while the hand-off save is paused before
+its commit, simulates process loss, edits the May card, and asserts the sweep
+costs the provisional facts from the edited May card (5000 minor units in period
+`2026-05` at the provisional instant, the May pin, `draft.generated` at the
+provisional instant, run failed, both spool rows resumed, and no hand-off row).
+(2) A transient `spool.resolve` failure after the draft event commits could
+leave the run's spool row suspended, so the terminal success update rejected it
+and the launcher recorded a generation failure for a successful run.
+`persist_success` now calls the new `replay_transaction_usage(uow, run_id)`
+helper in `episodic.generation.launcher_persistence_runtime` at the start of
+its own unit of work; the helper asks
+`uow.generation_runs.replay_suspended_usage(run_id)` when the store offers it
+and contributes zero otherwise, and `SqlAlchemyGenerationRunPortAdapter` now
+forwards `replay_suspended_usage` to the store. The failure writer's old
+pre-terminal replay (`PersistenceRuntime.replay_spooled_usage`) ran in a
+separate transaction before its authority was checked; it was a silent no-op in
+production only because the adapter forwarding was missing, and restoring the
+forwarding exposed that a fresh fallback cancellation write (no draft, no
+claim) could replay a still-held, still-retained draft's spool row and that a
+pre-terminal replay transaction took the run's row lock before the failure
+claim; the protocol method, its implementations, and the
+`replay_suspended_usage` module helper are removed, and the failure writer now
+calls `replay_transaction_usage(uow, run_id)` inside `_commit_failure` after
+`_failure_authority` returns a token. The replay locks the run row and replays
+or retires the suspended rows inside the terminal transaction, deduplicating
+against the committed `draft.generated` event, so both terminal writers commit
+with the usage already counted and resumed. Covered by the real-PostgreSQL test
+`test_failed_spool_resolution_still_succeeds` in
+`tests/canonical_storage/test_generation_run_usage_spool_resolve_failure_race.py`:
+`spool.resolve` is made to fail once after the draft event commits, and the
+test asserts the run succeeds with one `draft.generated` and `run.succeeded`, no
+`run.failed`, the usage row resumed with the June snapshot, the hand-off row
+resumed, and the expected June ledger entries and pin. Negative controls
+(2027-01-01): removing the `replay_transaction_usage` call from
+`persist_success` fails the resolution test with the run status `failed`, and
+letting the pre-hand-off test commit the hand-off row or skip pausing it fails
+its preconditions. No schema migration was added.
+
 ### `EP-M1` keepalive decoupling and stale-claim sweep repair (2026-12-31)
 
 The assessment on `4ca2ccc3` (request `EP480-4ca2ccc3-20261231T073400Z`, reply
@@ -4624,7 +4714,23 @@ the spool save module, `spool_handoff(spool, retained)` and `SpoolOffers`
 `RetainedDraftUsage._spool_closed` beside `_spool_offers`, and extends
 `SqlAlchemyGenerationUsageSpool.resolve`, `is_spooled` and
 `count_suspended_spool_rows`, plus `replay_spooled_usage`'s grouping by
-response, to both spool workflow types.
+response, to both spool workflow types. The `080c83ed` repair adds
+`SqlAlchemyGenerationRunPortAdapter.replay_suspended_usage(run_id)` (forwarding
+to `SqlAlchemyGenerationRunStore.replay_suspended_usage`) and
+`replay_transaction_usage(uow, run_id)` in
+`episodic.generation.launcher_persistence_runtime`, called by `persist_success`
+at the start of its terminal unit of work and by the failure writer's
+`_commit_failure` after the failure authority is established; it removes the
+`PersistenceRuntime.replay_spooled_usage` protocol method, its
+`PersistenceContext` and `_LauncherPersistenceRuntime` implementations, and the
+`replay_suspended_usage` module helper, because the separate pre-authority
+replay was both wrong for an unauthorized cancellation writer and a row-lock
+race before the failure claim; `replay_transaction_usage` contributes zero for
+a store without the capability. It also narrows the documented hand-off
+guarantee in `INV-COST`: the selected snapshot and event instant are durable
+from the hand-off row's commit, which the writer awaits before appending its
+event, and recovery replays earlier committed rows at their captured instant
+against the catalogue in force at recovery.
 
 In `episodic/generation/launcher_deadline.py` (Hecate group `application`):
 
@@ -5624,3 +5730,28 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   recorded under `EP-M1`; the EP-M1 repair section, progress bullet,
   interfaces, ADR-0032, ADR-0040, the developer and user guides, and the
   migration doc were updated.
+- 2027-01-01 (assessment repair for the two findings on `080c83ed`): the
+  hand-off guarantee is narrowed and stated in `INV-COST`, ADR-0032, ADR-0040,
+  the developer guide, and the migration note: the selected snapshot and event
+  instant are durable from the dedicated hand-off row's commit, which the
+  writer awaits before appending its draft event, while a process exit after
+  selection but before that commit leaves only earlier committed rows and
+  recovery replays them at their captured instant against the catalogue in
+  force at recovery; and both terminal writers replay any still-suspended
+  spooled row inside their authorized terminal transactions through the new
+  `replay_transaction_usage` helper (backed by
+  `SqlAlchemyGenerationRunPortAdapter.replay_suspended_usage`, which forwards
+  to the store); the failure writer's old separate pre-authority replay
+  (`PersistenceRuntime.replay_spooled_usage`, a silent no-op in production
+  until the forwarding was restored, and then a bug that let an unauthorized
+  fallback cancellation write replay a still-retained draft and that took the
+  row lock before the failure claim) is removed, so a transient `spool.resolve`
+  failure cannot turn a successful run into a failed one. Covered by the
+  real-PostgreSQL tests
+  `test_process_loss_before_handoff_commit_replays_provisional_facts` in
+  `tests/canonical_storage/test_generation_run_usage_hold_spool_pre_handoff_loss_race.py`
+  and `test_failed_spool_resolution_still_succeeds` in
+  `tests/canonical_storage/test_generation_run_usage_spool_resolve_failure_race.py`,
+  with negative controls recorded under `EP-M1`; the EP-M1 repair section,
+  progress bullet, interfaces, ADR-0032, ADR-0040, the developer guide, and the
+  migration note were updated.

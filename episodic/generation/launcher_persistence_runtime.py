@@ -59,9 +59,6 @@ class PersistenceRuntime(typ.Protocol):
     async def claim_token_for(self, run_id: uuid.UUID) -> uuid.UUID | None:
         """Return the stored claim proof owning a run, if any."""
 
-    async def replay_spooled_usage(self, run_id: uuid.UUID) -> int:
-        """Replay suspended spooled usage for *run_id* in its own transaction."""
-
 
 @dc.dataclass(frozen=True, slots=True)
 class PersistenceContext:
@@ -98,10 +95,6 @@ class PersistenceContext:
         """Return the stored claim proof owning a run, if any."""
         return await read_claim_token(self.uow_factory, run_id)
 
-    async def replay_spooled_usage(self, run_id: uuid.UUID) -> int:
-        """Replay suspended spooled usage for *run_id* in its own transaction."""
-        return await replay_suspended_usage(self.uow_factory, run_id)
-
 
 async def read_claim_token(
     uow_factory: cabc.Callable[[], CanonicalUnitOfWork],
@@ -112,24 +105,27 @@ async def read_claim_token(
         return await uow.generation_runs.claim_token_for(run_id)
 
 
-async def replay_suspended_usage(
-    uow_factory: cabc.Callable[[], CanonicalUnitOfWork],
+async def replay_transaction_usage(
+    uow: CanonicalUnitOfWork,
     run_id: uuid.UUID,
 ) -> int:
-    """Replay suspended spooled usage in a unit of work of its own."""
-    async with uow_factory() as uow:
-        store = uow.generation_runs
-        replay = getattr(store, "replay_suspended_usage", None)
-        if replay is None:
-            return 0
-        count = await replay(run_id)
-        await uow.commit()
-        return count
+    """Replay suspended spooled usage inside *uow*'s open transaction.
+
+    The locked transition in the same transaction admits no later spool save,
+    while a store without the replay capability contributes nothing.
+
+    Returns
+    -------
+    int
+        The number of suspended spool rows replayed or retired.
+    """
+    replay = getattr(uow.generation_runs, "replay_suspended_usage", None)
+    return 0 if replay is None else await replay(run_id)
 
 
 __all__ = [
     "PersistenceContext",
     "PersistenceRuntime",
     "read_claim_token",
-    "replay_suspended_usage",
+    "replay_transaction_usage",
 ]

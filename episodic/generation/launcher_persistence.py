@@ -39,6 +39,7 @@ from episodic.generation.draft_cost_recording import (
 from episodic.generation.launcher_persistence_runtime import (
     PersistenceContext,
     PersistenceRuntime,
+    replay_transaction_usage,
 )
 from episodic.generation.launcher_quality import QaOutcome, qa_result_payload
 from episodic.generation.launcher_support import (
@@ -243,12 +244,14 @@ class GenerationRunPersistence:
     ) -> None:
         """Persist generated TEI, cost records, and terminal success.
 
-        The method opens its own unit of work. After the revision-guarded TEI
-        update succeeds, it appends the success-side events, records costs,
-        applies the terminal status, and commits. Episode revision conflicts,
-        missing episodes, invalid draft TEI, cost-recording failures, and
-        commit failures propagate to the caller. The terminal-success metric
-        and success log are emitted only after the commit returns.
+        The method opens its own unit of work and replays suspended spooled
+        usage inside it, so a transient spool resolution failure cannot block
+        success. After the revision-guarded TEI update succeeds, it appends the
+        success-side events, records costs, applies the terminal status, and
+        commits. Episode revision conflicts, missing episodes, invalid draft
+        TEI, cost-recording failures, and commit failures propagate to the
+        caller. The terminal-success metric and success log are emitted only
+        after the commit returns.
 
         Parameters
         ----------
@@ -265,6 +268,7 @@ class GenerationRunPersistence:
         """
         outcome = qa or QaOutcome(QaStatus.SKIPPED, ())
         async with self.runtime.uow_factory() as uow:
+            await replay_transaction_usage(uow, claimed.run.id)
             updated_episode = await persist_draft_script(
                 uow,
                 DraftScriptPersistenceRequest(
@@ -291,11 +295,7 @@ class GenerationRunPersistence:
             )
             await uow.commit()
         self._record_terminal_metric(GenerationRunStatus.SUCCEEDED, "none")
-        log_info(
-            logger,
-            "generation_run_launcher.succeeded run_id=%s",
-            claimed.run.id,
-        )
+        log_info(logger, "generation_run_launcher.succeeded run_id=%s", claimed.run.id)
 
     async def _record_success_transition(
         self,

@@ -39,7 +39,7 @@ if typ.TYPE_CHECKING:
     from .review_checkpoints import SqlAlchemyReviewCheckpointStore
 
 
-class SqlAlchemyGenerationRunPortAdapter:
+class SqlAlchemyGenerationRunPortAdapter:  # ruff: ignore[too-many-public-methods]  # Explicit port forwarding, not independent behaviour.
     """Compose the run/event and review-checkpoint stores into one port."""
 
     def __init__(
@@ -148,6 +148,10 @@ class SqlAlchemyGenerationRunPortAdapter:
     async def lock_mutable_run(self, run_id: uuid.UUID) -> GenerationRun:
         """Lock a non-terminal run for the rest of the transaction."""
         return await self._runs.lock_mutable_run(run_id)
+
+    async def replay_suspended_usage(self, run_id: uuid.UUID) -> int:
+        """Replay suspended spooled usage under the run's row lock."""
+        return await self._runs.replay_suspended_usage(run_id)
 
     # pylint: disable-next=too-many-arguments  # Port signature is fixed.
     async def append_event(

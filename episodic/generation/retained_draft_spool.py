@@ -276,7 +276,14 @@ async def spool_resolve(
     run_id: uuid.UUID,
     provider_response_id: str,
 ) -> None:
-    """Resolve the spool row for one preserved response, best-effort."""
+    """Resolve the spool row for one preserved response, best-effort.
+
+    A failed resolution is logged and suppressed: the terminal success
+    transaction replays any row left suspended before it writes the terminal
+    status, and the terminal failure transaction does the same after its
+    authority check. A transient resolution failure therefore does not turn a
+    successful run into a failure.
+    """
     if spool is None:
         return
     await spool_call(run_id, lambda: spool.resolve(run_id, provider_response_id))

@@ -31,6 +31,7 @@ from tests.canonical_storage import (
 from tests.canonical_storage import (
     test_generation_run_usage_hold_spool_snapshot_race as snapshot_race,
 )
+from tests.canonical_storage._handoff_spool_support import _HandoffSpool
 from tests.generation_run_launcher_draft_gate_support import (
     DraftWriteGate,
     FaultingUnitOfWork,
@@ -50,10 +51,6 @@ if typ.TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-    from episodic.canonical.generation_usage_spool_ports import (
-        GenerationUsageSpoolPort,
-        UsageSpoolRecord,
-    )
     from episodic.canonical.unit_of_work_protocols import CanonicalUnitOfWork
     from episodic.cost.recorder_types import CostRecorderPort
     from episodic.generation.draft_script import DraftScriptResult
@@ -70,11 +67,14 @@ __all__ = [
     "_HandoffSpool",
     "_UowBuilder",
     "_all_spool_rows",
+    "_assert_june_snapshot",
+    "_assert_snapshot_rows_resumed",
     "_handoff_case",
     "_handoff_rows",
     "_lapse_hold",
     "_retained_count_is",
     "_simulate_process_loss",
+    "_usage_row",
     "_usage_rows",
     "_wait_for_provisional_row",
 ]
@@ -89,80 +89,6 @@ def _require_present[T](value: T | None, message: str) -> T:
     if value is None:
         raise AssertionError(message)
     return value
-
-
-class _HandoffSpool:
-    """Spool double that pauses the first snapshot save and can fail upgrades."""
-
-    def __init__(self, inner: GenerationUsageSpoolPort) -> None:
-        """Wrap the real SQL spool and start with no saves."""
-        self._inner = inner
-        self.pause_snapshots = False
-        self.fail_snapshots = False
-        self.pause_provisional = False
-        self.fail_handoffs = False
-        self.saves = 0
-        self.snapshot_saves = 0
-        self.handoff_saves = 0
-        self.snapshot_stalled = asyncio.Event()
-        self.release_snapshot = asyncio.Event()
-        self.provisional_stalled = asyncio.Event()
-        self.release_provisional = asyncio.Event()
-        self.paused_snapshot_task: asyncio.Task[object] | None = None
-
-    async def save(self, record: UsageSpoolRecord) -> None:
-        """Pause or fail snapshot-bearing saves while letting provisional ones pass."""
-        self.saves += 1
-        has_snapshot = (
-            snapshot_race._snapshot_of_payload({"draft_payload": record.draft_payload})
-            is not None
-        )
-        if has_snapshot:
-            await self._save_snapshot(record)
-            return
-        if self.pause_provisional and not self.release_provisional.is_set():
-            self.provisional_stalled.set()
-            await self.release_provisional.wait()
-        await self._inner.save(record)
-
-    async def _save_snapshot(self, record: UsageSpoolRecord) -> None:
-        """Pause or fail a snapshot-bearing usage save."""
-        self.snapshot_saves += 1
-        paused = self.pause_snapshots and self.snapshot_saves == 1
-        if paused:
-            task = asyncio.current_task()
-            if task is not None:
-                self.paused_snapshot_task = typ.cast("asyncio.Task[object]", task)
-            self.snapshot_stalled.set()
-            await self.release_snapshot.wait()
-        if self.fail_snapshots and not paused:
-            msg = "injected snapshot upgrade save failure"
-            raise RuntimeError(msg)
-        await self._inner.save(record)
-
-    async def save_handoff(self, record: UsageSpoolRecord) -> None:
-        """Commit or fail the pricing hand-off save."""
-        self.handoff_saves += 1
-        if self.fail_handoffs:
-            msg = "injected pricing hand-off save failure"
-            raise RuntimeError(msg)
-        await self._inner.save_handoff(record)
-
-    async def resolve(self, run_id: uuid.UUID, provider_response_id: str) -> None:
-        """Delegate resolution to the wrapped spool."""
-        await self._inner.resolve(run_id, provider_response_id)
-
-    async def is_spooled(
-        self,
-        run_id: uuid.UUID,
-        provider_response_id: str,
-        *,
-        expected: UsageSpoolRecord | None = None,
-    ) -> bool:
-        """Delegate the committed-row check to the wrapped spool."""
-        return await self._inner.is_spooled(
-            run_id, provider_response_id, expected=expected
-        )
 
 
 @dc.dataclass(slots=True)
@@ -366,14 +292,47 @@ async def _all_spool_rows(
     ]
 
 
+async def _usage_row(
+    case: _HandoffCase,
+) -> tuple[WorkflowCheckpointStatus, dict[str, object]]:
+    """Return *case*'s committed draft-usage spool row."""
+    row = await snapshot_race._spool_row(case.factory, case.run_id)
+    if row is None:
+        msg = "the committed usage spool row is missing"
+        raise AssertionError(msg)
+    return row
+
+
+def _assert_june_snapshot(payload: dict[str, object]) -> None:
+    """Assert *payload* embeds the June pricing snapshot."""
+    snapshot = snapshot_race._snapshot_of_payload(payload)
+    fields = (
+        typ.cast("dict[str, object]", snapshot) if isinstance(snapshot, dict) else {}
+    )
+    if fields.get("effective_from") != snapshot_race._JUNE_CARD.isoformat():
+        msg = f"payload does not embed the June pricing snapshot: {payload!r}"
+        raise AssertionError(msg)
+
+
+def _assert_snapshot_rows_resumed(
+    usage: list[tuple[WorkflowCheckpointStatus, dict[str, object]]],
+    handoff: list[tuple[WorkflowCheckpointStatus, dict[str, object]]],
+) -> None:
+    """Assert the usage and hand-off rows were all resolved by recovery."""
+    if len(usage) != 1 or usage[0][0] is not WorkflowCheckpointStatus.RESUMED:
+        raise AssertionError(usage)
+    if len(handoff) != 1 or handoff[0][0] is not WorkflowCheckpointStatus.RESUMED:
+        raise AssertionError(handoff)
+
+
 async def _simulate_process_loss(case: _HandoffCase) -> None:
     """Drop every in-memory trace of *case*'s draft as process exit would.
 
     Cancels the scheduled run task and waits for its cancellation handler to
     retain the draft, then stops the hold keepalive, cancels any paused
-    snapshot save without releasing its gate, drains the retry workers after
-    clearing the retained draft, and lapses the server-side hold. Only
-    already-committed database rows remain.
+    snapshot or hand-off save without releasing its gate, drains the retry
+    workers after clearing the retained draft, and lapses the server-side
+    hold. Only already-committed database rows remain.
     """
     for task in tuple(case.run_launcher._scheduler._tasks):
         task.cancel()
@@ -385,10 +344,10 @@ async def _simulate_process_loss(case: _HandoffCase) -> None:
     usage = case.run_launcher._retained_usage
     if usage._keepalive is not None:
         await usage._keepalive.stop()
-    paused = case.spool.paused_snapshot_task
-    if paused is not None and not paused.done():
-        paused.cancel()
-        await asyncio.gather(paused, return_exceptions=True)
+    for paused in (case.spool.paused_snapshot_task, case.spool.paused_handoff_task):
+        if paused is not None and not paused.done():
+            paused.cancel()
+            await asyncio.gather(paused, return_exceptions=True)
     usage._is_closing = True
     usage._retained.clear()
     await asyncio.wait_for(usage.drain(), _TIMEOUT_SECONDS)
