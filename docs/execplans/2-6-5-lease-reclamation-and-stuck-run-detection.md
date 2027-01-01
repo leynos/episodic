@@ -1159,6 +1159,33 @@ deploying the deadline-bearing release before enabling the CronJob.
   transaction, and retains the ADR-0040 accepted limit that a run can become
   reclaimable while its process is still alive once re-arms stop refreshing the
   hold. Documentation only, with no new milestone, dependency, or schema change.
+- [x] (2027-01-01) Rebase onto `main` at `3074657e`: `main` advanced ten
+  commits since `c34cf2dd` (`66133bc6`, `40f4bbf6`, `c9ac0053`, `168348a4`,
+  `f9d93720`, `7289debd`, `24acd154`, `caedc1af`, `3074657e`, plus the
+  inherited pair). The branch was rebased onto `3074657e` with Git's built-in
+  `zdiff3` text merge, bypassing the ambient Weave driver, with no conflicts in
+  any of the 82 replayed commits; `range-diff` shows 81 identical commits and
+  one commit (`Align recovery service with review architecture`, now
+  `e69e52da`) whose `typos.toml`/`typos.local.toml` hunk simply sits beside
+  main's ignore entry for the `NO_COLOR` and `FORCE_COLOR` names, keeping both.
+  Main's conventions adopted: the branch's Makefile/CI/uv changes were already
+  superseded by main's `uv_gate` helper, retired-action contract, and
+  one-per-job df12 gates, so those files match main at the rebased head; the
+  ExecPlan `Concrete steps` now runs `make prepare` and routes focused `pytest`
+  through `python3 scripts/uv_gate.py run -- pytest`. `pyproject.toml`,
+  `typos.toml`, `typos.local.toml` and `docs/developers-guide.md` keep both
+  sides. Gates on the rebased tree: `check-fmt`, `typecheck`, `lint` (Ruff,
+  Pylint 10.00/10 x3, df12, duplication 194 exceptions, Hecate, Skylos,
+  ambrleaks, yamllint, actionlint), `markdownlint` 0/146, spelling,
+  `cs delta 3074657e` clean, and `make test`
+  (`4081 passed, 2 skipped, 1 failed, 106 snapshots` in 1019.46 s) with the
+  sole failure
+  `tests/test_api_request_correlation_properties.py::test_http_request_identifier_obeys_contract`
+  (example `supplied='0\x85'`), whose file and
+  `episodic/*request_correlation*` modules are byte-identical to `origin/main`
+  `3074657e` and which passes with a fresh Hypothesis database; it is
+  pre-existing on `main`, not this branch. No new milestone, dependency, or
+  schema change.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -2825,12 +2852,16 @@ skill and record the answers in `Progress`.
 
 Work from the repository root. Run gates one at a time, through the scrutineer
 agent where possible, and keep logs. Enable `pipefail` so that `tee` cannot
-hide a failure.
+hide a failure. Every `uv` call in the Makefile goes through the vendored
+`scripts/uv_gate.py` helper, which cleans the environment and uses the global
+uv cache, so `make prepare` installs the locked environment once before the
+gates below.
 
 ```bash
 set -o pipefail
 export UV_PYTHON=3.14
 B=$(git branch --show-current); P=episodic
+make prepare
 make fmt
 make check-fmt 2>&1 | tee "/tmp/check-fmt-$P-$B.out"
 make typecheck 2>&1 | tee "/tmp/typecheck-$P-$B.out"
@@ -2845,25 +2876,26 @@ fails before implementation (strict `xfail` first, then a genuine failure when
 the marker is removed) and passes after it:
 
 ```bash
-uv run pytest tests/test_generation_run_deadline.py \
+run_uv() { python3 scripts/uv_gate.py run -- "$@"; }
+run_uv pytest tests/test_generation_run_deadline.py \
   tests/test_runtime_config_lease.py \
   tests/test_openai_adapter_deadline.py \
   tests/test_generation_run_failure_costs.py \
   tests/test_generation_run_failure_reconciliation.py \
   tests/test_cost_recorder_instants.py \
   tests/steps/test_generation_run_recovery_steps.py                # EP-M1
-uv run pytest \
+run_uv pytest \
   tests/canonical_storage/test_generation_run_recovery_sequences.py # EP-M2
-uv run pytest tests/test_generation_run_liveness.py \
+run_uv pytest tests/test_generation_run_liveness.py \
   tests/canonical_storage/test_generation_run_liveness_reader.py \
   tests/canonical_storage/test_generation_run_eligibility_agreement.py \
   tests/canonical_storage/test_generation_run_recovery_costs.py \
   tests/canonical_storage/test_generation_run_recovery_cost_instants.py \
   tests/test_generation_run_recovery_service.py \
   tests/test_run_recovery_command.py                                # EP-M3
-uv run pytest tests/test_operational_findings.py \
+run_uv pytest tests/test_operational_findings.py \
   tests/test_sentry_alert_adapter.py                                # EP-M4
-uv run pytest tests/steps/test_generation_run_recovery_steps.py \
+run_uv pytest tests/steps/test_generation_run_recovery_steps.py \
   tests/test_helm_chart_contract.py \
   tests/test_helm_run_recovery_path_contract.py                     # EP-M5
 ```
@@ -2876,7 +2908,8 @@ podman run -d --rm --name episodic-265-pg -e POSTGRES_PASSWORD=test \
   docker.io/library/postgres:17-alpine
 export EPISODIC_TEST_POSTGRES_DSN=\
 postgresql+psycopg://postgres:test@127.0.0.1:55432/episodic_test
-uv run pytest tests/canonical_storage/test_generation_run_recovery_concurrency.py
+run_uv() { python3 scripts/uv_gate.py run -- "$@"; }
+run_uv pytest tests/canonical_storage/test_generation_run_recovery_concurrency.py
 podman rm -f episodic-265-pg
 ```
 
@@ -6498,3 +6531,37 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   replayed and costed by the next sweep or terminal transaction. The docstring
   now states that distinction and retains the ADR-0040 accepted live-process
   limit.
+- 2027-01-01 (rebase onto `3074657e`): `main` advanced ten commits from
+  `c34cf2dd` to `3074657e` (`66133bc6` typos-config-builder v0.1.5, `40f4bbf6`
+  retired-action contract, `c9ac0053`/`7289debd`/`24acd154` shared-action bumps,
+  `168348a4` one-per-job df12 gates, `f9d93720` serial coverage note,
+  `caedc1af` `scripts/uv_gate.py` helper and CIDR typos ignore, `3074657e`
+  mutation-testing pin). The branch was rebased from `8a66fe80` onto `3074657e`
+  with Git's `--merge` backend under `zdiff3` and a command-scoped override of
+  the ambient Weave driver to `git merge-file --zdiff3`, with `--no-fork-point`,
+  `--no-update-refs`, `--no-autostash`, `--reapply-cherry-picks`,
+  `--keep-empty` and `--empty=stop`, and replayed all 82 commits with no
+  conflict stops; no rebased commit contains conflict markers. `range-diff`
+  reports 81 `=` commits and one `!`: `f231c3f9` → `e69e52da`
+  (`Align recovery service with review architecture`), whose
+  `typos.toml`/`typos.local.toml` hunk is placed beside main's ignore line for
+  `NO_COLOR` and `FORCE_COLOR` (both sides retained). The rebase produced head
+  `57bf629e`. Main's `uv_gate` helper and retired-action contract superseded
+  the branch's earlier Makefile/CI edits, so `Makefile`,
+  `.github/workflows/ci.yml`, `scripts/uv_gate.py`, `AGENTS.md`, `uv.lock` and
+  the action-revision tests match `3074657e`; the branch's `pyproject.toml`
+  Skylos/duplication entries, `typos.toml`/`typos.local.toml`
+  `PendingRunFailer` entry, and `docs/developers-guide.md` recovery sections
+  are preserved alongside main's changes. The `Concrete steps` block now runs
+  `make prepare` and routes focused `pytest` through
+  `python3 scripts/uv_gate.py run -- pytest` to follow main's uv convention.
+  Gates on `57bf629e`: `check-fmt` pass (1370 files formatted), `typecheck` pass
+  (`ty 0.0.32`), `lint` pass (Ruff, Pylint 10.00/10 x3, df12, duplication 194
+  exceptions, Hecate, Skylos 4.33.2, ambrleaks, interrogate 100%, yamllint,
+  actionlint), `markdownlint` 0/146, spelling pass, `cs delta 3074657e` clean,
+  `make test` 4081 passed, 2 skipped, 1 failed in 1019.46 s. The one failure,
+  `tests/test_api_request_correlation_properties.py::test_http_request_identifier_obeys_contract`
+  (Hypothesis example `supplied='0\x85'`), is pre-existing on `main`: the test
+  file and `episodic/*request_correlation*` modules are byte-identical to
+  `3074657e`, and it passes with a fresh Hypothesis database. Logs under
+  `/tmp/{check-fmt,typecheck,lint,markdownlint,test}-2-6-5-lease-reclamation-and-stuck-run-detection.out`.
