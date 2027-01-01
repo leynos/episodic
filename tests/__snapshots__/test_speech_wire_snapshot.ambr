@@ -1,0 +1,56 @@
+# serializer version: 1
+# name: test_wire_payloads_stay_separate_from_domain_names
+  dict({
+    'domain_payload': dict({
+      'contract_version': 1,
+      'execution_mode': 'blocking',
+      'language': dict({
+        'text_language': 'en-GB',
+      }),
+      'output': dict({
+        'channel_count': 1,
+        'codec': 'pcm_s16le',
+        'container': 'wav',
+        'sample_rate_hz': 48000,
+        'substitution': 'forbidden',
+        'word_timings': 'required',
+      }),
+      'source': dict({
+        'episode_id': '018f3a1c-7b2e-7c4d-9a51-3f2b6c1d0e9a',
+        'kind': 'tei_turn',
+        'speaker_id': 'Ada',
+        'tei_content_hash': 'sha256:abababababababababababababababababababababababababababababababab',
+        'tei_revision': 7,
+        'turn_id': 'u-12',
+      }),
+      'text': dict({
+        'characters': 25,
+        'sha256': 'sha256:81763b132cc752cc82e6cb5cef8eb8a5a8a5528f91e84ae2cb85e8be232ce4ff',
+      }),
+      'text_normalization': 'disabled',
+      'verbatim': 'verbatim',
+      'voice': dict({
+        'catalogue': 'inworld',
+        'kind': 'provider_voice',
+        'voice_id': 'Ashley',
+      }),
+    }),
+    'provider_payload': dict({
+      'channels': 1,
+      'characters': 25,
+      'input_text': 'Welcome back to the show.',
+      'language_code': 'en-GB',
+      'mode': 'blocking',
+      'model': 'inworld-tts-1',
+      'normalize': False,
+      'output_codec': 'pcm_s16le',
+      'output_container': 'wav',
+      'sample_rate_hz': 48000,
+      'voice': dict({
+        'catalogue': 'inworld',
+        'kind': 'provider_voice',
+        'voice_id': 'Ashley',
+      }),
+    }),
+  })
+# ---

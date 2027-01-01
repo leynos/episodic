@@ -112,6 +112,9 @@ or delivery planning.
 - [ADR 035: Request-correlation propagation](adrs/adr-0035-request-correlation-propagation.md)
   - request correlation identifier seam, trusted-source model, and propagation
     across HTTP, Celery, launched runs, and outbound provider calls.
+- [ADR 036: TTS port request and result contracts](adrs/adr-0036-tts-port-request-and-result-contracts.md)
+  - speech request and result values, digests, artefact ownership, failures,
+    and caller-side conformance.
 - [ADR 037: Async keyset adapter](adrs/adr-0037-async-keyset-adapter.md)
 - [ADR 038: Public cursor and consistency contract](
   adrs/adr-0038-cursor-contract.md)

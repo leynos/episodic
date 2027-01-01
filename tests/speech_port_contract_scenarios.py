@@ -1,0 +1,353 @@
+"""Shared behavioural contract scenarios for speech adapter implementations.
+
+Each scenario is a plain coroutine rather than a method on a ``Test``-prefixed
+class, so each adapter implementation runs the same scenario directly. The
+module is deliberately named so pytest does not collect it on its own.
+:mod:`test_speech_port_contract` runs the scenarios against the in-memory fake
+and the HTTP probe, and :mod:`test_speech_probe_adapter` imports them for its
+probe failure tests.
+"""
+
+import dataclasses as dc
+import hashlib
+import typing as typ
+
+import pytest
+
+from episodic.cost.primitives import IdempotencyKey
+from episodic.speech.contracts import (
+    SpeechBillingState,
+    SpeechExecutionMode,
+    SpeechFailureCategory,
+    SpeechOutcome,
+    SpeechPending,
+    SpeechPermanentError,
+    SpeechRequest,
+    SpeechResult,
+    SpeechSynthesisError,
+    StoredAudio,
+    TimingRequirement,
+    TTSPort,
+    VerbatimRequirement,
+    require_conformant_outcome,
+    speech_artefact_object_key,
+    speech_request_fingerprint,
+    speech_submission,
+)
+from tests import speech_support as support
+
+_CHECK = "speech contract assertion failed"
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+    from episodic.canonical.object_store import ObjectStorePort
+
+
+@dc.dataclass(frozen=True, slots=True, kw_only=True)
+class AdapterOptions:
+    """Switches a factory applies when it constructs a speech adapter.
+
+    Attributes
+    ----------
+    queues : bool
+        Whether the adapter queues renders and returns pending handles.
+    zero_duration : bool
+        Whether the adapter reports zero duration for rendered audio.
+    """
+
+    queues: bool = False
+    zero_duration: bool = False
+
+
+type AdapterFactory = cabc.Callable[[AdapterOptions], TTSPort]
+
+
+class _CountingAdapter(typ.Protocol):
+    """An adapter exposing how many provider render calls it has made."""
+
+    @property
+    def provider_calls(self) -> int:
+        """Number of provider render calls made."""
+        raise NotImplementedError
+
+
+def contract_request(**changes: object) -> SpeechRequest:
+    """Return the shared baseline request that both adapters can satisfy.
+
+    Parameters
+    ----------
+    **changes : object
+        Field overrides or behaviour switches.
+
+    Returns
+    -------
+    SpeechRequest
+        Request with the supplied fields replaced.
+    """
+    base = support.make_request()
+    output = dc.replace(base.output, word_timings=TimingRequirement.PREFERRED)
+    request = dc.replace(base, verbatim=VerbatimRequirement.BEST_EFFORT, output=output)
+    return dc.replace(request, **changes)
+
+
+def provider_calls(adapter: TTSPort) -> int:
+    """Return how many provider render calls *adapter* has made.
+
+    Parameters
+    ----------
+    adapter : TTSPort
+        Speech adapter under test.
+
+    Returns
+    -------
+    int
+        Number of provider render calls made.
+    """
+    return typ.cast("_CountingAdapter", adapter).provider_calls
+
+
+def content_hash(data: bytes) -> str:
+    """Return the prefixed SHA-256 digest of *data*.
+
+    Parameters
+    ----------
+    data : bytes
+        Bytes to hash.
+
+    Returns
+    -------
+    str
+        Prefixed SHA-256 digest of the bytes.
+    """
+    return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+
+async def read_stored_bytes(store: ObjectStorePort, key: str) -> bytes:
+    """Read and return the stored bytes under *key*.
+
+    Parameters
+    ----------
+    store : ObjectStorePort
+        Object store holding rendered audio.
+    key : str
+        Object key to read.
+
+    Returns
+    -------
+    bytes
+        Stored object bytes.
+    """
+    chunks: list[bytes] = []
+    async with store.open(key) as stream:
+        chunks.extend([chunk async for chunk in stream])
+    return b"".join(chunks)
+
+
+async def stored_object_matches(store: ObjectStorePort, stored: StoredAudio) -> bool:
+    """Return whether *stored* still exists and matches its hash and size.
+
+    Parameters
+    ----------
+    store : ObjectStorePort
+        Object store holding rendered audio.
+    stored : StoredAudio
+        Stored-audio reference to verify.
+
+    Returns
+    -------
+    bool
+        Whether the object exists with matching size and hash.
+    """
+    try:
+        data = await read_stored_bytes(store, stored.object_key)
+    except FileNotFoundError:
+        return False
+    return len(data) == stored.size_bytes and content_hash(data) == stored.content_hash
+
+
+async def blocking_render_conforms(
+    factory: AdapterFactory, store: ObjectStorePort
+) -> None:
+    """Render in blocking mode and require a conformant, stored result.
+
+    Parameters
+    ----------
+    factory : AdapterFactory
+        Factory constructing the adapter under test.
+    store : ObjectStorePort
+        Object store holding rendered audio.
+    """
+    adapter = factory(AdapterOptions())
+    request = contract_request()
+    submission = speech_submission(request)
+    outcome: SpeechOutcome = await adapter.synthesize(request)
+    result = require_conformant_outcome(submission, outcome)
+    assert isinstance(result, SpeechResult), _CHECK
+    assert result.idempotency_key == request.idempotency_key, _CHECK
+    assert result.request_fingerprint == speech_request_fingerprint(submission), _CHECK
+    assert result.artefact.stored.object_key == speech_artefact_object_key(
+        submission
+    ), _CHECK
+    assert await stored_object_matches(store, result.artefact.stored), _CHECK
+    assert provider_calls(adapter) == 1, _CHECK
+
+
+async def queued_render_resumes_from_handle(
+    factory: AdapterFactory, store: ObjectStorePort
+) -> None:
+    """Resume a queued render and judge it from its handle alone.
+
+    Parameters
+    ----------
+    factory : AdapterFactory
+        Factory constructing the adapter under test.
+    store : ObjectStorePort
+        Object store holding rendered audio.
+    """
+    adapter = factory(AdapterOptions(queues=True))
+    request = contract_request(execution_mode=SpeechExecutionMode.QUEUED)
+    submission = speech_submission(request)
+    pending = await adapter.synthesize(request)
+    assert isinstance(pending, SpeechPending), _CHECK
+    assert pending.submission == submission, _CHECK
+    resumed = await adapter.resume(pending)
+    result = require_conformant_outcome(
+        pending.submission, resumed, resumed_from=pending
+    )
+    assert isinstance(result, SpeechResult), _CHECK
+    assert result.provenance.route == pending.route, _CHECK
+    assert result.request_fingerprint == speech_request_fingerprint(
+        pending.submission
+    ), _CHECK
+    assert result.artefact.stored.object_key == speech_artefact_object_key(
+        pending.submission
+    ), _CHECK
+    assert await stored_object_matches(store, result.artefact.stored), _CHECK
+
+
+async def _render_pair(
+    factory: AdapterFactory,
+    store: ObjectStorePort,
+    first_request: SpeechRequest,
+    second_request: SpeechRequest,
+) -> tuple[SpeechResult, SpeechResult]:
+    """Render two requests and assert separate stored artefacts."""
+    adapter = factory(AdapterOptions())
+    first_result = await _conformant_result(adapter, first_request)
+    second_result = await _conformant_result(adapter, second_request)
+    assert first_result.request_fingerprint == second_result.request_fingerprint, _CHECK
+    assert (
+        first_result.artefact.stored.object_key
+        != second_result.artefact.stored.object_key
+    ), _CHECK
+    assert await stored_object_matches(store, first_result.artefact.stored), _CHECK
+    assert await stored_object_matches(store, second_result.artefact.stored), _CHECK
+    return first_result, second_result
+
+
+async def attempts_share_key_and_keep_both_artefacts(
+    factory: AdapterFactory, store: ObjectStorePort
+) -> None:
+    """Two attempts share digests and leave both stored artefacts intact.
+
+    Parameters
+    ----------
+    factory : AdapterFactory
+        Factory constructing the adapter under test.
+    store : ObjectStorePort
+        Object store holding rendered audio.
+    """
+    first_request = contract_request(attempt=0)
+    second_request = dc.replace(first_request, attempt=1)
+    first_result, second_result = await _render_pair(
+        factory, store, first_request, second_request
+    )
+    assert first_result.idempotency_key == second_result.idempotency_key, _CHECK
+
+
+async def independent_calls_keep_both_artefacts(
+    factory: AdapterFactory, store: ObjectStorePort
+) -> None:
+    """Two logical calls with one request shape keep both stored artefacts.
+
+    Parameters
+    ----------
+    factory : AdapterFactory
+        Factory constructing the adapter under test.
+    store : ObjectStorePort
+        Object store holding rendered audio.
+    """
+    first_request = contract_request(
+        idempotency_key=IdempotencyKey("run:run-a:node:narration:turn:u-12")
+    )
+    second_request = dc.replace(
+        first_request,
+        idempotency_key=IdempotencyKey("run:run-b:node:narration:turn:u-12"),
+    )
+    await _render_pair(factory, store, first_request, second_request)
+
+
+async def post_render_fault_keeps_evidence(
+    factory: AdapterFactory, store: ObjectStorePort
+) -> None:
+    """Raise a post-render fault and assert its evidence stays intact.
+
+    Parameters
+    ----------
+    factory : AdapterFactory
+        Factory constructing the adapter under test.
+    store : ObjectStorePort
+        Object store holding rendered audio.
+    """
+    adapter = factory(AdapterOptions(zero_duration=True))
+    request = contract_request()
+    submission = speech_submission(request)
+    with pytest.raises(SpeechPermanentError) as excinfo:
+        await adapter.synthesize(request)
+    failure = excinfo.value.failure
+    assert failure.category is SpeechFailureCategory.POST_RENDER, _CHECK
+    assert failure.billing_state is SpeechBillingState.BILLED, _CHECK
+    assert failure.idempotency_key == submission.idempotency_key, _CHECK
+    assert failure.request_fingerprint == speech_request_fingerprint(submission), _CHECK
+    assert failure.provider_request_id is not None, _CHECK
+    assert failure.usage is not None, _CHECK
+    assert failure.stored_audio is not None, _CHECK
+    assert await stored_object_matches(store, failure.stored_audio), _CHECK
+    assert provider_calls(adapter) == 1, _CHECK
+
+
+async def post_render_store_error_keeps_evidence(
+    factory: AdapterFactory, store: ObjectStorePort
+) -> None:
+    """Wrap a non-OSError store failure with captured evidence.
+
+    Parameters
+    ----------
+    factory : AdapterFactory
+        Factory constructing the adapter under test.
+    store : ObjectStorePort
+        Object store holding rendered audio.
+    """
+    adapter = factory(AdapterOptions())
+    request = contract_request()
+    submission = speech_submission(request)
+    with pytest.raises(SpeechSynthesisError) as excinfo:
+        await adapter.synthesize(request)
+    failure = excinfo.value.failure
+    assert failure.category is SpeechFailureCategory.POST_RENDER, _CHECK
+    assert failure.billing_state is SpeechBillingState.BILLED, _CHECK
+    assert failure.usage is not None, _CHECK
+    assert failure.stored_audio is None, _CHECK
+    assert failure.route == support.make_route(), _CHECK
+    key = speech_artefact_object_key(submission)
+    with pytest.raises(FileNotFoundError):
+        await read_stored_bytes(store, key)
+    assert provider_calls(adapter) == 1, _CHECK
+
+
+async def _conformant_result(adapter: TTSPort, request: SpeechRequest) -> SpeechResult:
+    """Render *request* and require a conformant result."""
+    outcome: SpeechOutcome = await adapter.synthesize(request)
+    result = require_conformant_outcome(speech_submission(request), outcome)
+    assert isinstance(result, SpeechResult), _CHECK
+    return result
