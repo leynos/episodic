@@ -307,11 +307,11 @@ async def _b_rearmed(
     factory: _CountingRearmFactory,
     usage: RetainedDraftUsage,
     run_b: uuid.UUID,
-    times: int,
+    baseline: int,
 ) -> bool:
-    """Report whether run B was re-armed *times* times and is still retained."""
+    """Report whether run B was re-armed after *baseline* and is still retained."""
     await asyncio.sleep(0)
-    return factory.counts.get(run_b, 0) >= times and run_b in usage.retained_run_ids
+    return factory.counts.get(run_b, 0) > baseline and run_b in usage.retained_run_ids
 
 
 @dc.dataclass(slots=True)

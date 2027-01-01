@@ -1124,6 +1124,28 @@ deploying the deadline-bearing release before enabling the CronJob.
   cancel modes), aborts the transaction after the append and asserts the fault
   fires once while the run stays `pending` with no events. Within the approved
   scope, with no new milestone, dependency, or schema change.
+- [x] (2027-01-01) Assessment follow-up on `9578fb52`: the whole-plan
+  assessment reply 8290312953 raised two findings, both repaired. `_b_arrives`
+  in `tests/canonical_storage/test_generation_run_usage_hold_supervisor_race.py`
+  now captures B's re-arm count after the retention wait and requires a later
+  increment through the shared `_b_rearmed` helper (changed from an absolute
+  count to a baseline comparison, matching `_rearmed_by` for A), so claim-time
+  and preservation-guard re-arms cannot satisfy the wait. The
+  `LeaseSettings.usage_hold_seconds` docstring in
+  `episodic/generation/launcher_deadline.py` no longer claims reclamation
+  requires the process to have exited; it states the ADR-0040 accepted limit
+  that a run can become reclaimable while its process is still alive after
+  every database write path, including the spool, has failed for a whole
+  lifetime. The reply's note on the full-suite failure
+  (`tests/test_api_request_correlation_properties.py`, Hypothesis example
+  `supplied='0\x85'`) is dispositioned as pre-existing on `main`: the test file
+  and the `episodic/_request_correlation_*.py` modules are byte-identical to
+  `origin/main` `caedc1af` (introduced by `4b8bbd55` on main), the test model
+  computes `supplied.strip()` in Python while the probe sends UTF-8 header
+  bytes the ASGI server decodes as latin-1, and the same file passes with a
+  fresh Hypothesis database (`2 passed in 1.39s`); the required hosted
+  `lint-test` gate passed on `624799e5` and `707a744a`. Within the approved
+  scope, with no new milestone, dependency, or schema change.
 
 - Observation: healthy runs can outlive the lease in a shipped configuration.
   Evidence: `charts/episodic/values.local.yaml` sets
@@ -3870,6 +3892,36 @@ source at `624799e5`; all six were still valid.
    section that the configured `resolve_error` is raised unchanged before
    snapshot selection.
 
+A whole-plan assessment reply on `9578fb52` (Assessment-ID
+`EP480-9578fb52-20270101T203000Z`, reply 8290312953) then raised two further
+findings, both repaired on top of it:
+
+1. **Run B's re-arm baseline.** `_b_arrives` in
+   `tests/canonical_storage/test_generation_run_usage_hold_supervisor_race.py`
+   waited for an absolute count of three re-arms for B, which claim-time and
+   preservation-guard re-arms could satisfy. It now captures B's count after
+   the retention wait and passes it as a baseline to the shared `_b_rearmed`
+   helper, whose predicate changed from `count >= times` to `count > baseline`
+   (so `_retained_draft_race_support._b_rearmed` is still used only by this
+   test and keeps its "still retained" clause).
+2. **Live-process outage limit.** `LeaseSettings.usage_hold_seconds` in
+   `episodic/generation/launcher_deadline.py` said reclamation requires the
+   process to have exited, contradicting ADR-0040's accepted limit that a run
+   can become reclaimable while its process is alive once every database write
+   path, including the spool, has failed for a whole lifetime. The docstring
+   now states that limit.
+
+The same reply asked for the full-suite failure
+`tests/test_api_request_correlation_properties.py::test_http_request_identifier_obeys_contract`
+(Hypothesis example `supplied='0\x85'`) to be reproduced or dispositioned. It
+is pre-existing on `main`: the test file and
+`episodic/_request_correlation_*.py` are byte-identical to `origin/main`
+(`caedc1af`; the file entered via `4b8bbd55` on main, not via this branch), the
+test model computes `supplied.strip()` on the Python string while the probe
+sends UTF-8 header bytes that the ASGI server decodes as latin-1, and the same
+file passes with a fresh Hypothesis database (`2 passed in 1.39s`). The
+required hosted `lint-test` gate passed on `624799e5` and `707a744a`.
+
 No schema migration was added.
 
 ### `EP-M1` keepalive decoupling and stale-claim sweep repair (2026-12-31)
@@ -6410,3 +6462,13 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   fires after the append returned, including after a rollback, and
   `test_draft_exit_fault_fires_after_a_rolled_back_draft_append` covers both
   modes.
+- 2027-01-01 (assessment follow-up on `9578fb52`): the assessment reply
+  8290312953 found that `_b_arrives` waited on an absolute re-arm count for run
+  B and that `LeaseSettings.usage_hold_seconds` claimed reclamation requires
+  the process to have exited. `_b_arrives` now captures B's count after the
+  retention wait and the shared `_b_rearmed` helper compares against that
+  baseline; the `usage_hold_seconds` docstring now states the ADR-0040 accepted
+  live-process lapse limit. The reply's full-suite failure
+  (`tests/test_api_request_correlation_properties.py`, example `0\x85`) is
+  pre-existing on `main`, whose file is byte-identical here, and passes with a
+  fresh Hypothesis database.

@@ -87,12 +87,14 @@ class LeaseSettings:
         returned usage only in memory re-arms its hold through a keepalive
         every third of this lifetime: while doing the draft event write, its
         cancellation cleanup, a failure path's preservation or a retained
-        retry. A re-arm that is refused offers the draft to the durable spool,
-        so the hold lapsing only allows reclamation once every database write
-        path, including the spool, has failed for a whole lifetime and the
-        process has exited (ADR-0040). The hold is therefore not a deadline
-        after which a live worker's usage is abandoned; it bounds how long a
-        dead worker's row lock can keep a sweep from reclaiming its run.
+        retry. A re-arm that is refused offers the draft to the durable spool.
+        The hold lapsing therefore requires every database write path,
+        including the spool, to have failed for a whole lifetime; the accepted
+        limit in ADR-0040 is that a run can then become reclaimable while its
+        process is still alive, and it is the normal case only once the
+        process has exited. The hold is not a deadline after which a live
+        worker's usage is abandoned; it bounds how long a lapsed hold's row
+        lock can keep a sweep from reclaiming its run.
 
         Returns
         -------

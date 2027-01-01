@@ -154,8 +154,12 @@ async def _b_arrives(case: _SupervisorCase) -> None:
         functools.partial(_retained, usage, case.run_b),
         description="run B was retained after its failed draft write",
     )
+    # Capture B's count after retention, so the wait below can only be met by
+    # a later persistent-worker re-arm, never by the claim-time or
+    # preservation-guard re-arms that happened before retention.
+    baseline = case.rearm_factory.counts.get(case.run_b, 0)
     await failed_race._wait_for(
-        functools.partial(_b_rearmed, case.rearm_factory, usage, case.run_b, 3),
+        functools.partial(_b_rearmed, case.rearm_factory, usage, case.run_b, baseline),
         description="run B's hold was re-armed after the set had emptied",
     )
 
