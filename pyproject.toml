@@ -466,6 +466,9 @@ pytest_add_cli_args = [
     "--deselect=tests/test_canonical_facade_boundaries.py::test_binding_and_brief_submodules_fit_size_budget",
     "--deselect=tests/test_chrono_contracts.py::TestChronoContracts::test_chrono_crosshair_contracts_pass",
     "--deselect=tests/test_logging_port_enforcement.py::test_typechecker_rejects_direct_logger_handle_calls",
+    # This test nests to the recursion limit; mutmut's trampolines add frames to
+    # every call, so under mutation it overflows for reasons the project does not have.
+    "--deselect=tests/test_logging_format_chains.py::test_formatter_caps_exception_cause_nesting_at_the_boundary",
 ]
 pytest_add_cli_args_test_selection = ["tests/"]
 # episodic/benchmarks/ is an ad-hoc CLI benchmark harness with no test
