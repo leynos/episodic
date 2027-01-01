@@ -46,8 +46,9 @@ After this change:
 - A run that ends after its provider call returned keeps the cost of that
   call, whether the run then succeeds, fails, times out, is cancelled, or is
   reclaimed, except for the accepted storage-failure limit recorded below: if
-  preservation and spool saves both keep failing until the hold lapses and the
-  process exits, recovery may reclaim the run without its draft cost.
+  preservation and spool saves both keep failing until the hold lapses, and
+  re-arms stop refreshing it, recovery may reclaim the run without its draft
+  cost, whether the process then exits or stays alive.
 - A scheduled _recovery sweep_ fails every run whose lease has expired. Each
   such run receives exactly one `run.failed` event and one terminal transition,
   however many sweeps overlap, crash, or repeat.
@@ -720,7 +721,12 @@ deploying the deadline-bearing release before enabling the CronJob.
   until the hold's server timeout lapses and the process exits, the in-memory
   draft dies with the process and no database write can make it durable; the
   sweep reclaims the run without it. ADR-0040 now records that storage-failure
-  limit. New real-PostgreSQL tests on 17:
+  limit. ADR-0032's accepted limit also allows the hold to lapse while the
+  process stays alive once re-arms stop refreshing it, which costs nothing
+  while a spool save succeeds: a successful spool save makes the usage durable
+  without keeping the hold's row lock alive, and the suspended spool row is
+  replayed and costed by the next sweep or terminal transaction. New
+  real-PostgreSQL tests on 17:
   `test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft` and
   `test_shutdown_bounds_a_stalled_final_preservation` in
   `tests/canonical_storage/test_generation_run_cancellation_preservation_race.py`;
@@ -1159,6 +1165,17 @@ deploying the deadline-bearing release before enabling the CronJob.
   transaction, and retains the ADR-0040 accepted limit that a run can become
   reclaimable while its process is still alive once re-arms stop refreshing the
   hold. Documentation only, with no new milestone, dependency, or schema change.
+- [x] (2027-01-01) Outage-limit documentation follow-up on `ca87e4f2`: the
+  whole-plan assessment reply 8291414069 found one documentation inconsistency
+  and no new implementation defect: the ExecPlan goal statement qualified cost
+  preservation only when the hold lapses and the process exits, while
+  ADR-0032's accepted limit also permits reclamation while the process remains
+  alive if re-arms and spool saves keep failing. The goal statement now carries
+  that limit, and the three later historical passages that repeated the
+  process-exit wording (the `cd93da8c` progress bullet, the live-process
+  outage-limit repair paragraph, and the `EP-M1` late-retained section) are
+  qualified with the widened accepted limit and the spool-save distinction.
+  Documentation only, with no new milestone, dependency, or schema change.
 - [x] (2027-01-01) Rebase onto `main` at `3074657e`: `main` advanced ten
   commits since `c34cf2dd` (`66133bc6`, `40f4bbf6`, `c9ac0053`, `168348a4`,
   `f9d93720`, `7289debd`, `24acd154`, `caedc1af`, `3074657e`, plus the
@@ -4180,8 +4197,10 @@ limit the step protocols moved to
 `LeaseSettings.usage_hold_seconds` now describes the lifetime one hold covers
 before its server-side timeout and notes that a live worker is re-armed and the
 spool covers a refused re-arm, so the limit applies only once every database
-write path fails for a whole lifetime and the process exits; ADR-0040's
-Negative section and cost paragraph match. Covered by the real-PostgreSQL race
+write path fails for a whole lifetime and the process is not kept alive by a
+successful spool save; ADR-0040's Negative section and cost paragraph match,
+and the accepted limit allows reclamation while the process stays alive.
+Covered by the real-PostgreSQL race
 `test_stalled_draft_write_cleanup_beyond_hold_lifetime_keeps_the_hold`
 (`tests/canonical_storage/test_generation_run_usage_hold_draft_write_cleanup_race.py`):
 the draft event write is cancelled by a short lease, its unit of work rolls
@@ -4457,10 +4476,12 @@ retention loops through `start_loops()`, and releases an owner's hold only when
 no draft is retained. (3) If preservation and every spool save keep failing
 until both the hold's server timeout lapses and the process exits, the
 in-memory draft dies with the process: with every database write path failing
-there is no durable hand-off, and the sweep reclaims the run without it. This
-is recorded as a deliberate limit: the spool row is only durable once a save
-can commit, and until then the hold's timeout and the retained draft keep the
-run skipped, never a fabricated cost.
+there is no durable hand-off, and the sweep reclaims the run without it. (The
+accepted limit later widened to cover a live process too: a successful spool
+save makes the usage durable without keeping the hold's row lock alive, so a
+lapse there costs nothing.) This is recorded as a deliberate limit: the spool
+row is only durable once a save can commit, and until then the hold's timeout
+and the retained draft keep the run skipped, never a fabricated cost.
 
 New tests, all on real PostgreSQL 17:
 `test_cancellation_write_past_the_shutdown_wait_still_keeps_its_draft` in
@@ -6565,3 +6586,13 @@ items 6.3.2 and 6.3.4, and `EP-M6` records them there.
   file and `episodic/*request_correlation*` modules are byte-identical to
   `3074657e`, and it passes with a fresh Hypothesis database. Logs under
   `/tmp/{check-fmt,typecheck,lint,markdownlint,test}-2-6-5-lease-reclamation-and-stuck-run-detection.out`.
+- 2027-01-01 (outage-limit follow-up on `ca87e4f2`): the whole-plan
+  assessment reply 8291414069 on the rebased head found one documentation
+  inconsistency and no new implementation defect: the ExecPlan goal statement
+  qualified cost preservation only when the hold lapses and the process exits,
+  while ADR-0032's accepted limit also permits reclamation while the process
+  remains alive once re-arms stop refreshing the hold. The goal statement now
+  states the widened limit, and the three historical passages that repeated the
+  process-exit wording are qualified the same way, noting that a successful
+  spool save keeps returned usage durable without keeping the hold's row lock
+  alive.
