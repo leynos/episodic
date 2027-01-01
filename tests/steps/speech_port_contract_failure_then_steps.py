@@ -12,260 +12,218 @@ from pytest_bdd import then
 from episodic.speech.contracts import (
     SpeechBillingState,
     SpeechDeviation,
-    SpeechFailureCategory,
-    SpeechFailureReason,
-    SpeechPermanentError,
-    SpeechTransientError,
 )
+from episodic.speech.contracts import SpeechFailureCategory as Category
+from episodic.speech.contracts import SpeechFailureReason as Reason
+from episodic.speech.contracts import SpeechPermanentError as PermanentError
+from episodic.speech.contracts import SpeechTransientError as TransientError
 from tests.steps import speech_port_contract_assertions as assertions
 from tests.steps import speech_port_contract_failure_assertions as failures
 from tests.steps import speech_port_contract_support as contract
 
 
 @then("the render fails permanently with the reason job expired")
-def failed_job_expired(speech_contract_context: contract.SpeechContractContext) -> None:
+def failed_job_expired(state: contract.SpeechContractContext) -> None:
     """Assert resuming an expired job fails permanently.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_failure(
-        speech_contract_context,
-        SpeechPermanentError,
-        reason=SpeechFailureReason.JOB_EXPIRED,
-    )
+    failures.assert_failure(state, PermanentError, reason=Reason.JOB_EXPIRED)
 
 
 @then("the render fails permanently in the post-render category")
-def failed_permanent_post_render(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def failed_permanent_post_render(state: contract.SpeechContractContext) -> None:
     """Assert the render failed permanently after rendering.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_failure(
-        speech_contract_context,
-        SpeechPermanentError,
-        category=SpeechFailureCategory.POST_RENDER,
-    )
+    failures.assert_failure(state, PermanentError, category=Category.POST_RENDER)
 
 
 @then("the failure states that the attempt was billed")
-def failure_billed(speech_contract_context: contract.SpeechContractContext) -> None:
+def failure_billed(state: contract.SpeechContractContext) -> None:
     """Assert the failure states billing.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_billing(speech_contract_context, SpeechBillingState.BILLED)
+    failures.assert_billing(state, SpeechBillingState.BILLED)
 
 
 @then(
     "the failure carries the route, the provider request identifier and the "
     "billable usage"
 )
-def failure_evidence(speech_contract_context: contract.SpeechContractContext) -> None:
+def failure_evidence(state: contract.SpeechContractContext) -> None:
     """Assert the failure carries route, provider id, and usage.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_failure_evidence(speech_contract_context)
+    failures.assert_failure_evidence(state)
 
 
 @then("the failure names stored audio that still exists and matches its content hash")
-def failure_stored_audio(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def failure_stored_audio(state: contract.SpeechContractContext) -> None:
     """Assert the failure's stored audio still matches its hash.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_failure_stored_audio(speech_contract_context)
+    failures.assert_failure_stored_audio(state)
 
 
 @then("the render fails transiently in the post-render category")
-def failed_transient_post_render(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def failed_transient_post_render(state: contract.SpeechContractContext) -> None:
     """Assert the render failed transiently after rendering.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_failure(
-        speech_contract_context,
-        SpeechTransientError,
-        category=SpeechFailureCategory.POST_RENDER,
-    )
+    failures.assert_failure(state, TransientError, category=Category.POST_RENDER)
 
 
 @then("the failure carries a pending handle for the same submission")
-def failure_pending(speech_contract_context: contract.SpeechContractContext) -> None:
+def failure_pending(state: contract.SpeechContractContext) -> None:
     """Assert the failure carries a pending handle for the same submission.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_failure_pending(speech_contract_context)
+    failures.assert_failure_pending(state)
 
 
 @then("the provider was called once")
-def provider_called_once(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def provider_called_once(state: contract.SpeechContractContext) -> None:
     """Assert the provider was called once.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_provider_calls(speech_contract_context, 1)
+    failures.assert_provider_calls(state, 1)
 
 
 @then("the failure carries no provider request identifier and no usage")
-def failure_no_provider_evidence(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def failure_no_provider_evidence(state: contract.SpeechContractContext) -> None:
     """Assert the failure carries no provider identifier or usage.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_failure_no_provider_evidence(speech_contract_context)
+    failures.assert_failure_no_provider_evidence(state)
 
 
 @then("the failure states that billing is unknown")
-def failure_billing_unknown(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def failure_billing_unknown(state: contract.SpeechContractContext) -> None:
     """Assert the failure states unknown billing.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_billing(speech_contract_context, SpeechBillingState.UNKNOWN)
+    failures.assert_billing(state, SpeechBillingState.UNKNOWN)
 
 
 @then("the render is reported as not pinned")
-def render_not_pinned(speech_contract_context: contract.SpeechContractContext) -> None:
+def render_not_pinned(state: contract.SpeechContractContext) -> None:
     """Assert the render is reported for the reuse policy as not pinned.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    assertions.assert_deviation(
-        speech_contract_context, SpeechDeviation.RENDER_NOT_PINNED
-    )
+    assertions.assert_deviation(state, SpeechDeviation.RENDER_NOT_PINNED)
 
 
 @then("the two render keys differ")
-def render_keys_differ(speech_contract_context: contract.SpeechContractContext) -> None:
+def render_keys_differ(state: contract.SpeechContractContext) -> None:
     """Assert managed voice revisions change the render key.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_managed_keys_differ(speech_contract_context)
+    failures.assert_managed_keys_differ(state)
 
 
 @then("the stored audio matches the artefact's size and content hash")
-def result_stored_audio(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def result_stored_audio(state: contract.SpeechContractContext) -> None:
     """Assert the result's stored audio matches its size and hash.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_result_stored_audio(speech_contract_context)
+    failures.assert_result_stored_audio(state)
 
 
 @then("the result carries the provider request identifier and billable usage")
-def result_provider_evidence(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def result_provider_evidence(state: contract.SpeechContractContext) -> None:
     """Assert the result carries provider id and billable usage.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_result_provider_evidence(speech_contract_context)
+    failures.assert_result_provider_evidence(state)
 
 
 @then("the render fails transiently with the reason rate limited")
-def failed_rate_limited(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def failed_rate_limited(state: contract.SpeechContractContext) -> None:
     """Assert a 429 response becomes a rate-limited transient failure.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_failure(
-        speech_contract_context,
-        SpeechTransientError,
-        reason=SpeechFailureReason.RATE_LIMITED,
-    )
+    failures.assert_failure(state, TransientError, reason=Reason.RATE_LIMITED)
 
 
 @then("the failure states that the attempt was not billed")
-def failure_not_billed(speech_contract_context: contract.SpeechContractContext) -> None:
+def failure_not_billed(state: contract.SpeechContractContext) -> None:
     """Assert the failure states the attempt was not billed.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_billing(speech_contract_context, SpeechBillingState.NOT_BILLED)
+    failures.assert_billing(state, SpeechBillingState.NOT_BILLED)
 
 
 @then("the render fails with the reason malformed response")
-def failed_malformed_response(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def failed_malformed_response(state: contract.SpeechContractContext) -> None:
     """Assert a malformed body becomes a malformed-response failure.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    failures.assert_failure(
-        speech_contract_context,
-        SpeechPermanentError,
-        reason=SpeechFailureReason.MALFORMED_RESPONSE,
-    )
+    failures.assert_failure(state, PermanentError, reason=Reason.MALFORMED_RESPONSE)

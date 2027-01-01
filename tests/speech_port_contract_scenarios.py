@@ -225,6 +225,26 @@ async def queued_render_resumes_from_handle(
     assert await stored_object_matches(store, result.artefact.stored), _CHECK
 
 
+async def _render_pair(
+    factory: AdapterFactory,
+    store: ObjectStorePort,
+    first_request: SpeechRequest,
+    second_request: SpeechRequest,
+) -> tuple[SpeechResult, SpeechResult]:
+    """Render two requests and assert separate stored artefacts."""
+    adapter = factory(AdapterOptions())
+    first_result = await _conformant_result(adapter, first_request)
+    second_result = await _conformant_result(adapter, second_request)
+    assert first_result.request_fingerprint == second_result.request_fingerprint, _CHECK
+    assert (
+        first_result.artefact.stored.object_key
+        != second_result.artefact.stored.object_key
+    ), _CHECK
+    assert await stored_object_matches(store, first_result.artefact.stored), _CHECK
+    assert await stored_object_matches(store, second_result.artefact.stored), _CHECK
+    return first_result, second_result
+
+
 async def attempts_share_key_and_keep_both_artefacts(
     factory: AdapterFactory, store: ObjectStorePort
 ) -> None:
@@ -237,19 +257,12 @@ async def attempts_share_key_and_keep_both_artefacts(
     store : ObjectStorePort
         Object store holding rendered audio.
     """
-    adapter = factory(AdapterOptions())
     first_request = contract_request(attempt=0)
     second_request = dc.replace(first_request, attempt=1)
-    first_result = await _conformant_result(adapter, first_request)
-    second_result = await _conformant_result(adapter, second_request)
+    first_result, second_result = await _render_pair(
+        factory, store, first_request, second_request
+    )
     assert first_result.idempotency_key == second_result.idempotency_key, _CHECK
-    assert first_result.request_fingerprint == second_result.request_fingerprint, _CHECK
-    assert (
-        first_result.artefact.stored.object_key
-        != second_result.artefact.stored.object_key
-    ), _CHECK
-    assert await stored_object_matches(store, first_result.artefact.stored), _CHECK
-    assert await stored_object_matches(store, second_result.artefact.stored), _CHECK
 
 
 async def independent_calls_keep_both_artefacts(
@@ -264,7 +277,6 @@ async def independent_calls_keep_both_artefacts(
     store : ObjectStorePort
         Object store holding rendered audio.
     """
-    adapter = factory(AdapterOptions())
     first_request = contract_request(
         idempotency_key=IdempotencyKey("run:run-a:node:narration:turn:u-12")
     )
@@ -272,15 +284,7 @@ async def independent_calls_keep_both_artefacts(
         first_request,
         idempotency_key=IdempotencyKey("run:run-b:node:narration:turn:u-12"),
     )
-    first_result = await _conformant_result(adapter, first_request)
-    second_result = await _conformant_result(adapter, second_request)
-    assert first_result.request_fingerprint == second_result.request_fingerprint, _CHECK
-    assert (
-        first_result.artefact.stored.object_key
-        != second_result.artefact.stored.object_key
-    ), _CHECK
-    assert await stored_object_matches(store, first_result.artefact.stored), _CHECK
-    assert await stored_object_matches(store, second_result.artefact.stored), _CHECK
+    await _render_pair(factory, store, first_request, second_request)
 
 
 async def post_render_fault_keeps_evidence(

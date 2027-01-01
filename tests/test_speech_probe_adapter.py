@@ -281,6 +281,21 @@ async def test_probe_submission_clock_failure_makes_no_provider_call(
     assert adapter.provider_calls == 0, _CHECK
 
 
+def _assert_clock_failure(
+    failure: SpeechFailure,
+    request: SpeechRequest,
+    adapter: ProbeSpeechAdapter,
+    *,
+    billing_state: SpeechBillingState = SpeechBillingState.UNKNOWN,
+) -> None:
+    """Assert a completion clock failure carries the expected evidence."""
+    assert failure.category is SpeechFailureCategory.POST_RENDER, _EVIDENCE_MESSAGE
+    assert failure.reason is SpeechFailureReason.MALFORMED_RESPONSE, _EVIDENCE_MESSAGE
+    _assert_probe_failure_evidence(
+        failure, request, adapter, billing_state=billing_state
+    )
+
+
 @pytest.mark.asyncio
 async def test_probe_completion_clock_failure_keeps_evidence(
     tmp_path: pathlib.Path,
@@ -295,11 +310,9 @@ async def test_probe_completion_clock_failure_keeps_evidence(
     failure, request, adapter = await _clock_failure_outcome(
         tmp_path, _success_response
     )
-    assert failure.category is SpeechFailureCategory.POST_RENDER, _EVIDENCE_MESSAGE
-    assert failure.reason is SpeechFailureReason.MALFORMED_RESPONSE, _EVIDENCE_MESSAGE
     assert failure.provider_request_id == "req-clock", _EVIDENCE_MESSAGE
     assert failure.usage is not None, _EVIDENCE_MESSAGE
-    _assert_probe_failure_evidence(
+    _assert_clock_failure(
         failure, request, adapter, billing_state=SpeechBillingState.BILLED
     )
 
@@ -318,7 +331,5 @@ async def test_probe_completion_clock_failure_without_body_uses_unknown_billing(
     failure, request, adapter = await _clock_failure_outcome(
         tmp_path, _malformed_body_response
     )
-    assert failure.category is SpeechFailureCategory.POST_RENDER, _EVIDENCE_MESSAGE
-    assert failure.reason is SpeechFailureReason.MALFORMED_RESPONSE, _EVIDENCE_MESSAGE
     assert failure.provider_request_id is None, _EVIDENCE_MESSAGE
-    _assert_probe_failure_evidence(failure, request, adapter)
+    _assert_clock_failure(failure, request, adapter)

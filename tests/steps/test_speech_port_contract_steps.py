@@ -33,7 +33,7 @@ scenarios("../features/speech_port_contract.feature")
 
 
 @pytest.fixture
-def speech_contract_context(
+def state(
     tmp_path: pathlib.Path, _function_scoped_runner: asyncio.Runner
 ) -> cabc.Iterator[contract.SpeechContractContext]:
     """Provide shared scenario state and stop any child process afterward.
@@ -50,9 +50,9 @@ def speech_contract_context(
     contract.SpeechContractContext
         Scenario state for the current test.
     """
-    ctx = contract.SpeechContractContext(tmp_path, _function_scoped_runner)
-    yield ctx
-    contract.tear_down(ctx)
+    state = contract.SpeechContractContext(tmp_path, _function_scoped_runner)
+    yield state
+    contract.tear_down(state)
 
 
 @given(
@@ -61,136 +61,128 @@ def speech_contract_context(
     )
 )
 def approved_turn(
-    speech_contract_context: contract.SpeechContractContext, turn_id: str, revision: int
+    state: contract.SpeechContractContext, turn_id: str, revision: int
 ) -> None:
     """Set the TEI turn source for the scenario.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     turn_id : str
         TEI turn identifier.
     revision : int
         Expected source revision.
     """
-    contract.set_approved_turn(speech_contract_context, turn_id, revision)
+    contract.set_approved_turn(state, turn_id, revision)
 
 
 @given("a speech adapter that honours every request")
-def honest_adapter(speech_contract_context: contract.SpeechContractContext) -> None:
+def honest_adapter(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter with no dishonest behaviour.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context)
+    contract.use_behaviour(state)
 
 
 @given("a speech adapter that returns no word timings")
-def no_timings(speech_contract_context: contract.SpeechContractContext) -> None:
+def no_timings(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter that omits word timings.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, returns_no_timings=True)
+    contract.use_behaviour(state, returns_no_timings=True)
 
 
 @given("a speech adapter that always normalizes text")
-def always_normalizes(speech_contract_context: contract.SpeechContractContext) -> None:
+def always_normalizes(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter that always normalizes text.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, always_normalizes=True)
+    contract.use_behaviour(state, always_normalizes=True)
 
 
 @given("a speech adapter that ignores language hints")
-def ignores_language(speech_contract_context: contract.SpeechContractContext) -> None:
+def ignores_language(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter that ignores language hints.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, ignores_language=True)
+    contract.use_behaviour(state, ignores_language=True)
 
 
 @given("a speech adapter that returns MP3 audio")
-def returns_mp3(speech_contract_context: contract.SpeechContractContext) -> None:
+def returns_mp3(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter that returns MP3 audio.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, outputs_mp3=True)
+    contract.use_behaviour(state, outputs_mp3=True)
 
 
 @given("a speech adapter that returns an unchecked transcript")
-def unchecked_transcript(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def unchecked_transcript(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter that returns an unchecked transcript.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, attests_unchecked_transcript=True)
+    contract.use_behaviour(state, attests_unchecked_transcript=True)
 
 
 @given("a speech adapter that queues every request")
-def queues_every_request(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def queues_every_request(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter that always returns pending handles.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, queues=True)
+    contract.use_behaviour(state, queues=True)
 
 
 @given("a speech adapter that queues every request and returns no word timings")
-def queues_without_timings(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def queues_without_timings(state: contract.SpeechContractContext) -> None:
     """Configure a queued fake adapter that omits word timings.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(
-        speech_contract_context, queues=True, returns_no_timings=True
-    )
+    contract.use_behaviour(state, queues=True, returns_no_timings=True)
 
 
 @given("a speech adapter that resumes a handle through a different provider")
-def resumes_elsewhere(speech_contract_context: contract.SpeechContractContext) -> None:
+def resumes_elsewhere(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter that resumes through another route.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, resume_via_other_route=True)
+    contract.use_behaviour(state, resume_via_other_route=True)
 
 
 def test_resume_pending_judges_synthesized_queued_handle(
@@ -206,155 +198,147 @@ def test_resume_pending_judges_synthesized_queued_handle(
     _function_scoped_runner : asyncio.Runner
         Function-scoped asyncio runner fixture.
     """
-    ctx = contract.SpeechContractContext(tmp_path, _function_scoped_runner)
-    contract.use_behaviour(ctx, mismatched_pending=True)
-    render.render_turn(ctx, execution_mode=SpeechExecutionMode.QUEUED)
+    state = contract.SpeechContractContext(tmp_path, _function_scoped_runner)
+    contract.use_behaviour(state, mismatched_pending=True)
+    render.render_turn(state, execution_mode=SpeechExecutionMode.QUEUED)
     for _ in range(2):
-        render.resume_pending(ctx)
-        assertions.assert_refused(ctx, SpeechContractViolation.SUBMISSION_MISMATCH)
-    failures.assert_provider_calls(ctx, 1)
+        render.resume_pending(state)
+        assertions.assert_refused(state, SpeechContractViolation.SUBMISSION_MISMATCH)
+    failures.assert_provider_calls(state, 1)
 
 
 @given("a speech adapter whose queued job has expired")
-def expired_job(speech_contract_context: contract.SpeechContractContext) -> None:
+def expired_job(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter whose queued job has expired.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, job_expired=True)
+    contract.use_behaviour(state, job_expired=True)
 
 
 @given(
     "a speech adapter that attests disabled normalization for a request that enabled it"
 )
-def dishonest_attestation(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def dishonest_attestation(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter that lies about disabling normalization.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, dishonest_attestation=True)
+    contract.use_behaviour(state, dishonest_attestation=True)
 
 
 @given("a speech adapter whose provider reports a zero-length duration")
-def zero_duration(speech_contract_context: contract.SpeechContractContext) -> None:
+def zero_duration(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter whose provider reports zero duration.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, reports_zero_duration=True)
+    contract.use_behaviour(state, reports_zero_duration=True)
 
 
 @given("a speech adapter that queues every request and whose object store fails once")
-def queued_store_failure(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def queued_store_failure(state: contract.SpeechContractContext) -> None:
     """Configure a queued fake adapter whose store fails once.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, queues=True, store_fails_once=True)
+    contract.use_behaviour(state, queues=True, store_fails_once=True)
 
 
 @given(
     "a speech adapter whose provider returns an unusable request identifier and "
     "unusable usage"
 )
-def unusable_evidence(speech_contract_context: contract.SpeechContractContext) -> None:
+def unusable_evidence(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter with unusable provider evidence.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, unusable_provider_evidence=True)
+    contract.use_behaviour(state, unusable_provider_evidence=True)
 
 
 @given("whose provider reports a zero-length duration")
-def also_zero_duration(speech_contract_context: contract.SpeechContractContext) -> None:
+def also_zero_duration(state: contract.SpeechContractContext) -> None:
     """Add a zero-length duration to the configured fake adapter.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.update_behaviour(speech_contract_context, reports_zero_duration=True)
+    contract.update_behaviour(state, reports_zero_duration=True)
 
 
 @given("a speech adapter whose provider reports no model revision")
-def no_model_revision(speech_contract_context: contract.SpeechContractContext) -> None:
+def no_model_revision(state: contract.SpeechContractContext) -> None:
     """Configure a fake adapter that reports no model revision.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.use_behaviour(speech_contract_context, reports_no_model_revision=True)
+    contract.use_behaviour(state, reports_no_model_revision=True)
 
 
 @given("a Vidai Mock speech provider is running")
-def vidaimock_running(speech_contract_context: contract.SpeechContractContext) -> None:
+def vidaimock_running(state: contract.SpeechContractContext) -> None:
     """Start an isolated Vidai Mock provider with the speech fixture.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.start_wire(speech_contract_context)
+    contract.start_wire(state)
 
 
 @given("a probe speech adapter that stores audio in a temporary object store")
-def probe_adapter_ready(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def probe_adapter_ready(state: contract.SpeechContractContext) -> None:
     """Create the HTTP probe adapter over a temporary object store.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.configure_probe(speech_contract_context)
+    contract.configure_probe(state)
 
 
 @given("the provider rejects the next request with status 429")
-def provider_rate_limits(
-    speech_contract_context: contract.SpeechContractContext,
-) -> None:
+def provider_rate_limits(state: contract.SpeechContractContext) -> None:
     """Make the next provider request return HTTP 429.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.add_probe_header(speech_contract_context, "X-Mock-Status", "429")
+    contract.add_probe_header(state, "X-Mock-Status", "429")
 
 
 @given("the provider returns a malformed body")
-def provider_malformed(speech_contract_context: contract.SpeechContractContext) -> None:
+def provider_malformed(state: contract.SpeechContractContext) -> None:
     """Make the next provider response body malformed.
 
     Parameters
     ----------
-    speech_contract_context : contract.SpeechContractContext
+    state : contract.SpeechContractContext
         Shared scenario state.
     """
-    contract.add_probe_header(speech_contract_context, "X-Vidai-Chaos-Malformed", "100")
+    contract.add_probe_header(state, "X-Vidai-Chaos-Malformed", "100")

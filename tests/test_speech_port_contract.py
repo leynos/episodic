@@ -114,34 +114,48 @@ async def test_queued_render_resumes_from_handle(tmp_path: pathlib.Path) -> None
     await scenarios.queued_render_resumes_from_handle(_in_memory_factory(store), store)
 
 
+async def _run_in_memory_scenario(
+    tmp_path: pathlib.Path,
+    scenario: cabc.Callable[
+        [scenarios.AdapterFactory, FilesystemObjectStore], cabc.Awaitable[None]
+    ],
+    *,
+    payload_too_large: bool = False,
+) -> None:
+    """Run *scenario* against the in-memory fake with a temporary store."""
+    store: FilesystemObjectStore = (
+        _PayloadTooLargeStore(tmp_path / "objects")
+        if payload_too_large
+        else FilesystemObjectStore(tmp_path / "objects")
+    )
+    await scenario(_in_memory_factory(store), store)
+
+
 @pytest.mark.asyncio
-async def test_attempts_keep_both_artefacts(tmp_path: pathlib.Path) -> None:
-    """Two attempts share digests and leave both stored artefacts intact.
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        scenarios.attempts_share_key_and_keep_both_artefacts,
+        scenarios.independent_calls_keep_both_artefacts,
+    ],
+    ids=["attempts-share-key", "independent-calls"],
+)
+async def test_artefact_pairs_keep_both_stored(
+    tmp_path: pathlib.Path,
+    scenario: cabc.Callable[
+        [scenarios.AdapterFactory, FilesystemObjectStore], cabc.Awaitable[None]
+    ],
+) -> None:
+    """Render paired requests and keep both stored artefacts.
 
     Parameters
     ----------
     tmp_path : pathlib.Path
         Temporary directory for the test.
+    scenario : cabc.Callable[..., cabc.Awaitable[None]]
+        Shared scenario coroutine to run.
     """
-    store = FilesystemObjectStore(tmp_path / "objects")
-    await scenarios.attempts_share_key_and_keep_both_artefacts(
-        _in_memory_factory(store), store
-    )
-
-
-@pytest.mark.asyncio
-async def test_independent_calls_keep_both_artefacts(tmp_path: pathlib.Path) -> None:
-    """Two logical calls keep both stored artefacts.
-
-    Parameters
-    ----------
-    tmp_path : pathlib.Path
-        Temporary directory for the test.
-    """
-    store = FilesystemObjectStore(tmp_path / "objects")
-    await scenarios.independent_calls_keep_both_artefacts(
-        _in_memory_factory(store), store
-    )
+    await _run_in_memory_scenario(tmp_path, scenario)
 
 
 @pytest.mark.asyncio
@@ -153,8 +167,7 @@ async def test_post_render_fault_keeps_evidence(tmp_path: pathlib.Path) -> None:
     tmp_path : pathlib.Path
         Temporary directory for the test.
     """
-    store = FilesystemObjectStore(tmp_path / "objects")
-    await scenarios.post_render_fault_keeps_evidence(_in_memory_factory(store), store)
+    await _run_in_memory_scenario(tmp_path, scenarios.post_render_fault_keeps_evidence)
 
 
 @pytest.mark.asyncio
@@ -166,9 +179,10 @@ async def test_post_render_store_error_keeps_evidence(tmp_path: pathlib.Path) ->
     tmp_path : pathlib.Path
         Temporary directory for the test.
     """
-    store = _PayloadTooLargeStore(tmp_path / "objects")
-    await scenarios.post_render_store_error_keeps_evidence(
-        _in_memory_factory(store), store
+    await _run_in_memory_scenario(
+        tmp_path,
+        scenarios.post_render_store_error_keeps_evidence,
+        payload_too_large=True,
     )
 
 

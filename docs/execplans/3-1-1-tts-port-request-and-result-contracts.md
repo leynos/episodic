@@ -308,12 +308,15 @@ lines, and 491 documentation lines, the seventeenth-assessment documentation
 repair kept the counts at 80 files, 13,253 code lines (3,049 production), 46
 configuration lines, and 491 documentation lines, and the eighteenth-assessment
 documentation repair took the counts to 80 files, 13,253 code lines (3,049
-production), 46 configuration lines, and 503 documentation lines, and the
-formal-review repairs on 2027-01-01 took the final counts to 83 files, 13,177
-code lines (2,910 production), 46 configuration lines, and 506 documentation
-lines, still within 13,254, 3,293, 56, and 528 respectively. The exception
-clears the tolerance criterion for this item; the unrevised limits above remain
-recorded so the original breach and its cause stay visible.
+production), 46 configuration lines, and 503 documentation lines, the
+formal-review repairs on 2027-01-01 took the counts to 83 files, 13,177 code
+lines (2,910 production), 46 configuration lines, and 506 documentation lines,
+and the CodeScene Code Duplication repair later on 2027-01-01 took the final
+counts to 83 files, 13,072 code lines (2,910 production), 46 configuration
+lines, and 506 documentation lines, still within 13,254, 3,293, 56, and 528
+respectively. The exception clears the tolerance criterion for this item; the
+unrevised limits above remain recorded so the original breach and its cause
+stay visible.
 
 ## Risks
 
@@ -791,6 +794,23 @@ recorded so the original breach and its cause stay visible.
   seconds). The measured counts at this head are 83 files, 13,177 net code
   lines (2,910 production), 46 configuration lines, and 506 documentation
   lines, all within D25's ceilings.
+- [x] (2027-01-01) CodeScene Code Duplication repair after the hosted
+      `CodeScene Code Health Review` check on `98aa6c85` flagged eight test
+      files (code health
+      8.03–9.68): the step fixture and parameter name were shortened to `state`
+      and step definitions and calls flattened to single lines in
+      `test_speech_port_contract_steps.py` and the three speech step modules,
+      failure enum aliases kept the failure-then assertions single-line, and
+      cohesive helpers (`_render_pair`, `_assert_clock_failure`,
+      `_run_in_memory_scenario`, and parametrized artefact-pair tests) removed
+      structural duplication in the scenario, support, probe-adapter, and
+      port-contract test modules. All eight files returned to code health
+      10.00, and `cs delta 4b8bbd55` reports no issues for the working tree.
+      `make check-fmt`, `make typecheck`, `make lint`, focused speech suites
+      (150 passed), and `make test` pass locally (`4,002 passed, 16 skipped` in
+      650.79 seconds). The measured counts at this head are 83 files, 13,072
+      net code lines (2,910 production), 46 configuration lines, and 506
+      documentation lines, all within D25's ceilings.
 
 ## Surprises & discoveries
 
@@ -1464,7 +1484,7 @@ line counts but counted as files:
   mostly the module splits forced by the 400-line ceiling: the fake adapter,
   probe support, conformance cases and format table, BDD steps, assertion and
   render modules, and wire payload are separate modules.
-- Code: 13,177 net lines including tests (11,045 when the exception was
+- Code: 13,072 net lines including tests (11,045 when the exception was
   authorized, plus 188 from the pre-merge test strengthening, 487 from the
   formal-review repairs, 49 from the serialization follow-up, 268 from the
   seventh-assessment repairs, 212 from the eighth-assessment repairs, 541 from
@@ -1474,12 +1494,13 @@ line counts but counted as files:
   24 from the fourteenth-assessment test-harness repair, 1 from the
   fifteenth-assessment test-harness repair, 1 from the sixteenth-assessment
   test-harness repair, 0 net from the seventeenth-assessment documentation
-  repair, and -76 net from the 2027-01-01 formal-review repairs after the
-  three-way split, compact formatting, and shared assertion-message constant),
-  against the original limit of 4,700; 2,910 net lines under `episodic/`,
-  against the original limit of 1,800 (a breach of about 1.6 times in the
-  production package and 2.8 times including tests), within the authorized
-  ceilings of 13,254 and 3,293.
+  repair, -76 net from the 2027-01-01 formal-review repairs after the three-way
+  split, compact formatting, and shared assertion-message constant, and -105
+  net from the CodeScene Code Duplication repair after the step fixture rename,
+  single-line step calls, and extracted test helpers), against the original
+  limit of 4,700; 2,910 net lines under `episodic/`, against the original limit
+  of 1,800 (a breach of about 1.6 times in the production package and 2.8 times
+  including tests), within the authorized ceilings of 13,254 and 3,293.
 - Configuration: 46 net lines against the original limit of 60, within
   tolerance (authorized ceiling 56). The configuration changes are the Hecate
   prefix, the speech Skylos rules, the duplication exceptions, and the
@@ -1531,6 +1552,12 @@ splitting `speech_port_contract_failure_assertions.py`,
 `speech_port_contract_failure_then_steps.py`, and
 `speech_port_contract_render.py` out of three oversized modules while adding
 full NumPy structured documentation to the public test and scenario interfaces.
+The subsequent CodeScene Code Duplication repair reduced code from 13,177 to
+13,072 net lines by shortening the step fixture and parameter name to `state`,
+flattening step definitions and helper calls to single lines, aliasing the
+failure enums in the failure-then step module, and extracting cohesive helpers
+for shared render-pair, behaviour-reset, clock-failure, and artefact-pair test
+logic; all eight flagged files returned to CodeScene code health 10.00.
 
 What was done to reduce duplication, NIH, and unnecessary code. The rules the
 plan stated once are implemented once: D24's string rules live only in
@@ -3470,3 +3497,13 @@ modules. No dependency is added or changed.
   `make test` (`4,002 passed, 16 skipped` in 666.91 seconds) pass locally. The
   measured counts are 83 files, 13,177 code lines (2,910 production), 46
   configuration lines, and 506 documentation lines, within the D25 ceilings.
+- 2027-01-01 (CodeScene Code Duplication repair): hosted CodeScene flagged
+  eight test files after the formal-review documentation additions. Shortening
+  the step fixture and parameter name to `state`, flattening step definitions
+  and calls, aliasing the failure enums, and extracting cohesive test helpers
+  returned all eight files to code health 10.00 and cleared `cs delta 4b8bbd55`.
+  `make check-fmt`, `make typecheck`, `make lint`, focused speech suites (150
+  passed), and `make test` (`4,002 passed, 16 skipped` in 650.79 seconds) pass
+  locally. The measured counts are 83 files, 13,072 code lines (2,910
+  production), 46 configuration lines, and 506 documentation lines, within the
+  D25 ceilings.

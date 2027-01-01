@@ -168,7 +168,7 @@ def set_approved_turn(ctx: SpeechContractContext, turn_id: str, revision: int) -
 
 
 def use_behaviour(ctx: SpeechContractContext, **changes: bool) -> None:
-    """Configure the fake adapter's behaviour switches from defaults.
+    """Configure the fake adapter's behaviour from defaults.
 
     Parameters
     ----------
@@ -177,8 +177,8 @@ def use_behaviour(ctx: SpeechContractContext, **changes: bool) -> None:
     **changes : bool
         Field overrides or behaviour switches.
     """
+    update_behaviour(ctx, **changes)
     ctx.behaviour = dc.replace(SpeechAdapterBehaviour(), **changes)
-    ctx.adapter = None
 
 
 def update_behaviour(ctx: SpeechContractContext, **changes: bool) -> None:
