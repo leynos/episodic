@@ -125,22 +125,23 @@ async def test_resolution_rejects_a_naive_instant(tmp_path: pathlib.Path) -> Non
         await catalogue.resolve(_SUBJECT, at=naive_instant)
 
 
-@pytest.mark.asyncio
-async def test_crlf_plan_document_is_stored_verbatim(
+def test_handwritten_sla4oai_plan_card_is_refused(
     tmp_path: pathlib.Path,
 ) -> None:
-    """A CRLF plan keeps its line endings in the retained source document."""
+    """The retired handwritten SLA4OAI card form points at evaluator bindings."""
     body = textwrap.dedent(_card().replace("provider_rate_card", "sla4oai_plan"))
     (tmp_path / "plan.yaml").write_bytes(
         (body.strip() + "\n").replace("\n", "\r\n").encode("utf-8")
     )
-    catalogue = _catalogue(tmp_path, dt.datetime(2026, 6, 4, tzinfo=dt.UTC))
 
-    snapshot = await catalogue.resolve(_SUBJECT)
+    with pytest.raises(PricingCatalogueError) as exc_info:
+        _catalogue(tmp_path, dt.datetime(2026, 6, 4, tzinfo=dt.UTC))
 
-    document = snapshot.source_document
-    assert document is not None, "an SLA4OAI card must retain its document"
-    assert "\r\n" in document.content, "line endings must survive the read"
+    message = str(exc_info.value)
+    assert "plan.yaml" in message, "refusal must name the card file"
+    assert "PRICING_EVALUATOR_BINDINGS" in message, (
+        "refusal must point at evaluator bindings"
+    )
 
 
 @pytest.mark.asyncio

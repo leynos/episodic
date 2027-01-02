@@ -59,11 +59,11 @@ def _unused_uow_factory() -> object:
 
 def _fake_database_probe(
     *args: object, **kwargs: object
-) -> tuple[object, object, object]:
-    """Return a healthy probe, an unused unit-of-work factory, and a hook."""
+) -> tuple[object, object, object, object]:
+    """Return a probe, unit-of-work factory, session factory, and hook."""
     _ = (args, kwargs)
     probe = ReadinessProbe(name="database", check=_healthy)
-    return probe, _unused_uow_factory, _healthy
+    return probe, _unused_uow_factory, object, _healthy
 
 
 def _unused_object_store(*args: object, **kwargs: object) -> object:
@@ -108,6 +108,8 @@ def test_launcher_uses_the_injected_graph(
         metrics=NoopValueMetrics(),
         monotonic_clock=PerfCounterClock(),
     )
+    from episodic.cost.pricing_catalogue import FilePricingCatalogue
+
     launcher = runtime_module._build_generation_launcher(
         lambda: typ.cast("typ.Any", object()),
         typ.cast("typ.Any", _UnusedLLMPort()),
@@ -115,6 +117,9 @@ def test_launcher_uses_the_injected_graph(
             metrics=_unused_metrics(),
             tracer=_unused_tracer(),
             content_graph=graph,
+            pricing_catalogue=FilePricingCatalogue(
+                pathlib.Path("config/pricing-snapshots")
+            ),
         ),
         config=typ.cast("typ.Any", _config(tmp_path)),
     )

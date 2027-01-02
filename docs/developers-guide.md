@@ -453,9 +453,14 @@ particular, use `type = "method"` for instance methods rather than
 ```toml
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
-full_name = ["episodic.api.app._ShutdownHooksMiddleware.process_shutdown"]
-reason = "Falcon invokes this middleware lifecycle callback through its ASGI protocol."
+full_name = [
+    "episodic.api.app._ShutdownHooksMiddleware.process_shutdown",
+    "episodic.api.app._StartupHooksMiddleware.process_startup",
+]
+reason = "Falcon invokes these middleware lifecycle callbacks through its ASGI protocol."
 ```
+
+`pyproject.toml` registers both lifecycle callbacks through this rule.
 
 Use `make skylos-allow` only for a narrow named exception when an entry-point
 rule cannot describe the boundary. Its reason must include who or what calls
@@ -773,7 +778,9 @@ The canonical HTTP adapter has three layers:
   session factory and filesystem object-store adapter, and injects readiness
   probes through `ApiDependencies`. It also normalizes plain `postgresql://...`
   URLs to the supported async dialect and disposes the long-lived async engine
-  via Falcon's ASGI shutdown lifecycle.
+  via Falcon's ASGI shutdown lifecycle. Generation-launcher construction lives
+  in `episodic/api/generation_runtime.py`; the composition root wires it with
+  the optional pricing runtime.
 
 Run the service locally with:
 
@@ -799,12 +806,65 @@ Runtime environment:
   respectively. The token setting becomes the output-token cap passed to the
   LLM request; the byte setting is enforced against the UTF-8 provider response
   before the generated JSON is parsed.
+- `PRICING_SNAPSHOT_DIRECTORY` names the immutable rate-card directory and
+  defaults to `config/pricing-snapshots`. The LLM-configured runtime builds a
+  `DiscoveringPricingCatalogue` over it, and the optional discovery settings
+  are defined by `PricingDiscoverySettings` in
+  `episodic/api/pricing_settings.py` and loaded by `_load_runtime_config` from
+  its injected environment mapping into `RuntimeConfig.pricing_discovery`. The
+  six settings are `PRICING_EVALUATOR_BINDINGS` (unset),
+  `PRICING_DISCOVERY_REFRESH_SECONDS` (3600),
+  `PRICING_DISCOVERY_TIMEOUT_SECONDS` (30),
+  `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (86400),
+  `PRICING_DISCOVERY_MAX_REVISIONS_PER_DAY` (6), and
+  `PRICING_DISCOVERY_CA_BUNDLE` (unset). Numeric values must be positive
+  integers; the timeout must be less than the refresh interval and maximum
+  staleness at least the refresh interval. A refresh interval shorter than the
+  15-second default transient backoff still constructs: `_refresh_runtime` caps
+  `transient_initial_backoff_seconds` at the refresh interval while normal
+  intervals keep 15 seconds. Setting `PRICING_EVALUATOR_BINDINGS` without an
+  LLM fails configuration validation with an error saying the bindings cannot
+  take effect.
 - When the OpenAI settings are configured, startup builds an
-  `OpenAICompatibleLLMAdapter` and an `InProcessGenerationRunLauncher`. When
-  they are not configured, generation-run creation returns
-  `503 Service Unavailable` because no launcher is available.
-- During shutdown, the runtime shuts down the launcher (cancelling and
+  `OpenAICompatibleLLMAdapter`, an `InProcessGenerationRunLauncher`, and the
+  pricing discovery runtime. `_build_pricing_runtime(...)` consumes
+  `RuntimeConfig.pricing_discovery` without reading `os.environ` and returns
+  the catalogue, refresher, `startup_hooks`, and `shutdown_hooks`.
+  `PricingRuntimeDependencies` accepts an optional document fetcher, clock,
+  sleep callable, and random source; defaults preserve the HTTP adapter, system
+  clock, `asyncio.sleep`, and a fresh generator. The startup hook launches and
+  keeps a strong reference to the supervised refresher task, and
+  `autostart=False` lets tests drive `run_pass()` directly. When the OpenAI
+  settings are not configured, generation-run creation returns
+  `503 Service Unavailable` because no launcher is available, and no pricing
+  discovery runtime is built.
+- During shutdown, the runtime runs the pricing discovery shutdown hook first
+  (cancelling and draining the refresher under a five-second timeout and
+  closing its HTTP client), then shuts down the launcher (cancelling and
   draining its scheduled tasks) before closing the provider client.
+
+ASGI lifecycle hooks:
+
+- `ApiDependencies.startup_hooks` and `ApiDependencies.shutdown_hooks` are the
+  generic lifecycle seam in `episodic/api/dependencies.py`, typed as tuples of
+  the `StartupHook` and `ShutdownHook` async aliases. `ApiDependencies`
+  validates every entry with `validate_async_callable` when it is constructed,
+  so a synchronous callback or non-callable is rejected with a `TypeError`
+  naming the owning tuple.
+- `create_app` installs `_StartupHooksMiddleware` when `startup_hooks` is
+  non-empty. Falcon calls
+  `_StartupHooksMiddleware.process_startup(scope, event)` during ASGI startup;
+  it awaits each hook in order. If a hook raises, the middleware logs
+  `ASGI startup hook failed.` with its traceback and re-raises, so startup
+  aborts and later hooks do not run.
+- When `shutdown_hooks` is non-empty, `create_app` installs the paired
+  `_ShutdownHooksMiddleware`. Falcon calls its `process_shutdown(scope, event)`
+  during ASGI shutdown; it awaits every hook in order, logs
+  `ASGI shutdown hook failed.` for a failure, continues so remaining cleanup is
+  attempted, and re-raises the first failure after the loop.
+- `episodic/api/runtime.py` composes pricing discovery's start and stop hooks
+  and the generation launcher's hooks through this contract; tests may inject
+  their own async callables to observe or control the ASGI lifespan.
 
 Health contract:
 
@@ -1353,13 +1413,21 @@ helper for operation-level instrumentation: one span named from a fixed
 vocabulary and one latency observation named `<span>.latency_ms`. The caller
 supplies a bounded outcome through `succeeded(outcome)` or a stable failure
 category through `failed(category)`; an exception no branch classified is
-recorded as `unexpected_error` rather than read as a success. Use it at an
-adapter boundary that has no richer instrumentation of its own. The QA artefact
-store opens `qa_artefact.record`, `qa_artefact.get`, `qa_artefact.list`, and
-`qa_artefact.supersede`, and the CLI opens `cli.qa_evaluations.list`. Both read
-their tracer, metrics sink, and monotonic clock from an injected runtime and
-default to the no-op adapters, so instrumentation changes no user-visible
-output.
+recorded as `unexpected_error` rather than read as a success. Optional
+`span_attributes` add bounded values to the span alongside `operation`, while
+`labels` carry the latency dimensions. An optional `classifier` maps an
+escaping exception to a bounded failure category; returning `None` leaves it as
+`unexpected_error`. Use it at an adapter boundary that has no richer
+instrumentation of its own. The QA artefact store opens `qa_artefact.record`,
+`qa_artefact.get`, `qa_artefact.list`, and `qa_artefact.supersede`, the CLI
+opens `cli.qa_evaluations.list`, and pricing discovery opens
+`pricing_discovery.fetch`, `pricing_discovery.discover`, and
+`pricing_discovery.refresh_pass` through `PricingDiscoveryObservation`.
+`PricingRefreshObserver` uses the same observation bundle to emit refresh
+outcomes, pass health, last-success age, and staleness alarm logs. These
+callers read their tracer, metrics sink, and monotonic clock from an injected
+runtime and default to the no-op adapters, so instrumentation changes no
+user-visible output.
 
 `episodic/metrics_ports.py` retains the narrower `BoundedMetricsPort` and
 `BoundedValueMetricsPort` protocols, whose `labels` parameters are typed as
@@ -1734,13 +1802,25 @@ The enforced groups are:
   `episodic.cost.pricing_snapshot` and its `_hash`, `_payload`, `_ports`, and
   `_values` siblings the snapshot identity, payload codec, and integrity rules,
   and `episodic.json_canonicalization` the shared canonical encoding those
-  hashes depend on. `episodic.cost.recorder_types` holds the recorder value
-  objects and ports and belongs to the `application` group beside
-  `episodic.cost.recorder`. `tests/test_production_hecate_cost_config.py` is
-  the regression guard: it asserts each of those modules is still grouped as
+  hashes depend on. Pricing discovery also keeps its domain rules there:
+  `pricing_discovery_ports`, `pricing_selection`, `pricing_amounts`, and the
+  `sla4oai_document`, `sla4oai_parsing`, `sla4oai_pricing`, `sla4oai_refusals`,
+  `sla4oai_reference`, `sla4oai_terms`, and `uri_policy` modules.
+  `episodic.cost.recorder_types` holds the recorder value objects and ports and
+  belongs to the `application` group beside `episodic.cost.recorder`.
+  `discovering_catalogue`, `pricing_discovery`, `pricing_discovery_observation`,
+  `pricing_refresh_state`, `pricing_refresh_ledger`,
+  `pricing_refresh_archival`, `pricing_refresher`, and `recorder` are in
+  `application`; `pricing_catalogue` (including `http_fetcher`,
+  `evaluator_bindings`, `_decoding`, `_origins`, `_errors`, and `_document`) and
+  `storage` are in `outbound_adapter`; and `episodic.api.pricing_runtime` is in
+  `composition_root`. `tests/test_production_hecate_cost_config.py` is the
+  regression guard: it asserts each of those modules is still grouped as
   intended, that the `domain_ports` group may depend only on itself and
   `logging_port`, that it is matched before `outbound_adapter`, and that every
   cost module — adapters and the catalogue included — keeps its intended group.
+  Keep the production cost-config expectation map in step with those
+  registrations.
 - `application`: canonical services, profile/template workflows,
   reference-document workflows, generation services, and the QA evaluator
   runtimes (`episodic.qa.chrono` with its LangGraph adapters), which adapt
@@ -3431,12 +3511,14 @@ back rather than committing a terminal state without its cost.
 `PRICING_SNAPSHOT_DIRECTORY` is optional: its default is
 `config/pricing-snapshots`; a configured relative path is resolved from the
 repository root, and startup rejects a path that is not an existing directory.
-The runtime constructs `FilePricingCatalogue` from the validated directory, so
-the same pricing source is used when costs are recorded. The Helm recovery
-CronJob is stricter: when enabled it requires absolute configured and mount
-paths, rejects any `..` path segment because lexical Helm cleaning can differ
-from runtime filesystem resolution across symlinks, and normalizes both before
-deciding which volumes to copy.
+The runtime constructs `FilePricingCatalogue` from the validated directory and
+wraps it in `DiscoveringPricingCatalogue` through
+`episodic.api.pricing_runtime`, so non-evaluator subjects resolve exactly as
+before and bound evaluator subjects resolve from the installed revision view.
+The Helm recovery CronJob is stricter: when enabled it requires absolute
+configured and mount paths, rejects any `..` path segment because lexical Helm
+cleaning can differ from runtime filesystem resolution across symlinks, and
+normalizes both before deciding which volumes to copy.
 
 Generation input is bounded before it reaches the draft provider. The optional
 `GENERATION_MAX_SOURCE_COUNT`, `GENERATION_MAX_SOURCE_BYTES`,
@@ -4858,6 +4940,177 @@ cards and drives the real recorder over py-pglite for the behavioural scenarios,
 tamper rejection, and `tests/test_shipped_pricing_cards.py` loads the shipped
 directory and asserts the corrected cached-input rate.
 
+### Pricing-source discovery
+
+The discovery path keeps each responsibility in its own module:
+
+- `episodic/cost/discovering_catalogue.py` owns the immutable view and pure
+  resolution; `episodic/cost/pricing_selection.py` owns shared effective-date
+  selection and `next_revision` dating.
+- `episodic/cost/pricing_discovery.py` fetches one binding's OpenAPI and plans
+  documents and builds its snapshot; `episodic/cost/sla4oai_reference.py`
+  resolves `info.x-sla`; `sla4oai_document.py` owns the immutable model,
+  `safe_json_pointer` redaction of document-supplied pointer tokens (only
+  origin-marked `SchemaToken` values and integer indices are retained), and
+  JSON pointer escaping; `sla4oai_parsing.py`, `sla4oai_terms.py`,
+  `sla4oai_pricing.py`, and `sla4oai_refusals.py` enforce dialect,
+  exact-pricing rules, and their shared refusal shape. Its `*` path matcher is
+  an iterative, bounded-time matcher rather than a backtracking regular
+  expression. `pricing_amounts.py` reduces numerator and denominator with
+  `math.gcd` before `MeteredRate.reduced` applies its range check, and
+  `sla4oai_parsing._validate_amount_scales` validates only decimal scale,
+  leaving the rate bound to `_rate_from_overage` with the actual overage count.
+- `pricing_discovery_ports.py` owns the `PricingRevisionLedgerPort`,
+  `PricingDocumentFetcherPort`, `SubjectRevisions`, and `RateCardCatalogue`
+  protocols; `pricing_discovery_observation.py` owns the shared tracer,
+  latency, transition-log vocabulary, and `PricingRefreshObserver` (with the
+  narrow `RefreshObserver` protocol), which records outcome metrics, pass
+  health, last-success age, staleness alarm logs, and revision-ledger metrics.
+  The `staleness_alerted` flag belongs to `BindingSchedule` and changes only
+  through `advance_binding` and `mark_staleness_alarm` in
+  `pricing_refresh_state.py`; `record_pass` returns no scheduling state and
+  logs staleness alarms reported in `RefreshPassObservation`.
+- The `episodic/cost/pricing_catalogue/` adapters decode strictly in
+  `_decoding.py`, validate origins in `_origins.py`, fetch over HTTP in
+  `http_fetcher.py`, and load bindings in `evaluator_bindings.py`. The strict
+  decoder translates `decimal.DecimalException` and YAML `RecursionError` into
+  bounded decode failures. Origin canonicalization uses the same IDNA policy as
+  HTTPX for non-ASCII hosts, canonicalizes IP literals before DNS delimiter
+  checks, validates the built request destination before sending, and maps
+  `httpx.InvalidURL` to a fixed permanent `origin_refused` refusal.
+- `episodic/cost/storage/pricing_revision_ledger.py` implements the revision
+  ledger port, with `pricing_revision_ledger_subject.py` holding the
+  advisory-locked latest/count/record operations and
+  `pricing_revision_ledger_telemetry.py` supplying their bounded operation
+  observations. `episodic/cost/pricing_refresh_state.py`,
+  `pricing_refresh_ledger.py`, `pricing_refresh_archival.py`,
+  `pricing_refresh_runtime.py`, and `pricing_refresher.py` own scheduling,
+  revision caching and subject-locked recording, rate-card archival,
+  `RefreshRuntime` and its result records, and the background pass.
+  `RefreshRuntime` is a deliberate composition bag whose optional `observer`
+  field replaces the default `PricingRefreshObserver` built from `observation`
+  in `PricingDiscoveryRefresher.__init__`; the refresher does not construct a
+  second observer. `RevisionLedgerCache` returns `LoadedRevisions` with a
+  duplicate count and emits no telemetry; its `refresh_cache` method refreshes
+  the private revision map, remembers a just-recorded revision, and exposes
+  `cached_revisions` so a failed post-record reload can still publish committed
+  revisions. `PricingDiscoveryRefresher._load_stored_revisions` refreshes the
+  cache without changing schedules, states, observer calls, or metrics, and
+  then applies the load to install revisions, log unavailable bindings, publish
+  cached revisions for unavailable bindings, report duplicate counts through
+  the observer, and apply due integrity outcomes. Duplicate keys are marked
+  reported only in the apply step, so an interrupted load before apply reports
+  them on the next pass. `run_pass` marks crossed staleness alarms inside
+  `_pass_lock` through `_mark_pass_alarms`, and `_record_pass_observation` only
+  builds the observation and calls the write-only observer. `RateCardArchiver`
+  (behind the narrow `RateCardArchive` protocol) owns the per-process archive
+  record, deferred retries that stop on ledger unavailability, and archive
+  failure counting; `PricingDiscoveryRefresher` coordinates passes and injects
+  both collaborators. `episodic/api/pricing_settings.py` validates the
+  discovery settings described under "Runtime environment", and
+  `episodic/api/pricing_runtime.py` is the composition root consuming
+  `RuntimeConfig.pricing_discovery`. The Helm chart enables discovery by setting
+  `config.PRICING_EVALUATOR_BINDINGS` and declaring a read-only volume and
+  mount for the bindings file, because the container runs with
+  `readOnlyRootFilesystem`.
+
+The revision protocol is D7 in
+[ADR-0041](adrs/adr-0041-pricing-source-discovery.md). `next_revision` stores
+unchanged content as no revision, leaves the first revision undated, and dates
+a changed revision at its fetch instant. A candidate fetched before the latest
+effective instant (or, for an undated first revision, before its retrieval
+instant) is stale and returns `None`; a later fetch at an equal dated instant
+is clamped one microsecond after its predecessor. The ledger port owns short
+transactions with five-, ten-, and fifteen-second lock, statement, and idle
+timeouts. `subject_revisions` takes `pg_advisory_xact_lock` using a stable
+64-bit key derived from SHA-256 of the canonical JSON of the subject's four
+fields; never use Python's salted `hash()`. Its protocol exposes `latest()`,
+`count_recent(since)`, and `record(snapshot)` so the churn check and record
+share one locked transaction. A binding's revisions filter on its subject,
+`source_kind='sla4oai_plan'`, and the presence of `openapi_uri` metadata, so
+archived rate cards and legacy handwritten rows never appear. SQLSTATE `55P03`
+and `57014` and connection errors map to the transient
+`PricingLedgerUnavailableError`; `PricingSnapshotIntegrityError` remains
+permanent. `revisions(subject)` returns every stored row: PostgreSQL's `now()`
+default uses transaction-start time, so a `recorded_at` cursor could hide a
+late-committing revision; the refresher instead reloads all rows and merges by
+content hash. Adjacent stored rows with equal pricing content, tolerated after
+an untestable race, are reported by the apply command to the observer for
+`pricing_revision_duplicates_total{binding}` once per process. A per-binding
+integrity failure during revision loading is returned without changing
+schedules, states, observer calls, or metrics, then classified as permanent
+`ledger_integrity` without aborting other bindings or rate-card archival; the
+binding is skipped on the second load of the same pass, and the outcome is
+applied only when its retry schedule is due so intervening passes neither
+consume strikes nor move `next_attempt_at`. Refusal messages keep bounded
+categories and origin names needed by operators but never echo document URIs,
+paths, queries, references, untrusted header values, document-supplied keys or
+values (including currency, metric, schema-colliding, and parser pointer keys),
+decoder document keys or snippets, raw transport exception text, invalid port
+text, invalid host spelling or scheme text, or raw malformed-URI and redirect
+`Location` parser text. Explicit port zero is refused as `origin_refused` with
+a fixed diagnostic rather than treated as the default port.
+`uri_policy.split_uri_text` centralizes malformed-URI parsing refusals for the
+CLI base URL and pricing origin policy. The additive index
+`ix_pricing_snapshots_subject_effective` comes from Alembic revision
+`20261218_000020`. Revision-ledger steps emit bounded
+`pricing_revision.revisions`, `pricing_revision.subject_lock`,
+`pricing_revision.latest`, `pricing_revision.count_recent`, and
+`pricing_revision.record` spans with matching `.latency_ms` latency
+observations. A real concurrent advisory-lock race needs two live PostgreSQL
+backends and remains tracked by roadmap item `2.6.7`.
+
+`pyyaml` is a runtime dependency in `pyproject.toml` because discovery decodes
+YAML documents in production, and the strict decoder uses `decimal.Decimal` for
+JSON floats, rejects duplicate keys and non-finite constants, translates
+`decimal.DecimalException` and excessive YAML nesting (`RecursionError`) into
+bounded decode failures, and configures PyYAML with a unique-key loader
+restricted to the YAML 1.2 core subset. Anchors, aliases, explicit tags,
+non-string keys, NUL characters, timestamps, sexagesimal, octal, hexadecimal,
+merge, and value resolution are refused. Text must be UTF-8 without a
+byte-order mark. Decode failures report a bounded reason without echoing
+untrusted document keys or snippets. Accepted JSON and YAML media types and the
+1 MiB OpenAPI and 262,144-byte plans caps are in D6 and D10 of ADR-0041;
+`httpx.MockTransport` covers adapter edge cases, while real loopback sockets
+cover the runtime path.
+
+`PricingDiscoveryRefresher` is built only through
+`_build_pricing_runtime(..., autostart=True)` in the LLM-configured runtime.
+The composition root's `startup_hooks` launch `run_forever` and keep a strong
+task reference; `shutdown_hooks` cancel and drain the task and close the HTTP
+client before the database engine disposes. `autostart=False` is the test seam.
+The refresher, its `PricingRefreshObserver` and `RateCardArchiver`
+collaborators, `RevisionLedgerCache`, `DiscoveringPricingCatalogue`,
+`SqlAlchemyPricingRevisionLedger`, and their protocol-dispatched methods
+(including `_SqlAlchemySubjectRevisions` and dynamic private helpers) have
+Skylos entry-point rules. Those rules record real callers through protocol
+seams or `asyncio.create_task`; there is no temporary whitelist exception for
+this work (D15).
+
+Behavioural coverage lives in `tests/features/pricing_source_discovery.feature`
+with scenarios in `tests/steps/test_pricing_source_discovery_steps.py`. Step
+definitions are registered as pytest plugins from `tests/conftest.py` and split
+across `pricing_source_discovery_given_steps.py`,
+`pricing_source_discovery_step_definitions.py`, and
+`pricing_source_discovery_failure_step_definitions.py` to keep each module
+under 400 lines; `pricing_source_discovery_support.py` composes the runtime and
+bindings, `pricing_source_discovery_documents.py` builds scenario documents,
+`pricing_source_discovery_fixtures.py` holds shared constants and context, and
+`pricing_source_discovery_evidence.py` holds ledger and archival assertions.
+Shared loopback document servers live in
+`tests/pricing_document_server_support.py` and are also used by the runtime
+loopback tests. SLA4OAI fixtures live under `tests/fixtures/sla4oai/`, and the
+state-machine and policy tests use the fake ledger and scripted sources in
+`tests/cost_pricing_refresher_support.py` and
+`tests/cost_pricing_refresh_test_support.py`.
+
+Vidai Mock serves the inference path that exists: a chat completion through the
+OpenAI-compatible adapter priced from an archived rate card. Vidai Mock 0.3.1
+rejects `GET`, so it cannot serve OpenAPI or plans documents; those come from
+loopback `ThreadingHTTPServer` fixtures over real sockets. Evaluator requests
+are recorded directly as `ProviderCallRecord` values because no evaluator
+client exists yet.
+
 ## LLM adapter boundary
 
 `episodic.llm` now owns a richer outbound contract:
@@ -5537,11 +5790,14 @@ file, reading `.yamllint.yml`, which extends the estate base
 `.yamllint-estate.yml` (a verbatim copy of the estate canon; do not edit it).
 The base ignores Helm chart templates (`**/charts/**/templates/`), so a tracked
 file there is passed to yamllint but not checked, and a local `ignore` in
-`.yamllint.yml` replaces that entry rather than adding to it. Run it from the
-repository root, because yamllint resolves `extends` against the current
-directory. `make actionlint` checks the GitHub Actions workflows, accepting the
-runner labels in `.github/actionlint.yaml`, and runs ShellCheck over their Bash
-and `sh` `run:` scripts when it is on `PATH` (it skips PowerShell steps).
+`.yamllint.yml` replaces that entry rather than adding to it. The local
+`ignore` also exempts `tests/fixtures/sla4oai/metered-plans.yaml`, which
+deliberately stores CRLF line endings, non-ASCII text, and no trailing newline.
+Run it from the repository root, because yamllint resolves `extends` against
+the current directory. `make actionlint` checks the GitHub Actions workflows,
+accepting the runner labels in `.github/actionlint.yaml`, and runs ShellCheck
+over their Bash and `sh` `run:` scripts when it is on `PATH` (it skips
+PowerShell steps).
 
 Install the tools locally at the versions CI uses:
 `uv tool install yamllint==1.38.0`, and the `actionlint` 1.7.12 and

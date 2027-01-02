@@ -9,6 +9,10 @@ Accepted.
 > **Amended by ADR-0040 (2026-12-20):** failure, cancellation, and reclamation
 > now write the ledger entries for a run's drafts; see
 > [Amendments](#amendments).
+>
+> **Amended by ADR-0041 (2026-12-19):** `sla4oai_plan` is no longer a reserved
+> snapshot kind; runtime OpenAPI discovery and SLA4OAI plan ingestion provide
+> it, recorded under [Amendments](#amendments).
 
 ## Context
 
@@ -272,6 +276,20 @@ SQLAlchemy adapter writes its value. Two neighbouring fields stay strings.
 includes operations such as `messages` and `synthesize` that
 `LLMProviderOperation` does not name. `workflow_run_id` is not always a UUID:
 planning records costs under the request's correlation identifier.
+
+### Pricing-source discovery (2026-12-19)
+
+Amended by [ADR-0041](adr-0041-pricing-source-discovery.md). `sla4oai_plan` is
+now a live snapshot kind rather than a reserved name: an optional bindings file
+names evaluator services, and a background refresher discovers their OpenAPI
+`info.x-sla` and SLA4OAI plans, stores schema-version-1 snapshots through the
+revision ledger, and delegates rate-card-priced subjects unchanged. The
+catalogue port shape, pinning behaviour, and deterministic pricing rules remain
+as decided above. ADR-0041 records the bindings, accepted research-dialect
+subset, dating, refusal hysteresis, fetcher safety rules, and operational
+policy. The outstanding decision recorded in ADR-028 about listing and plan
+names is closed by ADR-0041: listing stays off `PricingCataloguePort`, and the
+revision ledger provides the subject's ordered revisions.
 
 ### Captured draft instant for pricing and billing (2026-12-28)
 

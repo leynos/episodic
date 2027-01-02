@@ -144,21 +144,7 @@ def test_helm_local_manifest_has_required_resources(
 
 def _local_resources(local_chart_manifest: str) -> LocalResources:
     """Return the rendered local manifest indexed by resource kind."""
-    documents = [
-        _string_key_mapping(typ.cast("object", document), "rendered Helm document")
-        for document in yaml.safe_load_all(local_chart_manifest)
-        if document is not None
-    ]
-    resources: dict[str, dict[str, object]] = {}
-    for document in documents:
-        kind = document.get("kind")
-        assert isinstance(kind, str), f"rendered Helm document lacks a kind: {document}"
-        resources[kind] = document
-
-    assert len(resources) == len(documents), (
-        "the local manifest must render at most one resource of each kind; "
-        f"got kinds {[document['kind'] for document in documents]}"
-    )
+    resources = rendered_resources(local_chart_manifest)
     match resources:
         case {
             "ConfigMap": config_map,
@@ -179,12 +165,17 @@ def _local_resources(local_chart_manifest: str) -> LocalResources:
             )
 
 
-def _container(deployment: Deployment) -> ApplicationContainer:
-    """Return the sole application container of the rendered Deployment."""
-    pod_spec = _string_key_mapping(
+def _pod_spec(deployment: Deployment) -> dict[str, object]:
+    """Return the pod spec from a rendered Deployment."""
+    return _string_key_mapping(
         typ.cast("object", deployment["spec"]["template"]["spec"]),
         "Deployment pod spec",
     )
+
+
+def _container(deployment: Deployment) -> ApplicationContainer:
+    """Return the sole application container of the rendered Deployment."""
+    pod_spec = _pod_spec(deployment)
     containers = pod_spec.get("containers")
     assert isinstance(containers, list), (
         f"the Deployment pod spec must contain a container list; got {pod_spec}"

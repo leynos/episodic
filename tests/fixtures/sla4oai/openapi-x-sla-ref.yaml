@@ -1,0 +1,12 @@
+openapi: 3.1.0
+info:
+  title: Chrono evaluator
+  version: 1.0.0
+  x-sla:
+    $ref: "./sla/metered-plans.json"
+paths:
+  /evaluate:
+    post:
+      responses:
+        "200":
+          description: Accepted

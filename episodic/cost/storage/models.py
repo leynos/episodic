@@ -1,4 +1,10 @@
-"""SQLAlchemy models for cost accounting persistence."""
+"""SQLAlchemy models for cost accounting and pricing persistence.
+
+The models map cost ledger entries, metering counters and events, pricing
+snapshots, and run pricing pins to PostgreSQL tables. They are used by the
+SQLAlchemy cost stores linked into the API unit of work and share the
+``episodic.sqlalchemy_base.Base`` metadata with the other storage models.
+"""
 
 import datetime as dt  # ruff: ignore[typing-only-standard-library-import]  # SQLAlchemy evaluates annotations at runtime.
 import uuid  # ruff: ignore[typing-only-standard-library-import]  # SQLAlchemy evaluates annotations at runtime.
@@ -24,6 +30,15 @@ class PricingSnapshotRecord(Base):
         sa.UniqueConstraint(
             "content_hash",
             name="uq_pricing_snapshots_content_hash",
+        ),
+        sa.Index(
+            "ix_pricing_snapshots_subject_effective",
+            "service_kind",
+            "provider_name",
+            "model",
+            "operation",
+            "effective_from",
+            "retrieved_at",
         ),
         sa.CheckConstraint(
             "schema_version = 1",

@@ -1,0 +1,87 @@
+# serializer version: 1
+# name: test_revision_operations_emit_bounded_spans_and_latency
+  list([
+    tuple(
+      'pricing_revision.revisions',
+      dict({
+        'operation': 'pricing_revision.revisions',
+        'outcome': 'success',
+      }),
+    ),
+    tuple(
+      'pricing_revision.subject_lock',
+      dict({
+        'operation': 'pricing_revision.subject_lock',
+        'outcome': 'success',
+      }),
+    ),
+    tuple(
+      'pricing_revision.latest',
+      dict({
+        'operation': 'pricing_revision.latest',
+        'outcome': 'empty',
+      }),
+    ),
+    tuple(
+      'pricing_revision.count_recent',
+      dict({
+        'operation': 'pricing_revision.count_recent',
+        'outcome': 'success',
+      }),
+    ),
+    tuple(
+      'pricing_revision.record',
+      dict({
+        'operation': 'pricing_revision.record',
+        'outcome': 'success',
+      }),
+    ),
+    tuple(
+      'pricing_revision.revisions',
+      dict({
+        'operation': 'pricing_revision.revisions',
+        'outcome': 'success',
+      }),
+    ),
+  ])
+# ---
+# name: test_revision_operations_emit_bounded_spans_and_latency.1
+  list([
+    tuple(
+      'pricing_revision.revisions.latency_ms',
+      dict({
+        'outcome': 'success',
+      }),
+    ),
+    tuple(
+      'pricing_revision.latest.latency_ms',
+      dict({
+        'outcome': 'empty',
+      }),
+    ),
+    tuple(
+      'pricing_revision.count_recent.latency_ms',
+      dict({
+        'outcome': 'success',
+      }),
+    ),
+    tuple(
+      'pricing_revision.record.latency_ms',
+      dict({
+        'outcome': 'success',
+      }),
+    ),
+    tuple(
+      'pricing_revision.subject_lock.latency_ms',
+      dict({
+        'outcome': 'success',
+      }),
+    ),
+    tuple(
+      'pricing_revision.revisions.latency_ms',
+      dict({
+        'outcome': 'success',
+      }),
+    ),
+  ])
+# ---

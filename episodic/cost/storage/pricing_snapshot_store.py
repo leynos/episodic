@@ -136,6 +136,42 @@ def _snapshot_from_record(record: PricingSnapshotRecord) -> PricingSnapshot:
     )
 
 
+def verified_snapshot_from_record(record: PricingSnapshotRecord) -> PricingSnapshot:
+    """Rebuild a stored row and refuse it when its content no longer matches.
+
+    Parameters
+    ----------
+    record : PricingSnapshotRecord
+        Stored row to verify and rebuild.
+
+    Returns
+    -------
+    PricingSnapshot
+        Immutable snapshot rebuilt from the row.
+
+    Raises
+    ------
+    PricingSnapshotIntegrityError
+        If the row cannot be rebuilt into a valid snapshot or its recomputed
+        content hash differs from the recorded one.
+
+    Examples
+    --------
+    >>> snapshot = verified_snapshot_from_record(record)  # doctest: +SKIP
+    """
+    try:
+        snapshot = _snapshot_from_record(record)
+    except (KeyError, TypeError, ValueError) as exc:
+        msg = (
+            f"stored pricing snapshot content no longer matches its content hash: {exc}"
+        )
+        raise PricingSnapshotIntegrityError(msg) from exc
+    if snapshot.content_hash != record.content_hash:
+        msg = "stored pricing snapshot content no longer matches its content hash."
+        raise PricingSnapshotIntegrityError(msg)
+    return snapshot
+
+
 class SqlAlchemyPricingSnapshotStore:
     """SQLAlchemy implementation of `PricingSnapshotRepository`."""
 
@@ -267,15 +303,4 @@ class SqlAlchemyPricingSnapshotStore:
     @staticmethod
     def _verified_snapshot(record: PricingSnapshotRecord) -> PricingSnapshot:
         """Rebuild a row and refuse it when its content no longer matches."""
-        try:
-            snapshot = _snapshot_from_record(record)
-        except (KeyError, TypeError, ValueError) as exc:
-            msg = (
-                "stored pricing snapshot content no longer matches its content "
-                f"hash: {exc}"
-            )
-            raise PricingSnapshotIntegrityError(msg) from exc
-        if snapshot.content_hash != record.content_hash:
-            msg = "stored pricing snapshot content no longer matches its content hash."
-            raise PricingSnapshotIntegrityError(msg)
-        return snapshot
+        return verified_snapshot_from_record(record)
