@@ -97,6 +97,15 @@ def capture_refresher_logs(monkeypatch: pytest.MonkeyPatch) -> CaptureLogger:
     return capture
 
 
+def stale_error_messages(capture: CaptureLogger, binding_name: str) -> list[str]:
+    """Return captured staleness errors for *binding_name*."""
+    return [
+        message
+        for message in capture.errors
+        if "is stale for" in message and binding_name in message
+    ]
+
+
 def make_policy(
     *,
     refresh_interval_seconds: float = 3600.0,

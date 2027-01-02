@@ -15,6 +15,7 @@ from tests.cost_pricing_refresh_test_support import (
     MutableClock,
     capture_refresher_logs,
     make_policy,
+    stale_error_messages,
 )
 from tests.cost_pricing_refresher_support import (
     BOUND_SUBJECT,
@@ -33,21 +34,10 @@ from tests.generation_run_launcher_observation_support import RecordingMetrics
 if typ.TYPE_CHECKING:
     import pathlib
 
-    from tests.cost_pricing_refresh_test_support import CaptureLogger
-
 
 def _transient() -> Exception:
     """Build one transient fetch failure."""
     return PricingDocumentFetchTransientError("unavailable", category="http_transient")
-
-
-def _stale_messages(capture: CaptureLogger) -> list[str]:
-    """Return staleness error messages captured for the test binding."""
-    return [
-        message
-        for message in capture.errors
-        if "is stale for" in message and "pedante" in message
-    ]
 
 
 @pytest.mark.asyncio
@@ -201,12 +191,16 @@ async def test_staleness_error_logs_once_per_stale_period(
     assert refresher._states["pedante"].status is BindingStatus.STALE, (
         "the first failure must mark stale"
     )
-    assert _stale_messages(logs) == [], "age below the limit must not log an error"
+    assert stale_error_messages(logs, "pedante") == [], (
+        "age below the limit must not log an error"
+    )
 
     clock.advance(seconds=200.0)
     source.failures.append(_transient())
     await refresher.run_pass()
-    assert len(_stale_messages(logs)) == 1, "the stale period logs one error"
+    assert len(stale_error_messages(logs, "pedante")) == 1, (
+        "the stale period logs one error"
+    )
     assert refresher._schedules["pedante"].staleness_alerted is True, (
         "the stale period must be marked alerted"
     )
@@ -214,7 +208,9 @@ async def test_staleness_error_logs_once_per_stale_period(
     clock.advance(seconds=200.0)
     source.failures.append(_transient())
     await refresher.run_pass()
-    assert len(_stale_messages(logs)) == 1, "another stale pass must not log again"
+    assert len(stale_error_messages(logs, "pedante")) == 1, (
+        "another stale pass must not log again"
+    )
 
     clock.advance(seconds=200.0)
     await refresher.run_pass()
@@ -228,7 +224,7 @@ async def test_staleness_error_logs_once_per_stale_period(
     clock.advance(seconds=200.0)
     source.failures.append(_transient())
     await refresher.run_pass()
-    assert len(_stale_messages(logs)) == 2, (
+    assert len(stale_error_messages(logs, "pedante")) == 2, (
         "a new stale period must log its own staleness error once"
     )
 

@@ -198,8 +198,8 @@ async def test_finite_scheduling_table_exercises_every_cell(
     assert seen == expected_cells, "every scheduling table cell must be exercised"
 
 
-def test_staleness_alert_flag_changes_only_through_advance_binding() -> None:
-    """Staleness alert state is set by schedule transitions, not observers."""
+def test_advance_binding_marks_staleness_alert_after_stale_transition() -> None:
+    """Advancing a stale binding past the limit raises its alert flag."""
     policy = RefreshPolicy(max_staleness_seconds=100.0)
     stale = BindingState(
         revisions=(make_snapshot(BOUND_SUBJECT, amount=1, retrieved_at=NOW),),

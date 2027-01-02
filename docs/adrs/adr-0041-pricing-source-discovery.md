@@ -171,33 +171,36 @@ health, last-success age, staleness alarm logs, and revision-ledger metrics, and
 `RateCardArchiver` in `pricing_refresh_archival.py` owns the per-process
 archive record, deferred archive retries, and archive failure counting. The
 `staleness_alerted` flag is scheduling state: `BindingSchedule` carries it and
-`advance_binding` in `pricing_refresh_state.py` marks it when a stale binding
-passes `PRICING_DISCOVERY_MAX_STALENESS_SECONDS`; `record_pass` is a pure
-observer that returns no state. Serialized passes reload every binding's stored
-revisions (merging by content hash) through `_load_stored_revisions`, which
-refreshes the private revision cache and returns loaded revisions, unavailable
-bindings, and integrity failures without changing schedules, states, observer
-calls, or metrics. An explicit apply step then installs the returned revisions,
-logs unavailable bindings, reports duplicate counts through the observer, and
-applies integrity outcomes only when due. A duplicate key is marked reported
-only when the apply step emits it, so an interrupted load before apply reports
-the duplicate on the next pass. The pass installs a view first, discovers due
-bindings concurrently inside per-binding timeouts, records candidates one at a
-time through the ledger cache, installs the updated view, and delegates
-archival and observation. A per-binding `PricingSnapshotIntegrityError` during
-revision loading becomes the permanent `ledger_integrity` outcome for that
-binding without aborting other bindings or archival, and that binding is
-skipped on the second load of the same pass. The integrity outcome is applied
-only when the binding is due, so intervening passes neither consume strikes nor
-move its `next_attempt_at`; a binding with a valid revision is refused only
-after three due attempts. Success schedules after the refresh interval with
-±20% jitter. Transient failures keep revisions, mark the binding stale, and
-retry after the smaller of 15 seconds and the refresh interval, doubling up to
-the refresh interval with jitter. Permanent failures refuse a binding with no
-stored revisions at once; a binding with a valid revision is refused after
-three consecutive due permanent outcomes and retries after 60 seconds. Refused
-and warming bindings back off from 60 seconds to 15 minutes. The loop sleeps
-until the earliest next attempt after a start delay of up to five seconds.
+`mark_staleness_alarm` in `pricing_refresh_state.py` marks it for a stale
+transition in `advance_binding` and for an unalerted stale binding that crosses
+`PRICING_DISCOVERY_MAX_STALENESS_SECONDS` between attempts when a pass
+completes; `record_pass` is a pure observer that returns no state and logs the
+pass alarms reported in its observation. Serialized passes reload every
+binding's stored revisions (merging by content hash) through
+`_load_stored_revisions`, which refreshes the private revision cache and
+returns loaded revisions, unavailable bindings, and integrity failures without
+changing schedules, states, observer calls, or metrics. An explicit apply step
+then installs the returned revisions, logs unavailable bindings, reports
+duplicate counts through the observer, and applies integrity outcomes only when
+due. A duplicate key is marked reported only when the apply step emits it, so
+an interrupted load before apply reports the duplicate on the next pass. The
+pass installs a view first, discovers due bindings concurrently inside
+per-binding timeouts, records candidates one at a time through the ledger
+cache, installs the updated view, and delegates archival and observation. A
+per-binding `PricingSnapshotIntegrityError` during revision loading becomes the
+permanent `ledger_integrity` outcome for that binding without aborting other
+bindings or archival, and that binding is skipped on the second load of the
+same pass. The integrity outcome is applied only when the binding is due, so
+intervening passes neither consume strikes nor move its `next_attempt_at`; a
+binding with a valid revision is refused only after three due attempts. Success
+schedules after the refresh interval with ±20% jitter. Transient failures keep
+revisions, mark the binding stale, and retry after the smaller of 15 seconds
+and the refresh interval, doubling up to the refresh interval with jitter.
+Permanent failures refuse a binding with no stored revisions at once; a binding
+with a valid revision is refused after three consecutive due permanent outcomes
+and retries after 60 seconds. Refused and warming bindings back off from 60
+seconds to 15 minutes. The loop sleeps until the earliest next attempt after a
+start delay of up to five seconds.
 
 The churn breaker is enforced inside the subject-locked recording transaction:
 the refresher reads `latest()`, computes the candidate revision, reads
@@ -241,14 +244,17 @@ rate-card archival cannot reach the ledger, the pass stops without trying
 further cards, logs a warning with the number of deferred snapshots, and
 retries them on the next pass. Logs are emitted on state transitions with
 elapsed seconds and bounded category, and stale logs also carry the consecutive
-transient retry attempt count; when a transition or scheduled attempt crosses
-`PRICING_DISCOVERY_MAX_STALENESS_SECONDS`, `advance_binding` marks
-`staleness_alerted` and the observer logs one error for that stale period. The
-staleness clock resets on restart, so operators alert on missing heartbeats and
-the cluster-wide absence of successful refreshes. A price change becomes
-visible in each process at its next successful attempt, at most about 1.2 times
-the refresh interval after publication; evaluators should announce changes
-ahead of that lag.
+transient retry attempt count; when a transition, scheduled attempt, or
+completed pass finds an unalerted `stale` binding whose last success (or, if
+none, the process start) is more than `PRICING_DISCOVERY_MAX_STALENESS_SECONDS`
+old, `mark_staleness_alarm` marks `staleness_alerted` and the observer logs one
+error for that stale period. Pass-completion detection catches a binding that
+crosses the limit while another binding triggers passes, even when its next
+attempt later succeeds and clears the stale state. The staleness clock resets
+on restart, so operators alert on missing heartbeats and the cluster-wide
+absence of successful refreshes. A price change becomes visible in each process
+at its next successful attempt, at most about 1.2 times the refresh interval
+after publication; evaluators should announce changes ahead of that lag.
 
 The composition module `episodic/api/pricing_runtime.py` provides the runtime
 builder, startup hook, and shutdown hook. `PricingDiscoverySettings` and its

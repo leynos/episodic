@@ -1106,9 +1106,11 @@ reason = "PricingDiscoveryRefresher.run_pass, PricingDiscoveryRefresher._discove
 type = "function"
 full_name = [
     "episodic.cost.pricing_discovery_observation._failure_category",
+    "episodic.cost.pricing_discovery_observation._log_staleness_alarm",
     "episodic.cost.pricing_discovery_observation.log_refresh_outcome",
+    "episodic.cost.pricing_discovery_observation.transition_kind",
 ]
-reason = "_ClassifiedOperation.__exit__ calls _failure_category when a discovery exception exits its context, and PricingRefreshObserver.record_outcome calls log_refresh_outcome; Skylos does not follow magic-method dispatch or calls made from a class entrypoint."
+reason = "_ClassifiedOperation.__exit__ calls _failure_category when a discovery exception exits its context; PricingRefreshObserver.record_outcome calls log_refresh_outcome, transition_kind, and _log_staleness_alarm, and PricingRefreshObserver.record_pass calls _log_staleness_alarm for reported pass alarms; Skylos does not follow magic-method dispatch or calls made from a class entrypoint."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "class"

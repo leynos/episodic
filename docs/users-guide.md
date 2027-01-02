@@ -1737,8 +1737,10 @@ evaluator publishes the change, plus any retry delay during an outage.
 Evaluator owners should announce price changes at least that far ahead and
 prefer publishing a new revision before withdrawing the old one. A binding
 whose last success is older than `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` logs
-an error once per stale period. That staleness clock resets when the API
-restarts, so do not rely on a single process log to detect a prolonged outage.
+an error once per stale period, even when the limit is crossed between attempts
+and the binding recovers successfully before its next stale outcome. That
+staleness clock resets when the API restarts, so do not rely on a single
+process log to detect a prolonged outage.
 
 At start-up and on each refresher pass, every rate card loaded from
 `config/pricing-snapshots/` is archived into `pricing_snapshots`, including

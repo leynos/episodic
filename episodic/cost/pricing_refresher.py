@@ -26,6 +26,7 @@ from episodic.cost.pricing_discovery_observation import (
     RefreshObserver,
     RefreshOutcomeObservation,
     RefreshPassObservation,
+    StalenessAlarm,
 )
 from episodic.cost.pricing_discovery_ports import (
     PricingLedgerUnavailableError,
@@ -41,6 +42,8 @@ from episodic.cost.pricing_refresh_state import (
     RefreshPolicy,
     advance_binding,
     classify_refresh_failure,
+    mark_staleness_alarm,
+    staleness_age,
 )
 from episodic.cost.pricing_snapshot import PricingSnapshot
 from episodic.logging import get_logger, log_error, log_warning
@@ -112,7 +115,6 @@ class PricingDiscoveryRefresher:
             else runtime.archiver
         )
         self._policy = runtime.policy
-        self._metrics = runtime.metrics
         self._clock = runtime.clock
         self._sleep = runtime.sleep
         self._rng = runtime.rng
@@ -127,6 +129,10 @@ class PricingDiscoveryRefresher:
             binding.name: BindingSchedule() for binding in catalogue.bindings
         }
         self._started_at = runtime.clock()
+
+    def _refresh_context(self, now: dt.datetime) -> RefreshContext:
+        """Build one scheduling context for *now*."""
+        return RefreshContext(now, self._policy, self._rng, self._started_at)
 
     def start(self) -> asyncio.Task[None]:
         """Launch the refresher loop as a supervised background task.
@@ -203,8 +209,7 @@ class PricingDiscoveryRefresher:
         """Run one binding's fetch chain inside its discovery deadline."""
         source = self._sources[binding.name]
         observation = self._observation.operation(
-            DISCOVER_OPERATION,
-            binding=binding.name,
+            DISCOVER_OPERATION, binding=binding.name
         )
         try:
             with observation:
@@ -221,11 +226,7 @@ class PricingDiscoveryRefresher:
         self, binding: EvaluatorPricingBinding, candidate: PricingSnapshot
     ) -> RefreshOutcome:
         """Record one candidate revision through the ledger cache."""
-        return await self._cache.record_candidate(
-            binding,
-            candidate,
-            self._clock(),
-        )
+        return await self._cache.record_candidate(binding, candidate, self._clock())
 
     def _apply_outcome(
         self,
@@ -234,24 +235,17 @@ class PricingDiscoveryRefresher:
     ) -> None:
         """Update one binding's state and schedule, then report the outcome."""
         current = self._states[binding.name]
-        now = self._clock()
-        context = RefreshContext(
-            now,
-            self._policy,
-            self._rng,
-            started_at=self._started_at,
-        )
+        context = self._refresh_context(self._clock())
         previous_schedule = self._schedules[binding.name]
-        updated, schedule = advance_binding(
-            current,
-            previous_schedule,
-            outcome,
-            context,
+        checked_schedule, alarm_age = mark_staleness_alarm(
+            current, previous_schedule, context
         )
-        alarm_age: float | None = None
-        if not previous_schedule.staleness_alerted and schedule.staleness_alerted:
-            anchor = updated.last_success_at or self._started_at
-            alarm_age = max(0.0, (now - anchor).total_seconds())
+        updated, schedule = advance_binding(current, checked_schedule, outcome, context)
+        newly_alerted = schedule.staleness_alerted and not (
+            previous_schedule.staleness_alerted
+        )
+        if alarm_age is None and newly_alerted:
+            alarm_age = staleness_age(updated, self._started_at, context.now)
         self._states[binding.name] = updated
         self._schedules[binding.name] = schedule
         self._observer.record_outcome(
@@ -267,11 +261,24 @@ class PricingDiscoveryRefresher:
         )
 
     def _record_pass_observation(self) -> None:
-        """Record pass health and last-success age observations."""
+        """Mark crossed stale alarms and record pass health and age."""
+        now = self._clock()
+        context = self._refresh_context(now)
+        alarms: list[StalenessAlarm] = []
+        for binding in self._catalogue.bindings:
+            name = binding.name
+            updated, age = mark_staleness_alarm(
+                self._states[name], self._schedules[name], context
+            )
+            if age is None:
+                continue
+            self._schedules[name] = updated
+            alarms.append(StalenessAlarm(binding_name=name, age_seconds=age))
         snapshot = RefreshPassObservation(
             bindings=self._catalogue.bindings,
             states=self._states,
-            now=self._clock(),
+            now=now,
+            staleness_alarms=tuple(alarms),
         )
         self._observer.record_pass(snapshot)
 
@@ -358,17 +365,13 @@ class PricingDiscoveryRefresher:
         for binding, revisions in loaded:
             current = self._states[binding.name]
             self._states[binding.name] = dc.replace(
-                current,
-                revisions=revisions.revisions,
+                current, revisions=revisions.revisions
             )
             duplicate_count = self._cache.mark_duplicates_reported(
                 revisions.duplicate_keys
             )
             if duplicate_count:
-                self._observer.record_revision_duplicates(
-                    binding.name,
-                    duplicate_count,
-                )
+                self._observer.record_revision_duplicates(binding.name, duplicate_count)
 
     def _apply_integrity_failures(
         self,

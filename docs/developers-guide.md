@@ -4932,8 +4932,9 @@ The discovery path keeps each responsibility in its own module:
   narrow `RefreshObserver` protocol), which records outcome metrics, pass
   health, last-success age, staleness alarm logs, and revision-ledger metrics.
   The `staleness_alerted` flag belongs to `BindingSchedule` and changes only
-  inside `advance_binding` in `pricing_refresh_state.py`; `record_pass` returns
-  no scheduling state.
+  through `advance_binding` and `mark_staleness_alarm` in
+  `pricing_refresh_state.py`; `record_pass` returns no scheduling state and
+  logs staleness alarms reported in `RefreshPassObservation`.
 - The `episodic/cost/pricing_catalogue/` adapters decode strictly in
   `_decoding.py`, validate origins in `_origins.py`, fetch over HTTP in
   `http_fetcher.py`, and load bindings in `evaluator_bindings.py`.

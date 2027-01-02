@@ -29,7 +29,8 @@ __all__ = [
     "RefreshPolicy",
     "advance_binding",
     "classify_refresh_failure",
-    "transition_kind",
+    "mark_staleness_alarm",
+    "staleness_age",
 ]
 
 _REFUSAL_STRIKES = 3
@@ -210,7 +211,7 @@ def _retry_delay(previous: float | None, policy: RefreshPolicy) -> float:
     return min(policy.retry_max_seconds, previous * 2.0)
 
 
-def _stale_age(
+def staleness_age(
     state: BindingState,
     started_at: dt.datetime | None,
     now: dt.datetime,
@@ -361,37 +362,19 @@ def advance_binding(
         updated, next_schedule = _permanent_transition(
             current, schedule, outcome, context
         )
-    if _alarm_due(updated, next_schedule, context):
-        next_schedule = dc.replace(next_schedule, staleness_alerted=True)
+    next_schedule, _ = mark_staleness_alarm(updated, next_schedule, context)
     return updated, next_schedule
 
 
-def _alarm_due(
+def mark_staleness_alarm(
     state: BindingState,
     schedule: BindingSchedule,
     context: RefreshContext,
-) -> bool:
-    """Return whether *schedule* should newly mark a stale alarm."""
+) -> tuple[BindingSchedule, float | None]:
+    """Mark an unalerted stale binding alerted and return its age or None."""
     if schedule.staleness_alerted or state.status is not BindingStatus.STALE:
-        return False
-    age = _stale_age(state, context.started_at, context.now)
-    return age is not None and age > context.policy.max_staleness_seconds
-
-
-def transition_kind(
-    previous: BindingState,
-    updated: BindingState,
-) -> str | None:
-    """Return the log event for a state or refusal change, if any."""
-    if updated.status is not previous.status:
-        if updated.status is BindingStatus.FRESH:
-            return "fresh"
-        if updated.status is BindingStatus.STALE:
-            return "stale"
-        return "refused"
-    if (
-        updated.status is BindingStatus.REFUSED
-        and previous.refusal_category != updated.refusal_category
-    ):
-        return "refused"
-    return None
+        return schedule, None
+    age = staleness_age(state, context.started_at, context.now)
+    if age is None or age <= context.policy.max_staleness_seconds:
+        return schedule, None
+    return dc.replace(schedule, staleness_alerted=True), age

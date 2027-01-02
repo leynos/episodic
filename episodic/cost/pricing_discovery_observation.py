@@ -11,10 +11,11 @@ import dataclasses as dc
 import typing as typ
 
 from episodic.cost.pricing_discovery_ports import (
+    BindingStatus,
     PricingDiscoveryRefusalError,
     PricingDocumentFetchError,
 )
-from episodic.cost.pricing_refresh_state import transition_kind
+from episodic.cost.pricing_refresh_state import staleness_age
 from episodic.logging import get_logger, log_error, log_info, log_warning
 from episodic.observability import NoopMetrics, NoopTracer, PerfCounterClock
 from episodic.operation_observation import OperationObservation
@@ -129,12 +130,21 @@ class RefreshOutcomeObservation:
 
 
 @dc.dataclass(frozen=True, slots=True)
+class StalenessAlarm:
+    """One newly raised staleness alarm for a binding."""
+
+    binding_name: str
+    age_seconds: float
+
+
+@dc.dataclass(frozen=True, slots=True)
 class RefreshPassObservation:
     """Fields the observer records for one completed refresher pass."""
 
     bindings: tuple[EvaluatorPricingBinding, ...]
     states: cabc.Mapping[str, BindingState]
     now: dt.datetime
+    staleness_alarms: tuple[StalenessAlarm, ...] = ()
 
 
 class RefreshObserver(typ.Protocol):
@@ -145,7 +155,7 @@ class RefreshObserver(typ.Protocol):
         raise NotImplementedError
 
     def record_pass(self, record: RefreshPassObservation) -> None:
-        """Record pass health and last-success age without returning state."""
+        """Record pass health, age, and staleness alarms without returning state."""
         raise NotImplementedError
 
     def record_crash(self) -> None:
@@ -203,29 +213,28 @@ class PricingRefreshObserver:
             ),
         )
         if record.staleness_alarm_age_seconds is not None:
-            log_error(
-                logger,
-                "pricing_discovery binding %s is stale for %.0f seconds",
+            _log_staleness_alarm(
                 record.binding_name,
                 record.staleness_alarm_age_seconds,
             )
 
     def record_pass(self, record: RefreshPassObservation) -> None:
-        """Emit pass health and last-success age observations."""
+        """Emit pass health, last-success age, and staleness alarm logs."""
         self._observation.metrics.increment_counter(
             "pricing_discovery_pass_total",
             labels={"outcome": "completed"},
         )
         for binding in record.bindings:
-            state = record.states[binding.name]
-            if state.last_success_at is None:
+            age = staleness_age(record.states[binding.name], None, record.now)
+            if age is None:
                 continue
-            age = (record.now - state.last_success_at).total_seconds()
             self._observation.metrics.observe_value(
                 "pricing_discovery_last_success_age_seconds",
-                max(0.0, age),
+                age,
                 labels={"binding": binding.name},
             )
+        for alarm in record.staleness_alarms:
+            _log_staleness_alarm(alarm.binding_name, alarm.age_seconds)
 
     def record_crash(self) -> None:
         """Increment the crashed-pass counter."""
@@ -255,6 +264,35 @@ class PricingRefreshObserver:
                 "pricing_revision_duplicates_total",
                 labels={"binding": binding_name},
             )
+
+
+def _log_staleness_alarm(binding_name: str, age_seconds: float) -> None:
+    """Log one binding's staleness alarm error."""
+    log_error(
+        logger,
+        "pricing_discovery binding %s is stale for %.0f seconds",
+        binding_name,
+        age_seconds,
+    )
+
+
+def transition_kind(
+    previous: BindingState,
+    updated: BindingState,
+) -> str | None:
+    """Return the log event for a state or refusal change, if any."""
+    if updated.status is not previous.status:
+        if updated.status is BindingStatus.FRESH:
+            return "fresh"
+        if updated.status is BindingStatus.STALE:
+            return "stale"
+        return "refused"
+    if (
+        updated.status is BindingStatus.REFUSED
+        and previous.refusal_category != updated.refusal_category
+    ):
+        return "refused"
+    return None
 
 
 @dc.dataclass(frozen=True, slots=True)
