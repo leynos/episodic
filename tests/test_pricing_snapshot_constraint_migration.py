@@ -305,12 +305,8 @@ async def test_rejected_pricing_snapshot_migration_obeys_full_caller_rollback(
         ), "full caller rollback must remove writes made before migration rejection"
 
 
-@pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
-def test_offline_pricing_snapshot_migration_keeps_schema_validation(
-    direction: typ.Literal["upgrade", "downgrade"],
-    snapshot: SnapshotAssertion,
-) -> None:
-    """Offline SQL retains definition checks, ambiguity rejection, and safe renaming."""
+def _offline_sql(direction: typ.Literal["upgrade", "downgrade"]) -> str:
+    """Render the same transaction for snapshot and live execution."""
     config = alembic_config("postgresql://offline.example/episodic")
     output = io.StringIO()
     config.output_buffer = output
@@ -321,7 +317,16 @@ def test_offline_pricing_snapshot_migration_keeps_schema_validation(
         else f"{_PRICING_REVISION}:{_PREVIOUS_REVISION}"
     )
     migration(config, revision, sql=True)
-    assert output.getvalue() == snapshot, (
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
+def test_offline_pricing_snapshot_migration_keeps_schema_validation(
+    direction: typ.Literal["upgrade", "downgrade"],
+    snapshot: SnapshotAssertion,
+) -> None:
+    """Offline SQL retains definition checks, ambiguity rejection, and safe renaming."""
+    assert _offline_sql(direction) == snapshot, (
         f"offline {direction} SQL must preserve schema validation, "
         "renaming, and revision"
     )
