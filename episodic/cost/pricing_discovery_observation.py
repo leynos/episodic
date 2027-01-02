@@ -11,7 +11,6 @@ import dataclasses as dc
 import typing as typ
 
 from episodic.cost.pricing_discovery_ports import (
-    BindingStatus,
     PricingDiscoveryRefusalError,
     PricingDocumentFetchError,
 )
@@ -26,7 +25,7 @@ if typ.TYPE_CHECKING:
 
     from episodic.cost.discovering_catalogue import BindingState
     from episodic.cost.pricing_discovery_ports import EvaluatorPricingBinding
-    from episodic.cost.pricing_refresh_state import BindingSchedule, RefreshOutcome
+    from episodic.cost.pricing_refresh_state import RefreshOutcome
     from episodic.logging import LoggerHandle
     from episodic.observability import MonotonicClockPort, TracerPort, ValueMetricsPort
 
@@ -126,6 +125,7 @@ class RefreshOutcomeObservation:
     outcome: RefreshOutcome
     elapsed_seconds: float
     retry_attempt: int
+    staleness_alarm_age_seconds: float | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -134,10 +134,7 @@ class RefreshPassObservation:
 
     bindings: tuple[EvaluatorPricingBinding, ...]
     states: cabc.Mapping[str, BindingState]
-    schedules: cabc.Mapping[str, BindingSchedule]
-    started_at: dt.datetime
     now: dt.datetime
-    max_staleness_seconds: float
 
 
 class RefreshObserver(typ.Protocol):
@@ -147,8 +144,8 @@ class RefreshObserver(typ.Protocol):
         """Record one binding outcome and any transition log."""
         raise NotImplementedError
 
-    def record_pass(self, record: RefreshPassObservation) -> frozenset[str]:
-        """Record pass health and age; return bindings to mark stale-alerted."""
+    def record_pass(self, record: RefreshPassObservation) -> None:
+        """Record pass health and last-success age without returning state."""
         raise NotImplementedError
 
     def record_crash(self) -> None:
@@ -205,39 +202,30 @@ class PricingRefreshObserver:
                 retry_attempt=record.retry_attempt,
             ),
         )
-
-    def record_pass(self, record: RefreshPassObservation) -> frozenset[str]:
-        """Emit pass health, last-success ages, and stale-period alarms."""
-        metrics = self._observation.metrics
-        metrics.increment_counter(
-            "pricing_discovery_pass_total",
-            labels={"outcome": "completed"},
-        )
-        newly_alerted: set[str] = set()
-        for binding in record.bindings:
-            state = record.states[binding.name]
-            if state.last_success_at is not None:
-                age = (record.now - state.last_success_at).total_seconds()
-                metrics.observe_value(
-                    "pricing_discovery_last_success_age_seconds",
-                    max(0.0, age),
-                    labels={"binding": binding.name},
-                )
-            schedule = record.schedules[binding.name]
-            if schedule.staleness_alerted or state.status is not BindingStatus.STALE:
-                continue
-            anchor = state.last_success_at or record.started_at
-            age = (record.now - anchor).total_seconds()
-            if age <= record.max_staleness_seconds:
-                continue
+        if record.staleness_alarm_age_seconds is not None:
             log_error(
                 logger,
                 "pricing_discovery binding %s is stale for %.0f seconds",
-                binding.name,
-                age,
+                record.binding_name,
+                record.staleness_alarm_age_seconds,
             )
-            newly_alerted.add(binding.name)
-        return frozenset(newly_alerted)
+
+    def record_pass(self, record: RefreshPassObservation) -> None:
+        """Emit pass health and last-success age observations."""
+        self._observation.metrics.increment_counter(
+            "pricing_discovery_pass_total",
+            labels={"outcome": "completed"},
+        )
+        for binding in record.bindings:
+            state = record.states[binding.name]
+            if state.last_success_at is None:
+                continue
+            age = (record.now - state.last_success_at).total_seconds()
+            self._observation.metrics.observe_value(
+                "pricing_discovery_last_success_age_seconds",
+                max(0.0, age),
+                labels={"binding": binding.name},
+            )
 
     def record_crash(self) -> None:
         """Increment the crashed-pass counter."""

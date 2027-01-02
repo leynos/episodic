@@ -468,6 +468,23 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `make check-migrations` pass; focused runtime and Helm suites pass; full
   `make test` passed 4,467 tests, 77 skipped, 1 warning in 1096.36s with 109
   snapshots.
+- [x] (2027-01-02) Final advisory tidy from the refreshed pre-merge Unit
+  Architecture, Testing (Property / Proof), and Developer Documentation rows:
+  `BindingSchedule.staleness_alerted` now changes only inside `advance_binding`
+  in `pricing_refresh_state.py`; `RefreshObserver.record_pass` returns no state
+  and the observer logs staleness alarms from the outcome observation;
+  `_load_stored_revisions` docstrings and ADR/design/developer wording say the
+  load refreshes the private cache; the Helm bindings mount is documented in
+  the developers' guide; tautological boundary-test tails were removed; and
+  `tests/test_cost_sla4oai_reference_properties.py` adds Hypothesis properties
+  for RFC 3986 reference resolution. Counts updated to 140 files, 21,239 code
+  lines (6,905 production, 14,334 test), 633 configuration lines, and 982
+  documentation lines. Local `make fmt`, `make check-fmt`, `make typecheck`,
+  `make lint` (Ruff, Pylint 10.00, df12 lints, Hecate, Skylos, duplication
+  gate, ambrleaks, interrogate 100%), `make markdownlint` (including spelling),
+  `make nixie`, `make check-migrations`, focused suites (53 passed), and full
+  `make test` (4,471 passed, 77 skipped, 1 warning in 754.36s, 109 snapshots)
+  pass.
 
 ## Surprises & discoveries
 
@@ -585,13 +602,30 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   suggested later split of observability from `PricingDiscoveryRefresher` is
   now implemented: `PricingRefreshObserver` in
   `pricing_discovery_observation.py` owns outcome metrics, transition logs,
-  pass health, last-success age, staleness alarms, and revision-ledger metrics;
-  `RateCardArchiver` in `pricing_refresh_archival.py` owns the per-process
-  archive record, deferred retries, and archive failure counting; and the
-  refresher coordinates passes through narrow injected protocols. Revision
-  loading is read-only and returns loaded revisions, unavailable bindings, and
-  integrity failures; an explicit apply step installs revisions, reports
-  duplicate counters through the observer, and applies due integrity outcomes.
+  pass health, last-success age, staleness alarm logs, and revision-ledger
+  metrics; `RateCardArchiver` in `pricing_refresh_archival.py` owns the
+  per-process archive record, deferred retries, and archive failure counting;
+  and the refresher coordinates passes through narrow injected protocols.
+  Revision loading refreshes the private cache and returns loaded revisions,
+  unavailable bindings, and integrity failures without changing schedules,
+  states, observer calls, or metrics; an explicit apply step installs
+  revisions, reports duplicate counters through the observer, and applies due
+  integrity outcomes.
+- Observation: CodeRabbit's refreshed pre-merge summary after `fc3b98a8`
+  passed all ten checks and left non-blocking visibility observations: the
+  observer returned `staleness_alerted` bindings for the refresher to write
+  back into schedule state, `_load_stored_revisions` was described as read-only
+  while refreshing the private cache, the Helm bindings mount was absent from
+  the developers' guide, and RFC 3986 reference resolution lacked a
+  generated-input property test. Evidence: PR #439 CodeRabbit summary comment
+  7086087425 and acceptance reply 8297813016. Impact:
+  `BindingSchedule.staleness_alerted` changes only inside `advance_binding`,
+  `record_pass` returns no state while the observer logs the staleness alarm
+  from the outcome observation, the load docstrings and documentation say the
+  private cache is refreshed, the developers' guide documents the Helm volume
+  and mount, the reference-resolution Hypothesis properties were added, and
+  tautological boundary-test tails were removed. The counts and the replay
+  history were updated in `Outcomes & retrospective`.
 
 ## Decision log
 
@@ -772,14 +806,17 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   injected `PricingRefreshObserver` and `RateCardArchiver` collaborators, with
   an injected clock, sleeper, and random source. `PricingRefreshObserver` (in
   `pricing_discovery_observation.py`) owns outcome metrics, transition logs,
-  pass health, last-success age, staleness alarms, and revision-ledger metrics;
+  pass health, last-success age, staleness alarm logs, and revision-ledger
+  metrics; `BindingSchedule.staleness_alerted` changes only inside
+  `advance_binding` (scheduling state), and `record_pass` returns no state;
   `RateCardArchiver` (in `pricing_refresh_archival.py`) owns the per-process
   archive record, deferred retries, and archive failure counting. `run_pass()`
   is serialized by an `asyncio.Lock`. Each pass:
 
   1. reloads every stored revision for every binding (merging by content hash)
-     through a read-only load and then applies the result: installs the loaded
-     revisions and a view, so stored prices serve before any network call;
+     through `_load_stored_revisions` (which refreshes the private cache only)
+     and then applies the result: installs the loaded revisions and a view, so
+     stored prices serve before any network call;
      reports newly counted duplicate rows through the observer; logs unavailable
      bindings; and treats a per-binding `PricingSnapshotIntegrityError` as the
      permanent `ledger_integrity` outcome while other bindings and rate-card
@@ -844,28 +881,29 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `pricing_revision.count_recent`, and `pricing_revision.record` spans with
   matching `.latency_ms` observations. When rate-card archival cannot reach the
   ledger, the pass logs a warning with the count of deferred snapshots and
-  retries them next pass. Logs are written on state transitions; a `stale`
-  binding whose last success (or, if none, the process start) is older than
-  `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (default 86,400) logs an error once
-  and keeps serving. The staleness clock is not persisted and resets on
-  restart, so operators should alert on a missing heartbeat and on the
-  cluster-wide absence of successful refreshes. Lifecycle: a new composition
-  module, `episodic/api/pricing_runtime.py` (registered in the
-  `composition_root` group), provides a patchable `_build_pricing_runtime`
-  builder returning `_PricingRuntime` with the catalogue, refresher, and
-  startup and shutdown hooks. `create_app_from_env` calls it in its
-  LLM-configured branch and passes the catalogue into
-  `_build_generation_launcher`, which builds it internally today.
-  `_build_database_probe` also returns the session factory. The start-up hook
-  only launches `run_forever` and keeps a strong reference to the task. The
-  shutdown hook, first in the shutdown tuple and so before `engine.dispose`,
-  cancels the task, awaits it under `asyncio.timeout(5)`, and closes the HTTP
-  client. With `autostart=False` the behavioural harness drives `run_pass()`
-  directly. `ApiDependencies` (in `episodic/api/dependencies.py`) gains
-  `startup_hooks`, validated in `__post_init__` as `shutdown_hooks` is, and
-  `episodic/api/app.py` gains `_StartupHooksMiddleware.process_startup`, with
-  Skylos entry-point rules mirroring `process_shutdown`. Deployments without an
-  LLM build no catalogue and run no refresher; setting
+  retries them next pass. Logs are written on state transitions; when a
+  transition or scheduled attempt for a `stale` binding places its last success
+  (or, if none, the process start) more than
+  `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` (default 86,400) in the past,
+  `advance_binding` marks the alert and the observer logs one error for that
+  stale period. The staleness clock is not persisted and resets on restart, so
+  operators should alert on a missing heartbeat and on the cluster-wide absence
+  of successful refreshes. Lifecycle: a new composition module,
+  `episodic/api/pricing_runtime.py` (registered in the `composition_root`
+  group), provides a patchable `_build_pricing_runtime` builder returning
+  `_PricingRuntime` with the catalogue, refresher, and startup and shutdown
+  hooks. `create_app_from_env` calls it in its LLM-configured branch and passes
+  the catalogue into `_build_generation_launcher`, which builds it internally
+  today. `_build_database_probe` also returns the session factory. The start-up
+  hook only launches `run_forever` and keeps a strong reference to the task.
+  The shutdown hook, first in the shutdown tuple and so before
+  `engine.dispose`, cancels the task, awaits it under `asyncio.timeout(5)`, and
+  closes the HTTP client. With `autostart=False` the behavioural harness drives
+  `run_pass()` directly. `ApiDependencies` (in `episodic/api/dependencies.py`)
+  gains `startup_hooks`, validated in `__post_init__` as `shutdown_hooks` is,
+  and `episodic/api/app.py` gains `_StartupHooksMiddleware.process_startup`,
+  with Skylos entry-point rules mirroring `process_shutdown`. Deployments
+  without an LLM build no catalogue and run no refresher; setting
   `PRICING_EVALUATOR_BINDINGS` without an LLM fails start-up with an error
   saying the bindings cannot take effect. Rationale: bounded fail-soft for
   transient outages (failing closed would fail runs and lose the cost record),
@@ -1013,15 +1051,16 @@ and documentation are counted separately):
 
 Final size counts against `Tolerances` (base `9d0f547e`, the merge base with
 `origin/main` after the 2027-01-02 rebase, including the 2026-12-20 assessment
-repairs, the rebase integration repairs, and the split Helm contract test):
+repairs, the rebase integration repairs, the split Helm contract test, and the
+2027-01-02 advisory tidy):
 
-- Files: 139 non-ExecPlan files, within the authorized 150-file ceiling.
-- Code: 21,121 net lines (6,879 production, 14,242 test), within the
+- Files: 140 non-ExecPlan files, within the authorized 150-file ceiling.
+- Code: 21,239 net lines (6,905 production, 14,334 test), within the
   authorized 30,000-line ceiling.
 - Configuration: 633 net lines, within the authorized 900-line ceiling (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 965 net lines, within the authorized 1,500-line ceiling.
+- Documentation: 982 net lines, within the authorized 1,500-line ceiling.
 
 Authorized budget exception (2027-01-02): the maintainer raised the ceilings
 for this item to 150 non-ExecPlan files, 30,000 net code lines, 900 net
@@ -1030,21 +1069,23 @@ originally approved 95 / 9,000 / 550 / 1,200 limits. Every final count is
 within the authorized ceilings. The earlier 2026-12-19 to 2026-12-28 counts
 against the old base `314d6d2e` were 137 files, 21,142 code lines, 637
 configuration lines, and 966 documentation lines; after the rebase onto
-`9d0f547e` the counts moved to the final 139 files, 21,121 code lines, 633
-configuration lines, and 965 documentation lines. Relative to the old branch,
-the change set adds `tests/test_helm_pricing_bindings_contract.py` from the
-Helm test split, touches `tests/test_runtime_request_correlation.py` (a main
-addition the rebase adapts to the four-value database probe), renumbers
-ADR-0036 to ADR-0041, and removes 18 production lines, 3 test lines, 4
-configuration lines, and 1 documentation line. `EP-M3` remains the largest
-milestone at 6,546 code lines, above the 3,000-line per-milestone limit, as
-already recorded above.
+`9d0f547e` and the 2027-01-02 advisory tidy the counts moved to the final 140
+files, 21,239 code lines, 633 configuration lines, and 982 documentation lines.
+Relative to the old branch, the change set adds
+`tests/test_helm_pricing_bindings_contract.py` from the Helm test split and
+`tests/test_cost_sla4oai_reference_properties.py` from the advisory tidy,
+touches `tests/test_runtime_request_correlation.py` (a main addition the rebase
+adapts to the four-value database probe), renumbers ADR-0036 to ADR-0041, moves
+staleness flag ownership into `advance_binding`, removes tautological
+boundary-test assertions, and updates the design, developer, and ADR wording.
+`EP-M3` remains the largest milestone at 6,546 code lines, above the 3,000-line
+per-milestone limit, as already recorded above.
 
 How the authorized budget was spent:
 
-- Production code: 40 modules, 6,879 net lines. Pricing discovery core
+- Production code: 40 modules, 6,905 net lines. Pricing discovery core
   (ports, refresher, refresh state, ledger cache, observation, archival,
-  amounts, and selection): 8 modules, 2,160 lines. SLA4OAI model, parser,
+  amounts, and selection): 8 modules, 2,186 lines. SLA4OAI model, parser,
   pricing, reference, and refusals: 6 modules, 1,678 lines. Strict document
   decoders, origin policy, HTTP fetcher, evaluator bindings, and file loader
   under `episodic/cost/pricing_catalogue/`: 7 modules, 1,236 lines.
@@ -1053,23 +1094,26 @@ How the authorized budget was spent:
   Discovering catalogue and discovery source: 2 modules, 476 lines. Shared URI
   policy: 1 module, 178 lines. Additive Alembic migration: 1 module, 37 lines.
   Operation observation: 1 module, 19 lines.
-- Test code: 74 modules, 14,242 net lines, 67.4 percent of all code. That is
-  57 unit, property, and integration test modules (10,894 lines), 10 shared
-  support modules (1,852 lines), 6 BDD feature and step modules (1,344 lines),
-  and 1 BDD step contract test module (152 lines). The spend follows the
-  approved plan's verification obligations OB-1 to OB-12, the eleven
-  behavioural scenarios, the Hypothesis property suites, and the per-file
-  400-line limit, which split support and step definitions into feature modules.
+- Test code: 75 files (74 Python modules and 1 Gherkin feature), 14,334 net
+  lines, 67.5 percent of all code. That is 59 unit, property, and integration
+  test modules (11,040 lines), 9 shared support modules (1,798 lines), and 7
+  BDD feature and step modules (1,496 lines). The spend follows the approved
+  plan's verification obligations OB-1 to OB-12, the eleven behavioural
+  scenarios, the Hypothesis property suites, and the per-file 400-line limit,
+  which split support and step definitions into feature modules. The advisory
+  tidy added the RFC 3986 reference-resolution property suite and the
+  staleness-flag ownership test, and removed tautological boundary-test
+  assertions.
 - Configuration: 15 files, 633 lines (excluding zero-net `uv.lock`): 323 lines
   of SLA4OAI test fixtures across 8 files, 166 lines in `pyproject.toml`
   (Skylos entrypoints, duplication allow-list merges, Hecate prefixes, and
   moving `pyyaml` to runtime dependencies), 122 lines of two `.ambr` snapshots,
   10 lines in the Helm chart values example, 7 lines in `ambrleaks.toml`, and 5
-  lines in `.yamllint.yml`. Total files: 114 code files (40 production, 74
-  test), 15 configuration files (including `uv.lock`), and 10 documentation
-  files.
-- Documentation: 10 files, 965 lines: ADR-0041 (371), users' guide (217),
-  developers' guide (190), system design (93), migration guide (45), ADR-0028
+  lines in `.yamllint.yml`. Total files: 115 code files (40 production, 74 test
+  Python modules, and 1 feature), 15 configuration files (including `uv.lock`),
+  and 10 documentation files.
+- Documentation: 10 files, 982 lines: ADR-0041 (376), users' guide (217),
+  developers' guide (199), system design (96), migration guide (45), ADR-0028
   (17) and ADR-0032 (18) amendments, repository layout (6), roadmap (5), and
   documentation contents (3).
 
@@ -1246,16 +1290,17 @@ The refreshed pre-merge Unit Architecture check on head `696f058c` found a
 read/command boundary violation: `_load_stored_revisions` applied integrity
 outcomes and logged telemetry, `RevisionLedgerCache.load_revisions` emitted
 duplicate metrics, and the ledger cache emitted revision metrics directly.
-`_load_stored_revisions` now returns a read-only `_RevisionLoad` without
-changing schedules, states, observer calls, or metrics; `_apply_revision_load`
-installs revisions, logs unavailable bindings, reports duplicate counts through
-the observer, and applies due integrity outcomes. `RevisionLedgerCache` returns
-`LoadedRevisions` with a duplicate count, emits no telemetry, and routes
-created and reverted metrics through the injected `RefreshObserver`. New
-boundary tests prove the load step is read-only on an integrity failure and
-that duplicate counters emit only from the apply command; a duplicate key is
-marked reported only in the apply step, so an interrupted load retries the
-report on the next pass (two-binding regression test fails before the fix).
+`_load_stored_revisions` now refreshes the private cache and returns a
+`_RevisionLoad` without changing schedules, states, observer calls, or metrics;
+`_apply_revision_load` installs revisions, logs unavailable bindings, reports
+duplicate counts through the observer, and applies due integrity outcomes.
+`RevisionLedgerCache` returns `LoadedRevisions` with a duplicate count, emits
+no telemetry, and routes created and reverted metrics through the injected
+`RefreshObserver`. New boundary tests prove the load step is read-only on an
+integrity failure and that duplicate counters emit only from the apply command;
+a duplicate key is marked reported only in the apply step, so an interrupted
+load retries the report on the next pass (two-binding regression test fails
+before the fix).
 
 ## Context and orientation
 
@@ -1975,8 +2020,8 @@ The item is accepted when all of the following hold:
 5. OB-12 holds: `resolve` performs no input/output.
 6. No temporary Skylos exception exists for any symbol this item adds.
 7. Size counts are within the authorized 2027-01-02 `Tolerances` ceilings and
-   recorded in `Outcomes & retrospective` (139 files, 21,121 code lines, 633
-   configuration lines, 965 documentation lines).
+   recorded in `Outcomes & retrospective` (140 files, 21,239 code lines, 633
+   configuration lines, 982 documentation lines).
 
 ## Idempotence and recovery
 
@@ -2366,3 +2411,19 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   `make check-migrations`, focused runtime and Helm tests, and full `make test`
   pass on the rebased tree. The tolerance variance is now closed under the
   authorized exception.
+- 2027-01-02 (final advisory tidy, this revision): the refreshed pre-merge
+  Unit Architecture, Testing (Property / Proof), and Developer Documentation
+  rows from CodeRabbit's summary 7086087425 were actioned. Staleness alert flag
+  ownership moved into `advance_binding`; `RefreshObserver.record_pass` returns
+  no state and the observer logs staleness alarms from the outcome observation;
+  `_load_stored_revisions` docstrings and ADR/design/developer wording say the
+  private cache is refreshed; the developers' guide documents the Helm bindings
+  volume and mount; tautological boundary-test tails were removed; and
+  `tests/test_cost_sla4oai_reference_properties.py` adds Hypothesis properties
+  for RFC 3986 reference resolution. Local `make fmt`, `make check-fmt`,
+  `make typecheck`, `make lint`, `make markdownlint`, `make nixie`,
+  `make check-migrations`, focused suites (53 passed), and full `make test`
+  (4,471 passed, 77 skipped, 1 warning in 754.36s, 109 snapshots) pass. Counts
+  updated to 140 files, 21,239 code lines (6,905 production, 14,334 test), 633
+  configuration lines, and 982 documentation lines. The tolerance variance
+  remains closed under the authorized exception.

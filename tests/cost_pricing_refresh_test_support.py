@@ -125,7 +125,7 @@ class RecordingObserver:
     def __init__(self) -> None:
         """Start with empty observation collections."""
         self.outcomes: list[tuple[str, BindingStatus, int]] = []
-        self.passes: list[RefreshPassObservation] = []
+        self.passes: list[tuple[str, ...]] = []
         self.crashes = 0
         self.revision_events: list[tuple[str, str, int]] = []
 
@@ -137,10 +137,9 @@ class RecordingObserver:
             record.retry_attempt,
         ))
 
-    def record_pass(self, record: RefreshPassObservation) -> frozenset[str]:
-        """Capture one pass observation and request no staleness alerts."""
-        self.passes.append(record)
-        return frozenset()
+    def record_pass(self, record: RefreshPassObservation) -> None:
+        """Capture observed binding names without changing scheduling state."""
+        self.passes.append(tuple(record.states))
 
     def record_crash(self) -> None:
         """Count one crashed pass observation."""

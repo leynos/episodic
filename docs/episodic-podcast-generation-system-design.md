@@ -907,10 +907,10 @@ adapter implementations.
   budgets before costly steps execute.
 - `CostLedgerPort` persists hierarchical cost entries (task roll-ups plus
   call-level line items) and aggregated run totals.
-- `PricingCataloguePort` resolves pricing inputs for billing. The initial path
-  loads pinned provider rate cards for internal LangGraph nodes, whilst the
-  same port can later discover evaluator OpenAPI and SLA4OAI documents if those
-  evaluators are externalized.
+- `PricingCataloguePort` resolves pricing inputs for billing. It loads pinned
+  provider rate cards for internal LangGraph nodes and dispatches configured
+  evaluator bindings to `DiscoveringPricingCatalogue`, which serves discovered
+  OpenAPI and SLA4OAI plans through the same port (ADR-0041).
 - `PricingSnapshotRepository` persists and reads immutable, content-addressed
   `PricingSnapshot` values. A pinned call is priced from the stored row, so
   editing or deleting a rate card does not change a historical cost.
@@ -1713,32 +1713,35 @@ at least the refresh interval.
 
 One `PricingDiscoveryRefresher` runs per API process behind an injected clock,
 sleeper, and random source, with injected `PricingRefreshObserver` and
-`RateCardArchiver` collaborators. The observer owns outcome metrics, transition
-logs, pass health, last-success age, staleness alarms, and revision-ledger
-metrics; the archiver owns the per-process archive record, deferred retries,
-and archive failure counting. A serialized pass first reloads every binding's
-stored revisions (merging by content hash rather than a timestamp cursor that a
-late commit could fall behind) through a read-only load; an explicit apply step
-installs the returned revisions, reports duplicate counts through the observer
-(marking each key reported only on apply, so an interrupted load retries the
-report), and classifies a per-binding `PricingSnapshotIntegrityError` as
-permanent `ledger_integrity` without aborting other bindings. The integrity
-outcome is applied only when the binding's retry schedule is due, so
-intervening passes neither consume strikes nor move its `next_attempt_at`. The
-pass then installs an immutable view so stored prices serve before any network
-call. It then discovers each due binding concurrently inside its own timeout,
-records changed candidates one at a time under the revision ledger lock,
-installs the updated view, and delegates archival and observation. A successful
-attempt schedules the next after the refresh interval with ±20 percent jitter.
-A transient failure—timeout, connection error, HTTP 5xx or 429, or an
-unavailable ledger—keeps the stored revisions, marks the binding stale, and
-retries from the smaller of 15 seconds and the refresh interval, doubling up to
-the refresh interval with jitter. A permanent failure refuses a binding with no
-stored revision at once, because there is no old price to keep serving. A
-binding with a valid revision is refused only after three consecutive permanent
-outcomes, retried after 60 seconds, so a brief 404 during a redeploy does not
-cut billing off. Refused and warming bindings back off from 60 seconds to 15
-minutes.
+`RateCardArchiver` collaborators. `advance_binding` in
+`pricing_refresh_state.py` owns the `staleness_alerted` flag and marks it when
+a stale binding passes the configured maximum staleness; the observer owns
+outcome metrics, transition logs, pass health, last-success age, staleness
+alarm logs, and revision-ledger metrics; the archiver owns the per-process
+archive record, deferred retries, and archive failure counting. A serialized
+pass first reloads every binding's stored revisions (merging by content hash
+rather than a timestamp cursor that a late commit could fall behind) through
+`_load_stored_revisions`, which refreshes the private cache only and changes no
+schedule, state, observer call, or metric; an explicit apply step installs the
+returned revisions, reports duplicate counts through the observer (marking each
+key reported only on apply, so an interrupted load retries the report), and
+classifies a per-binding `PricingSnapshotIntegrityError` as permanent
+`ledger_integrity` without aborting other bindings. The integrity outcome is
+applied only when the binding's retry schedule is due, so intervening passes
+neither consume strikes nor move its `next_attempt_at`. The pass then installs
+an immutable view so stored prices serve before any network call. It then
+discovers each due binding concurrently inside its own timeout, records changed
+candidates one at a time under the revision ledger lock, installs the updated
+view, and delegates archival and observation. A successful attempt schedules
+the next after the refresh interval with ±20 percent jitter. A transient
+failure—timeout, connection error, HTTP 5xx or 429, or an unavailable
+ledger—keeps the stored revisions, marks the binding stale, and retries from
+the smaller of 15 seconds and the refresh interval, doubling up to the refresh
+interval with jitter. A permanent failure refuses a binding with no stored
+revision at once, because there is no old price to keep serving. A binding with
+a valid revision is refused only after three consecutive permanent outcomes,
+retried after 60 seconds, so a brief 404 during a redeploy does not cut billing
+off. Refused and warming bindings back off from 60 seconds to 15 minutes.
 
 Revisions follow a pure protocol: the first revision carries no
 `effective_from` and so applies to earlier calls, unchanged pricing content

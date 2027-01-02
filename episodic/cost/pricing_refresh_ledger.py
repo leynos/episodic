@@ -83,7 +83,7 @@ class RevisionLedgerCache:
         self,
         binding: EvaluatorPricingBinding,
     ) -> LoadedRevisions:
-        """Reload revisions for *binding* without emitting telemetry."""
+        """Reload revisions for *binding*, refreshing the private cache only."""
         subject = binding.subject
         self._revisions.setdefault(subject, {})
         async with self._lock:
@@ -219,7 +219,7 @@ class RevisionLedgerCache:
         candidate: PricingSnapshot,
         latest: PricingSnapshot | None,
     ) -> bool:
-        """Return whether *candidate* matches an older non-latest revision."""
+        """Return whether *candidate* matches an older non-latest cached revision."""
         if latest is None:
             return False
         return any(

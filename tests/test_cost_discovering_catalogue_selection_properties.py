@@ -308,11 +308,11 @@ def test_discovering_resolution_matches_the_frozen_algorithm(
     _run_case(case)
 
 
-def test_discovering_boundary_mutation_would_fail() -> None:
-    """A strict-< selection mutation would miss a boundary-effective revision."""
+def test_discovering_boundary_revision_is_selected() -> None:
+    """A revision effective exactly at the query instant must win."""
     instant = _INSTANTS[0]
     revision = _bound_snapshot(effective_from=instant)
-    with tempfile.TemporaryDirectory(prefix="episodic-ob8-mutant-") as directory:
+    with tempfile.TemporaryDirectory(prefix="episodic-ob8-boundary-") as directory:
         catalogue = DiscoveringPricingCatalogue(
             FilePricingCatalogue(pathlib.Path(directory), now=lambda: instant),
             (_binding("pedante", _BOUND_SUBJECT),),
@@ -329,9 +329,3 @@ def test_discovering_boundary_mutation_would_fail() -> None:
         assert asyncio.run(catalogue.resolve(_BOUND_SUBJECT, at=instant)) is revision, (
             "a revision effective exactly at the instant must win"
         )
-    mutant_candidates = [
-        candidate
-        for candidate in (revision,)
-        if candidate.effective_from is not None and candidate.effective_from < instant
-    ]
-    assert mutant_candidates == [], "the strict-< mutation must find no candidate"

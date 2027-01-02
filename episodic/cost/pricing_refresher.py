@@ -234,13 +234,24 @@ class PricingDiscoveryRefresher:
     ) -> None:
         """Update one binding's state and schedule, then report the outcome."""
         current = self._states[binding.name]
-        context = RefreshContext(self._clock(), self._policy, self._rng)
+        now = self._clock()
+        context = RefreshContext(
+            now,
+            self._policy,
+            self._rng,
+            started_at=self._started_at,
+        )
+        previous_schedule = self._schedules[binding.name]
         updated, schedule = advance_binding(
             current,
-            self._schedules[binding.name],
+            previous_schedule,
             outcome,
             context,
         )
+        alarm_age: float | None = None
+        if not previous_schedule.staleness_alerted and schedule.staleness_alerted:
+            anchor = updated.last_success_at or self._started_at
+            alarm_age = max(0.0, (now - anchor).total_seconds())
         self._states[binding.name] = updated
         self._schedules[binding.name] = schedule
         self._observer.record_outcome(
@@ -251,22 +262,18 @@ class PricingDiscoveryRefresher:
                 outcome=outcome,
                 elapsed_seconds=self._elapsed_seconds.pop(binding.name, 0.0),
                 retry_attempt=schedule.transient_streak,
+                staleness_alarm_age_seconds=alarm_age,
             )
         )
 
     def _record_pass_observation(self) -> None:
-        """Record pass health and apply staleness alert markers."""
+        """Record pass health and last-success age observations."""
         snapshot = RefreshPassObservation(
             bindings=self._catalogue.bindings,
             states=self._states,
-            schedules=self._schedules,
-            started_at=self._started_at,
             now=self._clock(),
-            max_staleness_seconds=self._policy.max_staleness_seconds,
         )
-        for name in self._observer.record_pass(snapshot):
-            schedule = self._schedules[name]
-            self._schedules[name] = dc.replace(schedule, staleness_alerted=True)
+        self._observer.record_pass(snapshot)
 
     async def run_forever(self) -> None:
         """Refresh until cancelled, supervised against unexpected failures."""
@@ -307,7 +314,7 @@ class PricingDiscoveryRefresher:
     async def _load_stored_revisions(
         self, *, skip: frozenset[str] = frozenset()
     ) -> _RevisionLoad:
-        """Reload non-skipped bindings without changing state or telemetry."""
+        """Reload non-skipped bindings, refreshing the private cache only."""
         loaded: list[tuple[EvaluatorPricingBinding, LoadedRevisions]] = []
         unavailable: list[EvaluatorPricingBinding] = []
         integrity: list[

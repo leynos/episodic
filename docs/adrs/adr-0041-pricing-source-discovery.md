@@ -167,14 +167,18 @@ One `PricingDiscoveryRefresher` per API process owns scheduling and
 coordination, with injected clock, sleeper, and random source. Two injected
 collaborators keep it cohesive: `PricingRefreshObserver` in
 `pricing_discovery_observation.py` owns outcome metrics, transition logs, pass
-health, last-success age, staleness alarms, and revision-ledger metrics, and
+health, last-success age, staleness alarm logs, and revision-ledger metrics, and
 `RateCardArchiver` in `pricing_refresh_archival.py` owns the per-process
-archive record, deferred archive retries, and archive failure counting.
-Serialized passes reload every binding's stored revisions (merging by content
-hash) through a read-only load that returns loaded revisions, unavailable
-bindings, and integrity failures without changing state, observer calls, or
-metrics. An explicit apply step then installs the returned revisions, logs
-unavailable bindings, reports duplicate counts through the observer, and
+archive record, deferred archive retries, and archive failure counting. The
+`staleness_alerted` flag is scheduling state: `BindingSchedule` carries it and
+`advance_binding` in `pricing_refresh_state.py` marks it when a stale binding
+passes `PRICING_DISCOVERY_MAX_STALENESS_SECONDS`; `record_pass` is a pure
+observer that returns no state. Serialized passes reload every binding's stored
+revisions (merging by content hash) through `_load_stored_revisions`, which
+refreshes the private revision cache and returns loaded revisions, unavailable
+bindings, and integrity failures without changing schedules, states, observer
+calls, or metrics. An explicit apply step then installs the returned revisions,
+logs unavailable bindings, reports duplicate counts through the observer, and
 applies integrity outcomes only when due. A duplicate key is marked reported
 only when the apply step emits it, so an interrupted load before apply reports
 the duplicate on the next pass. The pass installs a view first, discovers due
@@ -237,10 +241,11 @@ rate-card archival cannot reach the ledger, the pass stops without trying
 further cards, logs a warning with the number of deferred snapshots, and
 retries them on the next pass. Logs are emitted on state transitions with
 elapsed seconds and bounded category, and stale logs also carry the consecutive
-transient retry attempt count; staleness beyond
-`PRICING_DISCOVERY_MAX_STALENESS_SECONDS` logs an error once per stale period.
-The staleness clock resets on restart, so operators alert on missing heartbeats
-and the cluster-wide absence of successful refreshes. A price change becomes
+transient retry attempt count; when a transition or scheduled attempt crosses
+`PRICING_DISCOVERY_MAX_STALENESS_SECONDS`, `advance_binding` marks
+`staleness_alerted` and the observer logs one error for that stale period. The
+staleness clock resets on restart, so operators alert on missing heartbeats and
+the cluster-wide absence of successful refreshes. A price change becomes
 visible in each process at its next successful attempt, at most about 1.2 times
 the refresh interval after publication; evaluators should announce changes
 ahead of that lag.

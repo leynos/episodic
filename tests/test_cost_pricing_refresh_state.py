@@ -1,6 +1,7 @@
 """Table tests for refresh failure classification and scheduling (OB-10)."""
 
 import dataclasses as dc
+import datetime as dt
 import typing as typ
 
 import pytest
@@ -17,7 +18,10 @@ from episodic.cost.pricing_discovery_ports import (
     PricingDiscoveryRefusedError,
 )
 from episodic.cost.pricing_refresh_state import (
+    BindingSchedule,
     RefreshContext,
+    RefreshOutcome,
+    RefreshPolicy,
     advance_binding,
 )
 from tests.cost_pricing_refresh_state_support import (
@@ -39,7 +43,6 @@ from tests.cost_pricing_refresher_support import (
 )
 
 if typ.TYPE_CHECKING:
-    import datetime as dt
     import pathlib
 
     from episodic.cost.pricing_snapshot import PricingSnapshot
@@ -193,3 +196,32 @@ async def test_finite_scheduling_table_exercises_every_cell(
                     )
                 )
     assert seen == expected_cells, "every scheduling table cell must be exercised"
+
+
+def test_staleness_alert_flag_changes_only_through_advance_binding() -> None:
+    """Staleness alert state is set by schedule transitions, not observers."""
+    policy = RefreshPolicy(max_staleness_seconds=100.0)
+    stale = BindingState(
+        revisions=(make_snapshot(BOUND_SUBJECT, amount=1, retrieved_at=NOW),),
+        status=BindingStatus.STALE,
+        last_success_at=NOW - dt.timedelta(seconds=200),
+    )
+    schedule = BindingSchedule(next_attempt_at=NOW)
+
+    updated, next_schedule = advance_binding(
+        stale,
+        schedule,
+        RefreshOutcome(success=False, transient=True, category="http_transient"),
+        RefreshContext(
+            NOW,
+            policy,
+            seeded_rng(_SEED),
+            started_at=NOW,
+        ),
+    )
+
+    assert updated.status is BindingStatus.STALE, "a transient failure stays stale"
+    assert schedule.staleness_alerted is False, "the prior schedule must not be mutated"
+    assert next_schedule.staleness_alerted is True, (
+        "advancing past the staleness limit must raise the alert flag"
+    )

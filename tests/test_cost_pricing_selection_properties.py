@@ -211,17 +211,11 @@ def test_selection_matches_the_frozen_algorithm(
     )
 
 
-def test_boundary_mutation_would_fail() -> None:
-    """Using ``<`` instead of ``<=`` would miss a snapshot effective at the instant."""
+def test_snapshot_effective_at_the_query_instant_is_selected() -> None:
+    """A snapshot effective at the query instant must win the ``<=`` boundary."""
     instant = dt.datetime(2026, 5, 1, tzinfo=dt.UTC)
     card = _snapshot(subject=_SUBJECT, effective_from=instant)
 
     assert select_effective_snapshot((card,), _SUBJECT, instant) is card, (
         "a snapshot effective at the query instant must be selected"
     )
-    mutant_candidates = [
-        candidate
-        for candidate in (card,)
-        if candidate.effective_from is not None and candidate.effective_from < instant
-    ]
-    assert mutant_candidates == [], "the strict-< mutation must find no candidate"

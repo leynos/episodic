@@ -128,11 +128,12 @@ class RefreshOutcome:
 
 @dc.dataclass(frozen=True, slots=True)
 class RefreshContext:
-    """Clock, policy, and random source for one scheduling decision."""
+    """Clock, policy, random source, and process start for one decision."""
 
     now: dt.datetime
     policy: RefreshPolicy
     rng: random.Random
+    started_at: dt.datetime | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -207,6 +208,16 @@ def _retry_delay(previous: float | None, policy: RefreshPolicy) -> float:
     if previous is None:
         return policy.retry_initial_seconds
     return min(policy.retry_max_seconds, previous * 2.0)
+
+
+def _stale_age(
+    state: BindingState,
+    started_at: dt.datetime | None,
+    now: dt.datetime,
+) -> float | None:
+    """Return the age since success or process start, if either is known."""
+    anchor = state.last_success_at or started_at
+    return None if anchor is None else max(0.0, (now - anchor).total_seconds())
 
 
 def _fresh_transition(
@@ -320,18 +331,18 @@ def advance_binding(
     outcome: RefreshOutcome,
     context: RefreshContext,
 ) -> tuple[BindingState, BindingSchedule]:
-    """Return the binding state and schedule after one refresh outcome.
+    """Return binding state and schedule after one refresh outcome.
 
     Parameters
     ----------
     current : BindingState
         State installed before this attempt.
     schedule : BindingSchedule
-        Per-binding scheduling state before this attempt.
+        Scheduling state before this attempt.
     outcome : RefreshOutcome
         Classified result of this attempt.
     context : RefreshContext
-        Clock, policy, and random source governing the transition.
+        Clock, policy, random source, and process start for the transition.
 
     Returns
     -------
@@ -339,12 +350,32 @@ def advance_binding(
         Updated immutable binding state and schedule.
     """
     if outcome.success:
-        return _fresh_transition(current, context)
-    if current.status is BindingStatus.REFUSED:
-        return _refused_transition(current, schedule, outcome, context)
-    if outcome.transient:
-        return _stale_transition(current, schedule, context)
-    return _permanent_transition(current, schedule, outcome, context)
+        updated, next_schedule = _fresh_transition(current, context)
+    elif current.status is BindingStatus.REFUSED:
+        updated, next_schedule = _refused_transition(
+            current, schedule, outcome, context
+        )
+    elif outcome.transient:
+        updated, next_schedule = _stale_transition(current, schedule, context)
+    else:
+        updated, next_schedule = _permanent_transition(
+            current, schedule, outcome, context
+        )
+    if _alarm_due(updated, next_schedule, context):
+        next_schedule = dc.replace(next_schedule, staleness_alerted=True)
+    return updated, next_schedule
+
+
+def _alarm_due(
+    state: BindingState,
+    schedule: BindingSchedule,
+    context: RefreshContext,
+) -> bool:
+    """Return whether *schedule* should newly mark a stale alarm."""
+    if schedule.staleness_alerted or state.status is not BindingStatus.STALE:
+        return False
+    age = _stale_age(state, context.started_at, context.now)
+    return age is not None and age > context.policy.max_staleness_seconds
 
 
 def transition_kind(
