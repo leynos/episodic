@@ -10,7 +10,7 @@ maintainer-authorized size-budget exception recorded in
 `Outcomes & retrospective` (runtime discovery in scope per the user,
 2026-11-30; implemented 2026-12-19; post-implementation and assessment repairs
 completed 2026-12-20; rebase onto `9d0f547e` and authorized budget exception
-recorded 2027-01-02)
+recorded 2027-01-02; rebase onto `3cc10ef1` recorded 2027-01-02)
 
 Branch: `2-5-2-pricing-catalogue-port-for-pricing-source-discovery`
 
@@ -188,12 +188,13 @@ Document the conflict in `Decision log` and escalate.
 ## Tolerances (exception triggers)
 
 The comparison base is the merge base with `origin/main` when implementation
-starts; at the original estimate it was `eebfda8a`. After the 2027-01-02 rebase
-the comparison base is `9d0f547e`, and the 2027-01-02 maintainer authorized
-budget exception raises the ceilings to 150 non-ExecPlan files, 30,000 net code
-lines, 900 net configuration lines, and 1,500 net documentation lines (the
-originally approved 95 / 9,000 / 550 / 1,200 ceilings are superseded for this
-item). Count with:
+starts; at the original estimate it was `eebfda8a`. After the 2027-01-02
+rebases the comparison base is `3cc10ef1` (the merge base with `origin/main`
+after the final rebase onto `3cc10ef1`), and the 2027-01-02 maintainer
+authorized budget exception raises the ceilings to 150 non-ExecPlan files,
+30,000 net code lines, 900 net configuration lines, and 1,500 net documentation
+lines (the originally approved 95 / 9,000 / 550 / 1,200 ceilings are superseded
+for this item). Count with:
 
 ```bash
 BASE=$(git merge-base HEAD origin/main)
@@ -485,6 +486,20 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   `make nixie`, `make check-migrations`, focused suites (53 passed), and full
   `make test` (4,471 passed, 77 skipped, 1 warning in 754.36s, 109 snapshots)
   pass.
+- [x] (2027-01-02) Rebased all 39 branch commits onto `main` (`3cc10ef1`,
+  which changes only `tests/test_suite_runs_once_contract.py`), with no
+  conflicts; `git range-diff` shows all 39 commits unchanged, the main commit
+  is preserved, and the diff against the previous head is empty apart from that
+  main commit. Local `make fmt`, `make check-fmt`, `make typecheck`,
+  `make lint` (Ruff, Pylint 10.00, df12 lints, Hecate, Skylos, duplication
+  gate, ambrleaks, interrogate 100%), `make markdownlint` (including spelling),
+  `make nixie`, `make check-migrations`, and full `make test` pass on the
+  rebased tree (4,471 passed, 77 skipped, 1 warning in 756.99s, 109 snapshots;
+  one first-run py-pglite connection-timeout failure in
+  `tests/test_generation_run_deadline.py::test_shutdown_cancellation_and_deadline_race_terminate_once`
+  passed in isolation and on the full rerun). Counts against `3cc10ef1` remain
+  140 files, 21,239 code lines (6,905 production, 14,334 test), 633
+  configuration lines, and 982 documentation lines.
 
 ## Surprises & discoveries
 
@@ -1049,8 +1064,10 @@ and documentation are counted separately):
   and chart documentation landed. Focused discovery and adjacent suites: 52
   passed.
 
-Final size counts against `Tolerances` (base `9d0f547e`, the merge base with
-`origin/main` after the 2027-01-02 rebase, including the 2026-12-20 assessment
+Final size counts against `Tolerances` (base `3cc10ef1`, the merge base with
+`origin/main` after the final 2027-01-02 rebase; the counts are unchanged from
+base `9d0f547e` because `3cc10ef1` only changes
+`tests/test_suite_runs_once_contract.py`, including the 2026-12-20 assessment
 repairs, the rebase integration repairs, the split Helm contract test, and the
 2027-01-02 advisory tidy):
 
@@ -1070,8 +1087,9 @@ within the authorized ceilings. The earlier 2026-12-19 to 2026-12-28 counts
 against the old base `314d6d2e` were 137 files, 21,142 code lines, 637
 configuration lines, and 966 documentation lines; after the rebase onto
 `9d0f547e` and the 2027-01-02 advisory tidy the counts moved to the final 140
-files, 21,239 code lines, 633 configuration lines, and 982 documentation lines.
-Relative to the old branch, the change set adds
+files, 21,239 code lines, 633 configuration lines, and 982 documentation lines,
+and the final rebase onto `3cc10ef1` leaves those counts unchanged. Relative to
+the old branch, the change set adds
 `tests/test_helm_pricing_bindings_contract.py` from the Helm test split and
 `tests/test_cost_sla4oai_reference_properties.py` from the advisory tidy,
 touches `tests/test_runtime_request_correlation.py` (a main addition the rebase
@@ -2425,5 +2443,19 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   `make check-migrations`, focused suites (53 passed), and full `make test`
   (4,471 passed, 77 skipped, 1 warning in 754.36s, 109 snapshots) pass. Counts
   updated to 140 files, 21,239 code lines (6,905 production, 14,334 test), 633
+  configuration lines, and 982 documentation lines. The tolerance variance
+  remains closed under the authorized exception.
+- 2027-01-02 (rebase onto `3cc10ef1`, this revision): replayed all 39 branch
+  commits onto `3cc10ef1` (which changes only
+  `tests/test_suite_runs_once_contract.py` to remove regex backtracking). No
+  conflicts arose; `git range-diff` shows all 39 commits unchanged, the main
+  commit is preserved, and the diff from the previous head is empty apart from
+  that main commit. `make fmt`, `make check-fmt`, `make typecheck`, `make lint`,
+  `make markdownlint`, `make nixie`, `make check-migrations`, and full
+  `make test` pass on the rebased tree (4,471 passed, 77 skipped, 1 warning in
+  756.99s, 109 snapshots; one first-run py-pglite connection-timeout failure in
+  `tests/test_generation_run_deadline.py::test_shutdown_cancellation_and_deadline_race_terminate_once`
+  passed in isolation and on the full rerun). Counts against `3cc10ef1` remain
+  140 files, 21,239 code lines (6,905 production, 14,334 test), 633
   configuration lines, and 982 documentation lines. The tolerance variance
   remains closed under the authorized exception.
