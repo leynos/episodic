@@ -77,11 +77,11 @@ class _RuntimeStubs:
         self,
         *_args: object,
         **_kwargs: object,
-    ) -> tuple[  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
-        "ReadinessProbe",
-        "UowFactory",
+    ) -> tuple[
+        "ReadinessProbe",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
+        "UowFactory",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
         object,
-        "ShutdownHook",
+        "ShutdownHook",  # ruff: ignore[quoted-annotation]  # Imported only during type checking.
     ]:
         """Return a lightweight probe in place of a database connection."""
         from episodic.api.dependencies import ReadinessProbe

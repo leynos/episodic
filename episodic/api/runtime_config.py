@@ -333,6 +333,22 @@ def _correlation_settings(
         raise RuntimeConfigurationError(msg) from exc
 
 
+def _pricing_discovery_settings(
+    environment: cabc.Mapping[str, str],
+    llm_base_url: str | None,
+) -> PricingDiscoverySettings:
+    """Load pricing-discovery settings and reject bindings without an LLM."""
+    pricing_discovery = _load_pricing_settings(environment)
+    if pricing_discovery.bindings_file is not None and llm_base_url is None:
+        msg = (
+            "PRICING_EVALUATOR_BINDINGS cannot take effect without an LLM; "
+            "configure OPENAI_BASE_URL and OPENAI_API_KEY or leave "
+            "PRICING_EVALUATOR_BINDINGS unset."
+        )
+        raise RuntimeConfigurationError(msg)
+    return pricing_discovery
+
+
 def _load_runtime_config(
     environ: cabc.Mapping[str, str] | None = None,
 ) -> RuntimeConfig:
@@ -341,14 +357,6 @@ def _load_runtime_config(
     llm_settings = _llm_settings(environment)
     llm_request_options = _llm_request_options(environment)
     pricing_snapshot_directory = _pricing_snapshot_directory(environment)
-    pricing_discovery = _load_pricing_settings(environment)
-    if pricing_discovery.bindings_file is not None and llm_settings[0] is None:
-        msg = (
-            "PRICING_EVALUATOR_BINDINGS cannot take effect without an LLM; "
-            "configure OPENAI_BASE_URL and OPENAI_API_KEY or leave "
-            "PRICING_EVALUATOR_BINDINGS unset."
-        )
-        raise RuntimeConfigurationError(msg)
     authorization = _authorization_settings(environment)
     output_limits = _generation_output_limits(environment)
     llm_timeout_seconds = _llm_timeout_seconds(environment)
@@ -376,7 +384,7 @@ def _load_runtime_config(
         generation_max_output_tokens=output_limits[0],
         generation_max_response_bytes=output_limits[1],
         correlation=_correlation_settings(environment),
-        pricing_discovery=pricing_discovery,
+        pricing_discovery=_pricing_discovery_settings(environment, llm_settings[0]),
     )
     log_info(
         logger,

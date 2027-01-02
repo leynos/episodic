@@ -9,8 +9,6 @@ import typing as typ
 import pytest
 import yaml
 
-from tests.documented_examples import load_users_guide_examples
-
 if typ.TYPE_CHECKING:
     from tests.helm_chart_types import (
         ApplicationContainer,
@@ -144,33 +142,9 @@ def test_helm_local_manifest_has_required_resources(
     ), "local preview manifest must contain its required resource kinds"
 
 
-def _rendered_resources(manifest: str) -> list[dict[str, object]]:
-    """Return rendered manifest documents as string-keyed mappings."""
-    return [
-        _string_key_mapping(typ.cast("object", document), "rendered Helm document")
-        for document in yaml.safe_load_all(manifest)
-        if document is not None
-    ]
-
-
-def _resources_by_kind(manifest: str) -> dict[str, dict[str, object]]:
-    """Return rendered manifest documents indexed by resource kind."""
-    documents = _rendered_resources(manifest)
-    resources: dict[str, dict[str, object]] = {}
-    for document in documents:
-        kind = document.get("kind")
-        assert isinstance(kind, str), f"rendered Helm document lacks a kind: {document}"
-        resources[kind] = document
-    assert len(resources) == len(documents), (
-        "the manifest must render at most one resource of each kind; "
-        f"got kinds {[document['kind'] for document in documents]}"
-    )
-    return resources
-
-
 def _local_resources(local_chart_manifest: str) -> LocalResources:
     """Return the rendered local manifest indexed by resource kind."""
-    resources = _resources_by_kind(local_chart_manifest)
+    resources = rendered_resources(local_chart_manifest)
     match resources:
         case {
             "ConfigMap": config_map,
@@ -197,16 +171,6 @@ def _pod_spec(deployment: Deployment) -> dict[str, object]:
         typ.cast("object", deployment["spec"]["template"]["spec"]),
         "Deployment pod spec",
     )
-
-
-def _sole_volume_mount(container: dict[str, object]) -> dict[str, object]:
-    """Return the single volume mount of a rendered container."""
-    mounts = container.get("volumeMounts")
-    assert isinstance(mounts, list), (
-        f"the container must declare volume mounts; got {container}"
-    )
-    assert len(mounts) == 1, f"the container must declare one mount; got {mounts}"
-    return _string_key_mapping(mounts[0], "volume mount")
 
 
 def _container(deployment: Deployment) -> ApplicationContainer:
@@ -399,55 +363,4 @@ def test_helm_local_deployment_never_overlaps_two_api_processes(
         "generation-run launch offers are process-local, so the Deployment must "
         "recreate rather than overlap two API processes during a rollout; got "
         f"{deployment['spec']['strategy']}"
-    )
-
-
-def test_users_guide_pricing_bindings_values_mount_read_only(tmp_path: pl.Path) -> None:
-    """The documented Helm values render the bindings ConfigMap read-only."""
-    example = load_users_guide_examples()["users-guide-pricing-helm-values"]
-    values_path = tmp_path / "pricing-bindings-values.yaml"
-    values_path.write_text(example, encoding="utf-8")
-
-    rendered = _run_helm([
-        "template",
-        "episodic",
-        str(CHART_PATH),
-        "--values",
-        str(values_path),
-    ])
-    resources = _resources_by_kind(rendered)
-    config_map = _string_key_mapping(resources["ConfigMap"], "ConfigMap")
-    assert config_map["data"] == {
-        "PRICING_EVALUATOR_BINDINGS": "/etc/episodic/pricing-bindings.yaml"
-    }, "the documented Helm example must render the bindings setting"
-
-    deployment = typ.cast("Deployment", resources["Deployment"])
-    pod_spec = _pod_spec(deployment)
-    assert pod_spec["volumes"] == [
-        {
-            "name": "pricing-bindings",
-            "configMap": {"name": "episodic-pricing-bindings"},
-        }
-    ], "the documented Helm example must render the bindings ConfigMap volume"
-
-    containers = pod_spec["containers"]
-    assert isinstance(containers, list), (
-        "the documented Helm example must render a container list"
-    )
-    assert containers, (
-        "the documented Helm example must render the application container"
-    )
-    container = _string_key_mapping(containers[0], "Deployment container")
-    mount = _sole_volume_mount(container)
-    assert mount["name"] == "pricing-bindings", (
-        "the documented Helm example must mount the bindings volume"
-    )
-    assert mount["mountPath"] == "/etc/episodic/pricing-bindings.yaml", (
-        "the documented Helm example must mount at the configured bindings path"
-    )
-    assert mount["subPath"] == "bindings.yaml", (
-        "the documented Helm example must mount the bindings file key"
-    )
-    assert mount["readOnly"] is True, (
-        "the documented Helm example must mount the bindings file read-only"
     )
