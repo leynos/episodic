@@ -36,7 +36,9 @@ COVERAGE_MAIN_JOB = "coverage-upload"
 GENERATE_COVERAGE_ACTION = "leynos/shared-actions/.github/actions/generate-coverage@"
 #: A command that runs the suite, or part of it, outside the coverage action.
 #: Variable assignments and options may precede the target (`make -j2 test`).
-PLAIN_SUITE = re.compile(r"\bpytest\b|\bmake\s+((?:\S+=\S+|-\S+)\s+)*test(?![-\w])")
+PLAIN_SUITE = re.compile(
+    r"\bpytest\b|\bmake\s+(?:(?:-\S+|[^\s=-][^\s=]*=\S+)\s+)*test(?![-\w])"
+)
 #: The publisher inputs that leave pytest's collection untouched. Anything else
 #: could narrow the suite this contract relies on, so it must be read first.
 COLLECTION_NEUTRAL_INPUTS = frozenset({
