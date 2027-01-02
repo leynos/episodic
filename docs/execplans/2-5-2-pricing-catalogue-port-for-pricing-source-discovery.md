@@ -1081,15 +1081,16 @@ and documentation are counted separately):
 
 Final size counts against `Tolerances` (base `3cc10ef1`, the merge base with
 `origin/main` after the final 2027-01-02 rebase; the counts include the formal
-review repairs for head `6ae5fb64`):
+review repairs for head `6ae5fb64` and the follow-up formatting and CodeScene
+repairs):
 
 - Files: 143 non-ExecPlan files, within the authorized 150-file ceiling.
-- Code: 22,487 net lines (7,066 production, 15,829 test), within the
+- Code: 22,473 net lines (7,101 production, 15,372 test), within the
   authorized 30,000-line ceiling.
 - Configuration: 642 net lines, within the authorized 900-line ceiling (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 1,083 net lines, within the authorized 1,500-line ceiling.
+- Documentation: 1,086 net lines, within the authorized 1,500-line ceiling.
 
 Authorized budget exception (2027-01-02): the maintainer raised the ceilings
 for this item to 150 non-ExecPlan files, 30,000 net code lines, 900 net
@@ -2503,8 +2504,13 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   developer's guide now documents `ApiDependencies.startup_hooks`,
   `_StartupHooksMiddleware.process_startup`, the paired shutdown middleware,
   the Skylos entry point, and `OperationObservation.classifier`. Counts against
-  `3cc10ef1`: 143 non-ExecPlan files, 22,487 net code lines (7,066 production,
-  15,829 test), 642 net configuration lines, and 1,083 net documentation lines.
-  `make fmt`, `make check-fmt`, `make typecheck`, `make lint`,
-  `make markdownlint`, `make nixie`, `make check-migrations`, and the focused
-  298-test repair suite pass.
+  `3cc10ef1`: 143 non-ExecPlan files, 22,473 net code lines (7,101 production,
+  15,372 test), 642 net configuration lines, and 1,086 net documentation lines.
+  A follow-up repair after the hosted `lint-test` and CodeScene failures
+  reformatted three Markdown files with `mdtablefix`, varied the BDD step
+  docstrings and merged identical binding steps to satisfy CodeScene
+  duplication, split the `_refresh_sources` outcome helper, extracted
+  transaction-capture and loopback helpers, parametrized the wildcard tests,
+  and simplified the amount-scale traversal. `make fmt`, `make check-fmt`,
+  `make typecheck`, `make lint`, `make markdownlint`, `make nixie`,
+  `make check-migrations`, and the focused repair suites pass.

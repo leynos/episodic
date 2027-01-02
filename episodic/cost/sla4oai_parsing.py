@@ -193,13 +193,6 @@ def _check_amount_scale(
             _fail(pointer, str(exc))
 
 
-def _is_numeric_amount(value: object) -> bool:
-    """Return whether a decoded value is a non-boolean number."""
-    if type(value) is bool:
-        return False
-    return isinstance(value, (int, decimal.Decimal))
-
-
 def _validate_amount_scales(
     value: object,
     pointer: tuple[str | int | SchemaToken, ...],
@@ -209,10 +202,7 @@ def _validate_amount_scales(
         case cabc.Mapping():
             mapping = typ.cast("cabc.Mapping[str, object]", value)
             for key, item in mapping.items():
-                child = (*pointer, key)
-                if key == "cost" and _is_numeric_amount(item):
-                    _check_amount_scale(item, child)
-                _validate_amount_scales(item, child)
+                _validate_amount_scales(item, (*pointer, key))
         case list() | tuple():
             sequence = typ.cast("cabc.Sequence[object]", value)
             for index, item in enumerate(sequence):

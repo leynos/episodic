@@ -193,25 +193,25 @@ the observer, and applies integrity outcomes only when due. `RefreshRuntime`,
 `pricing_refresh_runtime.py`. `RefreshRuntime` is a deliberate composition bag
 with an optional `observer` field; the default `PricingRefreshObserver` is
 built in one place, `PricingDiscoveryRefresher.__init__`, from the injected
-observation bundle. A duplicate key is marked reported only
-when the apply step emits it, so an interrupted load before apply reports the
-duplicate on the next pass. The pass installs a view first, discovers due
-bindings concurrently inside per-binding timeouts, records candidates one at a
-time through the ledger cache, installs the updated view, and delegates
-archival and observation. A per-binding `PricingSnapshotIntegrityError` during
-revision loading becomes the permanent `ledger_integrity` outcome for that
-binding without aborting other bindings or archival, and that binding is
-skipped on the second load of the same pass. The integrity outcome is applied
-only when the binding is due, so intervening passes neither consume strikes nor
-move its `next_attempt_at`; a binding with a valid revision is refused only
-after three due attempts. Success schedules after the refresh interval with
-±20% jitter. Transient failures keep revisions, mark the binding stale, and
-retry after the smaller of 15 seconds and the refresh interval, doubling up to
-the refresh interval with jitter. Permanent failures refuse a binding with no
-stored revisions at once; a binding with a valid revision is refused after
-three consecutive due permanent outcomes and retries after 60 seconds. Refused
-and warming bindings back off from 60 seconds to 15 minutes. The loop sleeps
-until the earliest next attempt after a start delay of up to five seconds.
+observation bundle. A duplicate key is marked reported only when the apply step
+emits it, so an interrupted load before apply reports the duplicate on the next
+pass. The pass installs a view first, discovers due bindings concurrently
+inside per-binding timeouts, records candidates one at a time through the
+ledger cache, installs the updated view, and delegates archival and
+observation. A per-binding `PricingSnapshotIntegrityError` during revision
+loading becomes the permanent `ledger_integrity` outcome for that binding
+without aborting other bindings or archival, and that binding is skipped on the
+second load of the same pass. The integrity outcome is applied only when the
+binding is due, so intervening passes neither consume strikes nor move its
+`next_attempt_at`; a binding with a valid revision is refused only after three
+due attempts. Success schedules after the refresh interval with ±20% jitter.
+Transient failures keep revisions, mark the binding stale, and retry after the
+smaller of 15 seconds and the refresh interval, doubling up to the refresh
+interval with jitter. Permanent failures refuse a binding with no stored
+revisions at once; a binding with a valid revision is refused after three
+consecutive due permanent outcomes and retries after 60 seconds. Refused and
+warming bindings back off from 60 seconds to 15 minutes. The loop sleeps until
+the earliest next attempt after a start delay of up to five seconds.
 
 The churn breaker is enforced inside the subject-locked recording transaction:
 the refresher reads `latest()`, computes the candidate revision, reads

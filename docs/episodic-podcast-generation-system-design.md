@@ -1725,16 +1725,16 @@ per-process archive record, deferred retries, and archive failure counting.
 `RefreshRuntime` and the `DiscoveryAttempt`, `RevisionLoad`, and `as_attempt`
 helpers live in `pricing_refresh_runtime.py`; its optional `observer` field
 replaces the default `PricingRefreshObserver` that
-`PricingDiscoveryRefresher.__init__` builds from `observation`. A serialized pass first reloads every
-binding's stored revisions (merging by content hash rather than a timestamp
-cursor that a late commit could fall behind) through `_load_stored_revisions`,
-which refreshes the private cache only and changes no schedule, state, observer
-call, or metric; an explicit apply step installs the returned revisions,
-publishes cached revisions when a reload is unavailable, reports duplicate
-counts through the observer (marking each key reported only on apply, so an
-interrupted load retries the report), and classifies a per-binding
-`PricingSnapshotIntegrityError` as permanent `ledger_integrity` without
-aborting other bindings. The integrity outcome is applied only when the
+`PricingDiscoveryRefresher.__init__` builds from `observation`. A serialized
+pass first reloads every binding's stored revisions (merging by content hash
+rather than a timestamp cursor that a late commit could fall behind) through
+`_load_stored_revisions`, which refreshes the private cache only and changes no
+schedule, state, observer call, or metric; an explicit apply step installs the
+returned revisions, publishes cached revisions when a reload is unavailable,
+reports duplicate counts through the observer (marking each key reported only
+on apply, so an interrupted load retries the report), and classifies a
+per-binding `PricingSnapshotIntegrityError` as permanent `ledger_integrity`
+without aborting other bindings. The integrity outcome is applied only when the
 binding's retry schedule is due, so intervening passes neither consume strikes
 nor move its `next_attempt_at`. The pass then installs an immutable view so
 stored prices serve before any network call. It then discovers each due binding

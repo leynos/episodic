@@ -282,18 +282,17 @@ async def test_tampered_stored_revision_fails_latest_with_integrity_error(
             await revisions.latest()
 
 
-@pytest.mark.asyncio
-async def test_subject_revisions_count_and_record_share_the_locked_transaction(
-    session_factory: SessionFactory,
-) -> None:
-    """The lock, churn count, and insert share one uncommitted transaction."""
-    timeline: list[tuple[str, str, object]] = []
-    engine = typ.cast("typ.Any", session_factory).kw["bind"]
-    event_engine = engine.sync_engine
+def _dbapi_identity(connection: object) -> object:
+    """Return the underlying DBAPI connection identity."""
+    return id(typ.cast("typ.Any", connection).connection.dbapi_connection)
 
-    def _dbapi_identity(connection: object) -> object:
-        """Return the underlying DBAPI connection identity."""
-        return id(typ.cast("typ.Any", connection).connection.dbapi_connection)
+
+async def _capture_locked_timeline(
+    session_factory: SessionFactory,
+) -> list[tuple[str, str, object]]:
+    """Capture statement, connection, and boundary events for one locked pass."""
+    timeline: list[tuple[str, str, object]] = []
+    event_engine = typ.cast("typ.Any", session_factory).kw["bind"].sync_engine
 
     def capture(
         connection: object,
@@ -324,6 +323,15 @@ async def test_subject_revisions_count_and_record_share_the_locked_transaction(
         sa_event.remove(event_engine, "before_cursor_execute", capture)
         sa_event.remove(event_engine, "commit", boundary)
         sa_event.remove(event_engine, "rollback", boundary)
+    return timeline
+
+
+@pytest.mark.asyncio
+async def test_subject_revisions_count_and_record_share_the_locked_transaction(
+    session_factory: SessionFactory,
+) -> None:
+    """The lock, churn count, and insert share one uncommitted transaction."""
+    timeline = await _capture_locked_timeline(session_factory)
 
     statements = [
         (index, normalized, connection)

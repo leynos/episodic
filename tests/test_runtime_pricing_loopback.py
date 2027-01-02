@@ -259,14 +259,71 @@ async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(  
             await _shutdown(runtimes)
 
 
+async def _assert_transient_failure_serves_stored_revision(
+    runtime: _PricingRuntime,
+    server: DocumentServer,
+    metrics: RecordingMetrics,
+) -> None:
+    """Make the OpenAPI route transient and assert the stored revision remains."""
+    stored = await runtime.catalogue.resolve(_SUBJECT)
+    server.routes["/docs/openapi.json"] = (503, "text/plain", b"unavailable")
+    force_refresher_due(runtime.refresher)
+    await runtime.refresher.run_pass()
+    assert await runtime.catalogue.resolve(_SUBJECT) is stored, (
+        "a transient failure must keep serving the stored revision"
+    )
+    outcomes = [
+        observation.labels
+        for observation in metrics.observations
+        if observation.name == "pricing_discovery_refresh_total"
+    ]
+    assert {
+        "binding": "pedante",
+        "outcome": "transient",
+        "category": "http_transient",
+    } in outcomes, "the transient refresh must be counted"
+
+
+async def _assert_permanent_refusal_keeps_old_instants(
+    runtime: _PricingRuntime,
+    server: DocumentServer,
+    fixture_bytes: bytes,
+) -> None:
+    """Republish custom pricing and assert new instants refuse while old ones price."""
+    import datetime as dt
+
+    server.routes.update(_routes(fixture_bytes))
+    custom_block = (
+        b"    pricing:\r\n      custom: true\r\n      currency: USD\r\n    quotas:"
+    )
+    custom_plans = fixture_bytes.replace(b"    quotas:", custom_block)
+    server.routes["/sla/metered-plans.yaml"] = (
+        200,
+        "application/yaml",
+        custom_plans,
+    )
+    before_refusal = dt.datetime.now(dt.UTC)
+    for _ in range(3):
+        force_refresher_due(runtime.refresher)
+        await runtime.refresher.run_pass()
+    with pytest.raises(PricingDiscoveryRefusedError) as exc_info:
+        await runtime.catalogue.resolve(_SUBJECT, at=dt.datetime.now(dt.UTC))
+    assert exc_info.value.category == "pricing_custom", (
+        "custom pricing must be reported as a permanent refusal"
+    )
+    assert "pedante" in str(exc_info.value), "error must name the binding"
+    old = await runtime.catalogue.resolve(_SUBJECT, at=before_refusal)
+    assert old.rates["requests"].amount_minor == 1, (
+        "an instant before the refusal must keep the old price"
+    )
+
+
 @pytest.mark.asyncio
-async def test_loopback_transient_and_permanent_failures_update_state(  # ruff: ignore[too-many-locals]  # Scenario spans server, bindings, runtime, and refusal assertions.
+async def test_loopback_transient_and_permanent_failures_update_state(
     tmp_path: pathlib.Path,
     session_factory: SessionFactory,
 ) -> None:
     """Transient failures keep serving; permanent refusals refuse new instants."""
-    import datetime as dt
-
     fixture_bytes = (_FIXTURES / "metered-plans.yaml").read_bytes()
     cards = tmp_path / "cards"
     cards.mkdir()
@@ -274,8 +331,7 @@ async def test_loopback_transient_and_permanent_failures_update_state(  # ruff: 
     metrics = RecordingMetrics()
 
     with serve_documents(_routes(fixture_bytes)) as server:
-        base_url = server.base_url
-        _write_bindings(bindings, base_url)
+        _write_bindings(bindings, server.base_url)
         runtime = _build_pricing_runtime(
             _config(tmp_path, cards, bindings),
             PricingRuntimeDependencies(
@@ -285,52 +341,11 @@ async def test_loopback_transient_and_permanent_failures_update_state(  # ruff: 
         runtimes = [runtime]
         try:
             await runtime.refresher.run_pass()
-            stored = await runtime.catalogue.resolve(_SUBJECT)
-
-            server.routes["/docs/openapi.json"] = (503, "text/plain", b"unavailable")
-            force_refresher_due(runtime.refresher)
-            await runtime.refresher.run_pass()
-            assert await runtime.catalogue.resolve(_SUBJECT) is stored, (
-                "a transient failure must keep serving the stored revision"
+            await _assert_transient_failure_serves_stored_revision(
+                runtime, server, metrics
             )
-            outcomes = [
-                observation.labels
-                for observation in metrics.observations
-                if observation.name == "pricing_discovery_refresh_total"
-            ]
-            assert {
-                "binding": "pedante",
-                "outcome": "transient",
-                "category": "http_transient",
-            } in outcomes, "the transient refresh must be counted"
-
-            server.routes.update(_routes(fixture_bytes))
-            custom_block = (
-                b"    pricing:\r\n      custom: true\r\n"
-                b"      currency: USD\r\n    quotas:"
-            )
-            custom_plans = fixture_bytes.replace(b"    quotas:", custom_block)
-            server.routes["/sla/metered-plans.yaml"] = (
-                200,
-                "application/yaml",
-                custom_plans,
-            )
-            before_refusal = dt.datetime.now(dt.UTC)
-            for _ in range(3):
-                force_refresher_due(runtime.refresher)
-                await runtime.refresher.run_pass()
-            with pytest.raises(PricingDiscoveryRefusedError) as exc_info:
-                await runtime.catalogue.resolve(
-                    _SUBJECT,
-                    at=dt.datetime.now(dt.UTC),
-                )
-            assert exc_info.value.category == "pricing_custom", (
-                "custom pricing must be reported as a permanent refusal"
-            )
-            assert "pedante" in str(exc_info.value), "error must name the binding"
-            old = await runtime.catalogue.resolve(_SUBJECT, at=before_refusal)
-            assert old.rates["requests"].amount_minor == 1, (
-                "an instant before the refusal must keep the old price"
+            await _assert_permanent_refusal_keeps_old_instants(
+                runtime, server, fixture_bytes
             )
         finally:
             await _shutdown(runtimes)

@@ -27,6 +27,16 @@ from tests.steps.pricing_source_discovery_support import (
 )
 
 
+def _resolve_refusal(
+    pricing_context: PricingDiscoveryContext,
+    runner: asyncio.Runner,
+) -> str:
+    """Resolve the evaluator subject and return its refusal message."""
+    with pytest.raises(PricingDiscoveryRefusedError) as exc_info:
+        runner.run(resolve_evaluator(pricing_context))
+    return str(exc_info.value)
+
+
 @when(
     "the evaluator's OpenAPI document returns HTTP 503 and the pricing "
     "refresher completes a pass"
@@ -66,9 +76,9 @@ def republish_custom_pricing(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context whose plans document is replaced.
+        Scenario state whose plans route is republished and captured.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that runs three forced refresher passes.
     """
     pricing_context.captured_at = dt.datetime.now(dt.UTC)
     updated = custom_pricing_plans()
@@ -94,9 +104,9 @@ def evaluator_still_resolves(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context holding the stored revision.
+        Scenario state holding the stored revision to compare.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that resolves the bound evaluator subject.
     """
     assert pricing_context.stored is not None, "the initial revision must be stored"
     resolved = _function_scoped_runner.run(resolve_evaluator(pricing_context))
@@ -114,7 +124,7 @@ def warning_names_evaluator_and_category(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context holding captured refresher logs.
+        Scenario state holding the captured refresher logs.
     """
     assert pricing_context.logs is not None, "refresher logs must be captured"
     matched = [
@@ -138,13 +148,11 @@ def refusal_names_binding_and_custom_pricing(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context resolving the refused evaluator subject.
+        Scenario state whose evaluator resolution is expected to refuse.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that captures the custom-pricing refusal.
     """
-    with pytest.raises(PricingDiscoveryRefusedError) as exc_info:
-        _function_scoped_runner.run(resolve_evaluator(pricing_context))
-    message = str(exc_info.value)
+    message = _resolve_refusal(pricing_context, _function_scoped_runner)
     assert "pedante" in message, f"refusal must name the binding: {message}"
     assert "custom pricing" in message, f"refusal must name custom pricing: {message}"
 
@@ -162,9 +170,9 @@ def request_captured_before_refusal(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context holding the capture instant.
+        Scenario state holding the capture instant before refusal.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that records a call at the capture instant.
     """
     assert pricing_context.captured_at is not None, "capture instant must be set"
     recorded = _function_scoped_runner.run(
@@ -191,13 +199,11 @@ def refusal_names_included_quota(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context resolving the refused evaluator subject.
+        Scenario state whose included-quota refusal is inspected.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that captures the included-quota refusal.
     """
-    with pytest.raises(PricingDiscoveryRefusedError) as exc_info:
-        _function_scoped_runner.run(resolve_evaluator(pricing_context))
-    message = str(exc_info.value)
+    message = _resolve_refusal(pricing_context, _function_scoped_runner)
     assert "plan 'pro'" in message, f"refusal must name plan pro: {message}"
     assert "metric 'requests'" in message, f"refusal must name metric: {message}"
     assert "included quota" in message, f"refusal must name included quota: {message}"
@@ -210,7 +216,7 @@ def second_server_untouched(pricing_context: PricingDiscoveryContext) -> None:
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context holding the second document server.
+        Scenario state holding the second origin's document server.
     """
     assert pricing_context.second_server is not None, "the second server must start"
     assert not pricing_context.second_server.requests, (
@@ -228,14 +234,12 @@ def refusal_names_origin(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context holding the refused origin.
+        Scenario state holding the second origin that was refused.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that captures the disallowed-origin refusal.
     """
     assert pricing_context.second_base_url, "the second origin must be noted"
-    with pytest.raises(PricingDiscoveryRefusedError) as exc_info:
-        _function_scoped_runner.run(resolve_evaluator(pricing_context))
-    message = str(exc_info.value)
+    message = _resolve_refusal(pricing_context, _function_scoped_runner)
     assert pricing_context.second_base_url in message, (
         f"refusal must name the refused origin: {message}"
     )
@@ -254,9 +258,9 @@ def restart_with_second_origin_allowed(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context whose binding and runtime are restarted.
+        Scenario state whose binding and runtime are restarted.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that starts the API with both origins allowed.
     """
     assert pricing_context.second_server is not None, "the second server must start"
     assert pricing_context.second_base_url, "the second origin must be noted"
@@ -286,13 +290,11 @@ def refusal_names_draft_dialect(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context resolving the refused evaluator subject.
+        Scenario state whose draft-dialect refusal is inspected.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that captures the draft-dialect refusal.
     """
-    with pytest.raises(PricingDiscoveryRefusedError) as exc_info:
-        _function_scoped_runner.run(resolve_evaluator(pricing_context))
-    message = str(exc_info.value)
+    message = _resolve_refusal(pricing_context, _function_scoped_runner)
     assert "SLA4OAI 1.0.0 draft" in message, (
         f"refusal must name the draft dialect: {message}"
     )

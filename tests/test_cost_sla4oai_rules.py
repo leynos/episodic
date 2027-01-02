@@ -331,13 +331,25 @@ def test_missing_plan_is_refused() -> None:
     assert exc_info.value.reason == "plan_missing", "missing plan must refuse"
 
 
-def test_wildcard_matcher_rejects_near_miss_with_repeated_wildcards() -> None:
-    """Repeated wildcards that nearly match stay bounded and do not match."""
+@pytest.mark.parametrize(
+    ("path_key", "message"),
+    [
+        (
+            f"/{'*' * 30}z",
+            "a wildcard path that does not match must not refuse the plan",
+        ),
+        ("/*eval*uat*ions*X", "a near-miss wildcard path must not refuse the plan"),
+    ],
+)
+def test_wildcard_matcher_rejects_near_miss_patterns(
+    path_key: str, message: str
+) -> None:
+    """Repeated and alternating wildcards near-match without matching."""
     document = _plans(
         _metered_body(),
         global_section=(
             "quotas:\n"
-            f"  /{'*' * 30}z:\n"
+            f"  {path_key}:\n"
             "    all:\n"
             "      requests:\n"
             "        - max: 0\n"
@@ -347,27 +359,4 @@ def test_wildcard_matcher_rejects_near_miss_with_repeated_wildcards() -> None:
 
     rates = plan_rates(effective_plan_terms(document, _BINDING))
 
-    assert rates["requests"].amount_minor == 1, (
-        "a wildcard path that does not match must not refuse the plan"
-    )
-
-
-def test_wildcard_matcher_rejects_alternating_near_miss() -> None:
-    """Alternating wildcard and literal paths near-match without matching."""
-    document = _plans(
-        _metered_body(),
-        global_section=(
-            "quotas:\n"
-            "  /*eval*uat*ions*X:\n"
-            "    all:\n"
-            "      requests:\n"
-            "        - max: 0\n"
-            "          cost: {overage: {overage: 1, cost: 0.02}}\n"
-        ),
-    )
-
-    rates = plan_rates(effective_plan_terms(document, _BINDING))
-
-    assert rates["requests"].amount_minor == 1, (
-        "a near-miss wildcard path must not refuse the plan"
-    )
+    assert rates["requests"].amount_minor == 1, message

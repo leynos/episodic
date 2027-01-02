@@ -74,11 +74,11 @@ def discovered_plan(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context publishing and discovering the plan.
+        Scenario state that receives the discovered plan and snapshot.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that runs the asynchronous discovery setup.
     plan : str
-        Plan name parsed from the Gherkin step.
+        Plan name captured from the Gherkin step text.
     """
     _run_discovery(
         pricing_context,
@@ -103,11 +103,11 @@ def pinned_discovered_plan(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context publishing and pinning the plan.
+        Scenario state that receives the plan and pins one run.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that discovers and pins the run in order.
     plan : str
-        Plan name parsed from the Gherkin step.
+        Plan name parsed from the pinning scenario step.
     """
     _run_discovery(
         pricing_context,
@@ -129,9 +129,9 @@ def archived_at_start(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context whose runtime is started.
+        Scenario state whose runtime archives rate cards at start-up.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that starts the API and completes its archival pass.
     """
     _function_scoped_runner.run(start_api_process(pricing_context))
 
@@ -146,9 +146,9 @@ def note_archived_snapshot(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context whose archived identifier is noted.
+        Scenario state whose archived gpt rate-card identifier is looked up.
     _function_scoped_runner : asyncio.Runner
-        Sync-to-async runner supplied by the BDD fixture.
+        Event loop that queries the archived snapshot identifier.
     """
     _function_scoped_runner.run(archived_rate_card_id(pricing_context))
 
@@ -162,7 +162,7 @@ def relative_openapi_evaluator(pricing_context: PricingDiscoveryContext) -> None
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context receiving the relative evaluator server.
+        Scenario state that receives the relative-reference document server.
     """
     start_relative_evaluator(pricing_context)
 
@@ -182,11 +182,11 @@ def metered_plan_pricing(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context whose server route and plan bytes are updated.
+        Scenario state whose plans route and stored bytes are replaced.
     plan : str
-        Plan name parsed from the Gherkin step.
+        Plan name parsed from the Gherkin step text.
     price : str
-        Price value parsed from the Gherkin step.
+        Price literal parsed from the Gherkin step text.
     """
     assert (plan, price) == ("metered", "0.01"), (
         "the byte-for-byte fixture publishes only metered at 0.01 USD"
@@ -215,23 +215,25 @@ def binding_with_operation(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context whose binding file is configured.
+        Scenario state that receives the operation-specific binding file.
     operation : str
-        Subject operation parsed from the Gherkin step.
+        Subject operation parsed from the Gherkin step text.
     """
     _bind_planned_evaluator(pricing_context, operation=operation)
 
 
 @given("an evaluator pricing binding for that plan")
+@given("an evaluator pricing binding that allows only the evaluator's origin")
+@given("an evaluator pricing binding for that evaluator")
 def binding_for_plan(
     pricing_context: PricingDiscoveryContext,
 ) -> None:
-    """Bind the planned evaluator with the default subject operation.
+    """Bind the planned evaluator for the plan, primary origin, or evaluator.
 
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context whose binding file is configured.
+        Scenario state that receives the default-operation binding file.
     """
     _bind_planned_evaluator(pricing_context)
 
@@ -251,9 +253,9 @@ def included_quota_plan(
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context receiving the quota-bearing plans document.
+        Scenario state that receives the quota-bearing evaluator server.
     plan : str
-        Plan name parsed from the Gherkin step.
+        Plan name parsed from the Gherkin step text.
     """
     plans = included_quota_plans(plan)
     start_relative_evaluator(pricing_context, plans=plans)
@@ -268,24 +270,10 @@ def second_origin_openapi(pricing_context: PricingDiscoveryContext) -> None:
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context receiving the two document servers.
+        Scenario state that receives both document servers.
     """
     start_second_origin_evaluator(pricing_context)
     pricing_context.plan_name = "metered"
-
-
-@given("an evaluator pricing binding that allows only the evaluator's origin")
-def binding_primary_origin_only(
-    pricing_context: PricingDiscoveryContext,
-) -> None:
-    """Allow only the OpenAPI document's own origin.
-
-    Parameters
-    ----------
-    pricing_context : PricingDiscoveryContext
-        Scenario context whose binding is configured.
-    """
-    _bind_planned_evaluator(pricing_context)
 
 
 @given("an evaluator publishing an SLA4OAI 1.0.0 draft document")
@@ -295,22 +283,8 @@ def draft_dialect_evaluator(pricing_context: PricingDiscoveryContext) -> None:
     Parameters
     ----------
     pricing_context : PricingDiscoveryContext
-        Scenario context receiving the draft plans document.
+        Scenario state that receives the unsupported draft document.
     """
     start_relative_evaluator(pricing_context, plans=DRAFT_PLANS)
     pricing_context.plan_name = "metered"
     pricing_context.plans_bytes = DRAFT_PLANS
-
-
-@given("an evaluator pricing binding for that evaluator")
-def binding_for_evaluator(
-    pricing_context: PricingDiscoveryContext,
-) -> None:
-    """Bind the evaluator described by the preceding step.
-
-    Parameters
-    ----------
-    pricing_context : PricingDiscoveryContext
-        Scenario context whose binding is configured.
-    """
-    _bind_planned_evaluator(pricing_context)

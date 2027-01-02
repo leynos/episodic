@@ -4958,8 +4958,8 @@ The discovery path keeps each responsibility in its own module:
   an iterative, bounded-time matcher rather than a backtracking regular
   expression. `pricing_amounts.py` reduces numerator and denominator with
   `math.gcd` before `MeteredRate.reduced` applies its range check, and
-  `sla4oai_parsing._check_cost_amount` validates only decimal scale, leaving
-  the rate bound to `_rate_from_overage` with the actual overage count.
+  `sla4oai_parsing._validate_amount_scales` validates only decimal scale,
+  leaving the rate bound to `_rate_from_overage` with the actual overage count.
 - `pricing_discovery_ports.py` owns the `PricingRevisionLedgerPort`,
   `PricingDocumentFetcherPort`, `SubjectRevisions`, and `RateCardCatalogue`
   protocols; `pricing_discovery_observation.py` owns the shared tracer,
@@ -4986,14 +4986,17 @@ The discovery path keeps each responsibility in its own module:
   `pricing_refresh_ledger.py`, `pricing_refresh_archival.py`,
   `pricing_refresh_runtime.py`, and `pricing_refresher.py` own scheduling,
   revision caching and subject-locked recording, rate-card archival,
-  `RefreshRuntime` and its result records, and the background pass. `RefreshRuntime` is a deliberate composition bag whose optional `observer` field replaces the default `PricingRefreshObserver` built from `observation` in `PricingDiscoveryRefresher.__init__`; the refresher does not construct a second observer.
-  `RevisionLedgerCache` returns `LoadedRevisions` with a duplicate count and
-  emits no telemetry; its `refresh_cache` method refreshes the private revision
-  map, remembers a just-recorded revision, and exposes `cached_revisions` so a
-  failed post-record reload can still publish committed revisions.
-  `PricingDiscoveryRefresher._load_stored_revisions` refreshes the cache
-  without changing schedules, states, observer calls, or metrics, and then
-  applies the load to install revisions, log unavailable bindings, publish
+  `RefreshRuntime` and its result records, and the background pass.
+  `RefreshRuntime` is a deliberate composition bag whose optional `observer`
+  field replaces the default `PricingRefreshObserver` built from `observation`
+  in `PricingDiscoveryRefresher.__init__`; the refresher does not construct a
+  second observer. `RevisionLedgerCache` returns `LoadedRevisions` with a
+  duplicate count and emits no telemetry; its `refresh_cache` method refreshes
+  the private revision map, remembers a just-recorded revision, and exposes
+  `cached_revisions` so a failed post-record reload can still publish committed
+  revisions. `PricingDiscoveryRefresher._load_stored_revisions` refreshes the
+  cache without changing schedules, states, observer calls, or metrics, and
+  then applies the load to install revisions, log unavailable bindings, publish
   cached revisions for unavailable bindings, report duplicate counts through
   the observer, and apply due integrity outcomes. Duplicate keys are marked
   reported only in the apply step, so an interrupted load before apply reports

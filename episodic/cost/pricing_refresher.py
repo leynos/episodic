@@ -57,7 +57,6 @@ if typ.TYPE_CHECKING:
 
     from episodic.cost.pricing_discovery import Sla4OaiPricingSource
     from episodic.cost.pricing_discovery_ports import EvaluatorPricingBinding
-    from episodic.cost.pricing_snapshot import PricingSnapshot
 
 logger = get_logger(__name__)
 
@@ -171,16 +170,22 @@ class PricingDiscoveryRefresher:
         )
         for binding, result in zip(bindings, results, strict=True):
             attempt = as_attempt(result)
-            if attempt.snapshot is not None and attempt.error is None:
-                outcome = await self._record_candidate(binding, attempt.snapshot)
-            elif attempt.error is not None:
-                outcome = classify_refresh_failure(attempt.error)
-            else:
-                outcome = classify_refresh_failure(
-                    RuntimeError("discovery produced no snapshot")
-                )
+            outcome = await self._attempt_outcome(binding, attempt)
             self._apply_outcome(binding, outcome, attempt.elapsed_seconds)
         return True
+
+    async def _attempt_outcome(
+        self, binding: EvaluatorPricingBinding, attempt: DiscoveryAttempt
+    ) -> RefreshOutcome:
+        """Record a discovered snapshot or classify the attempt's failure."""
+        if attempt.snapshot is not None and attempt.error is None:
+            return await self._cache.record_candidate(
+                binding, attempt.snapshot, self._clock()
+            )
+        error = attempt.error
+        if error is None:
+            error = RuntimeError("discovery produced no snapshot")
+        return classify_refresh_failure(error)
 
     async def _discover(self, binding: EvaluatorPricingBinding) -> DiscoveryAttempt:
         """Run one binding's fetch chain inside its discovery deadline."""
@@ -205,12 +210,6 @@ class PricingDiscoveryRefresher:
             snapshot=snapshot,
             elapsed_seconds=observation.elapsed_seconds,
         )
-
-    async def _record_candidate(
-        self, binding: EvaluatorPricingBinding, candidate: PricingSnapshot
-    ) -> RefreshOutcome:
-        """Record one candidate revision through the ledger cache."""
-        return await self._cache.record_candidate(binding, candidate, self._clock())
 
     def _apply_outcome(
         self,

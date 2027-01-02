@@ -84,7 +84,16 @@ class RevisionLedgerCache:
         self,
         binding: EvaluatorPricingBinding,
     ) -> LoadedRevisions:
-        """Refresh the private revision cache for *binding* and return it."""
+        """Refresh the private revision cache for *binding* and return it.
+
+        Merging is append-only for the process lifetime: a revision committed
+        earlier stays publishable when a later reload fails or omits it.
+
+        Returns
+        -------
+        LoadedRevisions
+            Ordered revisions known for the binding plus unreported duplicates.
+        """
         subject = binding.subject
         self._revisions.setdefault(subject, {})
         async with self._lock:
