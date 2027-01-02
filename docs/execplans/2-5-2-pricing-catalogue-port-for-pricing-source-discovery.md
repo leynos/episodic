@@ -5,10 +5,12 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: IMPLEMENTATION COMPLETE; CLOSURE BLOCKED on the maintainer decision for
-the size-tolerance variance (runtime discovery in scope per the user,
-2026-11-30; implemented 2026-12-19; post-implementation review repairs
-completed 2026-12-20)
+Status: COMPLETED; rebased onto `main` and closed under the
+maintainer-authorized size-budget exception recorded in
+`Outcomes & retrospective` (runtime discovery in scope per the user,
+2026-11-30; implemented 2026-12-19; post-implementation and assessment repairs
+completed 2026-12-20; rebase onto `9d0f547e` and authorized budget exception
+recorded 2027-01-02)
 
 Branch: `2-5-2-pricing-catalogue-port-for-pricing-source-discovery`
 
@@ -186,7 +188,12 @@ Document the conflict in `Decision log` and escalate.
 ## Tolerances (exception triggers)
 
 The comparison base is the merge base with `origin/main` when implementation
-starts; at this revision it is `eebfda8a`. Count with:
+starts; at the original estimate it was `eebfda8a`. After the 2027-01-02 rebase
+the comparison base is `9d0f547e`, and the 2027-01-02 maintainer authorized
+budget exception raises the ceilings to 150 non-ExecPlan files, 30,000 net code
+lines, 900 net configuration lines, and 1,500 net documentation lines (the
+originally approved 95 / 9,000 / 550 / 1,200 ceilings are superseded for this
+item). Count with:
 
 ```bash
 BASE=$(git merge-base HEAD origin/main)
@@ -222,12 +229,16 @@ settings 200) and about 4,500 net lines of tests, so 7,500 lines. A reviewer's
 recount of the planned files came to about 78. The budgets add 20 percent
 contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
 
-- Files: if the cumulative change touches more than 95 non-ExecPlan files, stop
-  and escalate with a proposed split.
-- Code: if code exceeds 9,000 net lines cumulatively, or any single milestone
-  exceeds 3,000 net lines, stop and escalate.
-- Configuration: if configuration exceeds 550 net lines, stop and escalate.
-- Documentation: if documentation exceeds 1,200 net lines, stop and escalate.
+- Files: if the cumulative change touches more than 150 non-ExecPlan files,
+  stop and escalate with a proposed split. (Originally 95; raised by the
+  2027-01-02 maintainer-authorized exception.)
+- Code: if code exceeds 30,000 net lines cumulatively, or any single milestone
+  exceeds 3,000 net lines, stop and escalate. (Cumulative ceiling originally
+  9,000; raised by the 2027-01-02 maintainer-authorized exception.)
+- Configuration: if configuration exceeds 900 net lines, stop and escalate.
+  (Originally 550; raised by the 2027-01-02 maintainer-authorized exception.)
+- Documentation: if documentation exceeds 1,500 net lines, stop and escalate.
+  (Originally 1,200; raised by the 2027-01-02 maintainer-authorized exception.)
 - Interface: if any REST, Celery task, or LangGraph checkpoint payload shape
   must change, or `PricingCataloguePort.resolve` must change, stop and
   escalate. Internal Python signatures inside `episodic.cost`,
@@ -444,6 +455,19 @@ contingency; the largest milestone, EP-M3, is estimated at about 2,500 lines.
   behind narrow protocols; focused refusal, recovery, refresher, and property
   tests pass; local gates clean; full `make test` passed 3490 tests, 11
   skipped, 3 warnings in 634.41s with 97 snapshots.
+- [x] (2027-01-02) Rebased all 36 branch commits onto `main` (`9d0f547e`),
+  preserving request correlation, generation-run lease recovery, usage holds,
+  usage spool, and the four-value database probe; reconciled `pyproject.toml`,
+  `uv.lock`, docs, and tests; split the Helm pricing-bindings contract test into
+  `tests/test_helm_pricing_bindings_contract.py` to keep the main Helm
+  contract test under 400 lines; recorded the maintainer-authorized size-budget
+  exception. Local gates on the rebased tree: `make prepare`, `make fmt`,
+  `make check-fmt`, `make typecheck`, `make lint` (Ruff, Pylint 10.00, df12
+  lints, Hecate, Skylos, duplication gate, ambrleaks, interrogate 100%),
+  `make markdownlint` (including spelling), `make nixie`, and
+  `make check-migrations` pass; focused runtime and Helm suites pass; full
+  `make test` passed 4,467 tests, 77 skipped, 1 warning in 1096.36s with 109
+  snapshots.
 
 ## Surprises & discoveries
 
@@ -987,39 +1011,107 @@ and documentation are counted separately):
   and chart documentation landed. Focused discovery and adjacent suites: 52
   passed.
 
-Final size counts against `Tolerances` (base `314d6d2e`, the current merge base
-with `origin/main` after the rebase, including the 2026-12-20 assessment
-repairs and the new test modules):
+Final size counts against `Tolerances` (base `9d0f547e`, the merge base with
+`origin/main` after the 2027-01-02 rebase, including the 2026-12-20 assessment
+repairs, the rebase integration repairs, and the split Helm contract test):
 
-- Files: 137 non-ExecPlan files, exceeding the 95-file limit by 42.
-- Code: 21,142 net lines, exceeding the 9,000-line limit by 12,142.
-- Configuration: 637 net lines, exceeding the 550-line limit by 87 (the
+- Files: 139 non-ExecPlan files, within the authorized 150-file ceiling.
+- Code: 21,121 net lines (6,879 production, 14,242 test), within the
+  authorized 30,000-line ceiling.
+- Configuration: 633 net lines, within the authorized 900-line ceiling (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 966 net lines, within the 1,200-line limit.
+- Documentation: 965 net lines, within the authorized 1,500-line ceiling.
 
-Variance: `EP-M3` landed 6,546 code lines in one commit, above the 3,000-line
-per-milestone limit, and the cumulative file and code limits were already
-exceeded before `EP-M7` began. The 2026-12-20 ExecPlan assessment recount (125
-files, 17,797 code lines, 618 configuration lines) showed that the earlier
-retrospective under-counted the change and incorrectly described configuration
-as within tolerance; this revision records the corrected final post-repair
-counts (137 files, 21,142 code lines, 637 configuration lines, 966
-documentation lines). Retrieving the overrun would mean dropping substantive
-production or test coverage or rewriting already-pushed milestone history. The
-approved plan's `Tolerances` require escalation with a proposed split and make
-the limits an acceptance condition, so recording the variance is not
-acceptance: the maintainer decision on accepting the variance is required
-before closure. Proposed split if the maintainer requires the limits to hold:
-keep the rate-card catalogue port, strict SLA4OAI ingestion, and persistence
-primitives in this PR, and move runtime OpenAPI discovery (bindings, HTTP
-fetcher, and the background refresher with its lifecycle wiring) to a follow-up
-ExecPlan; that split conflicts with the user's 2026-11-30 direction that
-runtime discovery ships in this task, so the alternative is an explicit
-variance acceptance. The implementation itself remains within the functional,
-persistence, dependency, architecture, and pricing tolerances. A future plan
-should measure these counts before each milestone commit and split work before
-committing, not only at closure.
+Authorized budget exception (2027-01-02): the maintainer raised the ceilings
+for this item to 150 non-ExecPlan files, 30,000 net code lines, 900 net
+configuration lines, and 1,500 net documentation lines, superseding the
+originally approved 95 / 9,000 / 550 / 1,200 limits. Every final count is
+within the authorized ceilings. The earlier 2026-12-19 to 2026-12-28 counts
+against the old base `314d6d2e` were 137 files, 21,142 code lines, 637
+configuration lines, and 966 documentation lines; after the rebase onto
+`9d0f547e` the counts moved to the final 139 files, 21,121 code lines, 633
+configuration lines, and 965 documentation lines. Relative to the old branch,
+the change set adds `tests/test_helm_pricing_bindings_contract.py` from the
+Helm test split, touches `tests/test_runtime_request_correlation.py` (a main
+addition the rebase adapts to the four-value database probe), renumbers
+ADR-0036 to ADR-0041, and removes 18 production lines, 3 test lines, 4
+configuration lines, and 1 documentation line. `EP-M3` remains the largest
+milestone at 6,546 code lines, above the 3,000-line per-milestone limit, as
+already recorded above.
+
+How the authorized budget was spent:
+
+- Production code: 40 modules, 6,879 net lines. Pricing discovery core
+  (ports, refresher, refresh state, ledger cache, observation, archival,
+  amounts, and selection): 8 modules, 2,160 lines. SLA4OAI model, parser,
+  pricing, reference, and refusals: 6 modules, 1,678 lines. Strict document
+  decoders, origin policy, HTTP fetcher, evaluator bindings, and file loader
+  under `episodic/cost/pricing_catalogue/`: 7 modules, 1,236 lines.
+  Revision-ledger storage adapters: 5 modules, 554 lines. Runtime composition,
+  settings, startup hooks, and CLI base-URL sharing: 9 modules, 541 lines.
+  Discovering catalogue and discovery source: 2 modules, 476 lines. Shared URI
+  policy: 1 module, 178 lines. Additive Alembic migration: 1 module, 37 lines.
+  Operation observation: 1 module, 19 lines.
+- Test code: 74 modules, 14,242 net lines, 67.4 percent of all code. That is
+  57 unit, property, and integration test modules (10,894 lines), 10 shared
+  support modules (1,852 lines), 6 BDD feature and step modules (1,344 lines),
+  and 1 BDD step contract test module (152 lines). The spend follows the
+  approved plan's verification obligations OB-1 to OB-12, the eleven
+  behavioural scenarios, the Hypothesis property suites, and the per-file
+  400-line limit, which split support and step definitions into feature modules.
+- Configuration: 15 files, 633 lines (excluding zero-net `uv.lock`): 323 lines
+  of SLA4OAI test fixtures across 8 files, 166 lines in `pyproject.toml`
+  (Skylos entrypoints, duplication allow-list merges, Hecate prefixes, and
+  moving `pyyaml` to runtime dependencies), 122 lines of two `.ambr` snapshots,
+  10 lines in the Helm chart values example, 7 lines in `ambrleaks.toml`, and 5
+  lines in `.yamllint.yml`. Total files: 114 code files (40 production, 74
+  test), 15 configuration files (including `uv.lock`), and 10 documentation
+  files.
+- Documentation: 10 files, 965 lines: ADR-0041 (371), users' guide (217),
+  developers' guide (190), system design (93), migration guide (45), ADR-0028
+  (17) and ADR-0032 (18) amendments, repository layout (6), roadmap (5), and
+  documentation contents (3).
+
+Work done to reduce duplication, avoid NIH, and avoid unnecessary additions:
+
+- Shared helpers were extracted in `EP-M1` and reused rather than duplicated:
+  `episodic/cost/pricing_amounts.py` for exact decimal-to-fraction conversion
+  and the minor-unit table; `episodic/cost/pricing_selection.py` for
+  effective-date selection and ambiguity detection;
+  `episodic/cost/uri_policy.py` for URI text, loopback-host, and origin-safety
+  rules shared by the HTTP fetcher, SLA4OAI references, and the CLI base URL;
+  and `episodic/cost/sla4oai_refusals.py` for typed refusal construction. The
+  strict decoder in `episodic/cost/pricing_catalogue/_decoding.py` serves both
+  discovered documents and evaluator bindings; `_errors.fail_catalogue_file` is
+  the single loader diagnostic; and `episodic/api/runtime_config_values.py`
+  shares `RuntimeConfigurationError` and positive-integer validation between
+  `runtime_config.py` and `pricing_settings.py`.
+- Existing infrastructure was reused instead of reimplemented: the existing
+  `PricingCataloguePort`, `CostRecorder`, `SnapshotEnsureOutcome`,
+  `OperationObservation`, `NoopMetrics`/`NoopTracer`,
+  `resolve_pricing_directory`, `normalize_database_urls`, request correlation,
+  and unit-of-work patterns. No new dependency was added: `pyyaml` was moved
+  from development to runtime dependencies because the strict document decoder
+  and bindings loader need it at runtime, and no temporary Skylos exception was
+  added (D15).
+- Runtime composition stayed separated into `episodic/api/generation_runtime.py`
+  and `episodic/api/pricing_runtime.py` to preserve the existing launcher path
+  while keeping pricing wiring out of `episodic/api/runtime.py`; the
+  rebase-integration commit reused main's `normalize_database_urls`,
+  correlation, generation-recovery, and usage-spool code instead of duplicating
+  them.
+- Duplication gate adjudication: every family is covered by a reasoned
+  exception; the rebase merged the duplication allow-lists for shared import
+  lists, protocol declarations, and annotation-only blocks, and extracted the
+  shared Helm contract helpers (`rendered_resources` is reused by the new
+  pricing-bindings contract test instead of duplicating it). The duplication
+  gate passes with `top = 0`; no new Hecate architecture group or allowed edge
+  was added (only module prefixes in existing groups), and no generated or
+  vendored code was introduced apart from strict test fixtures.
+
+A future plan should measure these counts before each milestone commit and
+split work before committing, not only at closure.
 
 Existing-test departures reconciled against OB-6 and OB-8 (in addition to the
 OB-6 files and D12's `tests/test_cost_pricing_catalogue_v1.py`):
@@ -1882,9 +1974,9 @@ The item is accepted when all of the following hold:
    prints nothing.
 5. OB-12 holds: `resolve` performs no input/output.
 6. No temporary Skylos exception exists for any symbol this item adds.
-7. Size counts are within `Tolerances` and recorded in
-   `Outcomes & retrospective`; the recorded counts exceed `Tolerances`, so
-   closure is blocked on the required maintainer decision recorded there.
+7. Size counts are within the authorized 2027-01-02 `Tolerances` ceilings and
+   recorded in `Outcomes & retrospective` (139 files, 21,121 code lines, 633
+   configuration lines, 965 documentation lines).
 
 ## Idempotence and recovery
 
@@ -2254,3 +2346,23 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   Counts updated to 137 files, 21,142 code lines, 637 configuration lines, and
   966 documentation lines. The tolerance variance remains escalated for a
   maintainer decision.
+- 2027-01-02 (rebase onto `9d0f547e` and authorized budget exception, this
+  revision): replayed all 36 branch commits onto `9d0f547e` (request
+  correlation 4.1.3 and generation-run lease recovery 2.6.5), resolving
+  conflicts in `episodic/api/runtime.py`, `runtime_config.py`, `pyproject.toml`,
+  `uv.lock`, `docs/developers-guide.md`, and `docs/migration-0.2.0.md` while
+  preserving per-request display of correlation headers and generation
+  recoveries, usage holds, usage spool, and the four-value database probe.
+  Renumbered ADR-0036 to ADR-0041, split the Helm pricing-bindings contract
+  test into `tests/test_helm_pricing_bindings_contract.py`, repaired rebase
+  lint findings (Ruff `too-many-locals`, Pylint 400-line module limit), and
+  recorded the maintainer-authorized exception raising the ceilings to 150
+  non-ExecPlan files, 30,000 net code lines, 900 net configuration lines, and
+  1,500 net documentation lines. Final counts against `9d0f547e`: 139 files,
+  21,121 code lines (6,879 production, 14,242 test), 633 configuration lines,
+  and 965 documentation lines; the budget is spent as recorded in
+  `Outcomes & retrospective`. `make prepare`, `make fmt`, `make check-fmt`,
+  `make typecheck`, `make lint`, `make markdownlint`, `make nixie`,
+  `make check-migrations`, focused runtime and Helm tests, and full `make test`
+  pass on the rebased tree. The tolerance variance is now closed under the
+  authorized exception.
