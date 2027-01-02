@@ -28,13 +28,15 @@ from episodic.cost.pricing_snapshot import (
 )
 from episodic.cost.primitives import PricingSourceKind
 from episodic.cost.sla4oai_document import Sla4OaiDocument, json_pointer
-from episodic.cost.sla4oai_terms import (
-    EffectivePlanTerms,
-    PlanBinding,
+from episodic.cost.sla4oai_refusals import (
     Sla4OaiPricingError,
     _at,
     _RefusalExtra,
     _refuse,
+)
+from episodic.cost.sla4oai_terms import (
+    EffectivePlanTerms,
+    PlanBinding,
     effective_plan_terms,
 )
 

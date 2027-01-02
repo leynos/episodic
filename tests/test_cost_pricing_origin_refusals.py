@@ -5,9 +5,13 @@ import pytest
 
 from episodic.cost.pricing_catalogue._origins import (
     OriginError,
+    canonical_origin,
     canonicalize_configured_origin,
 )
-from episodic.cost.pricing_discovery_ports import PricingDocumentFetchRefusedError
+from episodic.cost.pricing_discovery_ports import (
+    FetchPolicy,
+    PricingDocumentFetchRefusedError,
+)
 from tests.test_cost_pricing_refusal_messages import (
     _POLICY,
     _assert_no_uri_disclosure,
@@ -243,3 +247,70 @@ async def test_redirect_to_explicit_zero_port_is_refused_without_request() -> No
     )
     assert len(requests) == 1, "the zero-port redirect target must not be requested"
     _assert_no_uri_disclosure(message)
+
+
+def test_transport_aligned_idna_host_cannot_match_ss_alias() -> None:
+    """UTS 46 keeps ß distinct, so an ss origin allow-list cannot authorize it."""
+    assert canonical_origin("https://FAß.Example/plans.yaml") == (
+        "https://xn--fa-hia.example:443"
+    ), "Unicode hosts must use the HTTPX transport IDNA policy"
+
+
+def test_validated_ipv6_literal_is_canonicalized_before_dns_checks() -> None:
+    """A bracketed IPv6 loopback literal is accepted and compressed."""
+    assert canonical_origin("http://[0:0:0:0:0:0:0:1]:8080/plans.yaml") == (
+        "http://[::1]:8080"
+    ), "IPv6 literals must round-trip through the origin canonicalizer"
+
+
+@pytest.mark.asyncio
+async def test_httpx_invalid_url_is_a_fixed_origin_refusal() -> None:
+    """A URL longer than HTTPX accepts is a permanent refusal without its text."""
+    long_path = "/" + "a" * 70_000
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Record any request that reaches the transport."""
+        seen.append(request)
+        return httpx.Response(200, content=b"{}")
+
+    policy = FetchPolicy(
+        allowed_origins=frozenset({"https://api.example:443"}),
+        max_bytes=1024,
+        timeout_seconds=5.0,
+    )
+    with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
+        await _fetcher(handler).fetch(f"https://api.example{long_path}", policy=policy)
+
+    assert exc_info.value.category == "origin_refused", (
+        "an HTTPX URL rejection must be a permanent refusal"
+    )
+    assert str(exc_info.value) == "URI is invalid.", (
+        "the refusal must use a fixed diagnostic without raw exception text"
+    )
+    assert "aaaa" not in str(exc_info.value), "the refusal must not echo the path"
+    assert not seen, "an invalid URL must never reach the transport"
+
+
+@pytest.mark.asyncio
+async def test_built_request_destination_is_checked_before_send() -> None:
+    """The built request's canonical origin is checked before transport send."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Record any request that reaches the transport."""
+        seen.append(request)
+        return httpx.Response(200, content=b"{}")
+
+    policy = FetchPolicy(
+        allowed_origins=frozenset({"https://fass.example:443"}),
+        max_bytes=1024,
+        timeout_seconds=5.0,
+    )
+    with pytest.raises(PricingDocumentFetchRefusedError) as exc_info:
+        await _fetcher(handler).fetch("https://faß.example/plans.yaml", policy=policy)
+
+    assert exc_info.value.category == "origin_refused", (
+        "a built destination outside the allow-list must be refused"
+    )
+    assert not seen, "a mismatched destination must never reach the transport"

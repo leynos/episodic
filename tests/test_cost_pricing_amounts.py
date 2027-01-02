@@ -4,7 +4,13 @@ import decimal
 
 import pytest
 
-from episodic.cost.pricing_amounts import AmountRangeError, decimal_fraction
+from episodic.cost.pricing_amounts import (
+    AmountRangeError,
+    decimal_fraction,
+    major_amount_rate,
+)
+from episodic.cost.pricing_snapshot import UsageUnit
+from episodic.cost.primitives import CurrencyCode
 
 
 @pytest.mark.parametrize(
@@ -47,3 +53,31 @@ def test_out_of_range_exponents_are_refused(text: str) -> None:
     """A scale beyond the representable bound is refused before expansion."""
     with pytest.raises(AmountRangeError):
         decimal_fraction(decimal.Decimal(text))
+
+
+def test_major_amount_rate_reduces_before_range_check() -> None:
+    """A huge denominator reduces into range before the range check."""
+    rate = major_amount_rate(
+        decimal.Decimal("1e15"),
+        10**12,
+        UsageUnit.REQUEST,
+        CurrencyCode("USD"),
+    )
+
+    assert (rate.amount_minor, rate.per_units) == (100_000, 1), (
+        "gcd reduction must happen before the minor-unit range check"
+    )
+
+
+def test_large_overage_count_with_zero_cost_reduces_to_zero_over_one() -> None:
+    """A zero price with a huge count reduces to 0/1 before rate bounds."""
+    rate = major_amount_rate(
+        decimal.Decimal(0),
+        10**12,
+        UsageUnit.REQUEST,
+        CurrencyCode("USD"),
+    )
+
+    assert (rate.amount_minor, rate.per_units) == (0, 1), (
+        "zero cost must reduce to 0/1 even with a huge denominator"
+    )

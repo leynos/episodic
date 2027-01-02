@@ -59,6 +59,7 @@ class _RecordedCandidate:
     """Marker for a candidate recorded under the subject lock."""
 
     reverted: bool = False
+    revision: PricingSnapshot | None = None
 
 
 class RevisionLedgerCache:
@@ -79,11 +80,11 @@ class RevisionLedgerCache:
         self._revisions: dict[PricingSubject, dict[str, PricingSnapshot]] = {}
         self._counted_duplicates: set[tuple[PricingSubject, str]] = set()
 
-    async def load_revisions(
+    async def refresh_cache(
         self,
         binding: EvaluatorPricingBinding,
     ) -> LoadedRevisions:
-        """Reload revisions for *binding*, refreshing the private cache only."""
+        """Refresh the private revision cache for *binding* and return it."""
         subject = binding.subject
         self._revisions.setdefault(subject, {})
         async with self._lock:
@@ -112,7 +113,7 @@ class RevisionLedgerCache:
         now: dt.datetime,
     ) -> RefreshOutcome:
         """Record *candidate* under the subject lock unless breaching policy."""
-        reverted = False
+        result: RefreshOutcome | _RecordedCandidate
         try:
             async with (
                 self._lock,
@@ -124,12 +125,12 @@ class RevisionLedgerCache:
                     candidate,
                     now,
                 )
-                if not isinstance(result, _RecordedCandidate):
-                    return result
-                reverted = result.reverted
         except (PricingLedgerUnavailableError, PricingSnapshotIntegrityError) as exc:
             return classify_refresh_failure(exc)
-        if reverted:
+        if not isinstance(result, _RecordedCandidate):
+            return result
+        self._remember_revision(binding.subject, result.revision)
+        if result.reverted:
             self._observer.record_revision_reverted(binding.name)
         self._observer.record_revision_created(binding.name)
         return RefreshOutcome(success=True)
@@ -159,12 +160,31 @@ class RevisionLedgerCache:
             )
         reverted = self._is_reverted(binding.subject, candidate, latest)
         await revisions.record(revision)
-        return _RecordedCandidate(reverted=reverted)
+        return _RecordedCandidate(reverted=reverted, revision=revision)
 
     async def archive(self, snapshot: PricingSnapshot) -> SnapshotEnsureOutcome:
         """Ensure *snapshot* is archived under the ledger lock."""
         async with self._lock:
             return await self._ledger.archive(snapshot)
+
+    def cached_revisions(
+        self,
+        binding: EvaluatorPricingBinding,
+    ) -> tuple[PricingSnapshot, ...]:
+        """Return revisions already known in the cache without reading the ledger."""
+        subject = binding.subject
+        if subject not in self._revisions:
+            return ()
+        return self._ordered_revisions(subject)
+
+    def _remember_revision(
+        self,
+        subject: PricingSubject,
+        revision: PricingSnapshot | None,
+    ) -> None:
+        """Remember one committed revision without waiting for a reload."""
+        if revision is not None:
+            self._revisions.setdefault(subject, {})[revision.content_hash] = revision
 
     def _merge_revisions(
         self,

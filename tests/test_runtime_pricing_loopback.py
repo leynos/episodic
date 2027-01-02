@@ -103,9 +103,17 @@ def _routes(plans_bytes: bytes) -> dict[str, tuple[int, str, bytes]]:
     }
 
 
+async def _shutdown(runtimes: list[_PricingRuntime]) -> None:
+    """Await shutdown hooks for composed runtimes in reverse order."""
+    for runtime in reversed(runtimes):
+        for hook in runtime.shutdown_hooks:
+            await hook()
+
+
 def _assert_runtime_observability(
     tracer: RecordingTracer,
     metrics: RecordingMetrics,
+    base_url: str,
 ) -> None:
     """Assert spans and latency cover the runtime discovery boundaries."""
     assert [span.name for span in tracer.spans[:5]] == [
@@ -115,9 +123,12 @@ def _assert_runtime_observability(
         "pricing_discovery.fetch",
         "pricing_discovery.fetch",
     ], "the runtime must trace passes, revision loads, bindings, and fetches"
-    assert all("example.test" not in repr(span.attributes) for span in tracer.spans), (
-        "span attributes must not expose document URIs"
+    attributes = " ".join(repr(span.attributes) for span in tracer.spans)
+    assert base_url not in attributes, (
+        "span attributes must not expose the loopback origin"
     )
+    for path in ("/docs/openapi.json", "/sla/metered-plans.yaml"):
+        assert path not in attributes, "span attributes must not expose document paths"
     latency_names = {
         item.name for item in metrics.observations if item.kind == "latency_ms"
     }
@@ -194,7 +205,7 @@ async def _assert_changed_revision(
 
 
 @pytest.mark.asyncio
-async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(
+async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(  # ruff: ignore[too-many-locals]  # Scenario spans server, bindings, two runtimes, and assertions.
     tmp_path: pathlib.Path,
     session_factory: SessionFactory,
 ) -> None:
@@ -209,37 +220,43 @@ async def test_loopback_discovery_stores_verbatim_and_dedupes_across_restarts(
     tracer = RecordingTracer()
 
     with serve_documents(_routes(fixture_bytes)) as server:
-        _write_bindings(bindings, server.base_url)
-        dependencies = PricingRuntimeDependencies(
-            session_factory, metrics, tracer, autostart=False
-        )
-        runtime = _build_pricing_runtime(
-            _config(tmp_path, cards, bindings), dependencies
-        )
-        await runtime.refresher.run_pass()
-        _assert_runtime_observability(tracer, metrics)
-        snapshot = await runtime.catalogue.resolve(_SUBJECT)
-        _assert_first_discovery(snapshot, fixture_bytes, server.base_url, server)
-        assert await _snapshot_count(session_factory) == 1, (
-            "the first discovery must store one revision"
-        )
+        runtimes: list[_PricingRuntime] = []
+        try:
+            _write_bindings(bindings, server.base_url)
+            dependencies = PricingRuntimeDependencies(
+                session_factory, metrics, tracer, autostart=False
+            )
+            runtime = _build_pricing_runtime(
+                _config(tmp_path, cards, bindings), dependencies
+            )
+            runtimes.append(runtime)
+            await runtime.refresher.run_pass()
+            _assert_runtime_observability(tracer, metrics, server.base_url)
+            snapshot = await runtime.catalogue.resolve(_SUBJECT)
+            _assert_first_discovery(snapshot, fixture_bytes, server.base_url, server)
+            assert await _snapshot_count(session_factory) == 1, (
+                "the first discovery must store one revision"
+            )
 
-        await runtime.refresher.run_pass()
-        restarted = _build_pricing_runtime(
-            _config(tmp_path, cards, bindings), dependencies
-        )
-        force_refresher_due(runtime.refresher)
-        await runtime.refresher.run_pass()
-        await restarted.refresher.run_pass()
-        assert await _snapshot_count(session_factory) == 1, (
-            "unchanged rediscovery and restart must store nothing"
-        )
+            await runtime.refresher.run_pass()
+            restarted = _build_pricing_runtime(
+                _config(tmp_path, cards, bindings), dependencies
+            )
+            runtimes.append(restarted)
+            force_refresher_due(runtime.refresher)
+            await runtime.refresher.run_pass()
+            await restarted.refresher.run_pass()
+            assert await _snapshot_count(session_factory) == 1, (
+                "unchanged rediscovery and restart must store nothing"
+            )
 
-        changed = fixture_bytes.replace(b"cost: 0.01", b"cost: 0.02")
-        server.routes.update(_routes(changed))
-        force_refresher_due(restarted.refresher)
-        await restarted.refresher.run_pass()
-        await _assert_changed_revision(restarted, session_factory)
+            changed = fixture_bytes.replace(b"cost: 0.01", b"cost: 0.02")
+            server.routes.update(_routes(changed))
+            force_refresher_due(restarted.refresher)
+            await restarted.refresher.run_pass()
+            await _assert_changed_revision(restarted, session_factory)
+        finally:
+            await _shutdown(runtimes)
 
 
 @pytest.mark.asyncio
@@ -265,53 +282,58 @@ async def test_loopback_transient_and_permanent_failures_update_state(  # ruff: 
                 session_factory, metrics, NoopTracer(), autostart=False
             ),
         )
-        await runtime.refresher.run_pass()
-        stored = await runtime.catalogue.resolve(_SUBJECT)
+        runtimes = [runtime]
+        try:
+            await runtime.refresher.run_pass()
+            stored = await runtime.catalogue.resolve(_SUBJECT)
 
-        server.routes["/docs/openapi.json"] = (503, "text/plain", b"unavailable")
-        force_refresher_due(runtime.refresher)
-        await runtime.refresher.run_pass()
-        assert await runtime.catalogue.resolve(_SUBJECT) is stored, (
-            "a transient failure must keep serving the stored revision"
-        )
-        outcomes = [
-            observation.labels
-            for observation in metrics.observations
-            if observation.name == "pricing_discovery_refresh_total"
-        ]
-        assert {
-            "binding": "pedante",
-            "outcome": "transient",
-            "category": "http_transient",
-        } in outcomes, "the transient refresh must be counted"
-
-        server.routes.update(_routes(fixture_bytes))
-        custom_plans = fixture_bytes.replace(
-            b"    quotas:",
-            b"    pricing:\r\n      custom: true\r\n      currency: USD\r\n    quotas:",
-        )
-        server.routes["/sla/metered-plans.yaml"] = (
-            200,
-            "application/yaml",
-            custom_plans,
-        )
-        before_refusal = dt.datetime.now(dt.UTC)
-        for _ in range(3):
+            server.routes["/docs/openapi.json"] = (503, "text/plain", b"unavailable")
             force_refresher_due(runtime.refresher)
             await runtime.refresher.run_pass()
-        with pytest.raises(PricingDiscoveryRefusedError) as exc_info:
-            await runtime.catalogue.resolve(
-                _SUBJECT,
-                at=dt.datetime.now(dt.UTC),
+            assert await runtime.catalogue.resolve(_SUBJECT) is stored, (
+                "a transient failure must keep serving the stored revision"
             )
-        assert exc_info.value.category == "pricing_custom", (
-            "custom pricing must be reported as a permanent refusal"
-        )
-        assert "pedante" in str(exc_info.value), "error must name the binding"
-        old = await runtime.catalogue.resolve(_SUBJECT, at=before_refusal)
-        assert old.rates["requests"].amount_minor == 1, (
-            "an instant before the refusal must keep the old price"
-        )
+            outcomes = [
+                observation.labels
+                for observation in metrics.observations
+                if observation.name == "pricing_discovery_refresh_total"
+            ]
+            assert {
+                "binding": "pedante",
+                "outcome": "transient",
+                "category": "http_transient",
+            } in outcomes, "the transient refresh must be counted"
+
+            server.routes.update(_routes(fixture_bytes))
+            custom_block = (
+                b"    pricing:\r\n      custom: true\r\n"
+                b"      currency: USD\r\n    quotas:"
+            )
+            custom_plans = fixture_bytes.replace(b"    quotas:", custom_block)
+            server.routes["/sla/metered-plans.yaml"] = (
+                200,
+                "application/yaml",
+                custom_plans,
+            )
+            before_refusal = dt.datetime.now(dt.UTC)
+            for _ in range(3):
+                force_refresher_due(runtime.refresher)
+                await runtime.refresher.run_pass()
+            with pytest.raises(PricingDiscoveryRefusedError) as exc_info:
+                await runtime.catalogue.resolve(
+                    _SUBJECT,
+                    at=dt.datetime.now(dt.UTC),
+                )
+            assert exc_info.value.category == "pricing_custom", (
+                "custom pricing must be reported as a permanent refusal"
+            )
+            assert "pedante" in str(exc_info.value), "error must name the binding"
+            old = await runtime.catalogue.resolve(_SUBJECT, at=before_refusal)
+            assert old.rates["requests"].amount_minor == 1, (
+                "an instant before the refusal must keep the old price"
+            )
+        finally:
+            await _shutdown(runtimes)
 
 
 @pytest.mark.asyncio
@@ -344,7 +366,9 @@ async def test_runtime_without_bindings_makes_no_http_request(
             session_factory, RecordingMetrics(), NoopTracer(), autostart=False
         ),
     )
-
-    await runtime.refresher.run_pass()
+    try:
+        await runtime.refresher.run_pass()
+    finally:
+        await _shutdown([runtime])
 
     assert not calls, "no binding means no HTTP request"

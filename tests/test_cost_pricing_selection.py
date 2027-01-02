@@ -6,6 +6,7 @@ import pytest
 
 from episodic.cost.pricing_selection import (
     find_ambiguous_pair,
+    next_revision,
     select_effective_snapshot,
 )
 from episodic.cost.pricing_snapshot import (
@@ -133,3 +134,43 @@ def test_find_ambiguous_pair_returns_none_when_unique() -> None:
     ))
 
     assert pair is None, "distinct subjects and effective instants must not conflict"
+
+
+def test_stale_fetch_cannot_displace_a_newer_revision() -> None:
+    """A candidate fetched before the latest effective revision is ignored."""
+    later = dt.datetime(2026, 5, 2, tzinfo=dt.UTC)
+    earlier = dt.datetime(2026, 5, 1, tzinfo=dt.UTC)
+    latest = _snapshot(
+        effective_from=later,
+        retrieved_at=later,
+        amount=2,
+    )
+    stale = _snapshot(
+        effective_from=None,
+        retrieved_at=earlier,
+        amount=1,
+    )
+
+    assert next_revision(latest, stale) is None, (
+        "a delayed older fetch must not become the current revision"
+    )
+
+
+def test_later_fetch_returning_old_content_still_records() -> None:
+    """A fresh fetch of older content after a newer revision records anew."""
+    first = _snapshot(retrieved_at=dt.datetime(2026, 5, 1, tzinfo=dt.UTC))
+    assert first.effective_from is None, "the first revision is undated"
+    later = dt.datetime(2026, 5, 2, tzinfo=dt.UTC)
+    latest = next_revision(
+        first,
+        _snapshot(retrieved_at=later, amount=2),
+    )
+    assert latest is not None, "a changed later revision must record"
+    reverted = next_revision(
+        latest,
+        _snapshot(retrieved_at=dt.datetime(2026, 5, 3, tzinfo=dt.UTC), amount=15),
+    )
+    assert reverted is not None, "a fresh return to older content must record"
+    assert reverted.effective_from == dt.datetime(2026, 5, 3, tzinfo=dt.UTC), (
+        "the fresh return uses its later fetch instant"
+    )

@@ -13,7 +13,8 @@ from episodic.cost.pricing_discovery_ports import (
     PricingLedgerUnavailableError,
     StoredRevision,
 )
-from episodic.cost.pricing_refresher import PricingDiscoveryRefresher, RefreshPolicy
+from episodic.cost.pricing_refresh_state import RefreshPolicy
+from episodic.cost.pricing_refresher import PricingDiscoveryRefresher
 from episodic.logging import LoggerHandle
 from tests.cost_pricing_refresh_test_support import (
     RecordingObserver,
@@ -64,6 +65,9 @@ async def test_pass_archives_each_card_once(tmp_path: pathlib.Path) -> None:
     await refresher.run_pass()
 
     assert len(ledger.archived) == 2, "both rate cards must be archived"
+    assert len(ledger.archive_attempts) == 2, (
+        "each card must be submitted for archival only once across both passes"
+    )
     assert len({snapshot.content_hash for snapshot in ledger.archived}) == 2, (
         "each rate card must be archived once"
     )

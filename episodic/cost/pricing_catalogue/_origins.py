@@ -15,6 +15,8 @@ import ipaddress
 import re
 import typing as typ
 
+import httpx
+
 from episodic.cost.uri_policy import (
     is_loopback_host,
     reject_unsafe_uri_text,
@@ -80,17 +82,31 @@ def _reject_unsafe_host_spelling(host: str) -> None:
     _reject_percent_encoded_host(host)
 
 
-def _idna_host(host: str) -> str:
-    """Return the ASCII IDNA spelling of a non-IP host, or the IP unchanged."""
+def _canonical_ip(host: str) -> str | None:
+    """Return the canonical IP literal for *host*, or ``None`` for a DNS name."""
+    candidate = host.strip("[]")
+    if not candidate:
+        return None
     try:
-        ipaddress.ip_address(host.strip("[]"))
+        return ipaddress.ip_address(candidate).compressed
     except ValueError:
+        return None
+
+
+def _idna_host(host: str) -> str:
+    """Return the ASCII spelling of a non-IP host using the transport policy."""
+    if host.isascii():
         try:
             return host.encode("idna").decode("ascii")
         except UnicodeError as exc:
             msg = "host cannot be IDNA-encoded."
             raise OriginError(msg) from exc
-    return host
+    try:
+        raw_host = httpx.URL(f"https://{host}/").raw_host
+    except (httpx.InvalidURL, UnicodeError) as exc:
+        msg = "host cannot be IDNA-encoded."
+        raise OriginError(msg) from exc
+    return raw_host.decode("ascii")
 
 
 def _require_host_characters(host: str) -> None:
@@ -103,9 +119,13 @@ def _require_host_characters(host: str) -> None:
 def _canonical_host(host: str) -> str:
     """Return a lowercase IDNA-encoded host or raise for unsafe spellings."""
     _reject_unsafe_host_spelling(host)
-    host = _idna_host(host).lower()
+    literal = _canonical_ip(host)
+    if literal is not None:
+        return literal
     _require_host_characters(host)
-    return host
+    encoded = _idna_host(host).lower()
+    _require_host_characters(encoded)
+    return encoded
 
 
 def _has_userinfo(parts: urllib.parse.SplitResult) -> bool:

@@ -6,6 +6,10 @@ import typing as typ
 import pytest
 
 from episodic.cost.discovering_catalogue import BindingStatus
+from episodic.cost.pricing_discovery_observation import (
+    PricingRefreshObserver,
+    RefreshPassObservation,
+)
 from episodic.cost.pricing_discovery_ports import (
     PricingDiscoveryRefusalError,
     PricingDocumentFetchTransientError,
@@ -245,4 +249,64 @@ async def test_stale_binding_crossing_limit_between_attempts_logs_once(
     await refresher.run_pass()
     assert len(stale_error_messages(logs, "pedante")) == 2, (
         "a later stale period must log its own alarm after recovery"
+    )
+
+
+@pytest.mark.asyncio
+async def test_pass_observation_does_not_change_schedules_and_alarms_mark_under_lock(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Pass observation is a write-only sink; alarms mark inside the pass lock."""
+    clock = MutableClock()
+    binding = make_binding("pedante", BOUND_SUBJECT)
+    source = ScriptedSource(binding, clock=clock, amount=1)
+    source.failures.append(
+        PricingDocumentFetchTransientError("unavailable", category="http_transient")
+    )
+    refresher = build_refresher(
+        tmp_path,
+        FakeLedger(),
+        options=RefresherOptions(
+            bindings=(binding,),
+            sources=(source,),
+            policy=make_policy(
+                refresh_interval_seconds=60.0,
+                max_staleness_seconds=10.0,
+            ),
+            clock=clock,
+            rng=seeded_rng(73),
+        ),
+    )
+    await refresher.run_pass()
+    clock.advance(seconds=11.0)
+    schedules_before = dict(refresher._schedules)
+    observed_locked: list[bool] = []
+    observer = typ.cast("PricingRefreshObserver", refresher._observer)
+
+    class CheckingObserver(PricingRefreshObserver):
+        """Observer recording whether the pass lock was held on record_pass."""
+
+        def record_pass(self, record: RefreshPassObservation) -> None:
+            """Record lock state before delegating the pass observation."""
+            observed_locked.append(refresher._pass_lock.locked())
+            super().record_pass(record)
+
+    refresher._observer = CheckingObserver(observer._observation)
+    await refresher.run_pass()
+
+    assert observed_locked == [False], (
+        "record_pass must run after the serialized pass releases its lock"
+    )
+    assert refresher._schedules["pedante"].staleness_alerted is True, (
+        "the stale alarm must be marked inside the pass"
+    )
+    assert schedules_before["pedante"].staleness_alerted is False, (
+        "the schedule before the pass must still be unalerted"
+    )
+
+    # Direct pass-observation invocation must not mutate scheduling state.
+    schedules_now = dict(refresher._schedules)
+    refresher._record_pass_observation(())
+    assert refresher._schedules == schedules_now, (
+        "the pass-observation helper must be a write-only observer call"
     )

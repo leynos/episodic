@@ -95,12 +95,14 @@ verbatim and left unvalidated.
 Discovered documents are decoded in
 `episodic/cost/pricing_catalogue/_decoding.py`. JSON uses `decimal.Decimal` for
 floats, rejects non-finite constants and duplicate object keys, and wraps
-parser failures. YAML uses a unique-key loader with the YAML 1.2 core subset:
-no timestamps, sexagesimal, octal, hexadecimal, merge, or value resolution, and
-no anchors, aliases, explicit tags, non-string keys, or NUL characters. Text
-must be UTF-8 without a byte-order mark. Accepted media types are
-`application/json`, `application/yaml`, `application/x-yaml`, `text/yaml`,
-`application/vnd.oai.openapi`, `application/vnd.oai.openapi+json`,
+parser failures, including `decimal.DecimalException` from unrepresentable
+exponents. YAML uses a unique-key loader with the YAML 1.2 core subset: no
+timestamps, sexagesimal, octal, hexadecimal, merge, or value resolution, and no
+anchors, aliases, explicit tags, non-string keys, or NUL characters. Excessive
+YAML nesting that raises `RecursionError` is contained and reported as a
+bounded decode failure. Text must be UTF-8 without a byte-order mark. Accepted
+media types are `application/json`, `application/yaml`, `application/x-yaml`,
+`text/yaml`, `application/vnd.oai.openapi`, `application/vnd.oai.openapi+json`,
 `application/openapi+yaml`, and `application/openapi+json`, optionally with a
 UTF-8 charset. Parsers use strict types. Decode and document-shape failures
 name the bounded category and reason without echoing untrusted document keys or
@@ -112,10 +114,13 @@ schema vocabulary.
 
 The pure `next_revision(latest, candidate)` returns `None` when pricing content
 is unchanged, returns the first revision with `effective_from=None`, and dates
-a changed revision at its fetch instant, clamped to one microsecond after the
-latest effective instant when a clock is skewed. Thus the first revision
-applies to earlier instants, and publishing A, then B, then A stores three
-revisions.
+a changed revision at its fetch instant. A candidate fetched before the latest
+effective instant is stale and returns `None`; for an undated first revision, a
+candidate fetched before its retrieval instant is also stale and returns
+`None`. A changed candidate fetched at the latest effective instant is clamped
+one microsecond after it so effective dates stay distinct. Thus the first
+revision applies to earlier instants, a late-arriving older discovery cannot
+displace a newer price, and publishing A, then B, then A stores three revisions.
 
 The `PricingRevisionLedgerPort` owns its transactions: `subject_revisions`
 yields `latest()`, `count_recent(since)`, and `record(snapshot)` under one
@@ -174,33 +179,39 @@ archive record, deferred archive retries, and archive failure counting. The
 `mark_staleness_alarm` in `pricing_refresh_state.py` marks it for a stale
 transition in `advance_binding` and for an unalerted stale binding that crosses
 `PRICING_DISCOVERY_MAX_STALENESS_SECONDS` between attempts when a pass
-completes; `record_pass` is a pure observer that returns no state and logs the
-pass alarms reported in its observation. Serialized passes reload every
-binding's stored revisions (merging by content hash) through
+completes; the pass calls `_mark_pass_alarms` inside the pass lock, and
+`_record_pass_observation` is a pure observer that returns no state, changes no
+schedule, and logs the pass alarms reported in its observation. Serialized
+passes reload every binding's stored revisions (merging by content hash) through
 `_load_stored_revisions`, which refreshes the private revision cache and
 returns loaded revisions, unavailable bindings, and integrity failures without
 changing schedules, states, observer calls, or metrics. An explicit apply step
-then installs the returned revisions, logs unavailable bindings, reports
-duplicate counts through the observer, and applies integrity outcomes only when
-due. A duplicate key is marked reported only when the apply step emits it, so
-an interrupted load before apply reports the duplicate on the next pass. The
-pass installs a view first, discovers due bindings concurrently inside
-per-binding timeouts, records candidates one at a time through the ledger
-cache, installs the updated view, and delegates archival and observation. A
-per-binding `PricingSnapshotIntegrityError` during revision loading becomes the
-permanent `ledger_integrity` outcome for that binding without aborting other
-bindings or archival, and that binding is skipped on the second load of the
-same pass. The integrity outcome is applied only when the binding is due, so
-intervening passes neither consume strikes nor move its `next_attempt_at`; a
-binding with a valid revision is refused only after three due attempts. Success
-schedules after the refresh interval with ±20% jitter. Transient failures keep
-revisions, mark the binding stale, and retry after the smaller of 15 seconds
-and the refresh interval, doubling up to the refresh interval with jitter.
-Permanent failures refuse a binding with no stored revisions at once; a binding
-with a valid revision is refused after three consecutive due permanent outcomes
-and retries after 60 seconds. Refused and warming bindings back off from 60
-seconds to 15 minutes. The loop sleeps until the earliest next attempt after a
-start delay of up to five seconds.
+then installs the returned revisions, logs unavailable bindings, publishes
+cached revisions when a reload is unavailable, reports duplicate counts through
+the observer, and applies integrity outcomes only when due. `RefreshRuntime`,
+`DiscoveryAttempt`, `RevisionLoad`, and `as_attempt` live in
+`pricing_refresh_runtime.py`. `RefreshRuntime` is a deliberate composition bag
+with an optional `observer` field; the default `PricingRefreshObserver` is
+built in one place, `PricingDiscoveryRefresher.__init__`, from the injected
+observation bundle. A duplicate key is marked reported only
+when the apply step emits it, so an interrupted load before apply reports the
+duplicate on the next pass. The pass installs a view first, discovers due
+bindings concurrently inside per-binding timeouts, records candidates one at a
+time through the ledger cache, installs the updated view, and delegates
+archival and observation. A per-binding `PricingSnapshotIntegrityError` during
+revision loading becomes the permanent `ledger_integrity` outcome for that
+binding without aborting other bindings or archival, and that binding is
+skipped on the second load of the same pass. The integrity outcome is applied
+only when the binding is due, so intervening passes neither consume strikes nor
+move its `next_attempt_at`; a binding with a valid revision is refused only
+after three due attempts. Success schedules after the refresh interval with
+±20% jitter. Transient failures keep revisions, mark the binding stale, and
+retry after the smaller of 15 seconds and the refresh interval, doubling up to
+the refresh interval with jitter. Permanent failures refuse a binding with no
+stored revisions at once; a binding with a valid revision is refused after
+three consecutive due permanent outcomes and retries after 60 seconds. Refused
+and warming bindings back off from 60 seconds to 15 minutes. The loop sleeps
+until the earliest next attempt after a start delay of up to five seconds.
 
 The churn breaker is enforced inside the subject-locked recording transaction:
 the refresher reads `latest()`, computes the candidate revision, reads
@@ -278,13 +289,17 @@ the default bundle or the optional `PRICING_DISCOVERY_CA_BUNDLE`. URIs are
 parsed strictly; userinfo is refused; `https` is accepted, and `http` only for
 an allowed loopback origin. Origins are canonical `(scheme, IDNA host, port)`
 tuples, and the requested URI and every redirect hop must match an allowed
-origin. The fetcher follows at most three redirects manually, requires identity
-content encoding, caps the OpenAPI document at 1 MiB and the plans document at
-262,144 bytes, refuses non-UTF-8 charsets, and maps every failure to a typed
-error carrying transience. Pure reference resolution in
-`episodic/cost/sla4oai_reference.py` accepts `info.x-sla` as a string or a
-single-key `$ref` object, refuses an OpenAPI 3.2 `$self` base, rejects unsafe
-or ambiguous references, and resolves against the final retrieval URI under RFC
+origin. Host canonicalization follows HTTPX's IDNA policy for non-ASCII hosts,
+canonicalizes IPv4 and IPv6 literals before DNS delimiter checks, and checks
+the built request destination before sending. `httpx.InvalidURL` becomes a
+fixed permanent `origin_refused` refusal. The fetcher follows at most three
+redirects manually, requires identity content encoding, caps the OpenAPI
+document at 1 MiB and the plans document at 262,144 bytes, refuses non-UTF-8
+charsets, and maps every failure to a typed error carrying transience. Pure
+reference resolution in `episodic/cost/sla4oai_reference.py` accepts
+`info.x-sla` as a string or a single-key `$ref` object, refuses an OpenAPI 3.2
+`$self` base, rejects unsafe or ambiguous references, and resolves against the
+final retrieval URI under RFC
 3986. Fetch and reference refusal messages carry bounded categories and status
 or origin context without echoing document URIs, paths, queries, references,
 untrusted header values, document-supplied values, decoder document keys or

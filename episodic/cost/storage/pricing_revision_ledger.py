@@ -108,7 +108,23 @@ def _subject_lock_key(subject: PricingSubject) -> int:
 
 @dc.dataclass(frozen=True, slots=True)
 class PricingRevisionLedgerOptions:
-    """Optional telemetry and identifier sources for the revision ledger."""
+    """Optional telemetry and identifier sources for the revision ledger.
+
+    Attributes
+    ----------
+    metrics : MetricsPort or None, optional
+        Metrics sink for storage and revision telemetry; defaults to ``None``,
+        which lets the underlying adapters use their no-op metrics.
+    tracer : TracerPort or None, optional
+        Span sink for ledger operations; defaults to ``None``, which uses the
+        no-op tracer.
+    clock : MonotonicClockPort or None, optional
+        Monotonic clock for latency and telemetry measurements; defaults to
+        ``None``, which uses the adapter's `PerfCounterClock`.
+    uuid_factory : collections.abc.Callable[[], uuid.UUID], optional
+        Identifier source for newly stored snapshots; defaults to
+        `uuid.uuid7`.
+    """
 
     metrics: MetricsPort | None = None
     tracer: TracerPort | None = None

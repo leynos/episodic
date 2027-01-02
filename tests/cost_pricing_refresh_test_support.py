@@ -11,7 +11,7 @@ from episodic.cost.pricing_discovery_observation import (
     PricingDiscoveryObservation,
     PricingRefreshObserver,
 )
-from episodic.cost.pricing_refresher import RefreshPolicy
+from episodic.cost.pricing_refresh_state import RefreshPolicy
 from episodic.logging import LoggerHandle
 from tests.cost_pricing_refresher_support import NOW
 

@@ -201,7 +201,7 @@ def decode_json(document: bytes | str) -> object:
         )
     except PricingDocumentDecodeError:
         raise
-    except (ValueError, RecursionError) as exc:
+    except (ValueError, RecursionError, decimal.DecimalException) as exc:
         msg = "invalid JSON document."
         raise PricingDocumentDecodeError(msg) from exc
 
@@ -237,7 +237,7 @@ def _parse_decimal_number(value: str) -> decimal.Decimal:
     """Parse one decimal scalar, translating syntax errors to decode errors."""
     try:
         return decimal.Decimal(value)
-    except decimal.InvalidOperation as exc:
+    except decimal.DecimalException as exc:
         msg = "invalid decimal number."
         raise PricingDocumentDecodeError(msg) from exc
 
@@ -335,14 +335,19 @@ def decode_yaml(document: bytes | str) -> object:
     text = _prepare_text(document)
     try:
         loader = _StrictYamlLoader(text)
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, RecursionError) as exc:
         msg = "invalid YAML document."
         raise PricingDocumentDecodeError(msg) from exc
     try:
         return loader.get_single_data()
     except PricingDocumentDecodeError:
         raise
-    except (yaml.YAMLError, ValueError, decimal.DecimalException) as exc:
+    except (
+        yaml.YAMLError,
+        ValueError,
+        RecursionError,
+        decimal.DecimalException,
+    ) as exc:
         msg = "invalid YAML document."
         raise PricingDocumentDecodeError(msg) from exc
     finally:

@@ -7,6 +7,7 @@ import pytest
 
 from episodic.cost.discovering_catalogue import BindingStatus
 from episodic.cost.pricing_discovery_ports import (
+    PricingLedgerUnavailableError,
     PricingSnapshotIntegrityError,
     StoredRevision,
 )
@@ -21,6 +22,7 @@ from tests.cost_pricing_refresher_support import (
     SECOND_SUBJECT,
     FakeLedger,
     RefresherOptions,
+    ScriptedSource,
     build_refresher,
     make_binding,
     make_snapshot,
@@ -29,6 +31,8 @@ from tests.generation_run_launcher_observation_support import RecordingMetrics
 
 if typ.TYPE_CHECKING:
     import pathlib
+
+    from episodic.cost.pricing_snapshot import PricingSubject
 
 
 def _metric_labels(
@@ -100,7 +104,7 @@ async def test_integrity_failure_load_is_read_only(
     state_before = refresher._states["pedante"]
 
     with pytest.raises(PricingSnapshotIntegrityError):
-        await refresher._cache.load_revisions(binding)
+        await refresher._cache.refresh_cache(binding)
     load = await refresher._load_stored_revisions()
 
     assert len(load.integrity) == 1, "the load must report the integrity failure"
@@ -229,3 +233,50 @@ async def test_interrupted_load_reports_duplicates_on_retry(
     assert _metric_labels(metrics, "pricing_revision_duplicates_total") == [
         {"binding": "pedante"}
     ], "the retry must report the first binding's duplicate exactly once"
+
+
+@pytest.mark.asyncio
+async def test_committed_first_revision_publishes_when_post_record_reload_fails(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A ledger outage after recording still publishes the committed revision."""
+    binding = make_binding("pedante", BOUND_SUBJECT)
+    ledger = FakeLedger()
+    source = ScriptedSource(binding, clock=lambda: NOW, amount=1)
+    refresher = build_refresher(
+        tmp_path,
+        ledger,
+        options=RefresherOptions(
+            bindings=(binding,),
+            sources=(source,),
+            policy=make_policy(),
+        ),
+    )
+
+    original_revisions = ledger.revisions
+    calls = 0
+
+    async def failing_second_read(
+        subject: PricingSubject,
+    ) -> tuple[StoredRevision, ...]:
+        """Succeed on the initial load, then fail the post-record reload."""
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise PricingLedgerUnavailableError
+        return await original_revisions(subject)
+
+    # Replace one FakeLedger read to inject the outage on the second load.
+    object.__setattr__(ledger, "revisions", failing_second_read)
+    await refresher.run_pass()
+
+    resolved = await refresher._catalogue.resolve(BOUND_SUBJECT)
+    assert resolved.rates["requests"].amount_minor == 1, (
+        "the committed first revision must resolve without another ledger read"
+    )
+    assert refresher._states["pedante"].status is BindingStatus.FRESH, (
+        "the binding must remain fresh after the failed post-record reload"
+    )
+    assert len(refresher._states["pedante"].revisions) == 1, (
+        "the published view must include the committed revision"
+    )

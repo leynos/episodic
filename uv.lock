@@ -447,7 +447,7 @@ requires-dist = [
     { name = "langgraph", specifier = ">=1.2.11,<2.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.6,<4.0" },
     { name = "pydantic", specifier = ">=2.13,<3" },
-    { name = "pyyaml", specifier = ">=6.0.3" },
+    { name = "pyyaml", specifier = ">=6.0.3,<7" },
     { name = "sqlalchemy", specifier = ">=2.0.52,<3.0.0" },
     { name = "tei-rapporteur", git = "https://github.com/leynos/tei-rapporteur?rev=b9ba8c420a6d087a5c462c596c928aba12ee5757" },
     { name = "tenacity", specifier = ">=8.0,<10" },

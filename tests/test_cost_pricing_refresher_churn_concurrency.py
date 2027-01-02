@@ -84,7 +84,7 @@ async def test_overlapping_records_hold_the_churn_limit() -> None:
         make_snapshot(BOUND_SUBJECT, amount=3, retrieved_at=NOW),
     )
     for cache in caches:
-        await cache.load_revisions(binding)
+        await cache.refresh_cache(binding)
     barrier = asyncio.Barrier(2)
 
     async def attempt(

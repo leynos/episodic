@@ -304,3 +304,31 @@ def test_resolve_sla_uri_refuses_ambiguous_or_unsafe_references(
     """Whitespace, backslashes, and authority-less schemes are refused."""
     with pytest.raises(Sla4OaiReferenceError):
         resolve_sla_uri("https://api.example/v1/openapi.yaml", reference)
+
+
+def test_large_cost_with_overage_count_is_valid_when_rate_fits() -> None:
+    """The parser keeps the actual overage count for magnitude validation."""
+    raw = b"""
+context: {version: '0.10', type: plans}
+plans:
+  metered:
+    quotas:
+      /evaluations:
+        post:
+          requests:
+            - max: 0
+              cost:
+                overage:
+                  overage: 1000000000000
+                  cost: 1e15
+"""
+    data = decode_yaml(raw)
+
+    document = parse_sla4oai_document(typ.cast("dict[str, object]", data))
+    rates = plan_rates(effective_plan_terms(document, _BINDING))
+
+    assert rates["requests"] == MeteredRate.reduced(
+        100_000,
+        1,
+        UsageUnit.REQUEST,
+    ), "a large overage count must not be rejected at count one"

@@ -21,7 +21,6 @@ from episodic.cost.discovering_catalogue import (
 from episodic.cost.pricing_discovery_observation import (
     DISCOVER_OPERATION,
     REFRESH_OPERATION,
-    PricingDiscoveryObservation,
     PricingRefreshObserver,
     RefreshObserver,
     RefreshOutcomeObservation,
@@ -33,56 +32,34 @@ from episodic.cost.pricing_discovery_ports import (
     PricingRevisionLedgerPort,
     PricingSnapshotIntegrityError,
 )
-from episodic.cost.pricing_refresh_archival import RateCardArchive, RateCardArchiver
+from episodic.cost.pricing_refresh_archival import RateCardArchiver
 from episodic.cost.pricing_refresh_ledger import LoadedRevisions, RevisionLedgerCache
+from episodic.cost.pricing_refresh_runtime import (
+    DiscoveryAttempt,
+    RefreshRuntime,
+    RevisionLoad,
+    as_attempt,
+)
 from episodic.cost.pricing_refresh_state import (
     BindingSchedule,
     RefreshContext,
     RefreshOutcome,
-    RefreshPolicy,
     advance_binding,
     classify_refresh_failure,
     mark_staleness_alarm,
     staleness_age,
 )
-from episodic.cost.pricing_snapshot import PricingSnapshot
 from episodic.logging import get_logger, log_error, log_warning
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import datetime as dt
-    import random
 
     from episodic.cost.pricing_discovery import Sla4OaiPricingSource
     from episodic.cost.pricing_discovery_ports import EvaluatorPricingBinding
-    from episodic.observability import ValueMetricsPort
+    from episodic.cost.pricing_snapshot import PricingSnapshot
 
 logger = get_logger(__name__)
-
-
-@dc.dataclass(frozen=True, slots=True)
-class RefreshRuntime:
-    """Runtime services and policy injected into the discovery refresher."""
-
-    policy: RefreshPolicy
-    metrics: ValueMetricsPort
-    clock: cabc.Callable[[], dt.datetime]
-    sleep: cabc.Callable[[float], cabc.Awaitable[None]]
-    rng: random.Random
-    observation: PricingDiscoveryObservation = dc.field(
-        default_factory=PricingDiscoveryObservation
-    )
-    observer: RefreshObserver | None = None
-    archiver: RateCardArchive | None = None
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _RevisionLoad:
-    """Read-only outcome of loading stored revisions for one pass."""
-
-    loaded: tuple[tuple[EvaluatorPricingBinding, LoadedRevisions], ...]
-    unavailable: tuple[EvaluatorPricingBinding, ...]
-    integrity: tuple[tuple[EvaluatorPricingBinding, PricingSnapshotIntegrityError], ...]
 
 
 class PricingDiscoveryRefresher:
@@ -99,10 +76,10 @@ class PricingDiscoveryRefresher:
         """Store the catalogue, sources, ledger, and runtime services."""
         self._catalogue = catalogue
         self._sources = {source.binding.name: source for source in sources}
-        self._observer = (
-            PricingRefreshObserver(runtime.observation)
-            if runtime.observer is None
-            else runtime.observer
+        self._observer: RefreshObserver = (
+            runtime.observer
+            if runtime.observer is not None
+            else PricingRefreshObserver(runtime.observation)
         )
         self._cache = RevisionLedgerCache(
             ledger,
@@ -119,15 +96,10 @@ class PricingDiscoveryRefresher:
         self._sleep = runtime.sleep
         self._rng = runtime.rng
         self._observation = runtime.observation
-        self._elapsed_seconds: dict[str, float] = {}
         self._pass_lock = asyncio.Lock()
         self._generation = 0
-        self._states: dict[str, BindingState] = {
-            binding.name: BindingState() for binding in catalogue.bindings
-        }
-        self._schedules: dict[str, BindingSchedule] = {
-            binding.name: BindingSchedule() for binding in catalogue.bindings
-        }
+        self._states = {b.name: BindingState() for b in catalogue.bindings}
+        self._schedules = {b.name: BindingSchedule() for b in catalogue.bindings}
         self._started_at = runtime.clock()
 
     def _refresh_context(self, now: dt.datetime) -> RefreshContext:
@@ -143,8 +115,7 @@ class PricingDiscoveryRefresher:
             Running task that the caller must keep referenced until shutdown.
         """
         task = asyncio.create_task(
-            self.run_forever(),
-            name="pricing-discovery-refresher",
+            self.run_forever(), name="pricing-discovery-refresher"
         )
         task.add_done_callback(self._on_task_done)
         return task
@@ -179,7 +150,8 @@ class PricingDiscoveryRefresher:
                     )
                     self._install_view()
                 await self._archiver.archive_loaded()
-            self._record_pass_observation()
+                alarms = self._mark_pass_alarms()
+            self._record_pass_observation(alarms)
             observation.succeeded("completed")
 
     async def _refresh_sources(self) -> bool:
@@ -198,14 +170,19 @@ class PricingDiscoveryRefresher:
             return_exceptions=True,
         )
         for binding, result in zip(bindings, results, strict=True):
-            if isinstance(result, PricingSnapshot):
-                outcome = await self._record_candidate(binding, result)
+            attempt = as_attempt(result)
+            if attempt.snapshot is not None and attempt.error is None:
+                outcome = await self._record_candidate(binding, attempt.snapshot)
+            elif attempt.error is not None:
+                outcome = classify_refresh_failure(attempt.error)
             else:
-                outcome = classify_refresh_failure(result)
-            self._apply_outcome(binding, outcome)
+                outcome = classify_refresh_failure(
+                    RuntimeError("discovery produced no snapshot")
+                )
+            self._apply_outcome(binding, outcome, attempt.elapsed_seconds)
         return True
 
-    async def _discover(self, binding: EvaluatorPricingBinding) -> PricingSnapshot:
+    async def _discover(self, binding: EvaluatorPricingBinding) -> DiscoveryAttempt:
         """Run one binding's fetch chain inside its discovery deadline."""
         source = self._sources[binding.name]
         observation = self._observation.operation(
@@ -218,9 +195,16 @@ class PricingDiscoveryRefresher:
                         timeout_seconds=self._policy.discovery_timeout_seconds
                     )
                 observation.succeeded("success")
-            return snapshot
-        finally:
-            self._elapsed_seconds[binding.name] = observation.elapsed_seconds
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - classify per-binding failures.
+            return DiscoveryAttempt(
+                snapshot=None,
+                elapsed_seconds=observation.elapsed_seconds,
+                error=exc,
+            )
+        return DiscoveryAttempt(
+            snapshot=snapshot,
+            elapsed_seconds=observation.elapsed_seconds,
+        )
 
     async def _record_candidate(
         self, binding: EvaluatorPricingBinding, candidate: PricingSnapshot
@@ -232,6 +216,7 @@ class PricingDiscoveryRefresher:
         self,
         binding: EvaluatorPricingBinding,
         outcome: RefreshOutcome,
+        elapsed_seconds: float = 0.0,
     ) -> None:
         """Update one binding's state and schedule, then report the outcome."""
         current = self._states[binding.name]
@@ -254,16 +239,15 @@ class PricingDiscoveryRefresher:
                 previous=current,
                 updated=updated,
                 outcome=outcome,
-                elapsed_seconds=self._elapsed_seconds.pop(binding.name, 0.0),
+                elapsed_seconds=elapsed_seconds,
                 retry_attempt=schedule.transient_streak,
                 staleness_alarm_age_seconds=alarm_age,
             )
         )
 
-    def _record_pass_observation(self) -> None:
-        """Mark crossed stale alarms and record pass health and age."""
-        now = self._clock()
-        context = self._refresh_context(now)
+    def _mark_pass_alarms(self) -> tuple[StalenessAlarm, ...]:
+        """Update schedules for stale bounds crossed between attempts."""
+        context = self._refresh_context(self._clock())
         alarms: list[StalenessAlarm] = []
         for binding in self._catalogue.bindings:
             name = binding.name
@@ -274,11 +258,18 @@ class PricingDiscoveryRefresher:
                 continue
             self._schedules[name] = updated
             alarms.append(StalenessAlarm(binding_name=name, age_seconds=age))
+        return tuple(alarms)
+
+    def _record_pass_observation(
+        self,
+        alarms: tuple[StalenessAlarm, ...],
+    ) -> None:
+        """Record pass health, age, and the alarms already marked by the pass."""
         snapshot = RefreshPassObservation(
             bindings=self._catalogue.bindings,
             states=self._states,
-            now=now,
-            staleness_alarms=tuple(alarms),
+            now=self._clock(),
+            staleness_alarms=alarms,
         )
         self._observer.record_pass(snapshot)
 
@@ -320,8 +311,8 @@ class PricingDiscoveryRefresher:
 
     async def _load_stored_revisions(
         self, *, skip: frozenset[str] = frozenset()
-    ) -> _RevisionLoad:
-        """Reload non-skipped bindings, refreshing the private cache only."""
+    ) -> RevisionLoad:
+        """Refresh the cache for non-skipped bindings and return loaded sets."""
         loaded: list[tuple[EvaluatorPricingBinding, LoadedRevisions]] = []
         unavailable: list[EvaluatorPricingBinding] = []
         integrity: list[
@@ -331,7 +322,7 @@ class PricingDiscoveryRefresher:
             if binding.name in skip:
                 continue
             try:
-                revisions = await self._cache.load_revisions(binding)
+                revisions = await self._cache.refresh_cache(binding)
             except PricingLedgerUnavailableError:
                 unavailable.append(binding)
                 continue
@@ -339,13 +330,13 @@ class PricingDiscoveryRefresher:
                 integrity.append((binding, exc))
                 continue
             loaded.append((binding, revisions))
-        return _RevisionLoad(
+        return RevisionLoad(
             loaded=tuple(loaded),
             unavailable=tuple(unavailable),
             integrity=tuple(integrity),
         )
 
-    def _apply_revision_load(self, load: _RevisionLoad) -> frozenset[str]:
+    def _apply_revision_load(self, load: RevisionLoad) -> frozenset[str]:
         """Install loaded revisions and apply due integrity outcomes."""
         for binding in load.unavailable:
             log_warning(
@@ -354,12 +345,12 @@ class PricingDiscoveryRefresher:
                 binding.name,
             )
         self._install_loaded_revisions(load.loaded)
+        self._install_cached_revisions(load.unavailable)
         self._apply_integrity_failures(load.integrity)
         return frozenset(binding.name for binding, _ in load.integrity)
 
     def _install_loaded_revisions(
-        self,
-        loaded: tuple[tuple[EvaluatorPricingBinding, LoadedRevisions], ...],
+        self, loaded: tuple[tuple[EvaluatorPricingBinding, LoadedRevisions], ...]
     ) -> None:
         """Install loaded revisions and report newly counted duplicates."""
         for binding, revisions in loaded:
@@ -372,6 +363,17 @@ class PricingDiscoveryRefresher:
             )
             if duplicate_count:
                 self._observer.record_revision_duplicates(binding.name, duplicate_count)
+
+    def _install_cached_revisions(
+        self, unavailable: tuple[EvaluatorPricingBinding, ...]
+    ) -> None:
+        """Publish cached revisions when a reload cannot reach the ledger."""
+        cached = (
+            (binding, LoadedRevisions(revisions=revisions))
+            for binding in unavailable
+            if (revisions := self._cache.cached_revisions(binding))
+        )
+        self._install_loaded_revisions(tuple(cached))
 
     def _apply_integrity_failures(
         self,

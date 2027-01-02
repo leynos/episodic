@@ -138,10 +138,22 @@ async def test_resolution_inside_open_unit_of_work_is_bounded(
     )
     await runtime.refresher.run_pass()
 
-    async with SqlAlchemyUnitOfWork(session_factory):
+    opened = 0
+
+    def counting_session_factory() -> AsyncSession:
+        """Count each session opened by the caller unit of work."""
+        nonlocal opened
+        opened += 1
+        return session_factory()
+
+    async with SqlAlchemyUnitOfWork(counting_session_factory):
+        entered = opened
         async with asyncio.timeout(5):
             snapshot = await runtime.catalogue.resolve(_SUBJECT)
+        during = opened - entered
 
+    assert entered == 1, "entering the unit of work must open one session"
+    assert during == 0, "rate-card resolution must not open another session"
     assert snapshot.provider_name == "openai", (
         "the rate card must resolve inside the unit of work"
     )

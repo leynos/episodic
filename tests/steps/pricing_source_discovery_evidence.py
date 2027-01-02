@@ -21,12 +21,12 @@ from tests.steps.pricing_snapshots_support import (
     RecordedCall,
     write_llm_card,
 )
-from tests.steps.pricing_source_discovery_support import (
+from tests.steps.pricing_source_discovery_fixtures import (
     EVALUATOR_SUBJECT,
     NEW_RUN_ID,
     PricingDiscoveryContext,
-    build_recorder,
 )
+from tests.steps.pricing_source_discovery_support import build_recorder
 
 _CLAUDE_CARD = """\
 schema_version: 1
@@ -53,7 +53,13 @@ effective_from: "2026-05-01T00:00:00Z"
 
 
 def write_rate_cards(context: PricingDiscoveryContext) -> None:
-    """Write gpt-4o-mini and claude-haiku rate cards into the cards dir."""
+    """Write gpt-4o-mini and claude-haiku rate cards into the cards dir.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context whose directory receives the card files.
+    """
     write_llm_card(context.directory)
     (context.directory / "anthropic-2026-05.yaml").write_text(
         _CLAUDE_CARD,
@@ -68,7 +74,30 @@ async def record_evaluator(
     label: str,
     recorded_at: dt.datetime | None = None,
 ) -> RecordedCall:
-    """Record one direct evaluator request and return its ledger outcome."""
+    """Record one direct evaluator request and return its ledger outcome.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context supplying the session factory and recorder runtime.
+    run_id : str, optional
+        Generation run identifier receiving the request; defaults to the
+        scenario evaluator run.
+    label : str
+        Stable suffix making the request idempotency key unique.
+    recorded_at : datetime.datetime or None, optional
+        Capture instant; defaults to the current UTC instant.
+
+    Returns
+    -------
+    RecordedCall
+        Computed minor-unit cost and stored pricing snapshot identifier.
+
+    Notes
+    -----
+    Updates ``context.recorded`` and ``context.usage`` with the recorded call
+    and its request usage.
+    """
     instant = dt.datetime.now(dt.UTC) if recorded_at is None else recorded_at
     record = ProviderCallRecord(
         idempotency_key=IdempotencyKey(f"run:{run_id}:call:{label}"),
@@ -105,7 +134,18 @@ async def record_evaluator(
 
 
 async def pricing_snapshot_count(context: PricingDiscoveryContext) -> int:
-    """Count every stored pricing snapshot row."""
+    """Count every stored pricing snapshot row.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context supplying the database session factory.
+
+    Returns
+    -------
+    int
+        Number of rows in the pricing snapshot table.
+    """
     async with context.session_factory() as session:
         count = await session.scalar(
             sa.select(sa.func.count()).select_from(PricingSnapshotRecord)
@@ -114,7 +154,18 @@ async def pricing_snapshot_count(context: PricingDiscoveryContext) -> int:
 
 
 async def stored_rate_card_models(context: PricingDiscoveryContext) -> set[str]:
-    """Return the models of stored provider rate-card snapshots."""
+    """Return the models of stored provider rate-card snapshots.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context supplying the database session factory.
+
+    Returns
+    -------
+    set[str]
+        Distinct model names stored as provider rate cards.
+    """
     async with context.session_factory() as session:
         rows = await session.execute(
             sa.select(PricingSnapshotRecord.model).where(
@@ -127,7 +178,22 @@ async def stored_rate_card_models(context: PricingDiscoveryContext) -> set[str]:
 
 
 async def archived_rate_card_id(context: PricingDiscoveryContext) -> uuid.UUID:
-    """Note the archived gpt-4o-mini card's stored identifier."""
+    """Note the archived gpt-4o-mini card's stored identifier.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context supplying the database session factory.
+
+    Returns
+    -------
+    uuid.UUID
+        Stored identifier of the archived gpt-4o-mini rate card.
+
+    Notes
+    -----
+    Records the identifier in ``context.noted_snapshot_id``.
+    """
     async with context.session_factory() as session:
         snapshot_id = await session.scalar(
             sa.select(PricingSnapshotRecord.id).where(
@@ -144,14 +210,31 @@ async def archived_rate_card_id(context: PricingDiscoveryContext) -> uuid.UUID:
 
 
 async def evaluator_revision_count(context: PricingDiscoveryContext) -> int:
-    """Count discovered revisions stored for the evaluator subject."""
+    """Count discovered revisions stored for the evaluator subject.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context supplying the database session factory.
+
+    Returns
+    -------
+    int
+        Number of stored revisions for the evaluator subject.
+    """
     ledger = SqlAlchemyPricingRevisionLedger(context.session_factory)
     revisions = await ledger.revisions(EVALUATOR_SUBJECT)
     return len(revisions)
 
 
 async def close_runtimes(context: PricingDiscoveryContext) -> None:
-    """Invoke every built runtime's shutdown hooks in reverse order."""
+    """Invoke every built runtime's shutdown hooks in reverse order.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context whose built runtimes are shut down.
+    """
     for runtime in reversed(context.runtimes):
         for hook in runtime.shutdown_hooks:
             await hook()

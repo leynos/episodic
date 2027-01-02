@@ -8,7 +8,7 @@ sharing storage or input/output.
 Examples
 --------
 >>> snapshot = select_effective_snapshot(cards, subject, instant)
->>> pair = find_ambiguous_pair(("first.yaml", snapshot), ("second.yaml", other))
+>>> pair = find_ambiguous_pair((("first.yaml", snapshot), ("second.yaml", other)))
 """
 
 import dataclasses as dc
@@ -177,11 +177,12 @@ def next_revision(
     Returns
     -------
     PricingSnapshot or None
-        ``None`` when the candidate prices identically to ``latest``. The
-        first revision carries no ``effective_from`` so it applies to earlier
-        instants. A changed revision is dated at its fetch instant, clamped to
-        one microsecond after ``latest.effective_from`` when a skewed clock
-        would otherwise date it at or before its predecessor.
+        ``None`` when the candidate prices identically to ``latest`` or was
+        fetched before the latest revision and is therefore stale. The first
+        revision carries no ``effective_from`` so it applies to earlier
+        instants. A changed revision is dated at its fetch instant; a
+        simultaneous fetch is clamped one microsecond after the latest dated
+        revision so stored effective dates stay distinct.
 
     Examples
     --------
@@ -194,6 +195,14 @@ def next_revision(
         return None
     instant = candidate.retrieved_at
     latest_effective = latest.effective_from
-    if latest_effective is not None and instant <= latest_effective:
+    if latest_effective is None:
+        # The first revision is undated and applies everywhere; a candidate
+        # fetched before it is stale and must not displace it.
+        if instant < latest.retrieved_at:
+            return None
+        return dc.replace(candidate, retrieved_at=instant, effective_from=instant)
+    if instant < latest_effective:
+        return None
+    if instant == latest_effective:
         instant = latest_effective + dt.timedelta(microseconds=1)
     return dc.replace(candidate, retrieved_at=instant, effective_from=instant)

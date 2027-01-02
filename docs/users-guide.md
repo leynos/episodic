@@ -1646,8 +1646,11 @@ document at 262,144 bytes. Plain `http` is accepted only for an allowed
 loopback origin. TLS verifies against the system bundle unless
 `PRICING_DISCOVERY_CA_BUNDLE` names a private certificate authority bundle.
 `plan`, `sla_operation.path`, and `sla_operation.method` select the exact plan
-and operation to ingest. Bindings files use the same strict YAML 1.2 rules as
-cards and fail start-up with an error naming the file when invalid.
+and operation to ingest. Bindings files are decoded as strict discovered
+documents and fail start-up with an error naming the file when invalid; rate
+cards retain their existing loader. Origin canonicalization follows the HTTP
+transport's IDNA policy for non-ASCII hosts and accepts canonical IPv4 and IPv6
+literal hosts; the destination is checked before any request is sent.
 
 The runtime reads six pricing-discovery settings:
 
@@ -1697,19 +1700,20 @@ the resolved plans URI before redirects, plan, path, and method. Redirect URLs
 may contain signed tokens and are therefore never stored in the snapshot. The
 first revision has no `effective_from`, so it applies to earlier captured calls
 too; a changed plan creates a new revision dated at its fetch instant.
-Unchanged rediscovery stores nothing. An unpinned call prices from the revision
-effective at its captured instant, while a pinned run keeps the snapshot it
-pinned. A call captured before a refusal instant keeps pricing from the stored
-revision. Each pass reloads every stored revision for a binding, so a
-late-committing revision is not hidden by an older database timestamp.
-Discovery refuses to publish prices its contract cannot reproduce exactly;
-refusal errors name the binding and bounded category, and origin allow-list
-refusals also name the refused origin, but never include document URIs, paths,
-queries, references, untrusted header values, document-supplied keys or values
-(including currency, metric, schema-colliding, and parser pointer keys), or
-decoding details such as document keys, invalid port text, invalid host
-spellings, unsupported scheme names, explicit port zero, or malformed redirect
-locations.
+Unchanged rediscovery stores nothing, and a discovery fetched before the latest
+revision's effective instant is rejected as stale so a delayed result cannot
+replace a newer price. An unpinned call prices from the revision effective at
+its captured instant, while a pinned run keeps the snapshot it pinned. A call
+captured before a refusal instant keeps pricing from the stored revision. Each
+pass reloads every stored revision for a binding, so a late-committing revision
+is not hidden by an older database timestamp. Discovery refuses to publish
+prices its contract cannot reproduce exactly; refusal errors name the binding
+and bounded category, and origin allow-list refusals also name the refused
+origin, but never include document URIs, paths, queries, references, untrusted
+header values, document-supplied keys or values (including currency, metric,
+schema-colliding, and parser pointer keys), or decoding details such as
+document keys, invalid port text, invalid host spellings, unsupported scheme
+names, explicit port zero, or malformed redirect locations.
 
 Each API process runs one background refresher. A successful discovery
 schedules the next attempt after the refresh interval with up to 20 percent

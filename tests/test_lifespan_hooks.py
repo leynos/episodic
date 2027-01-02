@@ -123,8 +123,8 @@ async def _run_lifespan_with_ordered_hooks(
 
     async def second_hook() -> None:
         """Record the second hook after checking the first finished."""
-        await asyncio.sleep(0)
         assert first_completed, "hooks must not run concurrently"
+        await asyncio.sleep(0)
         calls.append("second")
 
     if hook_field == "startup_hooks":

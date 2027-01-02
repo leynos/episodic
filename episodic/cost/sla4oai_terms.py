@@ -7,24 +7,17 @@ merging global and plan levels and validating the plan's own pricing object.
 import collections.abc as cabc
 import dataclasses as dc
 import decimal
-import re
 import types
 import typing as typ
 
 from episodic.cost.pricing_amounts import MINOR_UNIT_EXPONENTS
 from episodic.cost.primitives import CurrencyCode
 from episodic.cost.sla4oai_document import Sla4OaiDocument, Sla4OaiPlan, json_pointer
-from episodic.cost.sla4oai_refusals import (
-    Sla4OaiPricingError,
-    _at,
-    _RefusalExtra,
-    _refuse,
-)
+from episodic.cost.sla4oai_refusals import _at, _RefusalExtra, _refuse
 
 __all__ = [
     "EffectivePlanTerms",
     "PlanBinding",
-    "Sla4OaiPricingError",
     "effective_plan_terms",
 ]
 
@@ -260,11 +253,19 @@ def _validate_pricing(
 
 
 def _glob_matches(pattern: str, path: str) -> bool:
-    """Return whether a pattern with ``*`` wildcards matches *path*."""
-    regex = "".join(
-        ".*" if character == "*" else re.escape(character) for character in pattern
-    )
-    return re.fullmatch(regex, path) is not None
+    """Return whether a ``*`` wildcard pattern matches *path* in bounded time."""
+    parts = pattern.split("*")
+    if len(parts) == 1:
+        return path == pattern
+    if not path.startswith(parts[0]):
+        return False
+    position = len(parts[0])
+    for part in parts[1:-1]:
+        found = path.find(part, position)
+        if found == -1:
+            return False
+        position = found + len(part)
+    return path.endswith(parts[-1]) and len(path) - len(parts[-1]) >= position
 
 
 def _method_metric_maps(

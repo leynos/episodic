@@ -1080,19 +1080,16 @@ and documentation are counted separately):
   passed.
 
 Final size counts against `Tolerances` (base `3cc10ef1`, the merge base with
-`origin/main` after the final 2027-01-02 rebase; the counts are unchanged from
-base `9d0f547e` because `3cc10ef1` only changes
-`tests/test_suite_runs_once_contract.py`, including the 2026-12-20 assessment
-repairs, the rebase integration repairs, the split Helm contract test, and the
-2027-01-02 advisory tidy):
+`origin/main` after the final 2027-01-02 rebase; the counts include the formal
+review repairs for head `6ae5fb64`):
 
-- Files: 140 non-ExecPlan files, within the authorized 150-file ceiling.
-- Code: 21,360 net lines (6,929 production, 14,431 test), within the
+- Files: 143 non-ExecPlan files, within the authorized 150-file ceiling.
+- Code: 22,487 net lines (7,066 production, 15,829 test), within the
   authorized 30,000-line ceiling.
-- Configuration: 635 net lines, within the authorized 900-line ceiling (the
+- Configuration: 642 net lines, within the authorized 900-line ceiling (the
   zero-net `uv.lock` metadata rewrite is excluded from the line count as
   specified).
-- Documentation: 994 net lines, within the authorized 1,500-line ceiling.
+- Documentation: 1,083 net lines, within the authorized 1,500-line ceiling.
 
 Authorized budget exception (2027-01-02): the maintainer raised the ceilings
 for this item to 150 non-ExecPlan files, 30,000 net code lines, 900 net
@@ -2490,3 +2487,24 @@ modules fall under the existing `episodic.cost.pricing_catalogue` and
   re-arming, and a later stale period alarming again. Final counts against
   `3cc10ef1`: 140 files, 21,360 code lines (6,929 production, 14,431 test), 635
   configuration lines, and 994 documentation lines.
+- 2027-01-02 (formal review repair for head `6ae5fb64`, this revision): all 25
+  inline CodeRabbit findings and 4 additional comments on `6ae5fb64` were
+  actioned. Production repairs cover decode containment of decimal conversion
+  failures and excessive YAML nesting, HTTPX-aligned hostname canonicalization
+  with IPv6 literals, pre-send destination checking and `httpx.InvalidURL`
+  translation, stale discovery rejection in `next_revision`, publication of a
+  committed revision when the post-record reload fails, a bounded-time wildcard
+  matcher, GCD reduction before the minor-unit range check, scale-only cost
+  parsing, and the refresher architecture tidy (`RefreshRuntime` moved to
+  `pricing_refresh_runtime.py`, observer construction in one place, explicit
+  elapsed durations, `_mark_pass_alarms` under the pass lock, and
+  `RevisionLedgerCache.refresh_cache`). Tests, fixtures, Helm values, users'
+  guide, developer's guide, ADR-0041, and system design were updated. The
+  developer's guide now documents `ApiDependencies.startup_hooks`,
+  `_StartupHooksMiddleware.process_startup`, the paired shutdown middleware,
+  the Skylos entry point, and `OperationObservation.classifier`. Counts against
+  `3cc10ef1`: 143 non-ExecPlan files, 22,487 net code lines (7,066 production,
+  15,829 test), 642 net configuration lines, and 1,083 net documentation lines.
+  `make fmt`, `make check-fmt`, `make typecheck`, `make lint`,
+  `make markdownlint`, `make nixie`, `make check-migrations`, and the focused
+  298-test repair suite pass.

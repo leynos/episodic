@@ -19,13 +19,7 @@ import decimal
 import types
 import typing as typ
 
-from episodic.cost.pricing_amounts import (
-    AmountRangeError,
-    decimal_fraction,
-    major_amount_rate,
-)
-from episodic.cost.pricing_snapshot import UsageUnit
-from episodic.cost.primitives import CurrencyCode
+from episodic.cost.pricing_amounts import AmountRangeError, decimal_fraction
 from episodic.cost.sla4oai_document import (
     SchemaToken,
     Sla4OaiContext,
@@ -206,26 +200,6 @@ def _is_numeric_amount(value: object) -> bool:
     return isinstance(value, (int, decimal.Decimal))
 
 
-def _is_negative_or_non_finite(value: int | decimal.Decimal) -> bool:
-    """Return whether a cost amount is a pricing refusal, not a parse error."""
-    if isinstance(value, decimal.Decimal):
-        return not value.is_finite() or value < 0
-    return value < 0
-
-
-def _check_cost_amount(
-    value: int | decimal.Decimal,
-    pointer: tuple[str | int | SchemaToken, ...],
-) -> None:
-    """Validate one cost amount against the snapshot rate bounds."""
-    if _is_negative_or_non_finite(value):
-        return
-    try:
-        major_amount_rate(value, 1, UsageUnit.REQUEST, CurrencyCode("USD"))
-    except AmountRangeError as exc:
-        _fail(pointer, str(exc))
-
-
 def _validate_amount_scales(
     value: object,
     pointer: tuple[str | int | SchemaToken, ...],
@@ -237,10 +211,7 @@ def _validate_amount_scales(
             for key, item in mapping.items():
                 child = (*pointer, key)
                 if key == "cost" and _is_numeric_amount(item):
-                    _check_cost_amount(
-                        typ.cast("int | decimal.Decimal", item),
-                        child,
-                    )
+                    _check_amount_scale(item, child)
                 _validate_amount_scales(item, child)
         case list() | tuple():
             sequence = typ.cast("cabc.Sequence[object]", value)

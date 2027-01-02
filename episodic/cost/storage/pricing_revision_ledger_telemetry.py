@@ -44,7 +44,17 @@ class PricingRevisionLedgerTelemetry:
         tracer: TracerPort | None = None,
         clock: MonotonicClockPort | None = None,
     ) -> None:
-        """Store optional telemetry sinks, defaulting to no-op adapters."""
+        """Store telemetry sinks and the monotonic clock.
+
+        Parameters
+        ----------
+        metrics : MetricsPort or None, optional
+            Latency sink; defaults to `NoopMetrics`.
+        tracer : TracerPort or None, optional
+            Span sink; defaults to `NoopTracer`.
+        clock : MonotonicClockPort or None, optional
+            Elapsed-time source; defaults to `PerfCounterClock`.
+        """
         self._metrics: MetricsPort = metrics if metrics is not None else NoopMetrics()
         self._tracer: TracerPort = tracer if tracer is not None else NoopTracer()
         self._clock: MonotonicClockPort = (
@@ -52,7 +62,20 @@ class PricingRevisionLedgerTelemetry:
         )
 
     def operation(self, span_name: str) -> OperationObservation:
-        """Return an observation for one fixed ledger operation name."""
+        """Return an observation for one fixed ledger operation name.
+
+        Parameters
+        ----------
+        span_name : str
+            One of the module's fixed operation constants; callers must not
+            pass arbitrary or subject-derived names.
+
+        Returns
+        -------
+        OperationObservation
+            Context manager that records one span and one latency metric for
+            the named operation, classifying ledger failures by category.
+        """
         return OperationObservation(
             tracer=self._tracer,
             metrics=self._metrics,

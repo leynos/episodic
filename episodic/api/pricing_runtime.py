@@ -23,14 +23,13 @@ from episodic.cost.pricing_catalogue.http_fetcher import HttpPricingDocumentFetc
 from episodic.cost.pricing_discovery import Sla4OaiPricingSource
 from episodic.cost.pricing_discovery_observation import (
     PricingDiscoveryObservation,
-    PricingRefreshObserver,
 )
 from episodic.cost.pricing_refresh_state import (
     DEFAULT_TRANSIENT_INITIAL_BACKOFF_SECONDS,
+    RefreshPolicy,
 )
 from episodic.cost.pricing_refresher import (
     PricingDiscoveryRefresher,
-    RefreshPolicy,
     RefreshRuntime,
 )
 from episodic.cost.storage.pricing_revision_ledger import (
@@ -238,7 +237,6 @@ def _refresh_runtime(
         sleep=dependencies.sleep or asyncio.sleep,
         rng=dependencies.rng or random.Random(),  # ruff: ignore[suspicious-non-cryptographic-random-usage]  # Start jitter is not a security decision.
         observation=observation,
-        observer=PricingRefreshObserver(observation),
     )
 
 

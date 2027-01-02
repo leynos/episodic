@@ -1716,17 +1716,23 @@ sleeper, and random source, with injected `PricingRefreshObserver` and
 `RateCardArchiver` collaborators. `mark_staleness_alarm` in
 `pricing_refresh_state.py` owns the `staleness_alerted` flag and marks it for a
 stale transition in `advance_binding` and for an unalerted stale binding that
-passes the configured maximum staleness between attempts when a pass completes;
+passes the configured maximum staleness between attempts when a pass completes.
+The pass calls `_mark_pass_alarms` while holding its pass lock, and
+`_record_pass_observation` is a write-only observer that changes no schedule;
 the observer owns outcome metrics, transition logs, pass health, last-success
 age, staleness alarm logs, and revision-ledger metrics; the archiver owns the
-per-process archive record, deferred retries, and archive failure counting. A
-serialized pass first reloads every binding's stored revisions (merging by
-content hash rather than a timestamp cursor that a late commit could fall
-behind) through `_load_stored_revisions`, which refreshes the private cache
-only and changes no schedule, state, observer call, or metric; an explicit
-apply step installs the returned revisions, reports duplicate counts through
-the observer (marking each key reported only on apply, so an interrupted load
-retries the report), and classifies a per-binding
+per-process archive record, deferred retries, and archive failure counting.
+`RefreshRuntime` and the `DiscoveryAttempt`, `RevisionLoad`, and `as_attempt`
+helpers live in `pricing_refresh_runtime.py`; its optional `observer` field
+replaces the default `PricingRefreshObserver` that
+`PricingDiscoveryRefresher.__init__` builds from `observation`. A serialized pass first reloads every
+binding's stored revisions (merging by content hash rather than a timestamp
+cursor that a late commit could fall behind) through `_load_stored_revisions`,
+which refreshes the private cache only and changes no schedule, state, observer
+call, or metric; an explicit apply step installs the returned revisions,
+publishes cached revisions when a reload is unavailable, reports duplicate
+counts through the observer (marking each key reported only on apply, so an
+interrupted load retries the report), and classifies a per-binding
 `PricingSnapshotIntegrityError` as permanent `ledger_integrity` without
 aborting other bindings. The integrity outcome is applied only when the
 binding's retry schedule is due, so intervening passes neither consume strikes
@@ -1747,14 +1753,16 @@ warming bindings back off from 60 seconds to 15 minutes.
 
 Revisions follow a pure protocol: the first revision carries no
 `effective_from` and so applies to earlier calls, unchanged pricing content
-stores nothing, and a changed revision is dated at its fetch instant, clamped
-to one microsecond after its predecessor when clocks skew. An unpinned call
-resolves at the instant it was captured, so a change never reprices earlier
-calls; a pinned run keeps the snapshot it pinned. A refused binding refuses
-only at or after its refusal instant, so instants captured under the old
-contract still resolve. A publication is visible in each process only at its
-next successful refresh, at most about 1.2 times the refresh interval later, so
-evaluators should announce price changes ahead of that lag.
+stores nothing, and a changed revision is dated at its fetch instant. A
+candidate fetched before the latest effective instant (or before an undated
+first revision's retrieval instant) is stale and is not recorded; a candidate
+fetched at the same effective instant is clamped one microsecond after it. An
+unpinned call resolves at the instant it was captured, so a change never
+reprices earlier calls; a pinned run keeps the snapshot it pinned. A refused
+binding refuses only at or after its refusal instant, so instants captured
+under the old contract still resolve. A publication is visible in each process
+only at its next successful refresh, at most about 1.2 times the refresh
+interval later, so evaluators should announce price changes ahead of that lag.
 
 A churn breaker stops recording when at least the configured number of
 revisions for a binding (six by default) become effective in a rolling 24
@@ -1790,11 +1798,20 @@ The accepted SLA4OAI subset is deliberately narrow. Only the research dialect
 is priced, and its single limit must have `max: 0` with a whole-minor-unit
 per-request overage price. Included quotas, custom pricing, non-zero flat plan
 fees, costed throughput limits, other metrics, ambiguous global or plan
-pricing, and globbed paths are refused before ingestion. The plans document is
+pricing, and globbed paths are refused before ingestion. Glob matching is an
+iterative bounded-time matcher over `*`, so document path keys cannot trigger
+regex backtracking. Amount conversion reduces with `math.gcd` before the
+minor-unit range check, and cost-amount parsing validates only decimal scale,
+leaving the rate bound to the actual overage count. The plans document is
 stored verbatim in the snapshot, and provenance metadata records the configured
 OpenAPI URI, the resolved plans URI before redirects, plan, path, and method.
 HTTP fetching is restricted to canonical allowed origins, uses no credentials
 or proxy environment, follows at most three redirects, and caps document sizes.
+Origin hosts use the same IDNA policy as HTTPX, IPv4 and IPv6 literals are
+canonicalized before DNS delimiter checks, built request destinations are
+checked before sending, and `httpx.InvalidURL` maps to a fixed permanent origin
+refusal. Strict decoding translates decimal conversion failures and excessive
+YAML nesting into bounded decode failures.
 
 At start-up and on later passes, the refresher archives every loaded rate card
 into `pricing_snapshots` even when no run prices it. Content addressing makes

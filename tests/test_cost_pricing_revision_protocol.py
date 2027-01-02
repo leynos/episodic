@@ -31,9 +31,9 @@ from episodic.cost.pricing_discovery_ports import (
     EvaluatorPricingBinding,
     PricingDiscoveryPendingError,
 )
+from episodic.cost.pricing_refresh_state import RefreshPolicy
 from episodic.cost.pricing_refresher import (
     PricingDiscoveryRefresher,
-    RefreshPolicy,
     RefreshRuntime,
 )
 from tests.cost_pricing_refresher_support import (
@@ -178,6 +178,8 @@ class _RevisionProtocol(RuleBasedStateMachine):
             _event("reuse")
             return
         effective = self._next_effective_instant(index)
+        if self._timeline and effective is None:
+            return
         instant = self._clocks[index] if effective is None else effective
         snapshot = make_snapshot(
             BOUND_SUBJECT,
@@ -199,13 +201,21 @@ class _RevisionProtocol(RuleBasedStateMachine):
         )
 
     def _next_effective_instant(self, index: int) -> dt.datetime | None:
-        """Return the dated effective instant for the next revision, if any."""
+        """Return the dated effective instant, or None for a stale fetch."""
         if not self._timeline:
             return None
         instant = self._clocks[index]
         latest = self._timeline[-1]
-        if latest.effective_from is not None and instant <= latest.effective_from:
-            _event("clamped_backwards")
+        if latest.effective_from is None:
+            if instant < latest.snapshot.retrieved_at:
+                _event("stale_fetch")
+                return None
+            return instant
+        if instant < latest.effective_from:
+            _event("stale_fetch")
+            return None
+        if instant == latest.effective_from:
+            _event("clamped_simultaneous")
             return latest.effective_from + _MICROSECOND
         return instant
 
@@ -345,6 +355,11 @@ def test_named_sequence_covers_reuse_change_return_skew_and_restart() -> None:
         machine.skew_clock(0, -3600)
         machine.publish(3)
         machine.refresh(0)
+        assert [item.amount for item in machine._timeline] == [1, 2, 1], (
+            "a stale backwards-clock fetch must not displace the newer revision"
+        )
+        machine.skew_clock(0, 7200)
+        machine.refresh(0)
         machine.restart(1)
         machine.restart(1)
         machine.resolve_at_instant(1, _BASE - dt.timedelta(days=1))
@@ -352,12 +367,15 @@ def test_named_sequence_covers_reuse_change_return_skew_and_restart() -> None:
         machine.teardown()
 
     assert [item.amount for item in machine._timeline] == [1, 2, 1, 3], (
-        "A, B, A, then clamped change must store four revisions"
+        "a later fetch after clock recovery must record the new revision"
     )
     third_effective = machine._timeline[2].effective_from
     assert third_effective is not None, "the third revision must be dated"
-    assert machine._timeline[3].effective_from == third_effective + _MICROSECOND, (
-        "a backwards-skewed change must clamp after its predecessor"
+    assert machine._timeline[3].effective_from is not None, (
+        "the accepted later change must be dated"
+    )
+    assert machine._timeline[3].effective_from > third_effective, (
+        "the accepted later change must follow its predecessor"
     )
     assert len(machine._ledger.revisions_by_subject[BOUND_SUBJECT]) == 4, (
         "the shared ledger must hold exactly the four revisions"

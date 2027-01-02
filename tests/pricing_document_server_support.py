@@ -94,7 +94,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 def create_document_server(
     routes: cabc.Mapping[str, tuple[int, str, bytes]],
 ) -> DocumentServer:
-    """Create a stopped server configured with a copy of *routes*."""
+    """Create a stopped server configured with a copy of *routes*.
+
+    Parameters
+    ----------
+    routes : collections.abc.Mapping[str, tuple[int, str, bytes]]
+        Request path mapped to HTTP status, media type, and body bytes.
+
+    Returns
+    -------
+    DocumentServer
+        Bound loopback server that has not started serving yet.
+    """
     server = DocumentServer(("127.0.0.1", 0), _Handler)
     server.routes = dict(routes)
     server.requests = []
@@ -105,7 +116,23 @@ def create_document_server(
 def serve_documents(
     routes: cabc.Mapping[str, tuple[int, str, bytes]],
 ) -> cabc.Generator[DocumentServer]:
-    """Run a loopback HTTP server and yield it with mutable routes."""
+    """Run a loopback HTTP server and yield it with mutable routes.
+
+    Parameters
+    ----------
+    routes : collections.abc.Mapping[str, tuple[int, str, bytes]]
+        Request path mapped to HTTP status, media type, and body bytes.
+
+    Yields
+    ------
+    DocumentServer
+        Running loopback server whose routes and request log may be mutated.
+
+    Notes
+    -----
+    This context manager owns server cleanup and always stops the server when
+    the caller exits, including on error.
+    """
     server = create_document_server(routes)
     server.start()
     try:

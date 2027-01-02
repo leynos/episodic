@@ -7,8 +7,6 @@ exercises production code end to end.
 
 import dataclasses as dc
 import datetime as dt
-import json
-import pathlib
 import typing as typ
 
 from episodic.api.pricing_runtime import (
@@ -19,12 +17,7 @@ from episodic.api.pricing_runtime import (
 from episodic.api.pricing_settings import PricingDiscoverySettings
 from episodic.api.runtime_config import RuntimeConfig
 from episodic.cost.engine import PricingEngine
-from episodic.cost.pricing_snapshot import (
-    PricedService,
-    PricingSnapshot,
-    PricingSubject,
-)
-from episodic.cost.recorder import CostProviderOperation, CostRecorder
+from episodic.cost.recorder import CostRecorder
 from episodic.cost.storage import (
     SqlAlchemyCostLedgerStore,
     SqlAlchemyPricingSnapshotStore,
@@ -32,140 +25,49 @@ from episodic.cost.storage import (
 from episodic.generation import GenerationSourceLimits
 from episodic.observability import NoopTracer
 from tests.cost_pricing_refresher_support import force_refresher_due
-from tests.generation_run_launcher_observation_support import RecordingMetrics
 from tests.pricing_document_server_support import (
     DocumentServer,
     create_document_server,
 )
-from tests.steps.pricing_snapshots_support import (
-    BILLING_PERIOD,
-    LLM_RUN_ID,
+from tests.steps.pricing_snapshots_support import BILLING_PERIOD
+from tests.steps.pricing_source_discovery_documents import (
+    METERED_PLANS,
+    openapi_document,
+)
+from tests.steps.pricing_source_discovery_fixtures import (
+    EVALUATOR_OPERATION,
+    EVALUATOR_SUBJECT,
+    OPENAPI_PATH,
+    PLANS_PATH,
+    PricingDiscoveryContext,
 )
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import subprocess
-    import uuid
 
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+    from sqlalchemy.ext.asyncio import AsyncSession
 
-    from episodic.cost.primitives import PricingSnapshotId
-    from tests.cost_pricing_refresh_test_support import CaptureLogger
-    from tests.steps.pricing_snapshots_support import RecordedCall
-
-    type SessionFactory = async_sessionmaker[AsyncSession]
-
-_FIXTURES = pathlib.Path(__file__).parents[1] / "fixtures" / "sla4oai"
-METERED_PLANS = (_FIXTURES / "metered-plans.yaml").read_bytes()
-DRAFT_PLANS = (_FIXTURES / "draft-1-0-plans.yaml").read_bytes()
-OPENAPI_PATH = "/docs/openapi.json"
-PLANS_PATH = "/docs/sla/plans.yaml"
-EVALUATOR_SUBJECT = PricingSubject(
-    service_kind=PricedService.HELPER_SERVICE,
-    provider_name="pedante-service",
-    model="default",
-    operation="evaluate",
-)
-EVALUATOR_OPERATION = CostProviderOperation(
-    service_kind=PricedService.HELPER_SERVICE,
-    provider_name="pedante-service",
-    model="default",
-    operation="evaluate",
-)
-NEW_RUN_ID = "bdd-evaluator-run"
-PRE_CHANGE_RUN_ID = "bdd-before-change-run"
-AFTER_CHANGE_RUN_ID = "bdd-after-change-run"
-PRE_REFUSAL_RUN_ID = "bdd-before-refusal-run"
-_OPENAPI_PREFIX = (
-    '{"openapi": "3.0.3", "info": {"title": "Pedante", "version": "1.0.0", "x-sla": '
-)
-_OPENAPI_SUFFIX = (
-    '}, "paths": {"/evaluations": {"post": {"responses": '
-    '{"200": {"description": "Accepted"}}}}}}'
-)
-
-
-@dc.dataclass(slots=True)
-class PricingDiscoveryContext:
-    """State shared between the pricing-source discovery BDD steps."""
-
-    directory: pathlib.Path
-    session_factory: SessionFactory
-    bindings_path: pathlib.Path
-    pricing_discovery: PricingDiscoverySettings = dc.field(
-        default_factory=PricingDiscoverySettings
-    )
-    run_id: str = LLM_RUN_ID
-    usage: dict[str, int] = dc.field(default_factory=dict)
-    recorded: RecordedCall | None = None
-    snapshot: PricingSnapshot | None = None
-    stored: PricingSnapshot | None = None
-    stored_snapshot_id: PricingSnapshotId | None = None
-    process: subprocess.Popen[str] | None = None
-    base_url: str = ""
-    stderr_file: typ.TextIO | None = None
-    metrics: RecordingMetrics = dc.field(default_factory=RecordingMetrics)
-    logs: CaptureLogger | None = None
-    runtime: _PricingRuntime | None = None
-    runtimes: list[_PricingRuntime] = dc.field(default_factory=list)
-    servers: list[DocumentServer] = dc.field(default_factory=list)
-    server: DocumentServer | None = None
-    second_server: DocumentServer | None = None
-    primary_base_url: str = ""
-    second_base_url: str = ""
-    plans_bytes: bytes = b""
-    plan_name: str = "metered"
-    noted_snapshot_id: uuid.UUID | None = None
-    captured_at: dt.datetime | None = None
-
-
-def openapi_document(reference: str) -> bytes:
-    """Build an OpenAPI document whose info.x-sla names *reference*."""
-    return (_OPENAPI_PREFIX + json.dumps(reference) + _OPENAPI_SUFFIX).encode("utf-8")
-
-
-def included_quota_plans(plan: str) -> bytes:
-    """Build a research-dialect document whose *plan* includes 20 requests."""
-    return (
-        "context:\n"
-        "  id: pedante-service-plans\n"
-        '  version: "0.10"\n'
-        "  type: plans\n"
-        "pricing:\n"
-        "  currency: USD\n"
-        "plans:\n"
-        f"  {plan}:\n"
-        "    quotas:\n"
-        "      /evaluations:\n"
-        "        post:\n"
-        "          requests:\n"
-        "            - max: 20\n"
-        "              period: {amount: 1, unit: second}\n"
-        "              cost:\n"
-        "                overage:\n"
-        "                  overage: 1\n"
-        "                  cost: 0.01\n"
-    ).encode()
-
-
-def custom_pricing_plans() -> bytes:
-    """Return the metered fixture republished with unsupported custom pricing."""
-    return METERED_PLANS.replace(
-        b"    quotas:",
-        b"    pricing:\r\n      custom: true\r\n      currency: USD\r\n    quotas:",
-    )
-
-
-def changed_price_plans(new_price: bytes) -> bytes:
-    """Return the metered fixture with its request price replaced."""
-    return METERED_PLANS.replace(b"cost: 0.01", b"cost: " + new_price)
+    from episodic.cost.pricing_snapshot import PricingSnapshot
 
 
 def start_document_server(
     context: PricingDiscoveryContext,
     routes: cabc.Mapping[str, tuple[int, str, bytes]],
 ) -> DocumentServer:
-    """Start a route-configured server and register it for teardown."""
+    """Start a route-configured server and register it for teardown.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context that owns the list of servers to close.
+    routes : collections.abc.Mapping[str, tuple[int, str, bytes]]
+        Path-to-(status, content type, body) routes served by the server.
+
+    Returns
+    -------
+    DocumentServer
+        Started loopback server registered in ``context.servers``.
+    """
     server = create_document_server(routes)
     server.start()
     context.servers.append(server)
@@ -178,7 +80,23 @@ def start_relative_evaluator(
     plans: bytes = METERED_PLANS,
     reference: str = "./sla/plans.yaml",
 ) -> DocumentServer:
-    """Serve an OpenAPI document and relative plans document on one origin."""
+    """Serve an OpenAPI document and relative plans document on one origin.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context updated with the server and primary origin.
+    plans : bytes, optional
+        Plans document body served at the relative reference; defaults to the
+        metered fixture.
+    reference : str, optional
+        Reference placed in ``info.x-sla``; defaults to a relative plans path.
+
+    Returns
+    -------
+    DocumentServer
+        Started primary server serving both documents.
+    """
     server = start_document_server(
         context,
         {
@@ -193,7 +111,13 @@ def start_relative_evaluator(
 
 
 def start_second_origin_evaluator(context: PricingDiscoveryContext) -> None:
-    """Serve OpenAPI on one origin and its referenced plans on a second."""
+    """Serve OpenAPI on one origin and its referenced plans on a second.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context updated with both servers and origins.
+    """
     second = start_document_server(
         context,
         {PLANS_PATH: (200, "application/yaml", METERED_PLANS)},
@@ -217,7 +141,17 @@ def start_second_origin_evaluator(context: PricingDiscoveryContext) -> None:
 
 @dc.dataclass(frozen=True, slots=True)
 class BindingSpec:
-    """Plan, subject operation, and allowed origins for one binding file."""
+    """Plan, subject operation, and allowed origins for one binding file.
+
+    Attributes
+    ----------
+    plan : str
+        Plan name selected in the plans document.
+    operation : str, optional
+        Subject operation written to the binding; defaults to ``evaluate``.
+    allowed_origins : collections.abc.Sequence[str] | None, optional
+        Override allow-list; when omitted the primary server origin is used.
+    """
 
     plan: str
     operation: str = "evaluate"
@@ -228,7 +162,15 @@ def configure_binding(
     context: PricingDiscoveryContext,
     spec: BindingSpec,
 ) -> None:
-    """Write the binding file and record it in the runtime settings."""
+    """Write the binding file and record it in the runtime settings.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context receiving the bindings path and discovery settings.
+    spec : BindingSpec
+        Plan, operation, and allowed-origin choice for the binding.
+    """
     plan = spec.plan
     operation = spec.operation
     origins = (
@@ -282,7 +224,13 @@ def _runtime_config(context: PricingDiscoveryContext) -> RuntimeConfig:
 
 
 async def start_api_process(context: PricingDiscoveryContext) -> None:
-    """Build a fresh API pricing runtime and complete one refresher pass."""
+    """Build a fresh API pricing runtime and complete one refresher pass.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context receiving the newly composed runtime.
+    """
     runtime = _build_pricing_runtime(
         _runtime_config(context),
         PricingRuntimeDependencies(
@@ -296,7 +244,13 @@ async def start_api_process(context: PricingDiscoveryContext) -> None:
 
 
 async def run_refresher_pass(context: PricingDiscoveryContext) -> None:
-    """Make the configured bindings due and complete one refresher pass."""
+    """Make the configured bindings due and complete one refresher pass.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context whose active runtime should run one pass.
+    """
     runtime = _require_runtime(context)
     force_refresher_due(runtime.refresher)
     await runtime.refresher.run_pass()
@@ -304,7 +258,16 @@ async def run_refresher_pass(context: PricingDiscoveryContext) -> None:
 
 @dc.dataclass(frozen=True, slots=True)
 class DiscoverSpec:
-    """Plan, plans document, and pinning choice for one discovery setup."""
+    """Plan, plans document, and pinning choice for one discovery setup.
+
+    Attributes
+    ----------
+    plan : str, optional
+        Plan name selected in the plans document; defaults to ``metered``.
+    plans : bytes, optional
+        Plans document published by the evaluator; defaults to the metered
+        fixture.
+    """
 
     plan: str = "metered"
     plans: bytes = METERED_PLANS
@@ -314,7 +277,16 @@ async def discover_plan(
     context: PricingDiscoveryContext,
     spec: DiscoverSpec | None = None,
 ) -> None:
-    """Publish, bind, discover, and optionally pin one evaluator plan."""
+    """Publish, bind, discover, and optionally pin one evaluator plan.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context populated with the served plan and discovered
+        snapshot.
+    spec : DiscoverSpec | None, optional
+        Plan choice and document bytes; defaults to the metered fixture.
+    """
     chosen = DiscoverSpec() if spec is None else spec
     start_relative_evaluator(context, plans=chosen.plans)
     context.plans_bytes = chosen.plans
@@ -330,7 +302,21 @@ async def resolve_evaluator(
     *,
     at: dt.datetime | None = None,
 ) -> PricingSnapshot:
-    """Resolve the bound evaluator subject from the active runtime."""
+    """Resolve the bound evaluator subject from the active runtime.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context holding the started API runtime.
+    at : datetime.datetime | None, optional
+        Capture instant used for effective-date selection; defaults to the
+        catalogue's current instant.
+
+    Returns
+    -------
+    PricingSnapshot
+        Snapshot selected for the evaluator subject at ``at``.
+    """
     return await _require_runtime(context).catalogue.resolve(EVALUATOR_SUBJECT, at=at)
 
 
@@ -349,7 +335,15 @@ async def _pin_evaluator(
 
 
 async def pin_evaluator_run(context: PricingDiscoveryContext, run_id: str) -> None:
-    """Pin one generation run to the evaluator's current revision."""
+    """Pin one generation run to the evaluator's current revision.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context holding the runtime and session factory.
+    run_id : str
+        Generation run identifier whose pricing should be pinned.
+    """
     async with context.session_factory() as session:
         await _pin_evaluator(session, context, run_id)
         await session.commit()
@@ -358,7 +352,20 @@ async def pin_evaluator_run(context: PricingDiscoveryContext, run_id: str) -> No
 def build_recorder(
     context: PricingDiscoveryContext, session: AsyncSession
 ) -> CostRecorder:
-    """Build a real recorder over the runtime's discovering catalogue."""
+    """Build a real recorder over the runtime's discovering catalogue.
+
+    Parameters
+    ----------
+    context : PricingDiscoveryContext
+        Scenario context holding the started API runtime.
+    session : sqlalchemy.ext.asyncio.AsyncSession
+        Session backing the ledger and snapshot stores.
+
+    Returns
+    -------
+    CostRecorder
+        Recorder wired to the runtime's catalogue and pricing engine.
+    """
     runtime = _require_runtime(context)
     return CostRecorder(
         ledger=SqlAlchemyCostLedgerStore(session),

@@ -63,9 +63,10 @@ container:
     failureThreshold: 3
 
 # Non-secret environment variables rendered into the ConfigMap. Pricing
-# discovery is optional; uncomment and supply a mounted bindings file when
-# evaluator price discovery is wanted. A bindings file needs a read-only volume
-# because the container runs with readOnlyRootFilesystem.
+# discovery is optional; supply a mounted bindings file when evaluator price
+# discovery is wanted. A bindings file needs a read-only volume because the
+# container runs with readOnlyRootFilesystem. Before uncommenting settings,
+# replace `config: {}` with `config:`.
 config: {}
 #   PRICING_EVALUATOR_BINDINGS: /etc/episodic/pricing-bindings.yaml
 #   PRICING_DISCOVERY_REFRESH_SECONDS: "3600"

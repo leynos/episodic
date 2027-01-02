@@ -22,12 +22,14 @@ from tests.steps.pricing_source_discovery_evidence import (
 if typ.TYPE_CHECKING:
     from tests.steps.pricing_snapshots_support import PricingSnapshotContext
 
-from tests.steps.pricing_source_discovery_support import (
+from tests.steps.pricing_source_discovery_documents import changed_price_plans
+from tests.steps.pricing_source_discovery_fixtures import (
     AFTER_CHANGE_RUN_ID,
     PLANS_PATH,
     PRE_CHANGE_RUN_ID,
     PricingDiscoveryContext,
-    changed_price_plans,
+)
+from tests.steps.pricing_source_discovery_support import (
     run_refresher_pass,
     start_api_process,
 )

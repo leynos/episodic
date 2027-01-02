@@ -13,12 +13,10 @@ from episodic.cost.pricing_discovery_observation import (
     PricingDiscoveryObservation,
 )
 from episodic.cost.pricing_discovery_ports import (
-    FetchPolicy,
     PricingDiscoveryRefusalError,
-    PricingDocument,
     PricingDocumentFetchError,
 )
-from episodic.cost.pricing_refresher import RefreshPolicy
+from episodic.cost.pricing_refresh_state import RefreshPolicy
 from episodic.observability import RecordingTracer
 from tests.cost_pricing_observation_support import (
     expected_attributes,
@@ -213,43 +211,36 @@ async def test_source_propagates_fetch_failures_unwrapped() -> None:
     assert exc_info.value.is_transient is True, "503 must be transient"
 
 
-class _RaisingFetcher:
-    """Fetcher that fails on any request, proving no HTTP call is made."""
-
-    def __init__(
-        self, error: Exception | None = None, result: PricingDocument | None = None
-    ) -> None:
-        """Configure the error or result returned by every fetch."""
-        self.calls: list[str] = []
-        self._error = error
-        self._result = result
-
-    async def fetch(self, uri: str, *, policy: FetchPolicy) -> PricingDocument:
-        """Record the call and raise or return the configured outcome."""
-        self.calls.append(uri)
-        if self._error is not None:
-            raise self._error
-        assert self._result is not None, "expected a configured document"
-        return self._result
-
-
 @pytest.mark.asyncio
 async def test_pass_with_no_bindings_makes_no_http_request(
     tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With no bindings, the refresher never calls a fetcher."""
+    """With no bindings, the refresher never reaches the HTTP transport."""
     write_cards(tmp_path)
-    fetcher = _RaisingFetcher(error=AssertionError("transport must not be called"))
+    requests: list[httpx.Request] = []
+
+    async def send_proxy(
+        request: httpx.Request, *, stream: bool = False
+    ) -> httpx.Response:  # pragma: no cover - reached only on regression
+        """Fail if any code attempts to send a request."""
+        del stream
+        await asyncio.sleep(0)
+        requests.append(request)
+        msg = "transport must not be called"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send_proxy)
     refresher = build_refresher(
         tmp_path,
         FakeLedger(),
         options=RefresherOptions(bindings=(), sources=()),
     )
-    del fetcher
 
     await refresher.run_pass()
 
     assert refresher._sources == {}, "no sources must be wired without bindings"
+    assert not requests, "no HTTP request may occur without configured bindings"
 
 
 @pytest.mark.asyncio

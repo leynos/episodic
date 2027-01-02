@@ -286,24 +286,34 @@ async def test_tampered_stored_revision_fails_latest_with_integrity_error(
 async def test_subject_revisions_count_and_record_share_the_locked_transaction(
     session_factory: SessionFactory,
 ) -> None:
-    """The churn count runs after the advisory lock and before recording."""
-    statements: list[str] = []
+    """The lock, churn count, and insert share one uncommitted transaction."""
+    timeline: list[tuple[str, str, object]] = []
     engine = typ.cast("typ.Any", session_factory).kw["bind"]
     event_engine = engine.sync_engine
 
+    def _dbapi_identity(connection: object) -> object:
+        """Return the underlying DBAPI connection identity."""
+        return id(typ.cast("typ.Any", connection).connection.dbapi_connection)
+
     def capture(
-        _connection: object,
+        connection: object,
         _cursor: object,
         statement: str,
         _params: object,
         _context: object,
         _executemany: object,
     ) -> None:  # SQLAlchemy event signature.
-        """Record statement shapes for order assertions."""
+        """Record statement shapes, connection identity, and order."""
         normalized = " ".join(statement.split()).upper()
-        statements.append(normalized)
+        timeline.append(("statement", normalized, _dbapi_identity(connection)))
+
+    def boundary(connection: object) -> None:
+        """Record transaction boundary events in sequence."""
+        timeline.append(("boundary", "", _dbapi_identity(connection)))
 
     sa_event.listen(event_engine, "before_cursor_execute", capture)
+    sa_event.listen(event_engine, "commit", boundary)
+    sa_event.listen(event_engine, "rollback", boundary)
     try:
         ledger = SqlAlchemyPricingRevisionLedger(session_factory)
         async with ledger.subject_revisions(_SUBJECT) as revisions:
@@ -312,20 +322,44 @@ async def test_subject_revisions_count_and_record_share_the_locked_transaction(
             await revisions.record(make_snapshot(_SUBJECT, amount=1, retrieved_at=_T1))
     finally:
         sa_event.remove(event_engine, "before_cursor_execute", capture)
+        sa_event.remove(event_engine, "commit", boundary)
+        sa_event.remove(event_engine, "rollback", boundary)
 
+    statements = [
+        (index, normalized, connection)
+        for index, (kind, normalized, connection) in enumerate(timeline)
+        if kind == "statement"
+    ]
     lock_index = next(
         index
-        for index, statement in enumerate(statements)
+        for index, statement, _connection in statements
         if "PG_ADVISORY_XACT_LOCK" in statement
     )
     count_index = next(
-        index for index, statement in enumerate(statements) if "COUNT(*)" in statement
+        index for index, statement, _connection in statements if "COUNT(*)" in statement
     )
     insert_index = next(
         index
-        for index, statement in enumerate(statements)
+        for index, statement, _connection in statements
         if statement.startswith("INSERT INTO PRICING_SNAPSHOTS")
     )
     assert lock_index < count_index < insert_index, (
         "the churn count must run inside the advisory-locked transaction"
+    )
+
+    locked_connections = {
+        connection
+        for index, _statement, connection in statements
+        if lock_index <= index <= insert_index
+    }
+    assert len(locked_connections) == 1, (
+        "lock, count, and insert must share one database connection"
+    )
+    boundaries_before_insert = [
+        index
+        for index, (kind, _normalized, _connection) in enumerate(timeline)
+        if kind == "boundary" and lock_index < index < insert_index
+    ]
+    assert boundaries_before_insert == [], (
+        "no commit or rollback may release the advisory lock before recording"
     )

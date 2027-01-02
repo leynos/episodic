@@ -143,6 +143,8 @@ _DECODING_TRUTH_TABLE: tuple[tuple[str, str, object], ...] = (
     ('{"a": "\u0000"}', "document", PricingDocumentDecodeError),
     ("\ufeff{}", "document", PricingDocumentDecodeError),
     ("[" + "9" * 4_301 + "]", "json", PricingDocumentDecodeError),
+    ('{"value": 1e9999999999999999999}', "json", PricingDocumentDecodeError),
+    ("value: " + "[" * 2000 + "0" + "]" * 2000, "yaml", PricingDocumentDecodeError),
 )
 
 

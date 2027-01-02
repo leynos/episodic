@@ -287,7 +287,11 @@ class HttpPricingDocumentFetcher:
                 },
                 timeout=policy.timeout_seconds,
             )
+            _check_origin(str(request.url), policy=policy)
             return await self._client.send(request, stream=True)
+        except httpx.InvalidURL as exc:
+            msg = "URI is invalid."
+            raise _refusal(msg, category="origin_refused") from exc
         except httpx.TimeoutException as exc:
             msg = "timed out fetching pricing document."
             error = _transient_error(msg, category="timeout")

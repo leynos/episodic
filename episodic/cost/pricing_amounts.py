@@ -15,6 +15,7 @@ Examples
 """
 
 import decimal
+import math
 import typing as typ
 
 from episodic.cost.pricing_snapshot_values import MeteredRate
@@ -202,8 +203,14 @@ def _require_non_negative_amount(value: object) -> decimal.Decimal:
 
 def _reduced_rate(numerator: int, denominator: int, unit: UsageUnit) -> MeteredRate:
     """Build the reduced rate or translate its range error."""
+    if denominator == 0:
+        divisor = 1
+    elif numerator == 0:
+        divisor = denominator
+    else:
+        divisor = math.gcd(numerator, denominator)
     try:
-        return MeteredRate.reduced(numerator, denominator, unit)
+        return MeteredRate.reduced(numerator // divisor, denominator // divisor, unit)
     except ValueError as exc:
         msg = str(exc)
         raise AmountRangeError(msg) from exc

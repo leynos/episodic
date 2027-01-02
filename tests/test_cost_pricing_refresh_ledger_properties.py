@@ -45,7 +45,7 @@ async def _check_record_sequence(amounts: list[int]) -> None:
         policy=make_policy(max_revisions_per_day=10_000),
         observer=make_refresh_observer(RecordingMetrics()),
     )
-    await cache.load_revisions(binding)
+    await cache.refresh_cache(binding)
     expected: list[int] = []
     for index, amount in enumerate(amounts):
         instant = NOW + index * _STEP
@@ -58,7 +58,7 @@ async def _check_record_sequence(amounts: list[int]) -> None:
         if not expected or expected[-1] != amount:
             expected.append(amount)
         assert _amounts(ledger) == expected, "only content changes record revisions"
-        await cache.load_revisions(binding)
+        await cache.refresh_cache(binding)
         recorded = len(ledger.recorded)
         repeat_instant = instant + dt.timedelta(minutes=1)
         repeat = await cache.record_candidate(
